@@ -22,7 +22,8 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitActionsUnderWayTest {
-    private val sut = PaykitActionsUnderWay()
+    private var nowMs = 0L
+    private val sut = PaykitActionsUnderWay(nowMs = { nowMs })
     private val subjects = listOf<Subject>(Subject.Subscription("1"), Subject.Allowance("1"), Subject.Contact("1"))
 
     /** Starts [action] with a call that does [before] and ends as [answer] says, as while the server doesn't answer. */
@@ -88,8 +89,9 @@ class PaykitActionsUnderWayTest {
     }
 
     @Test
-    fun `the steps of an acceptance are counted as its own call tells, until its list was read`() = runTest {
+    fun `an acceptance has the time of its last step as its own call tells, also once it is over`() = runTest {
         for (subject in subjects) {
+            nowMs = 1
             val step = CompletableDeferred<Unit>()
             val answer = CompletableDeferred<Unit>()
             val list = CompletableDeferred<Unit>()
@@ -101,25 +103,28 @@ class PaykitActionsUnderWayTest {
                     sut.onAnswered(subject)
                 }
             }
+            nowMs = 2
             sut.onStep(subject)
             sut.onAnswered(subject)
-            assertEquals(mapOf(subject to 0), sut.steps.value, "Another one tells nothing of it")
+            assertEquals(1L, sut.steppedAtMs(subject), "Another one tells nothing of it")
 
             step.complete(Unit)
             testScheduler.runCurrent()
-            assertEquals(mapOf(subject to 1), sut.steps.value)
+            assertEquals(2L, sut.steppedAtMs(subject))
             assertFalse(sut.isAccepted(subject))
 
+            nowMs = 3
             answer.complete(Unit)
             testScheduler.runCurrent()
             sut.feedWasRead(sut.feedReadBegins())
             assertTrue(sut.actions.value.isEmpty())
-            assertEquals(mapOf(subject to 2), sut.steps.value)
+            assertEquals(3L, sut.steppedAtMs(subject))
             assertTrue(sut.isAccepted(subject))
 
+            nowMs = 4
             list.complete(Unit)
             accepting.await()
-            assertTrue(sut.steps.value.isEmpty())
+            assertEquals(3L, sut.steppedAtMs(subject), "Its first payment opens in time by it")
             assertFalse(sut.isAccepted(subject))
         }
     }
@@ -131,7 +136,7 @@ class PaykitActionsUnderWayTest {
             val answer = CompletableDeferred<Unit>()
             val call = start(action, subject, answer) { sut.onAnswered(subject) }
 
-            assertTrue(sut.steps.value.isEmpty(), "$action")
+            assertNull(sut.steppedAtMs(subject), "$action")
             assertFalse(sut.isAccepted(subject), "$action")
             assertFalse(sut.tellsUnconfirmed(subject), "$action")
             answer.complete(Unit)
@@ -151,17 +156,19 @@ class PaykitActionsUnderWayTest {
             }
         }
         sut.reset()
+        assertNull(sut.steppedAtMs(subject))
         val laterAnswer = CompletableDeferred<Unit>()
         val later = start(Action.ACCEPT, subject, laterAnswer)
 
+        nowMs = 1
         earlierAnswer.complete(Unit)
         earlier.await()
 
-        assertEquals(mapOf(subject to 0), sut.steps.value)
-        assertFalse(sut.isAccepted(subject))
-        assertTrue(sut.tellsUnconfirmed(subject))
+        val seen = Triple(sut.steppedAtMs(subject), sut.isAccepted(subject), sut.tellsUnconfirmed(subject))
+        // Before the check, as a call goes on after a test that failed, which would wait for it.
         laterAnswer.complete(Unit)
         later.await()
+        assertEquals(Triple(0L, false, true), seen)
     }
 
     @Test

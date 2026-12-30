@@ -162,7 +162,8 @@ class PaykitWalletSubscriptionsTest {
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
-    private val underWay = PaykitActionsUnderWay()
+    private var steps = 0L
+    private val underWay = PaykitActionsUnderWay(nowMs = { steps++ })
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -187,6 +188,8 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.requests() }.thenReturn(requestList())
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
+        whenever { wallet.acceptSubscription(any(), anyOrNull()) }
+            .thenReturn(SentMessage("message", MessageDelivery.Queued(0uL, null)))
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
     }
@@ -2132,13 +2135,18 @@ class PaykitWalletSubscriptionsTest {
         }
 
     @Test
-    fun `a subscription accepted earlier, as on another device, is subscribed to all the same`() = runTest {
+    fun `one accepted earlier, as on another device, is subscribed to without approving what is due`() = runTest {
         withDays {
+            nowMs = DAY + 1
             whenever(wallet.acceptSubscription(any(), anyOrNull()))
                 .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
-            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
 
-            assertEquals(day(0), sut.subscribed(proposal(day(0)))?.request?.period)
+            val due = sut.subscribed(proposal(day(1)))
+
+            assertEquals(day(1), due?.request?.period)
+            assertNull(due?.destinations)
         }
     }
 
@@ -2285,8 +2293,8 @@ class PaykitWalletSubscriptionsTest {
     fun `each step of subscribing counts once it is over`() = runTest {
         withDays {
             val subject: Subject = Subject.Subscription(REQUEST_KEY)
-            val before = mutableMapOf<String, Int?>()
-            fun note(step: String) = before.putIfAbsent(step, underWay.steps.value[subject])
+            val before = mutableMapOf<String, Long?>()
+            fun note(step: String) = before.putIfAbsent(step, underWay.steppedAtMs(subject))
             val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
             whenever(wallet.receive()).thenAnswer { report.also { note("feed") } }
             whenever(wallet.periodDestinationPreview(any(), any(), any()))
@@ -2299,7 +2307,13 @@ class PaykitWalletSubscriptionsTest {
                 sut.subscribe(proposal(day(0)))
             }
 
-            val expected = mapOf<String, Int?>("feed" to 1, "ways" to 2, "acceptance" to 3, "list" to 4, "end" to 5)
+            val expected = mapOf<String, Long?>(
+                "feed" to 1L,
+                "ways" to 2L,
+                "acceptance" to 3L,
+                "list" to 4L,
+                "end" to 5L,
+            )
             assertEquals(expected, before)
         }
     }

@@ -2612,8 +2612,10 @@ class PaykitWalletRequests internal constructor(
         if (subscription?.isUnread == true) return@withContext PaykitSubscriptionAcceptance.Sent(null)
         // One Paykit pays nothing of is no success.
         if (subscription?.isRenewing != true) throw PaykitRequestsError.Unavailable()
+        // Accepted earlier, its first period can be paid already, so what is due now gets a review of its own.
+        val approved = destinations.takeIf { sent != null }
         val first = subscription.duePayments().firstOrNull { it.isPayable }
-            ?.let { due -> PaykitFirstPayment(due, destinations.takeIf { due.period == request.period }) }
+            ?.let { due -> PaykitFirstPayment(due, approved.takeIf { due.period == request.period }) }
         PaykitSubscriptionAcceptance.Sent(first)
     }
 

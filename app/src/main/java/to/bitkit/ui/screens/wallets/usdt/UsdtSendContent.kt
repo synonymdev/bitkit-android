@@ -93,6 +93,7 @@ import to.bitkit.ui.components.SendCell
 import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.UsdtAmountHeader
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.components.usdtOverviewAmount
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
@@ -807,7 +808,7 @@ private fun UsdtReviewHeader(
     Column(modifier = modifier) {
         UsdtAmountHeader(
             usdtFormatAmount(amount),
-            displayAmount = usdtOverviewAmount(amount),
+            displayAmount = usdtExactAmount(amount),
             onClick = onEditAmount
         )
         if (!showDetails && fundingSource != null) {
@@ -856,7 +857,7 @@ private fun UsdtQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.wallet__activity_payment),
-            usdtOverviewAmount(quote.amount),
+            usdtExactAmount(quote.amount),
             R.drawable.ic_user,
             modifier = Modifier.weight(1f)
         )
@@ -873,7 +874,7 @@ private fun UsdtQuoteDetails(
             val estimate = if (quote.bridgeProvider == UsdtBridgeProvider.ORCHESTRA) "±" else ""
             UsdtDetailCell(
                 stringResource(R.string.usdt__recipient_gets),
-                estimate + usdtOverviewAmount(quote.receivedAmount),
+                estimate + usdtReceivedAmount(quote.receivedAmount, paid = quote.amount),
                 R.drawable.ic_arrow_down_right,
                 modifier = Modifier.weight(1f).testTag("UsdtRecipientAmount")
             )
@@ -945,7 +946,7 @@ private fun UsdtSpendingQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.wallet__activity_payment),
-            usdtOverviewAmount(quote.usdtAmount),
+            usdtExactAmount(quote.usdtAmount),
             R.drawable.ic_user,
             modifier = Modifier.weight(1f)
         )
@@ -962,7 +963,7 @@ private fun UsdtSpendingQuoteDetails(
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         UsdtDetailCell(
             stringResource(R.string.usdt__recipient_gets),
-            "±" + usdtOverviewAmount(quote.recipientGets),
+            "±" + usdtReceivedAmount(quote.recipientGets, paid = quote.usdtAmount),
             R.drawable.ic_arrow_down_right,
             modifier = Modifier.weight(1f).testTag("UsdtRecipientAmount")
         )
@@ -992,6 +993,10 @@ private fun UsdtSpendingQuoteDetails(
         }
     }
 }
+
+/** What reaches the recipient, as exact as the [paid] amount beside it when that is all of it. */
+private fun usdtReceivedAmount(received: ULong, paid: ULong): String =
+    if (received == paid) usdtExactAmount(received) else usdtOverviewAmount(received)
 
 @Composable
 private fun UsdtContactCell(contact: PubkyProfile, isMerchantRequest: Boolean) {

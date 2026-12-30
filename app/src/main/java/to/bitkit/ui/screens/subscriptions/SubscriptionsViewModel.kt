@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRecurringRead
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRead
 import to.bitkit.services.paykit.PaykitSubscription
@@ -46,6 +48,8 @@ import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /** The subscriptions this identity pays and created, reloaded when they change. */
 @HiltViewModel
@@ -67,9 +71,6 @@ class SubscriptionsViewModel @Inject constructor(
     /** What is under way now, also what a sheet closed since began. */
     val underWay: StateFlow<ImmutableMap<Subject, Action>> = actions.actions
 
-    /** See [PaykitActionsUnderWay.steps]. */
-    val steps: StateFlow<ImmutableMap<Subject, Int>> = actions.steps
-
     /** Where the first payment of the subscription accepted in this sheet is. */
     enum class FirstPayment {
         /** The sheet for it takes this one's place as soon as it can. */
@@ -83,6 +84,9 @@ class SubscriptionsViewModel @Inject constructor(
 
     /** Kept here, as this sheet can be drawn anew before the payment's sheet is there: see [onSheetGone]. */
     val firstPayment: StateFlow<FirstPayment?> = _firstPayment.asStateFlow()
+
+    /** When [FirstPayment.OPENING] began, by [SystemClock.elapsedRealtime]. */
+    private var openingAtMs: Long? = null
 
     /** The sign-in of the last swipe, see [PaykitActionsUnderWay.signIn]. */
     private var swipedIn = 0
@@ -205,11 +209,28 @@ class SubscriptionsViewModel @Inject constructor(
         return if (isSignedInAsSwiped()) result else Result.failure(PaykitRequestsError.Unavailable())
     }
 
-    /** The first payment's sheet is to open. False once this sheet gave up on it. */
-    fun openFirstPayment(): Boolean = _firstPayment.compareAndSet(null, FirstPayment.OPENING)
+    /**
+     * How much of [ANSWER_WAIT] is left for the acceptance of [subject], or for its first payment to open. Each step
+     * begins it anew. It passes also while the app is in the background, where this sheet's own wait can stand still.
+     */
+    fun timeLeft(subject: Subject): Duration = timeLeftSince(openingAtMs ?: actions.steppedAtMs(subject))
+
+    private fun timeLeftSince(sinceMs: Long?): Duration {
+        if (sinceMs == null) return Duration.ZERO
+        return ANSWER_WAIT - (SystemClock.elapsedRealtime() - sinceMs).milliseconds
+    }
+
+    /** The first payment of [subject] is to open its sheet. False once this sheet gave up on it, or should have. */
+    fun openFirstPayment(subject: Subject): Boolean {
+        if (!timeLeft(subject).isPositive() || !_firstPayment.compareAndSet(null, FirstPayment.OPENING)) return false
+        openingAtMs = SystemClock.elapsedRealtime()
+        return true
+    }
 
     /** Whether the first payment's sheet may still take this one's place: asked right before it does. */
-    fun isFirstPaymentWanted(): Boolean = _firstPayment.value == FirstPayment.OPENING && isSignedInAsSwiped()
+    fun isFirstPaymentWanted(): Boolean = isFirstPaymentOpening() && timeLeftSince(openingAtMs).isPositive()
+
+    private fun isFirstPaymentOpening() = _firstPayment.value == FirstPayment.OPENING && isSignedInAsSwiped()
 
     /** Whether nobody signed out since the last swipe. */
     fun isSignedInAsSwiped(): Boolean = swipedIn == actions.signIn
@@ -247,7 +268,7 @@ class SubscriptionsViewModel @Inject constructor(
     }
 
     /** Whether Paykit accepted [subject], see [PaykitActionsUnderWay.isAccepted], also once its lists were read. */
-    fun isAccepted(subject: Subject): Boolean = isFirstPaymentWanted() || actions.isAccepted(subject)
+    fun isAccepted(subject: Subject): Boolean = isFirstPaymentOpening() || actions.isAccepted(subject)
 
     private fun received(subscription: PaykitSubscription) =
         received[subscription.id] ?: throw PaykitRequestsError.UnknownRequest()

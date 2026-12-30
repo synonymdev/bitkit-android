@@ -857,7 +857,7 @@ fun SubscriptionSheet(
         // right now, as the sheet can close before this is drawn again.
         if (!isShown() || success.isGone(viewModel.uiState.value, Clock.System.now())) {
             leave()
-        } else if (due != null && viewModel.openFirstPayment()) {
+        } else if (due != null && viewModel.openFirstPayment(subject)) {
             onPay(due)
         } else {
             route = success
@@ -975,15 +975,17 @@ fun SubscriptionSheet(
  * Whether [list] tells that what a sheet at this route shows is over, so that it closes. While the review [isLoading],
  * a proposal gone from the list can be the one accepted there.
  */
-private fun SubscriptionRoute.isGone(
+internal fun SubscriptionRoute.isGone(
     list: SubscriptionsUiState,
     now: Instant,
     isLoading: Boolean = false,
 ): Boolean {
     val subscription = list.subscriptions.firstOrNull { it.id == id }
-    return list.hasLoaded && when (this) {
-        is SubscriptionRoute.Review -> !isLoading && subscription?.isProposalVisible(now) != true
-        // Its payee can cancel it before the user sees that screen, as while the system asks for notifications.
+    return when (this) {
+        is SubscriptionRoute.Review ->
+            list.hasLoaded && !isLoading && subscription?.isProposalVisible(now) != true
+        // Its payee can cancel it before the user sees that screen, as while the system asks for notifications. Its
+        // fixed end can come before the list was read.
         is SubscriptionRoute.Success -> subscription?.hasEnded(now) == true
         is SubscriptionRoute.Details, is SubscriptionRoute.Cancel -> false
     }
@@ -1025,7 +1027,7 @@ private fun FirstPaymentLeft(viewModel: SubscriptionsViewModel, onLeft: () -> Un
 /**
  * Closes the sheet at [route] when it takes too long: its own answer and the first payment after it, for as long as it
  * [isLoading], or an answer from a sheet closed before it. The swipe that accepts pays too, so it isn't given up while
- * it gets on. Once Paykit accepted, only the first payment is given up instead.
+ * it gets on, see [SubscriptionsViewModel.timeLeft]. Once Paykit accepted, only the first payment is given up instead.
  */
 @Composable
 private fun CloseUnanswered(
@@ -1036,18 +1038,12 @@ private fun CloseUnanswered(
 ) {
     val subject = Subject.Subscription(route.id)
     val underWay by viewModel.underWay.collectAsStateWithLifecycle()
-    val allSteps by viewModel.steps.collectAsStateWithLifecycle()
-    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
-    val step = (allSteps[subject] to firstPayment).takeIf { route is SubscriptionRoute.Review }
     val isAwaited = isLoading() || subject in underWay
     CloseUnanswered(
         awaited = subject.takeIf {
             (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && isAwaited
         },
-        isUnderWay = {
-            val isWaiting = isLoading() || it in viewModel.underWay.value
-            isWaiting && (step == null || step == viewModel.steps.value[it] to viewModel.firstPayment.value)
-        },
+        isUnderWay = { isLoading() || it in viewModel.underWay.value },
         onClose = {
             if (route is SubscriptionRoute.Review && viewModel.isAccepted(it)) {
                 viewModel.leaveFirstPayment()
@@ -1055,14 +1051,14 @@ private fun CloseUnanswered(
                 onClose(it)
             }
         },
-        step = step,
+        timeLeft = { if (route is SubscriptionRoute.Review) viewModel.timeLeft(it) else Duration.ZERO },
     )
 }
 
 /**
  * Closes a sheet that shows [awaited] as under way for as long as [after]: Paykit's call takes 40 seconds and more
- * while its server doesn't answer. The call goes on, and the list shows what it is about as it is. Each new [step]
- * begins that time anew.
+ * while its server doesn't answer. The call goes on, and the list shows what it is about as it is. What got on
+ * meanwhile has some [timeLeft] then. It is asked and not observed, as nothing is while the app is in the background.
  */
 @Composable
 internal fun CloseUnanswered(
@@ -1070,12 +1066,17 @@ internal fun CloseUnanswered(
     isUnderWay: (Subject) -> Boolean,
     onClose: suspend (Subject) -> Unit,
     after: Duration = ANSWER_WAIT,
-    step: Any? = null,
+    timeLeft: (Subject) -> Duration = { Duration.ZERO },
 ) {
     val close by rememberUpdatedState(onClose)
-    LaunchedEffect(awaited, step) {
+    val remaining by rememberUpdatedState(timeLeft)
+    LaunchedEffect(awaited) {
         if (awaited == null) return@LaunchedEffect
-        delay(after)
+        var left = after
+        while (left.isPositive()) {
+            delay(left)
+            left = remaining(awaited)
+        }
         // The answer can have come just now.
         if (isUnderWay(awaited)) close(awaited)
     }
