@@ -4968,6 +4968,12 @@ class SparkRepoTest : BaseUnitTest() {
         sut.refreshState().getOrThrow()
         assertEquals(5_900uL, sut.state.value.balanceSats)
         assertTrue(sut.state.value.isBalanceCurrent)
+
+        // A sync that failed meanwhile leaves the balance as it was.
+        val offline = info(5_900uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+        whenever { sparkService.getInfo() }.thenReturn(info(5_900uL), offline)
+        sut.refreshState().getOrThrow()
+        assertFalse(sut.state.value.isBalanceCurrent)
     }
 
     @Test
@@ -4985,6 +4991,10 @@ class SparkRepoTest : BaseUnitTest() {
             "claimed by a sync" to { sparkEvents.emit(SdkEvent.ClaimedDeposits(emptyList())) },
             "claimed by a sync that hasn't told of it yet" to { sut.refreshState().getOrThrow() },
             "claimed by the user" to { sut.claimEarly(offer).getOrThrow() },
+            "listed as claimed before the balance has it" to {
+                whenever { sparkService.listPayments() }.thenReturn(listOf(other, depositPayment()))
+                sut.refreshState().getOrThrow()
+            },
         )
         for ((name, claim) in claims) {
             val before = synced(900uL)
@@ -5024,6 +5034,35 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sync under way as a deposit is claimed doesn't settle spark's balance`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(900uL))
+        listDeposit()
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val syncs = List(2) { CompletableDeferred<Unit>() }
+        var asked = 0
+        doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
+        sut.expectSync()
+        val returning = launch { sut.start(0) }
+        runCurrent()
+
+        // Spark hasn't told of the claim yet.
+        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
+        sut.refreshState().getOrThrow()
+        syncs[0].complete(Unit)
+        returning.join()
+        runCurrent()
+        assertFalse(sut.state.value.isBalanceSettled)
+
+        whenever { sparkService.getInfo() }.thenReturn(info(50_900uL))
+        syncs[1].complete(Unit)
+        runCurrent()
+        assertEquals(50_900uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceSettled)
+    }
+
+    @Test
     fun `an early claim that is only submitted leaves spark's balance unsettled until its payment is there`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(900uL))
@@ -5043,6 +5082,7 @@ class SparkRepoTest : BaseUnitTest() {
             whenever { sparkService.getInfo() }.thenReturn(info(balanceSats))
             whenever { sparkService.listPayments() }.thenReturn(listOf(payment.copy(status = status)))
             sut.refreshState().getOrThrow()
+            runCurrent()
             assertEquals(balanceSats, sut.state.value.balanceSats)
             assertEquals(status == PaymentStatus.COMPLETED, sut.state.value.isBalanceSettled, "$status")
         }

@@ -305,7 +305,7 @@ class SparkRepo @Inject constructor(
      * What [expectSync] waits for: over once Spark finished a sync that surely began later. Spark tells only the second
      * a sync began in, so one of the second [atSecs] can be older.
      */
-    private class ExpectedSync(val atSecs: ULong) {
+    private class ExpectedSync(val atSecs: ULong, val isAfterClaim: Boolean = false) {
         @Volatile
         var isOver = false
 
@@ -320,7 +320,7 @@ class SparkRepo @Inject constructor(
     @Volatile
     private var expectedSync = ExpectedSync(atSecs = 0uL)
 
-    /** The transaction and output of each deposit that Spark listed as unclaimed in the last read shown. */
+    /** The transaction and output of each deposit that still waited for its claim in the last read shown. */
     @Volatile
     private var unclaimedOutputs = emptySet<Pair<String, UInt>>()
 
@@ -357,8 +357,10 @@ class SparkRepo @Inject constructor(
      * changed, so it no longer counts as current until a sync that began after this, see
      * [SparkState.isBalanceCurrent].
      */
-    fun expectSync() {
-        expectedSync = ExpectedSync(clock.now().epochSeconds.toULong())
+    fun expectSync() = expectSync(isAfterClaim = false)
+
+    private fun expectSync(isAfterClaim: Boolean) {
+        expectedSync = ExpectedSync(clock.now().epochSeconds.toULong(), isAfterClaim)
         _state.update { it.copy(isBalanceCurrent = false) }
     }
 
@@ -420,7 +422,7 @@ class SparkRepo @Inject constructor(
 
     /** Asks for the sync that [expectSync] waits for, so the balance is soon current again. Nothing waits for it. */
     private fun syncAfterClaim() {
-        expectSync()
+        expectSync(isAfterClaim = true)
         scope.launch { if (syncAfterConnecting()) refreshState() }
     }
 
@@ -2290,9 +2292,10 @@ class SparkRepo @Inject constructor(
         info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
         val payments = listPayments()
-        // The balance and the payments have to be of the same moment.
+        // The balance and the payments have to be of the same moment, and no sync may have failed meanwhile.
+        val infoAfter = runSuspendCatching { sparkService.getInfo() }.getOrNull()
         val isBalanceCurrent = syncBefore != null && info.lastSyncError == null &&
-            runSuspendCatching { sparkService.getInfo() }.getOrNull()?.balanceSats == info.balanceSats
+            infoAfter?.lastSyncError == null && infoAfter?.balanceSats == info.balanceSats
         bestEffort("keep Spark's withdrawals") { keepWithdrawals(payments, walletGeneration) }
         val claimedPayments = payments
             .filter { it.method == PaymentMethod.DEPOSIT && it.status == PaymentStatus.COMPLETED }
@@ -2312,14 +2315,15 @@ class SparkRepo @Inject constructor(
         val claimedOutputs = claimedPayments.mapNotNullTo(mutableSetOf()) { payment ->
             (payment.details as? PaymentDetails.Deposit)?.let { it.txId.lowercase() to it.vout }
         }
+        val pendingOutputs = unclaimed.mapTo(mutableSetOf()) { it.txid.lowercase() to it.vout } - claimedOutputs
         val pending = unclaimed
-            .filter { (it.txid.lowercase() to it.vout) !in claimedOutputs }
+            .filter { (it.txid.lowercase() to it.vout) in pendingOutputs }
             .map { SparkDeposit(txid = it.txid, amountSats = it.amountSats, isClaimed = false) }
         (pending + claimed).forEach { broadcastDeposits.remove(it.txid) }
         dropReplacedSentDeposits(listed = (pending + claimed).mapTo(mutableSetOf()) { it.txid.lowercase() })
-        // Spark claimed a deposit that it no longer lists, also when it hasn't told of that yet.
-        val listedOutputs = unclaimed.mapTo(mutableSetOf()) { it.txid.lowercase() to it.vout }
-        val isDepositGone = (unclaimedOutputs - listedOutputs - claimedOutputs).isNotEmpty()
+        // Spark claimed a deposit that no longer waits, also when it hasn't told of that yet. Its payment can be listed
+        // before the balance has it.
+        val isDepositGone = (unclaimedOutputs - pendingOutputs).isNotEmpty()
         // The open journal's withdrawal pays a contact, also before its send activity is written.
         val journal = cacheStore.data.first().pendingSparkWithdrawal
         val withdrawals = payments.filterNot { journal?.matches(it) == true }.toWithdrawals()
@@ -2355,8 +2359,9 @@ class SparkRepo @Inject constructor(
             ).withBroadcastDeposits()
         }
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
-        unclaimedOutputs = listedOutputs
-        if (isDepositGone && syncBefore != null) syncAfterClaim()
+        unclaimedOutputs = pendingOutputs
+        // A sync already waited for can have read the balance before the claim, unless a claim asked for it.
+        if (isDepositGone && (syncBefore != null || !expectedSync.isAfterClaim)) syncAfterClaim()
         markClaimedDeposits(claimed)
         recordUnsaved(payments, walletGeneration)
         // Off the refresh, so a slow Electrum server never holds a send that waits for it.
