@@ -2730,8 +2730,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun withdrawOnClose(leaving: PaykitEnrollmentState?, isForWipe: Boolean): Withdrawal {
-        // Only a profile deletion leaves, and its contacts had some of the time already.
-        if (leaving != null) return withdrawLocked(leaving) { withdrawPublished(it, sendLimit = deletionSendLeft) }
+        if (leaving != null) {
+            // Only a profile deletion leaves, and its contacts had some of the time already. The next one has it all.
+            val left = deletionSendLeft
+            deletionSendLeft = DELETION_SEND_LIMIT
+            return withdrawLocked(leaving) { withdrawPublished(it, sendLimit = left) }
+        }
         val isWiping = isForWipe || keychain.isWipePendingOrUnreadable()
         // A wipe that goes on after a restart, or that closed the wallet before, withdrew already.
         if (isWiping && hasWithdrawnForWipe) return Withdrawal(mayBePaused = isPaused.value)

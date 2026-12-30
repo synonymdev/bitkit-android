@@ -12270,6 +12270,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion that asked no contact has the whole wait, whatever the one before used`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val open = suspend {
+            runningWallet(service) {
+                whenever(it.allowList()).thenReturn(list)
+                whenever(it.flush()).doSuspendableAnswer { awaitCancellation() }
+            }
+        }
+        open()
+        service.deleteAllContacts()
+        service.leave(ALICE)
+        open()
+        val start = testScheduler.currentTime
+
+        service.leave(ALICE)
+
+        assertEquals(3.seconds, (testScheduler.currentTime - start).milliseconds)
+    }
+
+    @Test
     fun `a sign-out after a cancelled profile deletion waits as long for contacts as any other`() = feedTest {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
