@@ -59,6 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
@@ -76,6 +77,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import breez_sdk_spark.Network as SparkNetwork
 
+/** An [event] of Spark with the wallet that it belongs to, as it can wait in line until that wallet was wiped. */
+data class SparkEvent(val event: SdkEvent, val walletGeneration: Long?)
+
 /**
  * Wraps the Breez SDK on Spark, which keeps Lightning available without channels after Blocktank stopped
  * selling them. The Spark wallet derives its keys from the Bitkit seed on its own path (`m/8797555'`).
@@ -84,6 +88,7 @@ import breez_sdk_spark.Network as SparkNetwork
 class SparkService @Inject constructor(
     private val keychain: Keychain,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val connectionRecovery: WalletConnectionRecovery,
 ) {
     companion object {
         /** When an invoice made at [timestamp] with [expiry] seconds to live expires, in epoch seconds. */
@@ -198,8 +203,8 @@ class SparkService @Inject constructor(
     @Volatile
     private var sendKeySecret: ByteArray? = null
 
-    private val _events = MutableSharedFlow<SdkEvent>(extraBufferCapacity = 64)
-    val events: SharedFlow<SdkEvent> = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<SparkEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<SparkEvent> = _events.asSharedFlow()
 
     /** Spark runs on mainnet with a Breez API key, and on Lightspark's hosted regtest, which needs none. */
     val isSupported: Boolean
@@ -250,10 +255,14 @@ class SparkService @Inject constructor(
             }
             builder.build()
         }
+        val connectedFor = connectionRecovery.currentGeneration()
         listenerId = connected.addEventListener(
             object : EventListener {
                 override suspend fun onEvent(event: SdkEvent) {
-                    _events.emit(event)
+                    // A wipe that ended before it disconnected Spark leaves it to the wallet that is still there. What
+                    // Spark tells only after it was disconnected isn't the next wallet's.
+                    val current = connectionRecovery.currentGeneration()
+                    _events.emit(SparkEvent(event, if (sdk === connected) current else connectedFor))
                 }
             },
         )
