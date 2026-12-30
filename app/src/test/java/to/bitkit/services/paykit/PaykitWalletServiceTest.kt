@@ -276,6 +276,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private var running = PaykitRunningSubscriptions(emptyList(), isWhole = true)
     private var end: suspend (PaykitRunningSubscription) -> String? = { ended(it) }
     private var isOnItsWay: (justSent: Set<String>) -> Boolean = { false }
+    private var hasUnansweredPayment = false
 
     // What the requests do with the answer to a read before they hand it on.
     private var afterAnswer: suspend () -> Unit = {}
@@ -284,6 +285,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { openPayments() } doReturn openAttempts
         on { journal } doReturn methodJournal
         on { paymentNews } doReturn paymentNews
+        on { hasUnansweredPayment } doAnswer { hasUnansweredPayment }
         onBlocking { receive(any(), any()) } doSuspendableAnswer {
             val report = it.getArgument<NativeWallet>(0).receive()
             it.getArgument<(WalletReceiveReport) -> Unit>(1)(report)
@@ -11500,7 +11502,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a payment without an answer keeps the profile before the user is asked or anything ends`() = test {
         runningWallet()
-        whenever(requests.hasUnansweredPayment).thenReturn(true)
+        hasUnansweredPayment = true
         for (subscriptions in listOf(emptyList(), listOf(PAID, SENT))) {
             runs(*subscriptions.toTypedArray())
             for (endsSubscriptions in listOf(true, false)) {
@@ -11511,7 +11513,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         verify(requests, never()).end(any(), any())
 
-        whenever(requests.hasUnansweredPayment).thenReturn(false)
+        hasUnansweredPayment = false
         sut.requireDeletableProfile(endsSubscriptions = true)
         verify(requests).end(eq(PAID), any())
     }
