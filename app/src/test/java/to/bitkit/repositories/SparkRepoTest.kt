@@ -2809,12 +2809,11 @@ class SparkRepoTest : BaseUnitTest() {
         )
         whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
         val sut = journaledSpark()
-        val arrival = activity.copy(txType = ActivityPaymentType.RECEIVED)
-        for ((stored, looks) in mapOf(activity to 0, arrival.copy(isTransfer = true) to 0, arrival to 1, null to 1)) {
-            whenever { activityRepo.getActivity(eq("withdrawal"), any()) }
-                .thenReturn(Result.success(stored?.let { Activity.Onchain(it) }))
+        // The node gives an arrival an id of its own.
+        val arrival = activity.copy(id = "node", txType = ActivityPaymentType.RECEIVED)
+        for ((stored, looks) in mapOf(activity to 1, arrival.copy(isTransfer = true) to 1, arrival to 2, null to 2)) {
             // By the second look a contact's send can have been recorded.
-            whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(activity)
+            whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(stored, activity)
             clearInvocations(activityRepo)
 
             sut.refreshState().getOrThrow()
@@ -2835,8 +2834,7 @@ class SparkRepoTest : BaseUnitTest() {
             address = "bcrt1qcontact",
             timestamp = 1uL,
         )
-        whenever { activityRepo.getActivity(eq("withdrawal"), any()) }
-            .thenReturn(Result.success(Activity.Onchain(sent)))
+        whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(sent)
         whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
 
         val sut = journaledSpark()

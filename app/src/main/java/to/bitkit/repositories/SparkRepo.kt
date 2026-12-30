@@ -2475,7 +2475,7 @@ class SparkRepo @Inject constructor(
         .toImmutableList()
 
     private suspend fun withdrawalActivity(txid: String): OnchainActivity? =
-        (activityRepo.get().getActivity(txid).getOrNull() as? Activity.Onchain)?.v1
+        runSuspendCatching { activityRepo.get().getOnchainActivityByTxId(txid) }.getOrNull()
 
     // A withdrawal to a Paykit contact is a send of its own; only an arrival in Savings is a transfer.
     private val OnchainActivity.isMarked: Boolean get() = isTransfer || txType == PaymentType.SENT
