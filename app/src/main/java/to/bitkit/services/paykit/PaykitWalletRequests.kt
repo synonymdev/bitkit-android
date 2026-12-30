@@ -3387,7 +3387,9 @@ class PaykitWalletRequests internal constructor(
         result.indices.forEach { index ->
             give(namedBy(result[index]).firstNotNullOfOrNull { id -> transfers[id].takeIf { namings[id] == 1 } }, index)
         }
-        val copies = backedUp.mapNotNull { copy -> indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy } }
+        val copies = backedUp.mapNotNull { copy ->
+            indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
+        }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
         // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, unless
         // two receipts name the one held, which then stays.
