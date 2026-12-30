@@ -1253,22 +1253,30 @@ class PaykitWalletService @Inject constructor(
         if (isWipeOrRestorePending()) return null
         if (!settingsStore.isPaykitSwitchOn.first()) return null
         val key = identityKey() ?: return null
-        if (key.ringPubky != null && isRemovedByRing(key.ringPubky)) return OtherSigner.RING
-        val isBeforeSignIn = opensBeforeSignIn(key)
-        // A sign-out ends the sign-in first and deletes the key last. An app Ring approved opens without the identity's
-        // session, whose lock a start would wait for.
-        if (key.ringPubky != null && !isBeforeSignIn && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = {
             isInUse && !isTearingDown && !pubkyRepo.get().isSigningOut && generation.get() == startedAt
         }
+        val isRemoved = runSuspendCatching { isRemovedByRing(key.ringPubky) }.getOrElse {
+            Logger.warn("Failed to read whether Ring removed Bitkit", it, context = TAG)
+            onEnd(it, isCurrent())
+            return null
+        }
+        if (isRemoved) return OtherSigner.RING
+        val isBeforeSignIn = opensBeforeSignIn(key)
+        // A sign-out ends the sign-in first and deletes the key last. An app Ring approved opens without the identity's
+        // session, whose lock a start would wait for.
+        if (key.ringPubky != null && !isBeforeSignIn && pubkyRepo.get().currentSignIn() == null) return null
         // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
         mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
             val failure = sessionFailure(ensureSession(key, isCurrent, isUsersChoice = takeOver != null), key)
             if (failure != null) {
-                onEnd(failure, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
-                return signerWithout(failure, key)
+                val signer = runSuspendCatching { signerWithout(failure, key) }
+                val tells = !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck)
+                // Without knowing who signs, the failure of the session doesn't tell either whether it is refused.
+                onEnd(signer.exceptionOrNull() ?: failure, tells)
+                return signer.getOrNull()
             }
         }
         var isAppDropped = false

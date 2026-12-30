@@ -5860,6 +5860,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that can't read once whether ring removed bitkit is tried again, and refuses nothing`() = test {
+        stubRingIdentity()
+        // At the start's first look, or at the one after the session was refused.
+        for (failsAtFirst in listOf(true, false)) {
+            var isUnreadable = failsAtFirst
+            var state = ringEnrollment()
+            keepEnrollment(null) {
+                if (isUnreadable) throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
+                state
+            }
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                isUnreadable = true
+                Result.failure(AppError("refused"))
+            }
+
+            assertFalse(sut.start(DISPATCH_ORIGIN))
+            assertTrue(sut.mayOpenLater.value, "At first: $failsAtFirst")
+            assertFalse(sut.isRefused.value, "At first: $failsAtFirst")
+
+            isUnreadable = false
+            state = state.removed()
+            assertTrue(sut.start(DISPATCH_ORIGIN), "At first: $failsAtFirst")
+        }
+    }
+
+    @Test
     fun `a removal stands after a sign-out, only for its own identity, until ring approves again`() = test {
         stubEnrollment(ringEnrollment().removed())
         assertTrue(sut.isRemovedByRing(RING_PUBKY))
