@@ -661,8 +661,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = listOf(request(1), request(2))
         val tried = setOf(request(2).key)
         whenever(requests.triedRequests()).thenReturn(tried)
-        whenever(walletService.unpaidOnWake(wallet, listed, tried))
-            .thenReturn(PaykitWakeRead(listOf(request(1).copy(awaitsAutomaticPayment = true), request(2))))
+        val read = PaykitWakeRead(listed, listed.map { it.key }.toSet(), hasAll = true)
+        whenever(walletService.unpaidOnWake(wallet, read, tried))
+            .thenReturn(read.copy(requests = listOf(request(1).copy(awaitsAutomaticPayment = true), request(2))))
 
         assertTrue(sut(WAKE).isSuccess)
 
@@ -697,10 +698,26 @@ class PaykitRequestCheckTest : BaseUnitTest() {
             assertTrue(sut(WAKE).isFailure)
 
             // They have a time of their own.
-            assertEquals(readTakes + PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
+            val takes = readTakes + PaykitWakeRead.REST_TIMEOUT * 3
+            assertEquals(takes, (testScheduler.currentTime - startedAtMs).milliseconds)
             assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
             assertTrue(request(seed).key in notifiedRequests.load(ALICE))
         }
+    }
+
+    @Test
+    fun `allowances that take too long after a slow read cost no request or offer its notification`() = test {
+        openWallet = mock()
+        offers = listOf(subscription("a"))
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(PaykitWakeRead.TIMEOUT - 4.seconds) }
+        whenever(walletService.unpaidOnWake(any(), any(), any())).doSuspendableAnswer {
+            delay(PaykitWakeRead.REST_TIMEOUT)
+            it.getArgument<PaykitWakeRead>(1)
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertEquals(setOf(request(1).key, subscription("a").key), notifiedRequests.load(ALICE))
     }
 
     @Test
@@ -925,18 +942,20 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val Notification.title get() = extras.getString(Notification.EXTRA_TITLE)
     private val Notification.text get() = extras.getString(Notification.EXTRA_TEXT)
 
-    private fun found() =
-        unpaid(listed.filter { it.payee == BOB }).copy(
+    private fun found() = unpaid(
+        PaykitWakeRead(
+            requests = listed.filter { it.payee == BOB },
             listed = listed.filterNot { it.isUnread }.map { it.key }.toSet(),
             hasAll = hasAllRequests,
             offers = foundOffers(),
-        )
+        ),
+    )
 
     private fun allKeys(): Set<String>? = listed.map { it.key }.toSet().takeIf { hasAllRequests }
 
-    private fun unpaid(requests: List<PaykitIncomingRequest>) = PaykitWakeRead(
-        requests = requests.map { if (it.key in unsure) it.copy(awaitsAutomaticPayment = true) else it },
-        isSure = requests.none { it.key in unsure },
+    private fun unpaid(read: PaykitWakeRead) = read.copy(
+        requests = read.requests.map { if (it.key in unsure) it.copy(awaitsAutomaticPayment = true) else it },
+        isSure = read.requests.none { it.key in unsure },
     )
 
     private fun foundOffers() = offers?.let { waiting ->
