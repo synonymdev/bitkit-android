@@ -23,6 +23,7 @@ import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.UiDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
@@ -68,6 +69,9 @@ class LightningNodeService : Service() {
 
     @Inject
     lateinit var cacheStore: CacheStore
+
+    @Inject
+    lateinit var walletSessions: WalletSessions
 
     @Inject
     lateinit var appWidgetRefreshScheduler: AppWidgetRefreshScheduler
@@ -124,7 +128,7 @@ class LightningNodeService : Service() {
         notification: NotificationDetails,
     ) {
         Logger.debug("Showing payment notification: ${notification.title}", context = TAG)
-        serviceScope.launch { cacheStore.setBackgroundReceive(sheet) }
+        walletSessions.launchIn(serviceScope) { cacheStore.setBackgroundReceive(sheet) }
         pushNotification(notification.title, notification.body)
     }
 

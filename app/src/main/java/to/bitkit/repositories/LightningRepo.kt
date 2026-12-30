@@ -933,7 +933,7 @@ class LightningRepo @Inject constructor(
             }
         }
         _eventHandlers.toList().forEach {
-            runCatching { it.invoke(event) }
+            runSuspendCatching { it.invoke(event) }
         }
         _nodeEventUpdates.emit(
             NodeEventUpdate(
@@ -953,7 +953,7 @@ class LightningRepo @Inject constructor(
         }
         val settledReceiveInvoice = (event as? Event.PaymentReceived)?.let { invalidateSettledReceiveInvoice(it) }
         _eventHandlers.toList().forEach {
-            runCatching { it.invoke(event) }
+            runSuspendCatching { it.invoke(event) }
         }
         _nodeEventUpdates.emit(
             NodeEventUpdate(

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -14,10 +15,12 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
@@ -1286,6 +1289,21 @@ class WalletViewModelTest : BaseUnitTest() {
 
     private fun verifyNodeStarts(count: Int) = verifyBlocking(lightningRepo, times(count)) {
         startAny()
+    }
+
+    @Test
+    fun `a start asked for before the view model has seen the new wallet still starts it`() = test {
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = createViewModel()
+        runCurrent()
+
+        walletState.value = WalletState(walletExists = true)
+        assertFalse(viewModel.walletExists)
+        viewModel.start()
+        runCurrent()
+
+        verifyNodeStarts(1)
     }
 
     // Regression #2220: a start still running when the user returns must not swallow that foreground's start

@@ -426,6 +426,8 @@ class SparkRepo @Inject constructor(
         hasSyncedActivities = false
         hasMergedRemoteExitState = false
         isLostForExit = false
+        reportedSendIds.clear()
+        isOptimizing.update { false }
         _depositClaims.update { emptyMap() }
         _claimChoices.update { emptyMap() }
         _state.update { SparkState(isSupported = sparkService.isSupported) }

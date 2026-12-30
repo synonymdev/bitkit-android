@@ -822,7 +822,8 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
-        if (!walletExists) return
+        // The wallet screen asks for the start as soon as the state has the wallet, before [walletExists] follows it.
+        if (!walletState.value.walletExists) return
         synchronized(startLock) {
             if (isStarting) {
                 isStartQueued = true
@@ -1025,7 +1026,7 @@ class WalletViewModel @Inject constructor(
     }
 
     fun stop() {
-        if (!walletExists) return
+        if (!walletState.value.walletExists) return
 
         isStopRequested = true
         lightningRepo.stopDebounced()

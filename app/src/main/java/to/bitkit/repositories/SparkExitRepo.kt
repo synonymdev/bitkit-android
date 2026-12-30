@@ -902,6 +902,7 @@ class SparkExitRepo @Inject constructor(
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
             val createdAt = record.createdAt
             // Published for the screens and a cancel, but driven only once the start settled the leaves it exits.
+            WalletSession.requireCallerActive()
             startingCreatedAt = createdAt
             _state.update { it.copy(record = record, pending = null, fundingAddress = key.address) }
             isLoaded = true
@@ -911,6 +912,7 @@ class SparkExitRepo @Inject constructor(
                 // A cancel during the wait ended this exit: nothing more of the start runs, and nothing is paid.
                 tickMutex.withLock {
                     if (!isStarting(createdAt)) return@withLock false
+                    WalletSession.requireCallerActive()
                     // An optimization since the quote swapped leaves: the exit is quoted again over the leaves Spark
                     // holds.
                     requote(pending)?.let { fresh ->
@@ -928,6 +930,7 @@ class SparkExitRepo @Inject constructor(
                 startingCreatedAt = null
             }
             if (!isCurrent) throw SparkExitStartCancelled()
+            WalletSession.requireCallerActive()
             work.schedulePeriodic()
             Logger.info(
                 "Started Spark exit of '${quote.exitSats}' sats over '${quote.leafIds.size}' leaves",

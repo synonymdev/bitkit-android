@@ -36,6 +36,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchGuardState
 import to.bitkit.data.requiresPaymentAuth
@@ -92,7 +93,7 @@ class QuickPayRepo @Inject constructor(
     private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
-    private val settingsCommands = Channel<SettingsCommand>(Channel.UNLIMITED)
+    private val settingsCommands = Channel<Pair<SettingsCommand, WalletSession>>(Channel.UNLIMITED)
 
     private val _unhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
 
@@ -117,7 +118,7 @@ class QuickPayRepo @Inject constructor(
         scope.launch {
             lightningRepo.isSparkSynced.filter { it }.collect { walletSessions.runBound { reconcileAgainstLdk() } }
         }
-        scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
+        scope.launch { for ((command, session) in settingsCommands) handleSettingsCommand(command, session) }
     }
 
     fun attach(session: QuickPaySession): Flow<QuickPaySessionEvent> {
@@ -203,24 +204,29 @@ class QuickPayRepo @Inject constructor(
 
     /** Closes the open check once every earlier settings call is decided, so none of them opens a check after it. */
     fun cancelSettingsChange() {
-        settingsCommands.trySend(SettingsCommand.Cancel)
+        sendSettingsCommand(SettingsCommand.Cancel)
     }
 
     private fun enqueueSettingsCommand(
         command: (CompletableDeferred<Result<Unit>>) -> SettingsCommand,
     ): Deferred<Result<Unit>> {
         val result = CompletableDeferred<Result<Unit>>()
-        settingsCommands.trySend(command(result))
+        sendSettingsCommand(command(result))
         return result
     }
 
-    private suspend fun handleSettingsCommand(command: SettingsCommand) {
+    private fun sendSettingsCommand(command: SettingsCommand) =
+        settingsCommands.trySend(command to (WalletSession.ofCaller ?: walletSessions.current))
+
+    private suspend fun handleSettingsCommand(command: SettingsCommand, session: WalletSession) {
         when (command) {
             is SettingsCommand.Request -> command.result.complete(
-                runSuspendCatching { decideSettingsChange(command.change) },
+                runSuspendCatching { walletSessions.within(session) { decideSettingsChange(command.change) } },
             )
             is SettingsCommand.Apply -> command.result.complete(
-                runSuspendCatching { saveAuthorizedSettingsChange(command.authorization) },
+                runSuspendCatching {
+                    walletSessions.within(session) { saveAuthorizedSettingsChange(command.authorization) }
+                },
             )
             SettingsCommand.Cancel -> _pendingSettingsChange.update { null }
         }

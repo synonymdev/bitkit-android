@@ -164,9 +164,14 @@ class WalletSessions @Inject constructor() {
         block: suspend CoroutineScope.() -> T,
     ): Deferred<T> {
         val session = WalletSession.ofCaller ?: current
-        // Work of an ended wallet must not begin, which any other start could do before it is cancelled.
-        val deferred = scope.async(context + session, if (session.isEnded) CoroutineStart.LAZY else start, block)
-        if (session.track(deferred)) deferred.start() else deferred.cancel()
+        val deferred = scope.async(context + session, start) {
+            // Tracked before it does anything, whichever way it starts, so it never runs unseen past a wipe.
+            if (!session.track(coroutineContext.job)) {
+                throw CancellationException("Wallet session '${session.id}' ended")
+            }
+            block()
+        }
+        deferred.start()
         return deferred
     }
 
