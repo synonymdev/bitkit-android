@@ -11747,6 +11747,36 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new profile takes no tags from the copy an earlier one left`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        stubPubkyApp(mutableListOf())
+        var copy = PubkyProfileData(name = "Earlier", bio = "", tags = listOf("old"))
+        val write = Held()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+        whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer { copy }
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            write.release.await()
+            copy = it.getArgument(0)
+        }
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+
+        // Profile opens while the new copy is still being written.
+        val load = async { sut.loadProfile() }
+        runCurrent()
+        assertEquals(emptyList(), sut.profile.value?.tags)
+        write.release.complete(Unit)
+        load.await()
+        runCurrent()
+
+        assertEquals("Test" to emptyList<String>(), sut.profile.value?.run { name to tags })
+        assertEquals("Test" to emptyList<String>(), copy.run { name to tags })
+    }
+
+    @Test
     fun `createIdentity keeps the published profile without waiting for readback`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true

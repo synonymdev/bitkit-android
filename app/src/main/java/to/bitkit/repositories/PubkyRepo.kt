@@ -392,6 +392,10 @@ class PubkyRepo @Inject constructor(
     private val copyWriteOrder = Mutex()
     private var pendingCopyWrite: Job? = null
 
+    /** The write of a new profile's copy. Until it ended, the stored copy may be an earlier profile's. */
+    @Volatile
+    private var newProfileCopyWrite: Job? = null
+
     /** Revision of the loaded pubky.app profile, which a save must still match; null when none exists. */
     @Volatile
     private var ownProfileRevision: String? = null
@@ -2635,7 +2639,14 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun launchProfileCopy(copy: PubkyProfileData, signIn: PubkySignIn) {
         val generation = profileDeletionGeneration(signIn)
-        writeProfileCopy(copy.tags, copy.tags) { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
+        copyWriteOrder.withLock {
+            pendingCopyWrite?.join()
+            val write = scope.launch { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
+            pendingCopyWrite = write
+            newProfileCopyWrite = write
+        }
+        // A load that began before may have read an earlier profile's copy, so it writes none.
+        profileSaveEpoch.incrementAndGet()
     }
 
     private suspend fun publishProfileCopy(
@@ -2704,6 +2715,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun loadOwnProfile(signIn: PubkySignIn, generation: Long): LoadedProfile? {
         val publicKey = signIn.publicKey
         val saveEpoch = profileSaveEpoch.get()
+        newProfileCopyWrite?.join()
         val paykitRead = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }
             .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
         val paykitData = paykitRead.getOrNull()
