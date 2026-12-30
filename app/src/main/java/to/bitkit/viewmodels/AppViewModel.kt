@@ -257,6 +257,7 @@ import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingReturn
 import to.bitkit.services.paykit.PaykitRingShopAnswer
@@ -2974,14 +2975,16 @@ class AppViewModel @Inject constructor(
                 is PaykitNextToOpen.Subscription ->
                     showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.subscription.id)))
 
-                // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it
-                // is presented only once, so nothing would bring it back from here.
+                // Without its ways it is the one of a notification the user tapped. That waited for a deletion too, but
+                // it is presented only once, so nothing would bring it back from here.
                 is PaykitNextToOpen.Request -> openPaymentRequest(
                     request = it.request,
                     tags = persistentListOf(),
                     known = it.destinations,
                     opensByItself = it.destinations != null,
                 )
+
+                is PaykitNextToOpen.Gone -> toastGoneRequest(it.request)
             }
         }
     }
@@ -3258,6 +3261,19 @@ class AppViewModel @Inject constructor(
     ) {
         if (refusal == PaykitRefusal.EXPIRED && request != null) keyToldExpired = request.key
         toastPaykitRefusal(refusal, isRequest = request != null, payment, earlierPayment)
+    }
+
+    /** Says why the payment of a tapped notification doesn't open. [request] is null once it isn't listed. */
+    @VisibleForTesting
+    internal fun toastGoneRequest(request: PaykitIncomingRequest?) {
+        if (toastPaidRequest(request)) return
+        val refusal = when {
+            request == null -> PaykitRefusal.UNAVAILABLE
+            request.isOver -> endOf(request, request)
+            // A payment may have gone out for it.
+            else -> PaykitRefusal.UNDER_WAY
+        }
+        toastPaykitRefusal(refusal)
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -4573,8 +4589,11 @@ class AppViewModel @Inject constructor(
      * a toast. When notifications are off it falls back to one.
      */
     private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
-        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
-            context.pushNotification(title, description) != ID_NOTIFICATION_SKIPPED
+        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() && context.pushNotification(
+            title,
+            description,
+            tag = PaykitRequestNotifications.IDENTITY_TAG,
+        ) != ID_NOTIFICATION_SKIPPED
         if (isPosted) return
         toast(type = type, title = title, description = description, testTag = testTag)
     }

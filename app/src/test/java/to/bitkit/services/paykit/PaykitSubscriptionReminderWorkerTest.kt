@@ -50,6 +50,9 @@ class PaykitSubscriptionReminderWorkerTest {
 
         val tap = shadowOf(notifications.allNotifications.single().contentIntent).savedIntent
         assertEquals(PAYMENT, tap.getStringExtra(EXTRA_PAYKIT_PAYMENT))
+        // It leaves with the identity it is for.
+        PaykitRequestNotifications(context, isEnabled = true).clear()
+        assertTrue(notifications.allNotifications.isEmpty())
     }
 
     @Test

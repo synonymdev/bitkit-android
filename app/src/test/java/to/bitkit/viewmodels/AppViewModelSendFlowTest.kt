@@ -10288,6 +10288,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tapped request that can't be paid any more says why`() = test {
+        val request = paymentRequest(1)
+        val past = request.copy(expiresAtMs = 1L)
+        val ends = listOf(
+            null to "PaymentRequestUnavailableToast",
+            request.copy(status = PaykitIncomingRequest.Status.CANCELLED) to "PaymentRequestUnavailableToast",
+            past.copy(status = PaykitIncomingRequest.Status.EXPIRED) to "PaymentRequestExpiredToast",
+            request.copy(status = PaykitIncomingRequest.Status.PAID) to "AllowanceRequestPaidToast",
+            request.copy(status = PaykitIncomingRequest.Status.MAY_BE_PAID) to "PaymentRequestPendingToast",
+            request.copy(status = PaykitIncomingRequest.Status.BEING_PAID) to "PaymentRequestPendingToast",
+            request.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = true) to
+                "AllowancePaymentInProgressToast",
+            // Bitkit warns of a payment that may have gone out, though Paykit lists the request as open.
+            request to "PaymentRequestPendingToast",
+        )
+        for ((end, testTag) in ends) {
+            clearInvocations(toastManager)
+
+            sut.toastGoneRequest(end)
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
+        }
+    }
+
+    @Test
     fun `idle sheet host only retries an unseen undecided USDT intro`() = test {
         sut.setIsAuthenticated(true)
         advanceUntilIdle()

@@ -5152,6 +5152,24 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a wake goes by the allowances the wallet has by then, and leaves a tried request to the user`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val covered = receive(1)
+        receive(2)
+        attempt(received.last().id, PaykitMethodAttempt.State.FAILED)
+        val shown = entries.value.orEmpty()
+        suspend fun onWake() = sut.coveredOnWake(nativeWallet, requests.receivedRequests(), requests.triedRequests())
+
+        // A read since the ones shown brought the allowance, or its end.
+        whenever(allowances.current()).thenReturn(emptyList())
+        assertEquals(setOf(covered), onWake())
+        whenever(allowances.current()).thenReturn(shown)
+        entries.value = emptyList()
+        assertTrue(onWake().isEmpty())
+    }
+
+    @Test
     fun `what a contact asked for by the look that has their new allowance wait is the user's at once`() = runTest {
         requests.onSynced()
         isListWhole = false
@@ -5579,6 +5597,9 @@ class PaykitAutomaticPaymentsTest {
         openWallet = { null }
         isOpenAside = true
         requests.receiveAside(nativeWallet)
+        // Nobody is told of the one that is paid once the app opens.
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        assertEquals(setOf(checkNotNull(together)), sut.coveredOnWake(nativeWallet, incoming))
         openWallet = { nativeWallet }
         isOpenAside = false
         restart()

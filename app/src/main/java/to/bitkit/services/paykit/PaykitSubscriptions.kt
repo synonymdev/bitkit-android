@@ -242,6 +242,27 @@ class PaykitSubscriptionReminders internal constructor(
         }
     }
 
+    /**
+     * Removes the reminders of what [requests], all there are, show as ended or paid. It schedules none, so a wallet
+     * that is open for a moment alone can do it.
+     */
+    suspend fun removeEnded(requests: List<PaykitIncomingRequest>) = mutex.withLock {
+        val before = synchronized(lock) { generation }
+        val renewing = requests.filter { it.isRenewing }
+        val ended = waiting().filterNot { name ->
+            val payment = name.removePrefix(WORK_PREFIX)
+            renewing.any { subscription ->
+                PaykitIncomingRequest.isOf(payment, PaykitIncomingRequest.key(subscription.id)) &&
+                    subscription.paidPeriods.none { PaykitIncomingRequest.key(subscription.id, it) == payment }
+            }
+        }
+        synchronized(lock) {
+            if (generation != before) return@withLock
+            ended.forEach(::cancel)
+            enqueued = enqueued?.minus(ended.toSet())
+        }
+    }
+
     /** A close of the wallet takes the identity's reminders with it, and those of a schedule under way. */
     fun removeAll() = synchronized(lock) {
         generation++
@@ -280,6 +301,7 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
             extras = bundleOf(
                 EXTRA_PAYKIT_PAYMENT to inputData.getString(PaykitSubscriptionReminders.KEY_PAYMENT),
             ),
+            tag = PaykitRequestNotifications.IDENTITY_TAG,
         )
         return Result.success()
     }
