@@ -120,6 +120,10 @@ class WalletRepo @Inject constructor(
     private val balanceMutex = Mutex()
     private var hasLiveBalance = false
 
+    /** How often [dropSparkSplit] ran, so that balances read before it aren't shown after it. */
+    @Volatile
+    private var sparkSplitForgets = 0
+
     private var eventSyncJob: Job? = null
     private val receiveStateMutex = Mutex()
     private val receiveUpdateStatusLock = Any()
@@ -597,9 +601,12 @@ class WalletRepo @Inject constructor(
             balanceSyncMutex.withLock {
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
+                val forgets = sparkSplitForgets
                 val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
+                    // The money that moved meanwhile can be in them twice or not at all, so the next read shows it.
+                    if (result.isSuccess && forgets != sparkSplitForgets) return@publish
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
                         if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
@@ -627,6 +634,8 @@ class WalletRepo @Inject constructor(
     private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
         balanceMutex.withLock {
             if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            // Its money is on its way to savings, also when it ends before the app opens again.
+            if (isSparkExiting()) return@withLock dropSparkSplit()
             if (!sparkRepo.state.value.hasReadSinceSync) return@withLock
             val shown = _balanceState.value
             val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
@@ -643,19 +652,27 @@ class WalletRepo @Inject constructor(
      */
     suspend fun forgetSparkSplit() = withContext(NonCancellable) {
         balanceMutex.withLock {
-            _balanceState.update { it.withoutSparkSplit() }
-            runSuspendCatching {
-                cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
-            }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+            dropSparkSplit()
         }
     }
+
+    /** The caller holds [balanceMutex]. */
+    private suspend fun dropSparkSplit() {
+        sparkSplitForgets++
+        _balanceState.update { it.withoutSparkSplit() }
+        runSuspendCatching {
+            cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
+        }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+    }
+
+    private fun isSparkExiting() = sparkRepo.state.value.isExiting || sparkExitRepo.state.value.isExiting
 
     private fun updateSparkBalance(balance: BalanceState): BalanceState? {
         val spark = sparkRepo.state.value
         if (!spark.isReady) return null
         val included = balance.sparkBalanceSats
         val pending = balance.sparkPendingDepositSats
-        if (included == null || pending == null || spark.isExiting || sparkExitRepo.state.value.isExiting) {
+        if (included == null || pending == null || isSparkExiting()) {
             return balance.withoutSparkSplit().copy(maxSendLightningSats = spark.sendableSats)
         }
         return balance.copy(

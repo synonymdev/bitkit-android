@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.subscriptions
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +22,7 @@ import to.bitkit.services.paykit.PaykitSubscription.State
 import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.toSubscription
+import to.bitkit.ui.components.SubscriptionRoute
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import kotlin.test.assertEquals
@@ -120,6 +122,19 @@ class SubscriptionsScreenTest {
             Instant.parse("2027-02-15T08:01:00Z"),
             nextSubscriptionTransition(listOf(proposed), boundary),
         )
+    }
+
+    @Test
+    fun `a new subscription is over at its fixed end, also before the list was read again`() {
+        val subscription = subscription(RecurrenceUnit.MONTH).let {
+            it.copy(state = State.PROPOSED, recurrence = it.recurrence.copy(endsAt = now.ms))
+        }
+        for (hasLoaded in listOf(false, true)) {
+            val list = SubscriptionsUiState(persistentListOf(subscription), hasLoaded)
+            assertTrue(SubscriptionRoute.Success(subscription.id).isGone(list, now), "$hasLoaded")
+            assertFalse(SubscriptionRoute.Success(subscription.id).isGone(list, now - 1.seconds), "$hasLoaded")
+            assertEquals(hasLoaded, SubscriptionRoute.Review(subscription.id).isGone(list, now))
+        }
     }
 
     @Test
