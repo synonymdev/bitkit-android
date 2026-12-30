@@ -106,7 +106,7 @@ class RingSignInRepoTest : BaseUnitTest() {
             RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.hasSignerKey()).thenReturn(false)
+        whenever(paykitWalletService.mayGetRingKey()).thenReturn(false)
         whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(false)
         // One of Ring's, unless a test signs in with one made in Bitkit.
         whenever(paykitWalletService.signedInPubky()).thenAnswer { paykitWalletService.ringPubky() }
@@ -347,7 +347,7 @@ class RingSignInRepoTest : BaseUnitTest() {
     fun `a sign-in the app was closed during stays undecided until the wallet told`() = test {
         val inUse = CompletableDeferred<Unit>()
         whenever(paykitWalletService.awaitInUse()).doSuspendableAnswer { inUse.await() }
-        whenever(paykitWalletService.hasSignerKey()).thenReturn(true)
+        whenever(paykitWalletService.mayGetRingKey()).thenReturn(true)
         whenever(paykitWalletService.start()).thenReturn(false)
         restartUndecided()
         signIn.value = adopted
@@ -566,6 +566,27 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(paykitWalletService).startIfInUse()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
+    fun `a sign-in the user left goes on when the app comes back without ring returning`() = test {
+        whenever(paykitWalletService.start()).thenReturn(true)
+        val left = async { sut.signIn(PUBKY) }
+        runCurrent()
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        sut.onForeground()
+        runCurrent()
+        verify(ringSignIn, times(1)).await()
+
+        left.cancelAndJoin()
+        repeat(2) { sut.onForeground() }
+        runCurrent()
+        verify(ringSignIn, times(2)).await()
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(sharedPubkyClient, times(1)).openRing(LINK)
     }
 
@@ -961,12 +982,18 @@ class RingSignInRepoTest : BaseUnitTest() {
         // Ring signs for it, and Bitkit has no app.
         signInWithOwnPubky()
         whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
+        // Left by an earlier sign-in, which has nothing to say about this one.
+        isUndecided.value = true
 
         val result = sut.signIn(PUBKY)
         runCurrent()
 
         assertEquals(true, result.getOrThrow())
-        verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
+        assertFalse(isUndecided.value)
+        inOrder(settingsStore, pubkyRepo) {
+            verify(settingsStore).setRingSignInUndecided(false)
+            verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
+        }
         verify(pubkyRepo).completeRingAdoption()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo).ringSignInLink(PUBKY, isOwn = true)

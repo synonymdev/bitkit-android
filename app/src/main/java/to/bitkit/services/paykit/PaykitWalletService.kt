@@ -75,6 +75,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
@@ -308,9 +309,13 @@ class PaykitWalletService @Inject constructor(
         fun isAccountUnknown(error: Throwable): Boolean =
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
 
-        /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
+        /**
+         * Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for, or
+         * because this phone's keychain failed, which tells nothing about the wallet.
+         */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
-            error is RingApprovalUnanswered || error is PaykitStartTooEarly || error.isTemporaryBackupFailure()
+            error is RingApprovalUnanswered || error is PaykitStartTooEarly ||
+            generateSequence(error) { it.cause }.any { it is KeychainError } || error.isTemporaryBackupFailure()
 
         /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
         fun hadNoAnswer(error: Throwable): Boolean =
@@ -921,6 +926,26 @@ class PaykitWalletService @Inject constructor(
         }
 
     /**
+     * Whether a wallet may still open with the key Pubky Ring shares for the signed-in identity: payments on, a
+     * Dispatch set, and nothing says that Ring doesn't have the pubky. Unlike with [hasSignerKey], a key that can't be
+     * read now counts, as while Ring is updated.
+     */
+    suspend fun mayGetRingKey(): Boolean =
+        mayGetRingKey(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun mayGetRingKey(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) {
+            if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
+                return@withContext false
+            }
+            val pubky = runSuspendCatching { ringPubky() }.getOrElse { return@withContext true }
+                ?: return@withContext false
+            sharedPubkyClient.listRingIdentities()
+                .fold({ it.any { PubkyPublicKeyFormat.matches(it, pubky) } }, { it !is RingUnavailableError })
+        }
+
+    /**
      * Whether Pubky Ring removed Bitkit from [pubky], the signed-in one by default, and hasn't approved it again. Until
      * it has, Bitkit neither opens its app nor signs the identity in by itself.
      */
@@ -1528,8 +1553,8 @@ class PaykitWalletService @Inject constructor(
     // The next open schedules the others. A subscription that can be missing keeps its own.
     private suspend fun removeEndedReminders(wallet: NativeWallet) = runSuspendCatching {
         val posted = requestNotifications.posted().filter(PaykitIncomingRequest::isPeriod).toSet()
-        val list = wallet.recurringRequests().whole(wallet)
-        if (list.leftOut != 0uL) return@runSuspendCatching
+        val list = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) }
+        if (list == null || list.leftOut != 0uL) return@runSuspendCatching
         val requests = list.received(nowMillis())
         reminders.get().removeEnded(requests)
         requestNotifications.removeSettled(posted, requests.allDuePayments())
@@ -1555,7 +1580,7 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun payableOnWake(wallet: NativeWallet): List<PaykitIncomingRequest>? =
+    private suspend fun payableOnWake(wallet: NativeWallet): PaykitWakeRead? =
         runSuspendCatching {
             val isRead = receiveForWake(wallet)
             // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
@@ -1564,11 +1589,13 @@ class PaykitWalletService @Inject constructor(
             val blocked = blockedOn(wallet)
             val nowMs = nowMillis()
             val list = wallet.requests().whole(wallet)
-            if (list.leftOut != 0uL) return@runSuspendCatching null
             val incoming = list.entries.mapNotNull { request ->
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-            }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
-            unpaidOnWake(wallet, incoming)
+            }.filter { it.isOpen && it.payee !in blocked }
+            unpaidOnWake(wallet, incoming).copy(
+                listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
+                hasAll = list.leftOut == 0uL,
+            )
         }.onFailure {
             if (isFromPause(it)) pause()
             Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
@@ -1576,38 +1603,60 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * The [incoming] requests of [wallet] without those a payment may have gone out for, and with which of them an
-     * Allowance pays. The Allowances are read only now, as one can have come together with its request. [tried] are the
-     * ones a payment was already begun for.
+     * Allowance pays, or may pay. The Allowances are read only now, as one can have come together with its request.
+     * [tried] are the ones a payment was already begun for.
      */
     suspend fun unpaidOnWake(
         wallet: NativeWallet,
         incoming: List<PaykitIncomingRequest>,
         tried: Set<String> = emptySet(),
-    ): List<PaykitIncomingRequest> {
-        if (incoming.none { it.isPayable }) return incoming
+    ): PaykitWakeRead {
+        if (incoming.none { it.isPayable }) return PaykitWakeRead(incoming)
         val checks = leftRecords.get().paymentChecks(wallet.identity())
-        val covered = automaticPayments.get().coveredOnWake(wallet, incoming, tried)
-        return incoming.filterNot { request -> checks.any { it.isFor(request) } }
-            .map { if (it.key in covered) it.copy(awaitsAutomaticPayment = true) else it }
+        val (covered, mayBeCovered) = automaticPayments.get().coveredOnWake(wallet, incoming, tried)
+        val left = covered + mayBeCovered
+        return PaykitWakeRead(
+            requests = incoming.filterNot { request -> checks.any { it.isFor(request) } }
+                .map { if (it.key in left) it.copy(awaitsAutomaticPayment = true) else it },
+            isSure = mayBeCovered.isEmpty(),
+        )
     }
 
     /**
-     * What contacts offered [wallet] that the user can answer now, also what they saw before. Null while some of it
-     * can't be read: one missing here may still wait.
+     * What contacts offered [wallet] that the user can answer now, also what they saw before. Null while that can't be
+     * read.
      */
-    suspend fun offersOnWake(wallet: NativeWallet): List<PaykitOffer>? = runSuspendCatching {
-        val recurring = wallet.recurringRequests().whole(wallet)
-        val listed = if (settingsStore.areAllowancesEnabled.first()) allowances.get().listed(wallet) else null
-        if (recurring.leftOut != 0uL || listed?.hasAll == false) return@runSuspendCatching null
+    suspend fun offersOnWake(wallet: NativeWallet): PaykitWakeOffers? = runSuspendCatching {
+        val recurring = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) }
+        val listed = PaykitListedAllowances.whileOn({ settingsStore.areAllowancesEnabled.first() }) {
+            kindOnWake("Allowances") { allowances.get().listed(wallet) }
+                ?: PaykitListedAllowances(emptyList(), hasAll = false)
+        }
         val blocked = blockedOn(wallet)
         val nowMs = nowMillis()
+        val received = recurring?.received(nowMs).orEmpty()
         val now = Instant.fromEpochMilliseconds(nowMs)
-        // One a restore left open is told in its review only, as with the requests.
-        val subscriptions = recurring.received(nowMs)
-            .filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
-            .toProposals(now)
-        subscriptions.map { it.toOffer() } + listed?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
+        val subscriptions = received.toOfferList(now, isWhole = recurring?.leftOut == 0uL) { it.payee !in blocked }
+        // Paykit doesn't say what became of a blocked contact's proposal.
+        val heldBack = received.filter { it.payee in blocked }
+            .map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.key) }
+        val asked = listed?.entries.orEmpty().filter { it.isAnswerable && it.isAllower }.map { it.toOffer().key }
+        PaykitWakeOffers(
+            subscriptions = subscriptions,
+            allowances = listed?.toOfferList(),
+            open = (subscriptions.waiting.map { it.key } + heldBack + asked).toSet(),
+            hasAll = subscriptions.isWhole && listed?.hasAll != false,
+        )
     }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
+
+    // Null when it fails or takes too long, as the other kind is told all the same. A pause still ends both.
+    private suspend fun <T> kindOnWake(name: String, read: suspend () -> T): T? = runSuspendCatching {
+        withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { read() }
+    }.getOrElse {
+        if (isFromPause(it)) throw it
+        Logger.warn("Failed to read $name for a wake: '${describe(it)}'", context = TAG)
+        null
+    }
 
     private suspend fun blockedOn(wallet: NativeWallet): Set<String> =
         wallet.blockedCounterparties().mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)
