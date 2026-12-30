@@ -341,6 +341,10 @@ class OnchainWalletService @Inject constructor(
     @Volatile
     private var onSyncOwed: () -> Unit = {}
 
+    // See [setSyncHandler]
+    @Volatile
+    private var syncForCancel: suspend () -> Unit = { sync() }
+
     // Told when an account stops handing out addresses for now, see [setFactsHandler]
     @Volatile
     private var onFactsChanged: () -> Unit = {}
@@ -484,6 +488,14 @@ class OnchainWalletService @Inject constructor(
     }
 
     /**
+     * [handler] is the sync this wallet asks for itself before a cancel. It syncs or joins the sync that runs, throws
+     * what [sync] throws, and tells the rest of the app of the round. Without one the wallet syncs by itself.
+     */
+    fun setSyncHandler(handler: suspend () -> Unit) {
+        syncForCancel = handler
+    }
+
+    /**
      * [handler] runs when [facts] changed in between: an account handed out the last address it may before its scan,
      * or a sync has to be repeated before the next address. It is called in the store turn: it returns at once and
      * calls nothing here.
@@ -580,15 +592,17 @@ class OnchainWalletService @Inject constructor(
     // before the scan of a restored wallet it is repeated until it finds nothing new. When that does not end, the
     // addresses wait for the scan. The syncs are over when this returns; one that fails leaves the account owing one.
     private suspend fun syncUntilStill(open: OpenedWallet): Result<OnchainSyncResult> {
-        val first = syncCore(open)
+        var last = syncCore(open)
+        val first = last.result
         repeat(MAX_FOLLOW_UP_SYNCS) {
-            if (open.moved.isEmpty()) return first
-            syncCore(open).onFailure { error ->
+            if (last.moved.isEmpty()) return first
+            last = syncCore(open)
+            last.result.onFailure { error ->
                 Logger.warn("Failed to look behind the payments found: ${redacted(error)}", context = TAG)
                 return first
             }
         }
-        val moved = open.moved
+        val moved = last.moved
         if (moved.isEmpty()) return first
         Logger.warn("Left the addresses of '${moved.size}' accounts to the scan", context = TAG)
         withContext(NonCancellable) {
@@ -620,8 +634,7 @@ class OnchainWalletService @Inject constructor(
 
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
     // drain does not take it back.
-    private suspend fun syncCore(open: OpenedWallet): Result<OnchainSyncResult> {
-        open.moved = emptySet()
+    private suspend fun syncCore(open: OpenedWallet): CoreSync {
         val before = storeTurn.withLock {
             // An account whose reveal failed is tried again first, so that this sync can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
@@ -639,9 +652,10 @@ class OnchainWalletService @Inject constructor(
         val synced = runSuspendCatching { open.wallet.sync() }
         val result = synced.getOrElse {
             open.listedBeforeSync = null
-            return synced
+            return CoreSync(synced)
         }
-        val moved = movedBy(open, result, before.early, listed)
+        var moved = emptySet<OnchainAccount>()
+        val movedNow = movedBy(open, result, before.early, listed)
         withContext(NonCancellable) {
             storeTurn.withLock {
                 open.listedBeforeSync = null
@@ -649,7 +663,7 @@ class OnchainWalletService @Inject constructor(
                 val isComplete = before.looksComplete && open.floorRaises == before.floorRaises
                 val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
-                open.moved = moved
+                moved = movedNow
                 val known = floors.synced(asked).moved(moved).reached(result.tipHeight)
                     .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
@@ -663,7 +677,7 @@ class OnchainWalletService @Inject constructor(
                 if (moved.isNotEmpty()) onFactsChanged()
             }
         }
-        return synced
+        return CoreSync(synced, moved)
     }
 
     /**
@@ -685,9 +699,9 @@ class OnchainWalletService @Inject constructor(
             // at after it, where the server can be set back
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
-            var synced = syncCore(open)
+            var synced = syncCore(open).result
             // An address type or an account that was loaded meanwhile ends the sync, and says nothing about the server
-            if (synced.exceptionOrNull() is OnchainWalletException.SyncSuperseded) synced = syncCore(open)
+            if (synced.exceptionOrNull() is OnchainWalletException.SyncSuperseded) synced = syncCore(open).result
             drain(open)
             synced.getOrThrow()
             isSynced = true
@@ -1102,7 +1116,7 @@ class OnchainWalletService @Inject constructor(
      */
     override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
         val open = readyToSend(attempt.walletIndex)
-        runSuspendCatching { sync() }.onFailure {
+        runSuspendCatching { syncForCancel() }.onFailure {
             throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
         }
         if (!open.isOpen()) throw OnchainWalletNotOpen()
@@ -1950,10 +1964,6 @@ private class OpenedWallet(
     @Volatile
     var listedBeforeSync: Set<String>? = null
 
-    /** The accounts behind whose new payments the last sync did not look. One sync at a time asks for it. */
-    @Volatile
-    var moved = emptySet<OnchainAccount>()
-
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()
 
@@ -2024,6 +2034,12 @@ private class OnchainNetworkCalls {
         scan?.cancel()
     }
 }
+
+/** How a sync of bitkit-core ended, and the accounts behind whose new payments it did not look. */
+private class CoreSync(
+    val result: Result<OnchainSyncResult>,
+    val moved: Set<OnchainAccount> = emptySet(),
+)
 
 /** What was so when a sync began, and what it can say afterwards rests on. */
 private class ViewBeforeSync(

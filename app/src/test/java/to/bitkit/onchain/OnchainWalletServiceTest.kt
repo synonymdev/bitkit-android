@@ -2626,6 +2626,32 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the sync before a cancel is the one of the app once it has one`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        syncAndScan()
+        clearInvocations(wallet)
+        whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
+        whenever(wallet.listTransactions()).thenReturn(emptyList())
+        var syncs = 0
+        var error: Throwable? = null
+        sut.setSyncHandler {
+            syncs++
+            error?.let { throw it }
+        }
+
+        sut.candidatesNeverReachedNetwork(sendAttempt())
+        error = OnchainScanRunning()
+        assertFailsWith<OnchainScanRunning> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+        error = OnchainWalletException.Connection("refused")
+        assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+
+        assertEquals(3, syncs)
+        verify(wallet, never()).sync()
+    }
+
+    @Test
     fun `a cancel is not checked by a wallet that was stopped while it was read`() = test {
         val wallet = wallet()
         stubOpen(wallet)

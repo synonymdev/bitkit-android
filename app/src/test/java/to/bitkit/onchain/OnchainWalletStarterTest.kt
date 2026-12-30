@@ -93,6 +93,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private var runningImport: Hold? = null
     private var onImport: () -> Unit = {}
     private var onRaise: () -> Unit = {}
+    private var syncForCancel: suspend () -> Unit = {}
     private val types = mutableListOf(AddressType.P2WPKH)
     private val watched = mutableListOf<OnchainAccount>()
 
@@ -164,6 +165,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(wallet.openWalletIndex).thenAnswer { openIndex }
         whenever(wallet.setSyncOwedHandler(any())).thenAnswer {
             onRaise = it.getArgument(0)
+            Unit
+        }
+        whenever(wallet.setSyncHandler(any())).thenAnswer {
+            syncForCancel = it.getArgument(0)
             Unit
         }
         whenever { wallet.open(any()) }.doSuspendableAnswer {
@@ -448,6 +453,25 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(1, count("open"))
         assertTrue(count("sync") > 0)
+    }
+
+    @Test
+    fun `the sync before a cancel is a round like any other, and its failure reaches the cancel`() = starterTest {
+        givenStarted()
+        calls.clear()
+        var rounds = 0
+        val collecting = launch { sut.rounds.collect { rounds++ } }
+        settle()
+
+        syncForCancel()
+        settle()
+        assertEquals(listOf("sync"), calls)
+        assertEquals(1, rounds)
+
+        syncError = IOException("refused")
+        assertIs<IOException>(runCatching { syncForCancel() }.exceptionOrNull())
+        assertTrue(state().isLastSyncFailed)
+        collecting.cancelAndJoin()
     }
 
     @Test
