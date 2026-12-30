@@ -1239,21 +1239,22 @@ class UsdtRepoTest : BaseUnitTest() {
 
     @Test
     fun `the balance is out of date from the moment a payment is confirmed until it was read again`() = test {
-        for (name in listOf("refresh", "retry")) {
+        for (name in listOf("refresh", "history", "retry")) {
             val repo = syncedRepo()
             assertFalse(repo.state.value.balanceIsStale, name)
             val after = CompletableDeferred<ULong>()
-            whenever(wallet.history()).thenReturn(listOf(outgoing(1uL)))
-            whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed()))
-            if (name == "refresh") {
-                whenever(wallet.balance()).thenReturn(5uL).doSuspendableAnswer { after.await() }
-            } else {
+            whenever(wallet.history()).thenReturn(listOf(outgoing(1uL)), listOf(confirmed()))
+            val refreshed = if (name == "history") outgoing(1uL) else confirmed()
+            whenever(wallet.refreshTransfers()).thenReturn(listOf(refreshed))
+            if (name == "retry") {
                 whenever(wallet.balance()).doSuspendableAnswer { after.await() }
+            } else {
+                whenever(wallet.balance()).thenReturn(5uL).doSuspendableAnswer { after.await() }
             }
 
             when (name) {
-                "refresh" -> repo.refresh(history = false, force = true)
-                else -> repo.retryTransfer("sent")
+                "retry" -> repo.retryTransfer("sent")
+                else -> repo.refresh(history = name == "history", force = true)
             }.getOrThrow()
             assertTrue(repo.state.value.balanceIsStale, name)
 

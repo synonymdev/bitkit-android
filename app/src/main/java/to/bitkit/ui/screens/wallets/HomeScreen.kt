@@ -633,8 +633,10 @@ private fun UsdtHomeRefreshEffect() {
     val viewModel = hiltViewModel<UsdtViewModel>()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    // Read before the check, so that it is repeated once the wallet changes, as when its balance gets out of date.
+    val isPending = wallet.transfers.any { it.status == UsdtTransferStatus.PENDING }
     if (!viewModel.shouldRefresh(settings.isUsdtEnabled)) return
-    UsdtRefreshEffect(viewModel, pending = wallet.transfers.any { it.status == UsdtTransferStatus.PENDING })
+    UsdtRefreshEffect(viewModel, pending = isPending)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
