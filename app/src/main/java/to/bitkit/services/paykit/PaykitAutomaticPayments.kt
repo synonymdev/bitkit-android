@@ -938,7 +938,7 @@ class PaykitAutomaticPayments internal constructor(
                 isSessionRefused() -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
-                !canPayNext(sats) -> Unit
+                !canPayNext(request, sats) -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
             }
             // However it ended: while a payment runs, a contact can be gone and back before the next review.
@@ -962,10 +962,16 @@ class PaykitAutomaticPayments internal constructor(
 
     // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
     // All of that is asked again right before a payment goes out, see [stillPays].
-    private suspend fun canPayNext(sats: ULong): Boolean {
+    private suspend fun canPayNext(request: PaykitIncomingRequest, sats: ULong): Boolean {
         requests().awaitPaymentsByHand()
-        lightning.awaitBalance()
+        awaitBalance(request)
         return canPay(sats) && wallet()?.let(isReconciled) == true
+    }
+
+    // The [request] whose turn it is gets shown when that takes long.
+    private suspend fun awaitBalance(request: PaykitIncomingRequest) {
+        if (lightning.isReadingBalance()) startWait(request)
+        lightning.awaitBalance()
     }
 
     // The code of a refused one is logged where Paykit refuses it.
@@ -1127,7 +1133,7 @@ class PaykitAutomaticPayments internal constructor(
             }
             if (isBalanceOld) {
                 // Only now that it gave up its turn, for which every other payment and preview waits.
-                lightning.awaitBalance()
+                awaitBalance(request)
                 return payUnderFirst(request, sats, fitting)
             }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result

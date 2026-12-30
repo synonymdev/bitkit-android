@@ -4040,37 +4040,46 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `previews and payments by hand don't wait for the balance that an automatic payment waits for`() = runTest {
-        val balance = CompletableDeferred<Unit>()
-        payingWallet.onRead = { balance.await() }
-        var hasBegun = false
-        // Another payment ends as this one is asked for the last time, which is once its plan is staged.
+        // Another payment ends before this one has its turn, or as it is asked for the last time, once it is staged.
+        var endsWhileStaged: Boolean? = null
         val isOnScreen = flow {
-            if (!hasBegun && plans.current != null) {
-                hasBegun = true
+            if ((plans.current != null) == endsWhileStaged) {
+                endsWhileStaged = null
                 payingWallet.isReading = true
             }
             emit(true)
         }
         running = Running { createSut(isAppOnScreen = isOnScreen) }
         startPaying()
-        val request = receive(1)
+        listOf(false, true).forEachIndexed { index, isStaged ->
+            val balance = CompletableDeferred<Unit>()
+            payingWallet.onRead = { balance.await() }
+            val request = receive(index + 1)
+            endsWhileStaged = isStaged
 
-        val pass = startPass()
-        val isWaiting = hasBegun && pass.isActive
-        val preview = launchNow { plans.previewing(PaykitPreview()) {} }
-        val byHand = payOtherByHand {}
-        val arePast = listOf(preview, byHand).map { it.isCompleted }
-        // A sign-out waits for a payment without an answer.
-        val holdsSignOut = requests.hasUnansweredPayment
-        val paidBefore = paid.toList()
-        balance.complete(Unit)
-        pass.join()
+            val pass = startPass()
+            val isWaiting = payingWallet.isReading && pass.isActive
+            val preview = launchNow { plans.previewing(PaykitPreview()) {} }
+            val byHand = payOtherByHand {}
+            val arePast = listOf(preview, byHand).map { it.isCompleted }
+            // A sign-out waits for a payment without an answer.
+            val holdsSignOut = requests.hasUnansweredPayment
+            val atFirst = runCatching { assertPaidByAllowance(request) }
+            nowMs += MINUTE
+            val afterMinute = runCatching { assertAwaited(request) }
+            val paidBefore = paid.toList()
+            balance.complete(Unit)
+            pass.join()
 
-        assertTrue(isWaiting)
-        assertEquals(listOf(true, true), arePast)
-        assertFalse(holdsSignOut)
-        assertEquals(emptyList(), paidBefore)
-        assertEquals(listOf(request), paid.map { it.first })
+            assertTrue(isWaiting, "$isStaged")
+            assertEquals(listOf(true, true), arePast, "$isStaged")
+            assertFalse(holdsSignOut, "$isStaged")
+            atFirst.getOrThrow()
+            afterMinute.getOrThrow()
+            assertEquals(emptyList(), paidBefore, "$isStaged")
+            assertEquals(listOf(request), paid.map { it.first }, "$isStaged")
+            paid.clear()
+        }
     }
 
     @Test
