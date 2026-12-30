@@ -20,6 +20,7 @@ import com.synonym.bitkitcore.Scanner
 import com.synonym.vssclient.VssItem
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -368,8 +370,10 @@ class LightningRepoTest : BaseUnitTest() {
         val funding = send.copy(isTransfer = true)
         val laterFunding = funding.copy(attemptId = "attempt-2", txid = "cd".repeat(32), amountSats = 2_000uL)
         assertFalse(retry(funding, kept = laterFunding))
-        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+        verify(sparkRepo).onDepositBroadcast(any(), any(), anyOrNull())
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
 
+        clearInvocations(sparkRepo)
         assertTrue(retry(funding))
         verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
 
@@ -404,6 +408,68 @@ class LightningRepoTest : BaseUnitTest() {
 
         sendAndLeave(pendingSendAttempt().copy(isTransfer = true))
         verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+    }
+
+    @Test
+    fun `a spark funding's deposit is listed though its caller leaves before its send is known as accepted`() = test {
+        assertListsDepositAsCallerLeaves(isRetry = false)
+    }
+
+    @Test
+    fun `a spark funding's deposit is listed though its caller leaves before its retry is known as accepted`() = test {
+        assertListsDepositAsCallerLeaves(isRetry = true)
+    }
+
+    /** The caller leaves once as the broadcast is accepted, and once as soon as that was saved. */
+    private suspend fun TestScope.assertListsDepositAsCallerLeaves(isRetry: Boolean) {
+        val txid = "ab".repeat(32)
+        val steps = mutableListOf<String>()
+        whenever(sparkRepo.onDepositBroadcast(txid, 1_000uL)).thenAnswer { steps.add("listed") }
+        for (leavesAtBroadcast in listOf(true, false)) {
+            val isLeaving = CompletableDeferred<Unit>()
+            val goOn = CompletableDeferred<Unit>()
+            suspend fun waitForLeaving() {
+                isLeaving.complete(Unit)
+                goOn.await()
+            }
+            var isAccepted = false
+            val (repo, store) = feeReviewRepo(
+                storeDispatcher = StandardTestDispatcher(testScheduler),
+                afterSave = { if (isAccepted && !leavesAtBroadcast) waitForLeaving() },
+            )
+            suspend fun send() = repo.sendOnChain("address", 1_000uL, isTransfer = true)
+            if (isRetry) {
+                whenever(
+                    lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull())
+                ).thenReturn(preparedOutcome(OnchainSendOutcome.Unknown("cd".repeat(32))))
+                assertIs<OnchainSendOutcome.Unknown>(send().getOrThrow())
+            }
+            val kept = store.current()
+            val accepted = OnchainSendOutcome.Accepted(txid)
+            whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+                .thenReturn(
+                    PreparedOnchainSend(preparedOutcome(accepted).receipt) { beforeDispatch ->
+                        beforeDispatch()
+                        isAccepted = true
+                        if (leavesAtBroadcast) waitForLeaving()
+                        accepted
+                    },
+                )
+
+            val caller = launch {
+                try {
+                    if (kept == null) send() else repo.retryOriginalOnchainSend(kept.attemptId, kept.walletId, 2uL) {}
+                } finally {
+                    steps += "ended"
+                }
+            }
+            isLeaving.await()
+            caller.cancel()
+            goOn.complete(Unit)
+            caller.join()
+        }
+
+        assertEquals(listOf("listed", "ended", "listed", "ended"), steps)
     }
 
     @Test
@@ -7896,17 +7962,22 @@ class LightningRepoTest : BaseUnitTest() {
     /** The repository over a real attempt store, so admission, retention, dispatch and release are the app's own. */
     private suspend fun feeReviewRepo(
         beforeDelete: () -> Unit = {},
+        storeDispatcher: CoroutineDispatcher = testDispatcher,
+        afterSave: suspend () -> Unit = {},
     ): Pair<LightningRepo, OnchainSendAttemptStore> {
         val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
         var saved: String? = null
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
-        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
+        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer {
+            saved = it.getArgument(1)
+            afterSave()
+        }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer {
             beforeDelete()
             saved = null
             Unit
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(storeDispatcher, keychain, lightningService, kotlin.time.Clock.System)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
