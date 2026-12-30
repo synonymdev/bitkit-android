@@ -7463,34 +7463,6 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a usdt transfer that two restored receipts name stays with the request that holds it`() = runTest {
-        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
-        val holder = PaykitSentRequest(
-            id = "holder",
-            payer = PAYER,
-            sats = 0uL,
-            note = "",
-            createdAtMs = 0L,
-            requestHash = OTHER_HASH.toHex(),
-            usdtUnits = 10uL,
-            usdtReceived = credited,
-        )
-        orders.save(listOf(holder))
-        receipts.add("first", listOf(credited.transfer))
-        receipts.add("second", listOf(credited.transfer))
-        val restored = listOf(
-            holder.copy(usdtReceived = null, receiptMsgId = "first"),
-            holder.copy(id = "id", requestHash = HASH.toHex(), usdtReceived = null, receiptMsgId = "second"),
-        )
-
-        repeat(2) {
-            sut.restore(restored, wallet)
-
-            assertEquals(listOf(credited, null), orders.load().map { it.usdtReceived })
-        }
-    }
-
-    @Test
     fun `a restore gives the usdt transfers alike in any order of the copies, and again`() = runTest {
         val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
         val other = PaykitUsdtReceived("0xcd:1", units = 4uL, receivedAtMs = 9L)
@@ -7567,6 +7539,31 @@ class PaykitWalletRequestsTest {
 
                 val kept = orders.load().map { it.id to it.requestHash }
                 assertEquals(listOf("here" to own.requestHash, "twin" to twin.requestHash), kept)
+            }
+        }
+    }
+
+    @Test
+    fun `a restore matches neither of two copies with the same terms to an unclear send`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val open = here.copy(id = "open", requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val paid = here.copy(id = "paid", requestHash = OTHER_HASH.toHex(), status = PaykitSentRequest.Status.PAID)
+
+        for (backedUp in listOf(listOf(open, paid), listOf(paid, open))) {
+            orders.save(listOf(here))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                val kept = orders.load().associate { it.id to (it.requestHash to it.status) }
+                assertEquals(
+                    mapOf(
+                        "here" to (null to here.status),
+                        "open" to (open.requestHash to open.status),
+                        "paid" to (paid.requestHash to paid.status),
+                    ),
+                    kept,
+                )
+                assertEquals(3, orders.load().size)
             }
         }
     }

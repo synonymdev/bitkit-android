@@ -3359,29 +3359,36 @@ class PaykitWalletRequests internal constructor(
         if (isChanged) notifyChanged()
     }
 
-    // Where the request of a backup's copy is, also when this phone doesn't know that it went out.
+    // Where the request with the ID or the hash of a backup's copy is.
     private fun indexOfCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): Int {
         val hash = backedUp.requestHash
         // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
-        val index = orders.indexOfFirst { it.id == backedUp.id || hash != null && it.requestHash == hash }
-        if (index >= 0 || hash == null) return index
-        val unclear = orders.indices.filter { orders[it].isSendUnclear && orders[it].hasCarriedTermsOf(backedUp) }
-        return unclear.singleOrNull() ?: -1
+        return orders.indexOfFirst { it.id == backedUp.id || hash != null && it.requestHash == hash }
     }
 
-    private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
-        val index = indexOfCopy(orders, backedUp)
+    private fun withCopy(
+        orders: List<PaykitSentRequest>,
+        backedUp: PaykitSentRequest,
+        index: Int = indexOfCopy(orders, backedUp),
+    ): List<PaykitSentRequest> {
         if (index < 0) return orders + backedUp
         return orders.toMutableList().also { it[index] = it[index].filledFrom(backedUp) }
     }
 
-    // Those that match one here by ID or hash go first: one matched by its terms could otherwise take that one's place.
+    // Those that match one here by ID or hash go first. A send that is unclear here is then matched by its terms only
+    // where one copy and one request have them: otherwise the order of the copies would say which of them it is.
     private fun merged(backedUp: List<PaykitSentRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
         val (known, others) = backedUp.sortedWith(compareBy({ it.requestHash ?: it.id }, { it.id }))
-            .partition { copy ->
-                orders.any { it.id == copy.id || copy.requestHash != null && it.requestHash == copy.requestHash }
-            }
-        return (known + others).fold(orders, ::withCopy)
+            .partition { indexOfCopy(orders, it) >= 0 }
+        val matched = known.map { indexOfCopy(orders, it) }.toSet()
+        val unclear = orders.indices.filter { orders[it].isSendUnclear && it !in matched }
+        val byTerms = unclear.mapNotNull { index ->
+            val copy = others.singleOrNull { orders[index].hasCarriedTermsOf(it) }?.takeIf { it.requestHash != null }
+            copy?.takeIf { unclear.count { other -> orders[other].hasCarriedTermsOf(copy) } == 1 }?.let { it.id to index }
+        }.toMap()
+        return others.fold(known.fold(orders) { all, copy -> withCopy(all, copy) }) { all, copy ->
+            withCopy(all, copy, byTerms[copy.id] ?: indexOfCopy(all, copy))
+        }
     }
 
     // All but the USDT transfers is merged first, which nothing else depends on. Then each transfer goes to one request
