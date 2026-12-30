@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -16,8 +20,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 private val WIDTH = 300.dp
@@ -27,6 +33,7 @@ private val TRACK = WIDTH - 16.dp - 60.dp
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SwipeToConfirmTest {
     @get:Rule
     val composeRule = createComposeRule()
@@ -280,6 +287,48 @@ class SwipeToConfirmTest {
         assertEquals(emptyList(), calls)
     }
 
+    @Test
+    fun `the button looks off under a finger that cannot complete the swipe`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        val ready = circleColor()
+        isEnabled = false
+        composeRule.waitForIdle()
+        val off = circleColor()
+        assertNotEquals(ready, off)
+
+        // Down while the button was off, and still down as it goes on
+        composeRule.onNodeWithTag("GRAB").performTouchInput { down(center) }
+        isEnabled = true
+        composeRule.waitForIdle()
+        assertEquals(off, circleColor())
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(ready, circleColor())
+
+        // Down on a payment that changes under it, and changes back
+        composeRule.onNodeWithTag("GRAB").performTouchInput { down(center) }
+        composeRule.waitForIdle()
+        assertEquals(ready, circleColor())
+        confirms = "20 to Ann"
+        composeRule.waitForIdle()
+        assertEquals(off, circleColor())
+        confirms = "10 to Ann"
+        composeRule.waitForIdle()
+        assertEquals(ready, circleColor())
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), calls)
+    }
+
+    /** The circle at its start, below the icon. */
+    private fun circleColor(): Color {
+        val pixels = composeRule.onNodeWithTag("SWIPE").captureToImage().toPixelMap()
+        val x = with(composeRule.density) { 38.dp.roundToPx() }
+        val y = with(composeRule.density) { 56.dp.roundToPx() }
+        return pixels[x, y]
+    }
+
     /** Past the threshold, with the finger still down. */
     private fun drag() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
@@ -304,7 +353,9 @@ class SwipeToConfirmTest {
             AppThemeSurface {
                 SwipeToConfirm(
                     onConfirm = { calls += "confirm" },
-                    modifier = Modifier.width(WIDTH),
+                    modifier = Modifier
+                        .width(WIDTH)
+                        .testTag("SWIPE"),
                     onRelease = {
                         calls += "release"
                         isAccepted

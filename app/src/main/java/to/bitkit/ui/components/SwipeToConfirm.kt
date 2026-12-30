@@ -65,6 +65,9 @@ private val GrabSize = 120.dp
 private val InvisibleBorder = (GrabSize - CircleSize) / 2
 private val Padding = 8.dp
 
+private fun contentAlpha(isLookingOn: Boolean, isShowingProgress: Boolean) =
+    if (isLookingOn || isShowingProgress) 1f else 0.5f
+
 /**
  * Calls [onRelease] as a full swipe is released, before its animation ends and [onConfirm] runs. If it returns false,
  * the swipe is refused and the circle goes back.
@@ -73,6 +76,8 @@ private val Padding = 8.dp
  * way alone: at its end it counts if the button is on and [confirms] is what it was as the finger touched the circle,
  * else the circle goes back. Without it, nothing tells whether the same is still shown, so the circle goes back as the
  * button goes off.
+ *
+ * The button looks off under a finger that can't complete the swipe any more, until that finger lifts.
  */
 @Composable
 fun SwipeToConfirm(
@@ -107,9 +112,13 @@ fun SwipeToConfirm(
     var isSwiping by remember { mutableStateOf(false) }
     // While a released swipe is animated to its end, touching the circle again does not cancel it
     var isConfirming by remember { mutableStateOf(false) }
+    var isTouching by remember { mutableStateOf(false) }
+    var touchedConfirms by remember { mutableStateOf<Any?>(null) }
+    // No swipe runs under this finger, or what it came down on is no longer shown
+    val isTouchSpent = isTouching && !isConfirming && (!isSwiping || touchedConfirms != confirms)
     val startedConfirmed = remember { confirmed }
     val loadingOpacity = remember { Animatable(0f) }
-    val contentAlpha = if (enabled || loading || confirmed) 1f else 0.5f
+    val contentAlpha = contentAlpha(isLookingOn = enabled && !isTouchSpent, isShowingProgress = loading || confirmed)
 
     LaunchedEffect(loading) {
         loadingOpacity.animateTo(
@@ -189,41 +198,51 @@ fun SwipeToConfirm(
                         isSwiping = false
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            if (!currentIsReady || isSwiping || isConfirming) return@awaitEachGesture
-                            isSwiping = true
-                            val touched = currentConfirms
-                            // Touched on its way back, the circle has still to be swiped all the way from there
-                            var startX = 0f
-                            fun move(dragAmount: Float) {
+                            isTouching = true
+                            try {
+                                if (!currentIsReady || isSwiping || isConfirming) {
+                                    // Kept until it lifts, so the button doesn't look ready under it
+                                    while (awaitPointerEvent().changes.any { it.pressed }) Unit
+                                    return@awaitEachGesture
+                                }
+                                isSwiping = true
+                                val touched = currentConfirms
+                                touchedConfirms = touched
+                                // Touched on its way back, the circle has still to be swiped all the way from there
+                                var startX = 0f
+                                fun move(dragAmount: Float) {
+                                    scope.launch {
+                                        if (!isSwiping) return@launch
+                                        panX.snapTo((panX.value + dragAmount).coerceIn(0f, currentMaxPanX))
+                                    }
+                                }
+                                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                                    change.consume()
+                                    startX = panX.value
+                                    move(overSlop)
+                                }
+                                val isReleased = drag != null && horizontalDrag(drag.id) {
+                                    move(it.positionChange().x)
+                                    it.consume()
+                                }
+                                // What the payer released on, even if the screen changes before this is launched
+                                val release = currentOnRelease
+                                val confirm = currentOnConfirm
+                                val isSame = isReleased && currentIsReady && currentConfirms == touched
                                 scope.launch {
                                     if (!isSwiping) return@launch
-                                    panX.snapTo((panX.value + dragAmount).coerceIn(0f, currentMaxPanX))
+                                    isSwiping = false
+                                    if (isSame && panX.value - startX > currentMaxPanX * 0.8f && release()) {
+                                        isConfirming = true
+                                        panX.animateTo(currentMaxPanX, spring())
+                                        confirm()
+                                        isConfirming = false
+                                    } else {
+                                        panX.animateTo(0f, spring())
+                                    }
                                 }
-                            }
-                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                                change.consume()
-                                startX = panX.value
-                                move(overSlop)
-                            }
-                            val isReleased = drag != null && horizontalDrag(drag.id) {
-                                move(it.positionChange().x)
-                                it.consume()
-                            }
-                            // What the payer released on, even if the screen changes before this is launched
-                            val release = currentOnRelease
-                            val confirm = currentOnConfirm
-                            val isSame = isReleased && currentIsReady && currentConfirms == touched
-                            scope.launch {
-                                if (!isSwiping) return@launch
-                                isSwiping = false
-                                if (isSame && panX.value - startX > currentMaxPanX * 0.8f && release()) {
-                                    isConfirming = true
-                                    panX.animateTo(currentMaxPanX, spring())
-                                    confirm()
-                                    isConfirming = false
-                                } else {
-                                    panX.animateTo(0f, spring())
-                                }
+                            } finally {
+                                isTouching = false
                             }
                         }
                     }
