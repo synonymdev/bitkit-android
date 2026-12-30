@@ -143,7 +143,7 @@ class QuickPayRepo @Inject constructor(
 
     /** Ends and forgets every payment and an open settings check, for a wallet that is wiped. */
     suspend fun resetForWipe() {
-        cancelSettingsChange()
+        _pendingSettingsChange.update { null }
         mutex.withLock {
             opsByKey.values.forEach { it.job?.cancel() }
             opsByKey.clear()
@@ -228,7 +228,7 @@ class QuickPayRepo @Inject constructor(
                     walletSessions.within(session) { saveAuthorizedSettingsChange(command.authorization) }
                 },
             )
-            SettingsCommand.Cancel -> _pendingSettingsChange.update { null }
+            SettingsCommand.Cancel -> if (!session.isEnded) _pendingSettingsChange.update { null }
         }
     }
 

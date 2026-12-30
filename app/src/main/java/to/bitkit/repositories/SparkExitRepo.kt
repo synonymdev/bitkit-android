@@ -168,10 +168,8 @@ class SparkExitRepo @Inject constructor(
     /** Lists [entry] next to the record, which a later exit may then replace; a failed write only logs. */
     private fun keepEarlierAddress(entry: SparkExitEarlierAddress?) {
         entry ?: return
-        runCatching {
-            WalletSession.requireCallerActive()
-            earlierAddressStore.add(entry)
-        }
+        WalletSession.requireCallerActive()
+        runCatching { earlierAddressStore.add(entry) }
             .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
             .onFailure { Logger.warn("Failed to keep the Spark exit address '${entry.address}'", it, context = TAG) }
     }
@@ -568,10 +566,8 @@ class SparkExitRepo @Inject constructor(
 
     private fun rememberLostLeaves(record: SparkExitRecord?) {
         val ids = record?.lostLeaves?.map { it.leafId }?.takeIf { it.isNotEmpty() } ?: return
-        runCatching {
-            WalletSession.requireCallerActive()
-            lostLeafStore.add(ids)
-        }
+        WalletSession.requireCallerActive()
+        runCatching { lostLeafStore.add(ids) }
             .onFailure { Logger.warn("Failed to keep the lost Spark exit leaves '$ids'", it, context = TAG) }
     }
 

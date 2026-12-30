@@ -233,8 +233,7 @@ class SparkExitViewModel @Inject constructor(
                     // The exit started but paying its fee funding failed: progress shows where to fund it.
                     if (sparkExitRepo.state.value.isExiting) _uiState.update { state -> state.copy(isStarted = true) }
                 }
-            _uiState.update { it.copy(isStarting = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isStarting = false) } }
     }
 
     fun onStartShown() {
@@ -295,8 +294,7 @@ class SparkExitViewModel @Inject constructor(
                     }
                     ToastEventBus.send(it)
                 }
-            _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) } }
     }
 
     /** Progress showed the result of an ended exit, so a later Emergency exit can start a new one. */
@@ -312,7 +310,7 @@ class SparkExitViewModel @Inject constructor(
             sparkExitRepo.tick()
             _uiState.update { it.copy(isRefreshing = false, canCancel = sparkExitRepo.canCancel) }
             loadSavingsRetry()
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isRefreshing = false) } }
     }
 
     /**
@@ -377,8 +375,7 @@ class SparkExitViewModel @Inject constructor(
                 }
                 loadSavingsRetry()
             }
-            _uiState.update { it.copy(isRetryingSavingsPayment = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isRetryingSavingsPayment = false) } }
     }
 
     fun refreshBackgroundLimits() {

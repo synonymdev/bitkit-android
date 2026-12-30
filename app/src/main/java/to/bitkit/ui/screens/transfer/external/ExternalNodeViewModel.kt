@@ -17,6 +17,7 @@ import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.UserChannelId
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.WatchResult
 import to.bitkit.ext.of
 import to.bitkit.ext.watchUntil
@@ -38,6 +39,7 @@ class ExternalNodeViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val settingsStore: SettingsStore,
     private val transferRepo: to.bitkit.repositories.TransferRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(UiState())
     val uiState = _uiState.asStateFlow()
@@ -60,7 +62,7 @@ class ExternalNodeViewModel @Inject constructor(
     }
 
     fun onConnectionContinue(peer: PeerDetails) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isLoading = true) }
 
             val result = lightningRepo.connectPeer(peer)
@@ -132,7 +134,7 @@ class ExternalNodeViewModel @Inject constructor(
     }
 
     fun onConfirm() {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isLoading = true) }
 
             @Suppress("ForbiddenComment")
@@ -163,9 +165,7 @@ class ExternalNodeViewModel @Inject constructor(
                         .replace("{raw}", error),
                 )
             }
-
-            _uiState.update { it.copy(isLoading = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isLoading = false) } }
     }
 
     private suspend fun awaitChannelPendingEvent(userChannelId: UserChannelId): Result<Event.ChannelPending> {

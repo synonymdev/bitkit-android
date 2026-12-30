@@ -249,6 +249,8 @@ class SparkFundingViewModel @Inject constructor(
                     _effects.emit(SideEffect.AmountReady)
                 }
             }
+        }.also { job ->
+            job.invokeOnCompletion { if (it != null) _uiState.update { state -> state.copy(isLoading = false) } }
         }
     }
 
@@ -350,7 +352,7 @@ class SparkFundingViewModel @Inject constructor(
                     )
                 )
             )
-        }
+        }.invokeOnCompletion { if (it != null) _uiState.update { state -> state.copy(isSending = false) } }
     }
 
     /** Hands the deposit the hardware wallet broadcast in [txid] to Spark, as [send] does for Savings. */

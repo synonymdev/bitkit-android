@@ -149,8 +149,10 @@ class WalletSessions @Inject constructor() {
         val job = scope.launch(session, CoroutineStart.LAZY) {
             try {
                 block()
-            } catch (_: WalletSessionEnded) {
+            } catch (e: WalletSessionEnded) {
                 Logger.debug("Ended work of wiped wallet session '${session.id}'", context = TAG)
+                // Ends as cancelled, so whoever watches the job never takes it for finished work.
+                throw CancellationException("Wallet session '${session.id}' ended", e)
             }
         }
         if (session.track(job)) job.start() else job.cancel()

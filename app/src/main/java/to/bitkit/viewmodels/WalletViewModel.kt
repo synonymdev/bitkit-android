@@ -1049,7 +1049,7 @@ class WalletViewModel @Inject constructor(
      * Refresh wallet balances and channel state from the running node without a chain sync, so a
      * just-received payment is reflected immediately (e.g. when entering the transfer-to-savings flow).
      */
-    fun refreshBalances() = viewModelScope.launch {
+    fun refreshBalances() = walletSessions.launchIn(viewModelScope) {
         walletRepo.syncBalances()
         lightningRepo.syncState()
     }
@@ -1072,7 +1072,7 @@ class WalletViewModel @Inject constructor(
         walletRepo.cancelSyncByEvent()
         lightningRepo.clearPendingSync()
 
-        syncJob = viewModelScope.launch {
+        syncJob = walletSessions.launchIn(viewModelScope) {
             _isRefreshing.update { true }
             try {
                 walletRepo.syncNodeAndWallet(source = SyncSource.MANUAL)

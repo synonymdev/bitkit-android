@@ -7434,7 +7434,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun requestLnurlAuth(callback: String, k1: String, domain: String) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             lightningRepo.requestLnurlAuth(
                 callback = callback,
                 k1 = k1,

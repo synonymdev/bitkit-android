@@ -96,9 +96,11 @@ class LightningNodeService : Service() {
             lightningRepo.start(
                 eventHandler = nodeEventHandler,
             ).onSuccess {
-                walletRepo.setWalletExistsState()
-                walletRepo.refreshBip21()
-                walletRepo.syncBalances()
+                walletSessions.runBound {
+                    walletRepo.setWalletExistsState()
+                    walletRepo.refreshBip21()
+                    walletRepo.syncBalances()
+                }
             }.onFailure {
                 // The start gave way to a stop, so the next start command starts the node again.
                 if (it is NodeStartYieldedToStopError) hasStartedNode = false

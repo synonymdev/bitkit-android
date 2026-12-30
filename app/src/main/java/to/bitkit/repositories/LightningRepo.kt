@@ -2094,7 +2094,7 @@ class LightningRepo @Inject constructor(
         k1: String,
         callback: String,
         domain: String,
-    ): Result<String> = runCatching {
+    ): Result<String> = runSuspendCatching {
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
 
