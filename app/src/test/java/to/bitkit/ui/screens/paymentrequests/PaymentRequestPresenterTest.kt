@@ -1043,6 +1043,35 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tapped payment opens rather than another one though the other kind can't be read any more`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        hasAllRecurring = false
+        val tapped = listOf(payable(), due(1uL))
+        val opened = tapped.map { payment ->
+            var isLeftOut = true
+            // Stubbed so that none of the answers of the payment before runs.
+            doAnswer {
+                if (payment.isDuePeriod && !isLeftOut) throw PaykitRequestsError.RecordsNotListed()
+                listOfNotNull(payable(9), payment.takeUnless { it.isDuePeriod || isLeftOut })
+            }.whenever(requests).incomingRequests()
+            doAnswer {
+                if (!payment.isDuePeriod && !isLeftOut) throw PaykitRequestsError.RecordsNotListed()
+                if (payment.isDuePeriod && !isLeftOut) listOf(subscribed(payment)) else emptyList()
+            }.whenever(requests).recurringRequests()
+            doAnswer {
+                isLeftOut = false
+                throw PaykitRequestsError.RecordsNotListed()
+            }.whenever(requests).listedKeys()
+            val shown = mutableListOf<PaykitNextToOpen>()
+            presenter().apply { open(payment.key) }
+                .presentNext(areAllowancesOn = { true }, { true }) { shown += it }
+            shown.toList()
+        }
+
+        assertEquals(tapped.map { listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(it, null)) }, opened)
+    }
+
+    @Test
     fun `a tapped payment of a contact blocked since is told to be gone, whatever else can't be opened`() = test {
         whenever(requests.isSynced).thenReturn(true)
         hasAllRecurring = false
