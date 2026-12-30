@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -62,6 +61,9 @@ sealed interface PaykitAllowanceEvent {
     /** The request is above what the Allowance still pays, so it asks. */
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
 }
+
+/** An [event] with the number of the sign-in it is of, the only one that may hear of it. */
+data class PaykitAllowanceNotice(val signIn: Long, val event: PaykitAllowanceEvent)
 
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
 data class PaykitCoveredRequests(
@@ -246,12 +248,10 @@ class PaykitAutomaticPayments internal constructor(
     fun setOpenRequest(key: String?) = openRequest.update { key }
 
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
-    private val _events = Channel<Pair<Long, PaykitAllowanceEvent>>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+    private val _events = Channel<PaykitAllowanceNotice>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
 
     /** What the user is told, once and by one listener, each with the sign-in it is of still there. */
-    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow().mapNotNull { (of, event) ->
-        event.takeIf { of == signIn() }
-    }
+    val events: Flow<PaykitAllowanceNotice> = _events.receiveAsFlow().filter { it.signIn == signIn() }
 
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -1213,7 +1213,12 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private fun tell(event: PaykitAllowanceEvent) {
-        _events.trySend((signIn() ?: return) to event)
+        _events.trySend(PaykitAllowanceNotice(signIn() ?: return, event))
+    }
+
+    /** Keeps [notice] for the next listener of its sign-in, as this one left before the user could read it. */
+    fun tellLater(notice: PaykitAllowanceNotice) {
+        _events.trySend(notice)
     }
 
     /**
