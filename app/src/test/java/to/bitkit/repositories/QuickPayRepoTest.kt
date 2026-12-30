@@ -2274,6 +2274,43 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that spark tells as paid right after its lookup is shown as sent with its fee`() = test {
+        val (bolt11, hash) = testInvoice()
+        // Opened again, where an earlier try that failed ends nothing once Spark told, or sent and ended with an error.
+        val openedAgain = listOf(listOf(failedRow(hash)), listOf(pendingRow(hash)), null)
+        val endedWithError = listOf(listOf(pendingRow(hash)), null)
+        stubPayInvoiceFailure(NodeException.PaymentSendingFailed("send"))
+
+        val shown = openedAgain.map { true to it }.plus(endedWithError.map { false to it }).map { (isOpen, rows) ->
+            if (isOpen) assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+            shownWhenToldPaidDuringLookup(bolt11, hash, rows, isToldLate = true).also {
+                assertTrue(sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
+            }
+        }
+
+        assertEquals(List(shown.size) { QuickPaySessionEvent.Success(hash, amountWithFee = 503L) }, shown)
+        verify(pendingPaymentRepo, never()).track(any())
+        assertEquals(1_250L, spentCents(), "Each counts against the daily limit once")
+    }
+
+    @Test
+    fun `a send refused for an earlier one that spark told as paid says that the invoice is paid`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { Result.failure(PaymentPendingException(hash)) }
+
+        for (rows in listOf(null, listOf(pendingRow(hash)), listOf(failedRow(hash)))) {
+            val shown = shownWhenToldPaidDuringLookup(bolt11, hash, rows)
+            assertIs<QuickPayAlreadyPaidError>(assertIs<QuickPaySessionEvent.Error>(shown).error)
+        }
+
+        verify(pendingPaymentRepo, never()).track(any())
+        assertEquals(0L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
     fun `an earlier try's failure doesn't end a payment that spark told as paid`() = test {
         val (_, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
@@ -3108,20 +3145,25 @@ class QuickPayRepoTest : BaseUnitTest() {
         return dispatched
     }
 
-    private fun stubToldPaid(hash: String) {
-        whenever(lightningRepo.toldSparkSuccess(hash)).thenReturn(Event.PaymentSuccessful(hash, hash, null, 3_000uL))
+    private fun stubToldPaid(hash: String, isLate: Boolean = false) {
+        val paid = Event.PaymentSuccessful(hash, hash, null, 3_000uL)
+        whenever(lightningRepo.toldSparkSuccess(hash)).run { if (isLate) thenReturn(null, paid) else thenReturn(paid) }
     }
 
-    /** What a new screen of the invoice shows when Spark tells it as paid while [rows] are read. */
+    /**
+     * What a new screen of the invoice shows when Spark tells it as paid while [rows] are read, or, if [isToldLate],
+     * right after [rows] were first gone by.
+     */
     private suspend fun shownWhenToldPaidDuringLookup(
         bolt11: String,
         hash: String,
         rows: List<QuickPayReconcileRow>?,
+        isToldLate: Boolean = false,
     ): QuickPaySessionEvent {
         whenever(lightningRepo.toldSparkSuccess(hash)).thenReturn(null)
         val sut = repo(
             paymentLookup = QuickPayPaymentLookup {
-                stubToldPaid(hash)
+                stubToldPaid(hash, isLate = isToldLate)
                 rows
             },
         )

@@ -517,7 +517,7 @@ class QuickPayRepo @Inject constructor(
             // It can end while the payments are read, and they say nothing of the next payment of its invoice.
             if (opsByKey[invoiceHash] !== op) return@withLock
             val record = spend.matching(invoiceHash) ?: run {
-                emitPendingLocked(op)
+                emitSentOrPendingLocked(op)
                 return@withLock
             }
             val match = settlingRow(record, rows)
@@ -539,10 +539,10 @@ class QuickPayRepo @Inject constructor(
                         rows = rows,
                     )
                     if (outcome.kind == QuickPayCompletionKind.NONE) {
-                        emitPendingLocked(op)
+                        emitSentOrPendingLocked(op)
                     }
                 }
-                else -> emitPendingLocked(op)
+                else -> emitSentOrPendingLocked(op)
             }
         }
     }
@@ -809,7 +809,7 @@ class QuickPayRepo @Inject constructor(
             }
             // Refused for an earlier send of the invoice, which may have been paid since. A failed row proves nothing,
             // as the refusal can be for a retry of it still in flight, so anything else is tracked as pending.
-            if (rows != null && isEarlierSendPaid(invoiceHash, rows)) {
+            if (isEarlierSendPaid(invoiceHash, rows)) {
                 emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
                 removeOpLocked(op)
                 return false
@@ -828,7 +828,7 @@ class QuickPayRepo @Inject constructor(
         val remaining = spend.matching(invoiceHash)
         if (remaining != null) {
             op?.dispatched = true
-            op?.let { emitPendingLocked(it) }
+            op?.let { emitSentOrPendingLocked(it) }
             return false
         }
         if (op == null) return false
@@ -860,10 +860,12 @@ class QuickPayRepo @Inject constructor(
         if (pendingPaymentRepo.isPending(invoiceHash)) pendingPaymentRepo.resolve(resolution)
     }
 
-    private fun isEarlierSendPaid(invoiceHash: String, rows: List<QuickPayReconcileRow>): Boolean = rows.any {
-        it.isOutboundBolt11 && it.status == QuickPayReconcileRow.Status.SUCCEEDED &&
-            it.invoicePaymentHash.equals(invoiceHash, ignoreCase = true)
-    }
+    // Spark tells a send as paid before its list, and so [rows], does.
+    private fun isEarlierSendPaid(invoiceHash: String, rows: List<QuickPayReconcileRow>?): Boolean =
+        lightningRepo.toldSparkSuccess(invoiceHash) != null || rows.orEmpty().any {
+            it.isOutboundBolt11 && it.status == QuickPayReconcileRow.Status.SUCCEEDED &&
+                it.invoicePaymentHash.equals(invoiceHash, ignoreCase = true)
+        }
 
     private suspend fun detachSession(sessionId: String) {
         mutex.withLock {

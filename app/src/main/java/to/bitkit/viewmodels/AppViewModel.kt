@@ -1895,7 +1895,9 @@ class AppViewModel @Inject constructor(
             }
             if (isPending) return failPending(paymentHash, event.reason)
             // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
+            // It has no request before QuickPay reserved the invoice, or that of a screen that another one replaced.
             if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            if (isQuickPayHandling(paymentHash)) return
             if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.

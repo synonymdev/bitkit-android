@@ -15710,11 +15710,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `an earlier failure of its invoice leaves the QuickPay that Send shows as it is`() = test {
         val told = stubPaymentMessages()
         openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
-        val ignored = QuickPayCompletionOutcome(requestId = assertNotNull(sut.quickPayData.value).id)
-        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
-            .thenReturn(ignored)
+        val shown = QuickPayCompletionOutcome(requestId = assertNotNull(sut.quickPayData.value).id)
+        // Before QuickPay reserved the invoice, and that of a screen which another one replaced.
+        val hasNoId = QuickPayCompletionOutcome.None
+        val isReplaced = QuickPayCompletionOutcome(requestId = "closed")
+        val endedReplaced = isReplaced.copy(
+            kind = QuickPayCompletionKind.SETTLED_FAILURE,
+            invoicePaymentHash = "01",
+        )
 
-        for (isPending in listOf(false, true)) {
+        val outcomes = listOf(shown, hasNoId, isReplaced, endedReplaced).map { it to false }
+        for ((ignored, isPending) in outcomes + (shown to true) + (isReplaced to true)) {
+            whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+                .thenReturn(ignored)
             whenever(pendingPaymentRepo.isPending("01")).thenReturn(isPending)
             sut.sendEffect.test {
                 emitNodeEvent(failed("01"))
