@@ -35,6 +35,8 @@ internal class PaykitSharedRead<T> private constructor(
     class Timed<T>(val value: T, val atMs: Long)
 
     private interface Source<T> {
+        val hasBegun: Boolean
+
         /**
          * What was read last if [takes] takes it and it isn't from before [sinceMs], or else a new read, which it is
          * told of too. Null when that would have to ask the wallet as its turn comes, and [mayAsk] says no.
@@ -63,8 +65,13 @@ internal class PaykitSharedRead<T> private constructor(
         @Volatile
         private var last: Result<T>? = null
 
+        @Volatile
+        override var hasBegun = false
+            private set
+
         override fun forget() {
             last = null
+            hasBegun = false
         }
 
         override suspend fun read(
@@ -84,6 +91,7 @@ internal class PaykitSharedRead<T> private constructor(
                         ?.read?.takeIf { takes(it, false) }?.let { return@withLock it }
                     if (!mayAsk()) return@withLock null
                     val startedMs = nowMs()
+                    hasBegun = true
                     val value = ask(wallet)
                     Timed(value, readTimeMs(startedMs, nowMs())).also {
                         last = Result(wallet, current, it)
@@ -99,6 +107,9 @@ internal class PaykitSharedRead<T> private constructor(
 
     /** Whether it was read since the app started, or since [forget]. */
     val wasRead: Boolean get() = last != null
+
+    /** Whether a read of it began since the app started, or since [forget], also one that still goes on. */
+    val hasBegun: Boolean get() = source.hasBegun
 
     /** What was read last, however old, null until [wasRead]. */
     val lastValue: T? get() = last?.value
@@ -117,6 +128,8 @@ internal class PaykitSharedRead<T> private constructor(
     fun <P> part(expiriesMs: (P) -> List<Long>, select: (T) -> P): PaykitSharedRead<P> {
         fun of(read: Timed<T>) = Timed(select(read.value), read.atMs)
         val part = object : Source<P> {
+            override val hasBegun get() = source.hasBegun
+
             override suspend fun read(
                 wallet: NativeWallet,
                 sinceMs: Long,

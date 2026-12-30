@@ -54,6 +54,7 @@ import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.RequestLists
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
@@ -10096,6 +10097,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         turn.complete(Unit)
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
         assertEquals(1, told)
+        verify(wallet, times(2)).requestLists()
+    }
+
+    @Test
+    fun `requests read while the contacts' fetch names someone blocked are read again`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>()
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        val turn = CompletableDeferred<Unit>()
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+            turn.await()
+            listOf(BOB_BYTES)
+        }
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.requestLists()).doSuspendableAnswer {
+            // What the wallet has as it is asked
+            val lists = RequestLists(wallet.requests(), wallet.recurringRequests())
+            answer.await()
+            lists
+        }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        // Asks who is blocked only once it has some
+        val read = async { withoutPaidWith { requests.recurringRequests() } }
+        runCurrent()
+        verify(wallet).requestLists()
+
+        val marked = requestList(request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
+        whenever(wallet.requests()).thenReturn(marked)
+        whenever(wallet.allowList()).thenReturn(allowList(deny = listOf(BOB_BYTES)))
+        service.contacts()
+        assertEquals(1, told)
+        answer.complete(Unit)
+        turn.complete(Unit)
+
+        assertEquals(emptyList(), read.await())
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
         verify(wallet, times(2)).requestLists()
     }
 
