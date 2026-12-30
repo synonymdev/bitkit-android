@@ -1018,6 +1018,39 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `one-time requests open though the subscriptions stay unread, whose due payments stay counted`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val due = due(1uL)
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due)) }
+        val sut = presenter()
+        sut.presentNext({ false }) { _, _ -> }
+        assertEquals(1, sut.payableCount.first())
+        whenever(requests.listedProposals()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.listedKeys()).doSuspendableAnswer { awaitCancellation() }
+        val request = payable()
+        whenever(requests.incomingRequests()).thenReturn(listOf(request))
+        posted = setOf(due.key, payable(2).key)
+        clearInvocations(notifications)
+        val opened = mutableListOf<PaykitNextToOpen>()
+
+        sut.open("subscription:${proposal().key}")
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
+        assertEquals(2, sut.payableCount.first())
+
+        // A payment tapped meanwhile waits for the subscriptions, and nothing opens in its place.
+        whenever(requests.incomingRequests()).thenAnswer {
+            sut.open(due.key)
+            listOf(request)
+        }
+        sut.open("subscription:${proposal().key}")
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+        assertEquals(1, opened.size)
+        verify(notifications, never()).removeSettled(any(), any())
+    }
+
+    @Test
     fun `no allowance opens once they are switched off while it is read, and its notification goes`() = test {
         whenever(requests.isSynced).thenReturn(true)
         listedAsks = listOf(allowance("4"))

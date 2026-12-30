@@ -182,7 +182,10 @@ class PaymentRequestPresenter internal constructor(
             val notified = notifications.posted()
             val notifiedOffers = notifications.postedOffers()
             if (unread != PaykitOffer.Kind.ALLOWANCE && proposals?.presentAllowance() == true) return
-            if (unread == PaykitOffer.Kind.SUBSCRIPTION) return
+            if (unread == PaykitOffer.Kind.SUBSCRIPTION) {
+                presentRequest(identity, started, isSynced, recurring = null, notified, canPresent, present)
+                return
+            }
             val recurring = runSuspendCatching { withoutPaidWith { requests.recurringForLists() } }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
@@ -190,7 +193,8 @@ class PaymentRequestPresenter internal constructor(
             }
             if (isSynced) removeSettledReminders(notified, recurring)
             if (proposals?.presentSubscription(recurring.requests) == true) return
-            val isOpened = presentRequest(identity, started, isSynced, recurring, notified, canPresent, present)
+            val isOpened =
+                presentRequest(identity, started, isSynced, recurring.requests, notified, canPresent, present)
             if (isSynced && !isOpened && unread == null) removeSettledOffers(notifiedOffers, recurring, areAllowancesOn)
         }
     }
@@ -263,17 +267,20 @@ class PaymentRequestPresenter internal constructor(
     private suspend fun listedAllowances(areOn: suspend () -> Boolean): PaykitListedAllowances =
         PaykitListedAllowances.whileOn(areOn) { allowances.listed() }
 
-    /** Whether one opened or a tapped one holds the others back, or this check is over. */
+    /**
+     * Whether one opened or a tapped one holds the others back, or this check is over. Without [recurring], which
+     * weren't read, it goes by the one-time requests alone and leaves the rest as it was.
+     */
     private suspend fun presentRequest(
         identity: String,
         started: Int,
         isSynced: Boolean,
-        recurring: PaykitRecurringRead,
+        recurring: List<PaykitIncomingRequest>?,
         notified: Set<String>,
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ): Boolean {
-        val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring.requests) }.getOrElse {
+        val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring.orEmpty()) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
             return false
         }
@@ -281,18 +288,20 @@ class PaymentRequestPresenter internal constructor(
         val open = unpaid.filter { it.isOpen && !requests.isWalletPaused }.mapTo(mutableSetOf()) { it.key }
         val expired = synchronized(lock) {
             if (generation != started) return true
-            val waiting = payable.getAndUpdate { open }
+            val waiting = payable.getAndUpdate { last ->
+                if (recurring == null) open + last.filter(PaykitIncomingRequest::isPeriod) else open
+            }
             // The end of the tapped one is told as the answer to the tap.
             val unopened = waiting - requests.paying.value - setOfNotNull(requested)
             incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
         }
         if (expired.isNotEmpty()) _expired.tryEmit(expired)
         val isOpened =
-            presentRequested(incoming, unpaid, recurring.requests, isSynced, started, canPresent, present) ||
+            presentRequested(incoming, unpaid, recurring, isSynced, started, canPresent, present) ||
                 // Until the feed was read, the store may still hold requests paid or withdrawn since.
                 isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
         // Only then, as what tidies up asks the wallet too, and the payment that opened needs it now.
-        if (isSynced && !isOpened) tidyUp(identity, started, incoming, unpaid, notified)
+        if (isSynced && !isOpened && recurring != null) tidyUp(identity, started, incoming, unpaid, notified)
         return isOpened
     }
 
@@ -474,7 +483,7 @@ class PaymentRequestPresenter internal constructor(
     private suspend fun presentRequested(
         incoming: List<PaykitIncomingRequest>,
         unpaid: List<PaykitIncomingRequest>,
-        recurring: List<PaykitIncomingRequest>,
+        recurring: List<PaykitIncomingRequest>?,
         isSynced: Boolean,
         started: Int,
         canPresent: suspend () -> Boolean,
@@ -482,10 +491,10 @@ class PaymentRequestPresenter internal constructor(
     ): Boolean {
         val key = synchronized(lock) { requested } ?: return false
         // Until it can open.
-        if (PaykitOffer.kindOf(key) != null) return true
+        if (PaykitOffer.kindOf(key) != null || recurring == null && incoming.none { it.key == key }) return true
         val request = unpaid.firstOrNull { it.key == key && it.isOpen }
         val listed = request ?: incoming.firstOrNull { it.key == key }
-            ?: recurring.firstNotNullOfOrNull { it.payment(key) }
+            ?: recurring?.firstNotNullOfOrNull { it.payment(key) }
         val mayWait = isSynced && listed == null && runSuspendCatching { requests.listedKeys() }.getOrNull() == null
         if (request == null && !isSynced || !canPresent()) return true
         synchronized(lock) {
