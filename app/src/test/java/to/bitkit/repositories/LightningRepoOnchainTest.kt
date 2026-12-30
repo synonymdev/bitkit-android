@@ -54,6 +54,7 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainRebroadcastOutcome
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
@@ -75,6 +76,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -215,6 +217,35 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     private fun monitor(vararg types: String, selected: String = "nativeSegwit") {
         settings.value = SettingsData(selectedAddressType = selected, addressTypesToMonitor = types.toList())
     }
+
+    // region a transaction sent again unchanged
+
+    @Test
+    fun `a sync follows a rebroadcast with any answer`() = test {
+        val answers = listOf(
+            OnchainRebroadcastOutcome.Accepted,
+            OnchainRebroadcastOutcome.Unknown,
+            OnchainRebroadcastOutcome.Refused("FEE_TOO_LOW"),
+        )
+        for (answer in answers) {
+            whenever(backend.rebroadcast("txid")).thenReturn(answer)
+            assertEquals(answer, sut.rebroadcastOnchain("txid").getOrThrow())
+        }
+        verify(starter, times(answers.size)).afterOwnTransaction()
+    }
+
+    @Test
+    fun `an error of a rebroadcast reaches the caller and asks for a sync`() = test {
+        val failure = OnchainWalletException.InputsAlreadySpent()
+        doSuspendableAnswer { throw failure }.whenever(backend).rebroadcast("txid")
+
+        assertSame(failure, sut.rebroadcastOnchain("txid").exceptionOrNull())
+
+        verify(starter, never()).afterOwnTransaction()
+        verify(starter).requestSync(OnchainSyncReason.SEND_REFUSED)
+    }
+
+    // endregion
 
     // region child fee rate
 

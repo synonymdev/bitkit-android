@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.serialization.json.Json
@@ -16,6 +17,7 @@ import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -791,4 +793,93 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             assertEquals(1, sends)
         }
     }
+
+    // region a dropped payment that is sent again unchanged
+
+    private fun sendAgain(f: Fixture, outcome: suspend () -> OnchainSendOutcome) {
+        f.wallet.retry = { attempt, _, _ ->
+            PreparedOnchainSend(f.receipt(requireNotNull(attempt.txid))) {
+                it()
+                outcome()
+            }
+        }
+    }
+
+    private fun Fixture.coordinator() =
+        OnchainSendCoordinator(store, OnchainPreparedSenderAdapter(wallet), wallet, testDispatcher)
+
+    @Test
+    fun `an accepted second copy closes the attempt with its one version and the next send is admitted`() = test {
+        for (isMax in listOf(false, true)) {
+            val f = Fixture()
+            val attempt = f.admit(isMax)
+            f.store.retainPreparedReceipt(attempt.attemptId, 0, f.receipt(), false)
+            val open = f.store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(firstTxid), 0)
+            sendAgain(f) { OnchainSendOutcome.Accepted(firstTxid) }
+
+            val outcome = f.coordinator().retryOriginal(open.attemptId, open.walletId, 1uL) {}.getOrThrow()
+
+            assertEquals(OnchainSendOutcome.Accepted(firstTxid), outcome)
+            val closed = requireNotNull(f.store.current())
+            assertEquals(listOf(firstTxid), closed.candidateTxids)
+            assertEquals(1_000uL, closed.amountSats)
+            assertEquals(OnchainSendEvidence.Accepted, closed.evidence)
+            f.store.markLocalFollowupComplete(closed.attemptId, 0)
+            assertEquals(false, f.store.current()?.blocksNextSend)
+        }
+    }
+
+    @Test
+    fun `a refused second copy keeps the attempt and its versions and tells the reason`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        val refused = OnchainSendOutcome.Unknown(firstTxid, refusal = "FEE_TOO_LOW")
+        sendAgain(f) { refused }
+
+        assertEquals(refused, f.coordinator().retryOriginal(open.attemptId, open.walletId, 1uL) {}.getOrThrow())
+
+        val kept = requireNotNull(f.store.current())
+        assertEquals(OnchainSendEvidence.Unknown, kept.evidence)
+        assertEquals(open.candidateTxids, kept.candidateTxids)
+        assertTrue(kept.blocksNextSend)
+    }
+
+    @Test
+    fun `a second copy that was not handed over leaves the attempt as it was`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        sendAgain(f) { throw PreparedOnchainSendRefused(OnchainWalletException.Connection("offline")) }
+
+        val result = f.coordinator().retryOriginal(open.attemptId, open.walletId, 1uL) {}
+
+        assertTrue(result.exceptionOrNull() is OnchainSendNotDispatchedError)
+        val kept = requireNotNull(f.store.current())
+        assertEquals(open.evidence, kept.evidence)
+        assertEquals(open.txid, kept.txid)
+        assertEquals(open.candidateTxids, kept.candidateTxids)
+        assertEquals(open.candidateMiningFees, kept.candidateMiningFees)
+        assertTrue(kept.blocksNextSend)
+    }
+
+    @Test
+    fun `a second copy is not sent without its approval or its checks`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        var sent = 0
+        sendAgain(f) { OnchainSendOutcome.Accepted(firstTxid).also { sent++ } }
+
+        f.coordinator().retryOriginal(
+            open.attemptId,
+            open.walletId,
+            1uL,
+            approvePrepared = { error("declined") },
+        ) {}
+        f.coordinator().retryOriginal(open.attemptId, open.walletId, 1uL) { error("request ended") }
+
+        assertEquals(0, sent)
+        assertEquals(open.candidateTxids, f.store.current()?.candidateTxids)
+        assertEquals(open.evidence, f.store.current()?.evidence)
+    }
+
+    // endregion
 }

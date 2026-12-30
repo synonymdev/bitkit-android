@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
+import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
@@ -178,8 +179,9 @@ internal class OnchainCoreSend(
     }
 
     /**
-     * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. When
-     * it tracks none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
+     * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. One that
+     * was dropped is sent again unchanged at its own rate, and a lower rate is refused with that rate. When it tracks
+     * none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
      * the wallet does not list are refused as they are: it waits for no sync, and the attempt stays.
      */
     suspend fun prepareRetry(
@@ -192,6 +194,14 @@ internal class OnchainCoreSend(
         val view = WalletView.read(open.wallet)
         val tracked = attempt.candidateTxids.lastOrNull { view.isTracked(it) }
         if (tracked != null) {
+            val dropped = view.rows[tracked.lowercase()]?.takeIf { it.state == OnchainBroadcastState.DROPPED }
+            val ownRate = attempt.rateOf(tracked)
+            if (dropped != null && ownRate != null && satsPerVByte <= ownRate) {
+                if (satsPerVByte < ownRate) {
+                    throw OnchainWalletException.ReplacementFeeTooLow(ownRate.toFeeRate().satPerKwu)
+                }
+                return sendAgain(open, attempt, dropped, deadline)
+            }
             val bump = open.wallet.prepareBumpFeeByRbf(tracked, satsPerVByte.toFeeRate())
             return wrap(open, bump, attempt.address, deadline)
         }
@@ -204,6 +214,57 @@ internal class OnchainCoreSend(
         )
         return wrap(open, prepared, attempt.address, deadline)
     }
+
+    /**
+     * The transaction of [entry] as the journal holds it. It holds no coins, so its release does nothing. A refusal is
+     * `Unknown`: the transaction went out before, and only a sync settles what became of it.
+     */
+    private suspend fun sendAgain(
+        open: OnchainOpenWallet,
+        attempt: OnchainSendAttempt,
+        entry: OnchainPendingBroadcast,
+        deadline: Instant?,
+    ): PreparedOnchainSend {
+        val txid = entry.txid.lowercase()
+        val receipt = OnchainPreparedReceipt(
+            txid = txid,
+            inputs = runSuspendCatching { stored(txid) }.getOrNull()?.inputs ?: requireNotNull(attempt.originalInputs),
+            address = attempt.address,
+            amountSats = attempt.amountSats,
+            miningFeeSats = entry.feeSats,
+        )
+        return PreparedOnchainSend(receipt, isCurrent = open.isOpen) { beforeDispatch ->
+            runSuspendCatching {
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+                ensureDeadline(deadline)
+                beforeDispatch()
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+            }.onFailure {
+                throw if (it is ServiceError.PaymentDeadlineExpired) it else PreparedOnchainSendRefused(it)
+            }
+            val outcome = runSuspendCatching { rebroadcast(open.wallet, txid) }.getOrElse {
+                // bitkit-core throws its own errors before the hand-over; an internal one can come later
+                val isBefore = it is OnchainWalletException && it !is OnchainWalletException.Internal
+                throw if (isBefore) PreparedOnchainSendRefused(it) else it
+            }
+            when (outcome) {
+                OnchainRebroadcastOutcome.Accepted -> OnchainSendOutcome.Accepted(txid, feeSats = entry.feeSats)
+                OnchainRebroadcastOutcome.Unknown -> OnchainSendOutcome.Unknown(txid, entry.feeSats)
+                is OnchainRebroadcastOutcome.Refused ->
+                    OnchainSendOutcome.Unknown(txid, entry.feeSats, refusal = outcome.reason)
+            }
+        }
+    }
+
+    suspend fun rebroadcast(wallet: OnchainWalletInterface, txid: String): OnchainRebroadcastOutcome =
+        when (val result = wallet.rebroadcastTransaction(txid)) {
+            is OnchainRebroadcastResult.Accepted -> OnchainRebroadcastOutcome.Accepted
+            is OnchainRebroadcastResult.Unknown -> OnchainRebroadcastOutcome.Unknown
+            is OnchainRebroadcastResult.Refused -> OnchainRebroadcastOutcome.Refused(result.reason.toString())
+        }
+
+    suspend fun pendingBroadcasts(wallet: OnchainWalletInterface): List<OnchainPendingBroadcastEntry> =
+        wallet.listPendingBroadcasts().map { it.toEntry() }
 
     /**
      * A send of everything the original coins hold to one own address, so it conflicts with every transaction of
@@ -432,3 +493,21 @@ internal class OnchainCoreSend(
 }
 
 private fun OnchainOutpoint.toCore() = OnchainOutPoint(txid, vout)
+
+private fun OnchainPendingBroadcast.toEntry() = OnchainPendingBroadcastEntry(
+    txid = txid.lowercase(),
+    state = when (state) {
+        OnchainBroadcastState.UNKNOWN -> OnchainPendingBroadcastEntry.State.UNKNOWN
+        OnchainBroadcastState.ACCEPTED -> OnchainPendingBroadcastEntry.State.ACCEPTED
+        OnchainBroadcastState.DROPPED -> OnchainPendingBroadcastEntry.State.DROPPED
+    },
+    kind = when (kind) {
+        OnchainBroadcastKind.SEND -> OnchainPendingBroadcastEntry.Kind.SEND
+        OnchainBroadcastKind.SEND_ALL -> OnchainPendingBroadcastEntry.Kind.SEND_ALL
+        OnchainBroadcastKind.FEE_BUMP -> OnchainPendingBroadcastEntry.Kind.FEE_BUMP
+        OnchainBroadcastKind.CPFP -> OnchainPendingBroadcastEntry.Kind.CPFP
+    },
+    feeSats = feeSats,
+    replacesTxid = replacesTxid?.lowercase(),
+    createdAt = Instant.fromEpochSeconds(createdAt.toLong()),
+)

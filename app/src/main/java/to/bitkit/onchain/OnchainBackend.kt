@@ -38,7 +38,40 @@ sealed interface OnchainSendOutcome {
 
     /** Refused by ldk-node while an earlier delivery stays possible. The core wallet never returns it. */
     data class Rejected(override val txid: String, val reason: String) : OnchainSendOutcome
-    data class Unknown(override val txid: String, val feeSats: ULong? = null) : OnchainSendOutcome
+
+    /**
+     * [refusal] is the server's answer when it refused a transaction that went out before. An earlier copy can still
+     * confirm, so that is no proof that nothing was sent.
+     */
+    data class Unknown(
+        override val txid: String,
+        val feeSats: ULong? = null,
+        val refusal: String? = null,
+    ) : OnchainSendOutcome
+}
+
+/**
+ * A row of the wallet's broadcast records, [txid] and [replacesTxid] in lower case. It names no address, amount or
+ * recipient.
+ */
+data class OnchainPendingBroadcastEntry(
+    val txid: String,
+    val state: State,
+    val kind: Kind,
+    val feeSats: ULong,
+    val replacesTxid: String?,
+    val createdAt: Instant,
+) {
+    /** `DROPPED`: two syncs did not find it. Its coins are spendable again, and another node can still hold it. */
+    enum class State { UNKNOWN, ACCEPTED, DROPPED }
+    enum class Kind { SEND, SEND_ALL, FEE_BUMP, CPFP }
+}
+
+/** The answer to a transaction that was sent again unchanged. No value says that no node has it. */
+sealed interface OnchainRebroadcastOutcome {
+    data object Accepted : OnchainRebroadcastOutcome
+    data object Unknown : OnchainRebroadcastOutcome
+    data class Refused(val reason: String) : OnchainRebroadcastOutcome
 }
 
 /** What the wallet tells of an attempt's transactions. No value says that nothing was sent. */
@@ -95,7 +128,8 @@ data class OnchainPreparedReceipt(
 /**
  * Nothing was sent. The one signal for it, thrown inside the dispatch block: the handle refused before the wallet's
  * broadcast was entered, or the core wallet answered that it refused the only copy, or its broadcast threw and a
- * read right after it on the same open wallet finds neither a broadcast record nor the transaction.
+ * read right after it on the same open wallet finds neither a broadcast record nor the transaction. For a dropped
+ * transaction that is sent again it speaks of that call only: the earlier copy stays in the journal.
  */
 internal class PreparedOnchainSendRefused(cause: Throwable) : AppError(cause)
 
@@ -165,7 +199,10 @@ interface OnchainSendWallet {
         deadline: Instant?,
     ): PreparedOnchainSend
 
-    /** The same payment again at [satsPerVByte]: it conflicts with every transaction the attempt holds. */
+    /**
+     * The same payment again at [satsPerVByte]: it conflicts with every transaction the attempt holds. When the newest
+     * one was dropped and [satsPerVByte] is its own rate, it is that transaction, sent again unchanged.
+     */
     suspend fun prepareRetry(attempt: OnchainSendAttempt, satsPerVByte: ULong, deadline: Instant?): PreparedOnchainSend
 
     /** Spends the attempt's original coins back to the wallet, so none of its transactions can confirm. */
@@ -239,6 +276,15 @@ interface OnchainBackend : OnchainSendWallet {
 
     /** [cpfpFeeRate] for both to pay [targetSatsPerVByte] together, without a question to the server. */
     suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong
+
+    /** The wallet's broadcast records, oldest first. */
+    suspend fun pendingBroadcasts(): List<OnchainPendingBroadcastEntry>
+
+    /**
+     * Sends the transaction [txid] again unchanged, only ever after a tap. From then on its entry is `UNKNOWN` unless
+     * the server accepts it, and its coins count as spent. Throws when it was not handed over.
+     */
+    suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome
 
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
     suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome

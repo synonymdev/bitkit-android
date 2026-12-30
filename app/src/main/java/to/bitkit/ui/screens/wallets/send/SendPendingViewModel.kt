@@ -219,7 +219,11 @@ class SendPendingViewModel @Inject constructor(
                             recoveredTxid = completed?.txid.takeUnless { original.isTransfer },
                             recoveredTransfer = completed?.takeIf { original.isTransfer },
                             recoveryAttempt = if (completed != null) null else it.recoveryAttempt,
-                            recoveryError = (outcome as? OnchainSendOutcome.Rejected)?.reason,
+                            recoveryError = when (outcome) {
+                                is OnchainSendOutcome.Rejected -> outcome.reason
+                                is OnchainSendOutcome.Unknown -> outcome.refusal
+                                is OnchainSendOutcome.Accepted -> null
+                            },
                             currentTxid = completed?.txid ?: outcome.txid,
                             sentFeeRate = maxOf(it.sentFeeRate, feeRateSatsPerVByte),
                         )

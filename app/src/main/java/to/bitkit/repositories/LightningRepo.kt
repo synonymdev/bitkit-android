@@ -114,6 +114,7 @@ import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainRebroadcastOutcome
 import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendAllQuote
@@ -4054,6 +4055,21 @@ class LightningRepo @Inject constructor(
             )
         }
     }
+
+    /**
+     * Sends [txid] again unchanged, only ever after a tap, and lets the wallet sync after it. A refusal is no proof
+     * that no node has the transaction. A failure means that it was not handed over, or not known to be.
+     */
+    suspend fun rebroadcastOnchain(txid: Txid): Result<OnchainRebroadcastOutcome> =
+        withOnchainWallet("rebroadcastOnchain") {
+            requireWalletRestoreComplete()
+            runSuspendCatching { onchainBackend.rebroadcast(txid) }
+                .onSuccess { onchainStarter.get().afterOwnTransaction() }
+                .onFailure {
+                    Logger.error("Failed to send '$txid' again: ${redacted(it)}", context = TAG)
+                    onchainStarter.get().requestSync(OnchainSyncReason.SEND_REFUSED)
+                }
+        }
 
     suspend fun accelerateByCpfp(
         originalTxId: Txid,

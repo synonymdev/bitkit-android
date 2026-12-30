@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
+import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletAccount
 import com.synonym.bitkitcore.OnchainWalletException
@@ -39,6 +40,9 @@ internal class FakeCoreWallet(
     var send: (ULong, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send") }
     var sendAll: (String, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send all") }
     var bump: (String, ULong) -> CorePrepared = { _, _ -> error("no bump") }
+
+    val rebroadcasts = mutableListOf<String>()
+    var rebroadcast: (String) -> OnchainRebroadcastResult = { error("no rebroadcast") }
 
     /** As bitkit-core: a prepared send holds its coins until it is cancelled, and no other is built from them. */
     var holdsCoins = false
@@ -99,6 +103,11 @@ internal class FakeCoreWallet(
     ): CorePrepared {
         built += "all $address ${feeRate.satPerKwu} ${utxosToSpend?.size}"
         return holding(utxosToSpend) { sendAll(address, feeRate.satPerKwu, utxosToSpend) }
+    }
+
+    override suspend fun rebroadcastTransaction(txid: String): OnchainRebroadcastResult {
+        rebroadcasts += txid
+        return rebroadcast(txid)
     }
 
     override suspend fun prepareBumpFeeByRbf(txid: String, feeRate: OnchainFeeRate): CorePrepared {
