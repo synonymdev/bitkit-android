@@ -1246,5 +1246,18 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `coins that cannot be picked are the wallet's choice, and a send that was left picks none`() = test {
+        settings.value = settings.value.copy(
+            coinSelectAuto = true,
+            coinSelectPreference = CoinSelectionPreference.Consolidate,
+        )
+        whenever(backend.spendableOutputs()).doSuspendableAnswer { throw OnchainWalletException.Connection("refused") }
+        assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
+
+        whenever(backend.spendableOutputs()).doSuspendableAnswer { throw CancellationException("left") }
+        assertFailsWith<CancellationException> { sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS) }
+    }
+
     // endregion
 }

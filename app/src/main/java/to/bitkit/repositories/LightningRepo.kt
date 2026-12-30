@@ -3558,12 +3558,12 @@ class LightningRepo @Inject constructor(
         satsPerVByte: ULong,
         address: Address? = null,
     ): List<OnchainUtxo>? = withContext(bgDispatcher) {
-        return@withContext runCatching {
+        return@withContext runSuspendCatching {
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
-                    return@withContext coinsToConsolidate(sats, satsPerVByte, address)
+                    return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address)
                 }
 
                 val coinSelectionAlgorithm = coinSelectionPreference.toCoinSelectAlgorithm().getOrThrow()
@@ -3581,6 +3581,8 @@ class LightningRepo @Inject constructor(
             } else {
                 null // let the wallet choose
             }
+        }.onFailure {
+            Logger.warn("Failed to pick UTXOs, the wallet picks them: ${redacted(it)}", context = TAG)
         }.getOrNull()
     }
 
