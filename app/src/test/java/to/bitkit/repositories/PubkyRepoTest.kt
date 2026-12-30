@@ -1923,6 +1923,15 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `loadProfile retries a failed own profile resolution once`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        // An empty answer for the own profile gets a second look too.
+        stubProfileReads(VALID_SELF_KEY, { null }, { createPubkyProfile(name = "Found") })
+        clearInvocations(pubkyService)
+
+        sut.loadProfile()
+
+        assertEquals("Found", sut.profile.value?.name)
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
             .thenAnswer { throw TestAppError("Network error") }
         clearInvocations(pubkyService)
@@ -6708,6 +6717,28 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
         verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+
+        // The second try's empty answer is final.
+        stubProfileReads(VALID_CONTACT_KEY_B, { throw TestAppError("Network error") }, { null })
+
+        val fetched = sut.fetchContactProfile(VALID_CONTACT_KEY_B)
+
+        assertEquals(PubkyProfile.placeholder(VALID_CONTACT_KEY_B), fetched.getOrNull())
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)
+    }
+
+    @Test
+    fun `addContact reads a contact without a profile once and saves the placeholder`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyService)
+        val startedAt = testScheduler.currentTime
+
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+        assertEquals(startedAt, testScheduler.currentTime)
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+        verify(pubkyService, times(1)).fetchBitkitProfileCopy(VALID_CONTACT_KEY_A)
     }
 
     @Test
@@ -8874,12 +8905,14 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.initialize()
         assertNull(sut.profile.value)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
-        stubProfileRead(VALID_SELF_KEY, "Me")
+        stubProfileReads(VALID_SELF_KEY, { null }, { createPubkyProfile(name = "Me") })
         stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        clearInvocations(pubkyService)
 
         assertTrue(sut.prepareImport().isSuccess)
 
         assertEquals("Me", sut.pendingImportProfile.value?.name)
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
         val follows = sut.pendingImportContacts.first { follows -> follows.all { it.name == "Alice" } }
         assertEquals(listOf(VALID_CONTACT_KEY_A), follows.map { it.publicKey })
     }
@@ -9955,10 +9988,15 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `fetchContactProfile should fall back to placeholder when remote profile is missing`() = test {
+        val startedAt = testScheduler.currentTime
+
         val result = sut.fetchContactProfile(VALID_CONTACT_KEY_A)
 
         assertTrue(result.isSuccess)
         assertEquals(PubkyProfile.placeholder(VALID_CONTACT_KEY_A), result.getOrNull())
+        assertEquals(startedAt, testScheduler.currentTime)
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+        verify(pubkyService, times(1)).fetchBitkitProfileCopy(VALID_CONTACT_KEY_A)
     }
 
     @Test
