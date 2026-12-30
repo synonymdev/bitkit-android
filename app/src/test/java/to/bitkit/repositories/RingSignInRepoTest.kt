@@ -105,7 +105,7 @@ class RingSignInRepoTest : BaseUnitTest() {
             RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.hasSignerKey()).thenReturn(false)
+        whenever(paykitWalletService.mayGetRingKey()).thenReturn(false)
         whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(false)
         // One of Ring's, unless a test signs in with one made in Bitkit.
         whenever(paykitWalletService.signedInPubky()).thenAnswer { paykitWalletService.ringPubky() }
@@ -331,7 +331,7 @@ class RingSignInRepoTest : BaseUnitTest() {
     fun `a sign-in the app was closed during stays undecided until the wallet told`() = test {
         val inUse = CompletableDeferred<Unit>()
         whenever(paykitWalletService.awaitInUse()).doSuspendableAnswer { inUse.await() }
-        whenever(paykitWalletService.hasSignerKey()).thenReturn(true)
+        whenever(paykitWalletService.mayGetRingKey()).thenReturn(true)
         whenever(paykitWalletService.start()).thenReturn(false)
         restartUndecided()
         signIn.value = adopted

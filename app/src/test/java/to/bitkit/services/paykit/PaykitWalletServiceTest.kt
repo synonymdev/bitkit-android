@@ -1296,6 +1296,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `ring's key may still come unless ring doesn't have the pubky, and never with payments off`() = test {
+        stubRingIdentity()
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("no answer")))
+        val answers = listOf(
+            Result.success(persistentListOf(RING_PUBKY)) to true,
+            Result.failure<ImmutableList<String>>(AppError("no answer")) to true,
+            Result.success(persistentListOf<String>()) to false,
+            Result.failure<ImmutableList<String>>(RingUnavailableError()) to false,
+        )
+        for ((listed, mayCome) in answers) {
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(listed)
+            assertEquals(mayCome, sut.mayGetRingKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+        }
+
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        assertFalse(sut.mayGetRingKey(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+        assertFalse(sut.mayGetRingKey(paymentsAvailable = true, dispatchOrigin = null))
+        isPaykitSwitchOn.value = false
+        assertFalse(sut.mayGetRingKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+    }
+
+    @Test
     fun `the signer's key of bitkit's own identity is here, and one that can't be read counts as none`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         assertTrue(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))

@@ -888,6 +888,26 @@ class PaykitWalletService @Inject constructor(
         }
 
     /**
+     * Whether a wallet may still open with the key Pubky Ring shares for the signed-in identity: payments on, a
+     * Dispatch set, and nothing says that Ring doesn't have the pubky. Unlike with [hasSignerKey], a key that can't be
+     * read now counts, as while Ring is updated.
+     */
+    suspend fun mayGetRingKey(): Boolean =
+        mayGetRingKey(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun mayGetRingKey(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) {
+            if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
+                return@withContext false
+            }
+            val pubky = runSuspendCatching { ringPubky() }.getOrElse { return@withContext true }
+                ?: return@withContext false
+            sharedPubkyClient.listRingIdentities()
+                .fold({ it.any { PubkyPublicKeyFormat.matches(it, pubky) } }, { it !is RingUnavailableError })
+        }
+
+    /**
      * Whether Pubky Ring removed Bitkit from [pubky], the signed-in one by default, and hasn't approved it again. Until
      * it has, Bitkit neither opens its app nor signs the identity in by itself.
      */

@@ -350,7 +350,7 @@ class RingSignInRepo @Inject constructor(
             // Only an open wallet or a refused one told. Where none can open, as with payments off, nothing would use
             // Ring's approval.
             paykitWalletService.nativeWallet == null && !paykitWalletService.isRefused.value &&
-                paykitWalletService.hasSignerKey() -> return@withContext
+                paykitWalletService.mayGetRingKey() -> return@withContext
             else -> pubkyRepo.completeRingAdoption()
         }
         endUndecided()
