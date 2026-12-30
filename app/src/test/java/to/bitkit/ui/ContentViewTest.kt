@@ -1,6 +1,11 @@
 package to.bitkit.ui
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.mock
@@ -44,6 +50,9 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContentViewTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
     @Test
     fun `a saved contact replaces add contact opened with another key form`() {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
@@ -208,22 +217,116 @@ class ContentViewTest {
     fun `pending profile opens once and rearms after completion or cold start`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, true, true, false))
-        assertFalse(navigation.shouldNavigate(true, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, false, true, true))
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
-        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, true, true))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, false, "a", true, openPageId = null))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, "a", true, openPageId = null))
+    }
+
+    @Test
+    fun `pending profile doesn't open again after leaving a page something else opened`() {
+        val navigation = PubkyProfileSetupNavigation()
+
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+    }
+
+    @Test
+    fun `pending profile opens for the next pubky though the page of the one before is still there`() {
+        val navigation = PubkyProfileSetupNavigation()
+
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        // Signed out over it, then back on it.
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = "1"))
+        assertTrue(navigation.shouldNavigate(true, true, "b", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = "2"))
+        assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = null))
+    }
+
+    @Test
+    fun `a profile page that was open stays as it was once android restores the screens`() {
+        val tester = StateRestorationTester(composeRule)
+        var isPending: Boolean? by mutableStateOf(true)
+        var publicKey: String? by mutableStateOf("a")
+        var openPageId: String? by mutableStateOf("1")
+        var opened = 0
+        tester.setContent {
+            PubkyProfileSetupEffect(true, isPending, publicKey, canNavigate = true, openPageId) { opened++ }
+        }
+        composeRule.waitForIdle()
+
+        // Another page is open over it, as from the menu.
+        openPageId = null
+        composeRule.waitForIdle()
+        // Neither the stored value nor the session is there at first once Android ended the app.
+        isPending = null
+        publicKey = null
+        tester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+        isPending = true
+        composeRule.waitForIdle()
+        publicKey = "a"
+        composeRule.waitForIdle()
+        assertEquals(0, opened)
+
+        // Back on it, it is still the first pubky's.
+        openPageId = "1"
+        publicKey = "b"
+        composeRule.waitForIdle()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun `a profile page that takes the place of another is known for its own pubky`() {
+        var publicKey: String? by mutableStateOf("a")
+        var openPageId: String? by mutableStateOf("1")
+        var opened = 0
+        composeRule.setContent {
+            PubkyProfileSetupEffect(true, isPending = true, publicKey, canNavigate = true, openPageId) { opened++ }
+        }
+        composeRule.waitForIdle()
+        publicKey = "b"
+        composeRule.waitForIdle()
+        assertEquals(1, opened)
+
+        openPageId = "2"
+        composeRule.waitForIdle()
+        publicKey = "c"
+        composeRule.waitForIdle()
+        assertEquals(2, opened)
+    }
+
+    @Test
+    fun `pending profile takes the place of the wallet's own page, also of a restored one`() {
+        val navigation = PubkyProfileSetupNavigation()
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = "1"))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "2"))
+
+        val restored = PubkyProfileSetupNavigation(openPage = "1" to null)
+        assertTrue(restored.shouldNavigate(true, true, "a", true, openPageId = "1"))
+    }
+
+    @Test
+    fun `pending profile keeps a page restored before its session`() {
+        val navigation = PubkyProfileSetupNavigation(openPage = "1" to "a")
+
+        assertFalse(navigation.shouldNavigate(true, true, null, true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
     }
 
     @Test
     fun `pending profile waits for auth feature and sheet gates`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertFalse(navigation.shouldNavigate(false, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, true, false, true))
-        assertFalse(navigation.shouldNavigate(true, true, true, false))
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
+        assertFalse(navigation.shouldNavigate(false, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, null, true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, "a", false, openPageId = null))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
     }
 
     @Test
