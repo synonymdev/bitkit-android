@@ -429,16 +429,24 @@ class PaykitAutomaticPayments internal constructor(
         return true
     }
 
-    /** A wake cannot promise the user needs to pay while an existing Allowance could cover the request. */
-    suspend fun coveredOnWake(wallet: NativeWallet, incoming: List<PaykitIncomingRequest>): Set<String> {
+    /**
+     * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
+     * ones a payment was already begun for.
+     */
+    suspend fun coveredOnWake(
+        wallet: NativeWallet,
+        incoming: List<PaykitIncomingRequest>,
+        tried: Set<String> = emptySet(),
+    ): Set<String> {
         if (!isEnabled.first()) return emptySet()
         val kept = journal.read()
         val listed = allowances.listed(wallet)
         check(listed.hasAll) { "Incomplete Allowance list" }
-        val paying = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.isPaying(it) }
+        // Also a new one, which pays from its acceptance on once the app opens.
+        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
         return incoming.filter {
-            isUnanswered(it, emptySet(), kept, paying, since, emptyList()) && paying.anyCovers(it, kept)
+            isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
         }.keys
     }
 

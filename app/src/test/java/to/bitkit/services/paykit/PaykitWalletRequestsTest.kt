@@ -1028,6 +1028,24 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment by hand and a request to a contact go out while a push call gets no answer`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.payRequest(any(), any())).thenReturn(paid)
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(wallet.sendRequest(any(), any())).thenReturn(SentRequest("msg", MessageDelivery.Accepted(1uL), id))
+        backgroundScope.launch { sut.editingRecord(wallet) { awaitCancellation() } }
+        runCurrent()
+
+        assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(id, byHand))
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+
+        verify(wallet).payRequest(any(), any())
+        verify(wallet).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a read that ends without an answer is made once more before a payment by hand`() = runTest {
         val noAnswer = WalletException.OutcomeUnknown(failure("transport_no_answer"))
         val offline = WalletException.RetryLater(failure("transport"))
@@ -4408,6 +4426,7 @@ class PaykitWalletRequestsTest {
         automaticPayments = Lazy { mock() },
         requestPresenter = Lazy { mock() },
         reminders = Lazy { mock() },
+        requestNotifications = mock(),
         keepContactPaymentsOn = Lazy { mock() },
         pushRegistration = Lazy { mock() },
         sharedPubkyClient = mock(),

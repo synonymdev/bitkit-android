@@ -18,7 +18,6 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -105,14 +104,15 @@ class PaykitRequestCheck @Inject constructor(
         val started = notifyMutex.withLock { generation }
         if (!notifications.isEnabled || isOnScreen) return
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
-        // Not while Paykit is off or nobody is signed in.
-        if (!walletService.canOpen()) return
+        // Not while Paykit is off or nobody is signed in, nor while another phone goes on with the wallet, whose
+        // requests that one answers.
+        if (!walletService.canOpen() || requests.isWalletPaused) return
         if (pubkyRepo.awaitIdentityReady() == PubkyIdentityReadiness.Missing) return
         val identity = checkNotNull(pubkyRepo.publicKey.value) { "The Pubky session couldn't be restored" }
         val notified = notifiedRequests.load(identity)
         val known = shownRequests.load(identity) + notified
         val posted = notifications.posted()
-        val incoming = incomingRequests(known, notified.isNotEmpty() || posted.isNotEmpty())
+        val incoming = incomingRequests(mayForget = notified.isNotEmpty() || posted.isNotEmpty())
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
         notifyMutex.withLock {
             if (requests.isWalletPaused) return
@@ -133,32 +133,21 @@ class PaykitRequestCheck @Inject constructor(
         }
     }
 
-    // An open wallet, as while the node runs in the background, reads its feed itself, so this waits for what that
-    // brings. A closed one opens for this alone.
-    private suspend fun incomingRequests(known: Set<String>, mayForget: Boolean): List<PaykitIncomingRequest> {
+    // An open wallet, as while the node runs in the background, reads its feed again for this. A closed one opens for
+    // this alone.
+    private suspend fun incomingRequests(mayForget: Boolean): List<PaykitIncomingRequest> {
         val opened = walletService.nativeWallet
             ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
-        var incoming: List<PaykitIncomingRequest>? = null
-        withTimeoutOrNull(READ_TIMEOUT) {
-            requests.changes.onSubscription { emit(Unit) }.first {
-                // Until the feed was read, the store can still list requests that were paid or withdrawn since.
-                requests.isSynced && unpaidRequests().let {
-                    incoming = it
-                    PaymentRequestPresenter.unshown(it, known).isNotEmpty()
-                }
-            }
+        val read = withTimeoutOrNull(READ_TIMEOUT) {
+            // The store can still list requests that were paid or withdrawn since.
+            walletService.awaitWakeRead()
+            walletService.unpaidOnWake(opened, requests.receivedRequests(), requests.triedRequests())
         }
-        val read = checkNotNull(incoming) { "Paykit's feed wasn't read in time" }
+        checkNotNull(read) { "Paykit's feed wasn't read in time" }
         // A missing record might still be payable. Never clear alerts or their keys on a partial list.
         if (mayForget && requests.listedKeys() == null) throw PaykitRequestsError.RecordsNotListed()
         check(opened === walletService.nativeWallet) { "The wallet changed during the read" }
         return read
-    }
-
-    private suspend fun unpaidRequests(): List<PaykitIncomingRequest> {
-        val incoming = requests.incomingRequests()
-        val checks = walletService.warnedPayments()
-        return incoming.filterNot { request -> checks.any { it.isFor(request) } }
     }
 
     private fun notify(request: PaykitIncomingRequest) {
