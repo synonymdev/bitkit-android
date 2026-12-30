@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -250,6 +251,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
+import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitContactPayment
@@ -283,13 +285,12 @@ import to.bitkit.services.paykit.current
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.failureMessage
 import to.bitkit.services.paykit.payRequest
-import to.bitkit.ui.ID_NOTIFICATION_SKIPPED
+import to.bitkit.ui.MainActivity
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
-import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaykitNextToOpen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
@@ -408,6 +409,7 @@ class AppViewModel @Inject constructor(
     private val paykitAppsRepo: PaykitAppsRepo,
     private val walletAllowances: PaykitWalletAllowances,
     private val automaticPayments: PaykitAutomaticPayments,
+    private val paykitNotifications: PaykitRequestNotifications,
     private val clock: Clock,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
@@ -1063,8 +1065,18 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
-                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
-                    .forEach(toastManager::dismissTagged)
+                toastManager.dismissTagged(
+                    UNCONFIRMED_TOAST,
+                    ALLOWANCE_PAID_TOAST,
+                    ALLOWANCE_LIMIT_TOAST,
+                    ALLOWANCE_OFFER_TOAST,
+                )
+            }
+        }
+        viewModelScope.launch {
+            // Toasts show over the PIN screen too, and these name a contact and an amount.
+            isAuthenticated.drop(1).filterNot { it }.collect {
+                toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
         viewModelScope.launch {
@@ -4768,46 +4780,66 @@ class AppViewModel @Inject constructor(
     // region Allowances
 
     private fun observeAllowances() {
-        viewModelScope.launch { automaticPayments.events.collect(::handlePaykitAllowanceEvent) }
         viewModelScope.launch {
-            walletAllowances.offersToAnnounce.filter { it.isNotEmpty() }.collect { offers ->
-                announceAcceptedAllowanceOffers(offers)
-                withContext(bgDispatcher) { walletAllowances.markOffersAnnounced(offers) }
+            // Each waits by itself until it can be told. One that still waits as the screen closes is the next one's.
+            automaticPayments.events.collect { notice ->
+                var isTold = false
+                launch { handlePaykitAllowanceEvent(notice) { isTold = true } }.invokeOnCompletion { cause ->
+                    if (cause is CancellationException && !isTold) automaticPayments.tellLater(notice)
+                }
+            }
+        }
+        viewModelScope.launch {
+            // A closed wallet has none, and lists them again once it opens.
+            walletAllowances.offersToAnnounce.collectLatest {
+                val signIn = paykitWalletService.currentSignIn ?: return@collectLatest
+                // Those still left now: the ones shown when the list changed are marked by the time this runs.
+                val offers = walletAllowances.offersToAnnounce.value
+                if (offers.isNotEmpty()) announceAcceptedAllowanceOffers(offers, signIn)
             }
         }
     }
 
-    private suspend fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
-        when (event) {
+    private suspend fun handlePaykitAllowanceEvent(notice: PaykitAllowanceNotice, onTold: () -> Unit) {
+        when (val event = notice.event) {
             is PaykitAllowanceEvent.PaidAutomatically -> {
                 notifyAllowanceEvent(
+                    signIn = notice.signIn,
                     type = Toast.ToastType.LIGHTNING,
                     title = context.getString(R.string.subscriptions__allowance_executed_title),
                     description = context.getString(R.string.subscriptions__allowance_executed_description)
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
                     testTag = ALLOWANCE_PAID_TOAST,
-                )
-                automaticPayments.onPaidTold(event.attemptId)
+                    // Another payment can have the same words.
+                    replaceKey = event.attemptId,
+                ) {
+                    onTold()
+                    automaticPayments.onPaidTold(event.attemptId)
+                }
             }
 
             is PaykitAllowanceEvent.LimitReached -> {
-                // Unlocked in the foreground, the request sheet already shows the request.
-                if (App.currentActivity?.value != null && _isAuthenticated.value) return
+                // Unlocked in the foreground, the request sheet already shows the request. Another activity has none.
+                if (App.currentActivity?.value is MainActivity && _isAuthenticated.value) return
                 notifyAllowanceEvent(
+                    signIn = notice.signIn,
                     type = Toast.ToastType.WARNING,
                     title = context.getString(R.string.subscriptions__allowance_limit_title),
                     description = context.getString(R.string.subscriptions__allowance_limit_description)
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
                     testTag = ALLOWANCE_LIMIT_TOAST,
+                    // So can another request.
+                    replaceKey = UUID.randomUUID().toString(),
+                    onTold = onTold,
                 )
             }
         }
     }
 
-    private fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowance>) {
-        // Several offers accepted in one pass are announced together, so no toast replaces another.
+    private suspend fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowance>, signIn: Long) {
+        // Several offers accepted in one pass are announced together.
         val description = allowanceOffersAcceptedDescription(
             names = offers.map { it.counterparty }.distinct().map(::allowanceContactName),
             single = context.getString(R.string.subscriptions__allowance_offer_accepted_description),
@@ -4815,25 +4847,61 @@ class AppViewModel @Inject constructor(
             formatNames = { ListFormatter.getInstance().format(it) },
         ) ?: return
         notifyAllowanceEvent(
+            signIn = signIn,
             type = Toast.ToastType.SUCCESS,
             title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
             description = description,
             testTag = ALLOWANCE_OFFER_TOAST,
-        )
+            // Another one of the same contact has the same words.
+            replaceKey = offers.joinToString { it.id },
+        ) { withContext(bgDispatcher) { walletAllowances.markOffersAnnounced(offers) } }
     }
 
     /**
      * Posts a system notification when allowed: the request sheet that opens right after a limit is reached would cover
-     * a toast. When notifications are off it falls back to one.
+     * a toast. When notifications are off it falls back to one, which waits until the app is unlocked and in front, and
+     * for those before it. Nothing is told once the sign-in [signIn] ended. [onTold] runs once the user was told, and
+     * to its end, also when the screen closes meanwhile.
      */
-    private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
-        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() && context.pushNotification(
-            title,
-            description,
-            tag = PaykitRequestNotifications.IDENTITY_TAG,
-        ) != ID_NOTIFICATION_SKIPPED
-        if (isPosted) return
-        toast(type = type, title = title, description = description, testTag = testTag)
+    private suspend fun notifyAllowanceEvent(
+        signIn: Long,
+        type: Toast.ToastType,
+        title: String,
+        description: String,
+        testTag: String,
+        replaceKey: String? = null,
+        onTold: suspend () -> Unit,
+    ) {
+        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            paykitNotifications.post(title, description) { paykitWalletService.currentSignIn == signIn }
+        if (isPosted) return withContext(NonCancellable) { onTold() }
+        val toast = Toast(
+            type = type,
+            title = title,
+            description = description,
+            autoHide = true,
+            testTag = testTag,
+            interruptible = false,
+            replaceKey = replaceKey,
+        )
+        merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signInId.filter { it != signIn }).first()
+    }
+
+    // Emits once [toast] was on screen and [onTold] ran. While the app is locked or not in front, or once the sign-in
+    // [signIn] ended, it isn't even queued.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun showOnceReadable(toast: Toast, signIn: Long, onTold: suspend () -> Unit): Flow<Unit> {
+        var isTold = false
+        return combine(isAuthenticated, App.currentActivity?.showsToasts ?: flowOf(false)) { isUnlocked, isInFront ->
+            isUnlocked && isInFront
+        }.transformLatest { canRead ->
+            if (canRead && !isTold && paykitWalletService.currentSignIn == signIn) {
+                showQueued(toast)
+                isTold = true
+                withContext(NonCancellable) { onTold() }
+            }
+            if (isTold) emit(Unit)
+        }
     }
 
     private fun allowanceFiatAmount(sats: ULong): String =
@@ -9769,8 +9837,7 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    // Stays until closed, and later toasts wait behind it: it is shown once. Returns when it is on screen. While others
-    // are in front of it the user can sign out or lock the app, so then it leaves the queue again.
+    // Stays until closed, and later toasts wait behind it: it is shown once. Returns when it is on screen.
     private suspend fun showEndedPlans(publicKey: String) {
         val toast = Toast(
             type = Toast.ToastType.INFO,
@@ -9780,19 +9847,25 @@ class AppViewModel @Inject constructor(
             testTag = "SubscriptionsEndedToast",
             interruptible = false,
         )
-        toast(toast)
-        try {
-            toastManager.currentToast.first { it == toast }
-        } catch (e: CancellationException) {
-            toastManager.dismiss(toast)
-            throw e
-        }
+        showQueued(toast)
         // Left on screen it would tell the next identity.
         viewModelScope.launch {
             combine(pubkyRepo.publicKey, toastManager.currentToast) { signedIn, shown ->
                 shown != toast || !PubkyPublicKeyFormat.matches(publicKey, signedIn)
             }.first { it }
             toastManager.dismiss(toast)
+        }
+    }
+
+    // Returns when [toast] is on screen. While others are in front of it the user can sign out or lock the app, so once
+    // canceled it leaves the queue again.
+    private suspend fun showQueued(toast: Toast) {
+        toast(toast)
+        try {
+            toastManager.currentToast.first { it == toast }
+        } catch (e: CancellationException) {
+            toastManager.dismiss(toast)
+            throw e
         }
     }
 

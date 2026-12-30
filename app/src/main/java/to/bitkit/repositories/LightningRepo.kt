@@ -3132,6 +3132,45 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex) }
             return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(it))
         }
+        val submitted = submitPreparedSend(attempt, prepared, recheckBeforeSubmission).getOrElse {
+            return@executeWhenNodeRunning Result.failure(it)
+        }
+        val winningOutcome = submitted.outcome
+        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
+        val recorded = submitted.recorded
+        val txId = winningOutcome.txid
+        runSuspendCatching { onBroadcast(txId) }
+            .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
+
+        runSuspendCatching { finishOnchainSendLocally(recorded) }
+            .onFailure { Logger.warn("Failed to finish accepted on-chain send locally", it, context = TAG) }
+        if (!submitted.isPersisted) {
+            runSuspendCatching {
+                val durable = requireNotNull(onchainSendAttemptStore.currentDurable())
+                check(
+                    durable.attemptId == recorded.attemptId && durable.walletId == recorded.walletId &&
+                        durable.hasPositiveEvidence && durable.txid.equals(txId, true)
+                ) {
+                    "Accepted on-chain outcome repair is not durable"
+                }
+            }.getOrElse {
+                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
+            }
+        }
+        runSuspendCatching { syncState() }
+            .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
+        Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    }
+
+    /**
+     * Submits [prepared], saves what came of it and lists the deposit of an accepted send that funds Spark. A caller
+     * that leaves meanwhile doesn't end this, as a total read after that would miss what left Savings.
+     */
+    private suspend fun submitPreparedSend(
+        attempt: OnchainSendAttempt,
+        prepared: PreparedOnchainSend,
+        recheckBeforeSubmission: suspend () -> Unit,
+    ): Result<SubmittedOnchainSend> = withContext(NonCancellable) {
         var outcomePersisted = true
         var dispatchStarted = false
         val outcome = runSuspendCatching {
@@ -3156,7 +3195,7 @@ class LightningRepo @Inject constructor(
                 runSuspendCatching {
                     onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
                 }.onFailure { Logger.warn("Failed to clear unsubmitted preparation", it, context = TAG) }
-                return@executeWhenNodeRunning Result.failure(error)
+                return@withContext Result.failure(error)
             }
             val winnerResult = runSuspendCatching { onchainSendAttemptStore.current() }
             val winner = winnerResult.getOrNull()
@@ -3170,9 +3209,9 @@ class LightningRepo @Inject constructor(
                 lightningService.currentWalletIndex == attempt.walletIndex
             ) {
                 // current() released the exact local preparation whose dispatch marker was never written.
-                return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(error))
+                return@withContext Result.failure(OnchainSendNotDispatchedError(error))
             } else {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return@withContext Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val recorded = runSuspendCatching {
@@ -3187,7 +3226,7 @@ class LightningRepo @Inject constructor(
             } else {
                 // Native acceptance is not durable local completion. Preserve the signed receipt
                 // and Pending until the exact winner can be persisted or independently observed.
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return@withContext Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val winningOutcome = if (recorded.hasPositiveEvidence) {
@@ -3195,29 +3234,13 @@ class LightningRepo @Inject constructor(
         } else {
             outcome
         }
-        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
-        val txId = winningOutcome.txid
-        runSuspendCatching { onBroadcast(txId) }
-            .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
+        if (winningOutcome is OnchainSendOutcome.Accepted) listSparkDeposit(winningOutcome.txid, recorded)
+        Result.success(SubmittedOnchainSend(winningOutcome, recorded, outcomePersisted))
+    }
 
-        runSuspendCatching { finishOnchainSendLocally(recorded) }
-            .onFailure { Logger.warn("Failed to finish accepted on-chain send locally", it, context = TAG) }
-        if (!outcomePersisted) {
-            runSuspendCatching {
-                val durable = requireNotNull(onchainSendAttemptStore.currentDurable())
-                check(
-                    durable.attemptId == recorded.attemptId && durable.walletId == recorded.walletId &&
-                        durable.hasPositiveEvidence && durable.txid.equals(txId, true)
-                ) {
-                    "Accepted on-chain outcome repair is not durable"
-                }
-            }.getOrElse {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
-            }
-        }
-        runSuspendCatching { syncState() }
-            .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
-        Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    /** Lists the deposit of [send], accepted in [txid], if it funds Spark. */
+    private fun listSparkDeposit(txid: Txid, send: OnchainSendAttempt) {
+        if (send.isSparkFunding) sparkRepo.onDepositBroadcast(txid, send.amountSats)
     }
 
     private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
@@ -3342,6 +3365,7 @@ class LightningRepo @Inject constructor(
             feeRateSatsPerVByte,
             recheckBeforeSubmission,
             approvePrepared,
+            onAccepted = ::listSparkDeposit,
             authorizeOriginal,
         )
         val accepted = result.getOrNull() as? OnchainSendOutcome.Accepted
@@ -4682,6 +4706,13 @@ private fun LightningState.paymentRoutingRefreshStatus(
         refreshStartedAtSecs = refreshStartedAtSecs,
     )
 }
+
+/** What came of a submitted on-chain send, the attempt it's kept in and whether that is saved. */
+private class SubmittedOnchainSend(
+    val outcome: OnchainSendOutcome,
+    val recorded: OnchainSendAttempt,
+    val isPersisted: Boolean,
+)
 
 private data class PaymentRoutingRefreshStatus(
     val nodeRunning: Boolean,
