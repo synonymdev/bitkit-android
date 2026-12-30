@@ -144,7 +144,8 @@ class MigrationService internal constructor(
         return hasRNMmkvData() || hasRNLdkData()
     }
 
-    fun hasNativeWalletData() = runCatching { keychain.exists(Keychain.Key.BIP39_MNEMONIC.name) }.getOrDefault(false)
+    /** Throws when the keychain cannot be read: that is not known to be a phone without a wallet. */
+    fun hasNativeWalletData(): Boolean = keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)
     fun hasRNLdkData() = File(buildRnLdkAccountPath(), "channel_manager.bin").exists()
     fun hasRNMmkvData() = getRnMmkvPath().exists()
 

@@ -256,6 +256,75 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a keychain that cannot be read offers retry, and the retry opens the wallet that is there`() = test {
+        walletState.value = WalletState(walletExists = true)
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        var isUnreadable = true
+        whenever(migrationService.hasNativeWalletData()).thenAnswer {
+            if (isUnreadable) throw AppError("keychain unreadable") else true
+        }
+        val recovering = createViewModel()
+        advanceUntilIdle()
+        assertTrue(recovering.isCheckingRNMigration.value)
+        assertTrue(recovering.isRNMigrationUnavailable.value)
+
+        // Also while it stays unreadable
+        recovering.refreshWalletResetRecovery()
+        advanceUntilIdle()
+        assertTrue(recovering.isRNMigrationUnavailable.value)
+        verify(migrationService, never()).finishInterruptedImport()
+        verify(migrationService, never()).markMigrationChecked()
+
+        isUnreadable = false
+        recovering.refreshWalletResetRecovery()
+        advanceUntilIdle()
+
+        assertFalse(recovering.isCheckingRNMigration.value)
+        assertFalse(recovering.isRNMigrationUnavailable.value)
+        assertTrue(recovering.walletExists)
+        inOrder(migrationService) {
+            verify(migrationService).finishInterruptedImport()
+            verify(migrationService).markMigrationChecked()
+        }
+        verify(migrationService, never()).migrateFromReactNative()
+    }
+
+    @Test
+    fun `a keychain that fails right before the import starts none, and the retry does`() = test {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        var reads = 0
+        var isUnreadable = true
+        whenever(migrationService.hasNativeWalletData()).thenAnswer {
+            if (reads++ > 0 && isUnreadable) throw AppError("keychain unreadable") else false
+        }
+        val recovering = createViewModel()
+        advanceUntilIdle()
+        assertTrue(recovering.isRNMigrationUnavailable.value)
+        verify(migrationService, never()).migrateFromReactNative()
+        verify(migrationService, never()).markMigrationChecked()
+
+        isUnreadable = false
+        recovering.refreshWalletResetRecovery()
+        advanceUntilIdle()
+
+        verify(migrationService).migrateFromReactNative()
+        assertFalse(recovering.isRNMigrationUnavailable.value)
+    }
+
+    @Test
+    fun `a wallet whose migration is checked never asks the keychain for it`() = test {
+        whenever(migrationService.hasNativeWalletData()).thenAnswer { throw AppError("keychain unreadable") }
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.isCheckingRNMigration.value)
+        assertFalse(viewModel.isRNMigrationUnavailable.value)
+        verify(migrationService, never()).hasNativeWalletData()
+    }
+
+    @Test
     fun `native migration status write failure offers retry without replacing the wallet`() = test {
         whenever(walletRepo.walletExists()).thenReturn(true)
         walletState.value = WalletState(walletExists = true)

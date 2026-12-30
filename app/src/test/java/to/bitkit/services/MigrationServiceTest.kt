@@ -232,14 +232,18 @@ class MigrationServiceTest : BaseUnitTest() {
         givenOldWallet { null }
         whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
         // As a death there: nothing after it runs
-        whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw CancellationException("died") }
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        pinWriteError = CancellationException("died")
 
         withoutLegacyFiles { service, store ->
             assertFailsWith<CancellationException> { service.migrateFromReactNative() }
             assertFalse(service.isMigrationChecked())
             assertFalse(settings.value.isPinEnabled)
 
-            whenever { keychain.upsertString(any(), any()) }.thenReturn(Unit)
+            pinWriteError = null
             service.finishInterruptedImport()
             assertEquals("true", store.data.first()[completedKey])
             assertTrue(settings.value.isPinEnabled)
@@ -266,11 +270,15 @@ class MigrationServiceTest : BaseUnitTest() {
     fun `an old PIN that cannot be stored does not hold the wallet up`() = test {
         givenOldWallet { null }
         whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
-        whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw CancellationException("died") }
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        pinWriteError = CancellationException("died")
 
         withoutLegacyFiles { service ->
             assertFailsWith<CancellationException> { service.migrateFromReactNative() }
-            whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw IOException("disk full") }
+            pinWriteError = IOException("disk full")
 
             service.finishInterruptedImport()
         }
@@ -295,6 +303,39 @@ class MigrationServiceTest : BaseUnitTest() {
 
         verifyNoInteractions(keychain)
         assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `a keychain that cannot be read is no answer, and the PIN is still imported once it can be`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        var readError: Throwable? = null
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer {
+            readError?.let { error -> throw error }
+            true
+        }
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        listOf(false, true).forEach { hasDied ->
+            withoutLegacyFiles { service ->
+                if (hasDied) {
+                    pinWriteError = CancellationException("died")
+                    assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+                    pinWriteError = null
+                }
+                readError = IOException("locked")
+                assertFailsWith<IOException> { service.hasNativeWalletData() }
+                assertFalse(service.isMigrationChecked())
+
+                readError = null
+                assertTrue(service.hasNativeWalletData())
+                service.finishInterruptedImport()
+                assertEquals(hasDied, service.isPinImported.value)
+                assertEquals(hasDied, settings.value.isPinEnabled)
+            }
+        }
     }
 
     @Test
@@ -403,6 +444,7 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     private val keychain = mock<Keychain>()
+    private var pinWriteError: Throwable? = null
     private val settings = MutableStateFlow(SettingsData())
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn settings
