@@ -40,6 +40,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.services.paykit.hadSubscription
+import to.bitkit.services.paykit.isRefusedForGood
 import to.bitkit.services.paykit.occasionKey
 import to.bitkit.services.paykit.payments
 import to.bitkit.services.paykit.paymentsIn
@@ -100,7 +101,9 @@ class PaykitLegacyImport @Inject constructor(
         /** [takenOver] is asked while no contact change of the user can come in between. */
         suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>)
         suspend fun add(publicKeys: List<String>)
-        suspend fun reload()
+
+        /** False when the contacts couldn't be read. */
+        suspend fun reload(): Boolean
     }
 
     /**
@@ -491,10 +494,17 @@ class PaykitLegacyImport @Inject constructor(
         }
         if (!source.isOutdated) endWait(open)
         contacts.reload()
+        // One refused for good holds up nobody else, and fails this at the end. After any other failure, or while the
+        // contacts can't be read, the next ones would most likely fail too.
+        var refusal: Throwable? = null
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
+            val error = runSuspendCatching { contacts.add(it) }.exceptionOrNull()
             // Those saved before a failure show too.
-            runSuspendCatching { contacts.add(it) }.also { contacts.reload() }.getOrThrow()
+            val isReloaded = contacts.reload()
+            if (error != null && (!isReloaded || !error.isRefusedForGood())) throw error
+            refusal = refusal ?: error
         }
+        refusal?.let { throw it }
 
         val after = wallet.peers()
         return after.missingBlocks(source.blocked, takenOver()).isEmpty() &&

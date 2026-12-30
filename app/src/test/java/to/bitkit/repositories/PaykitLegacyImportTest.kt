@@ -11,6 +11,8 @@ import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -205,6 +207,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var beforeChange: suspend (String) -> Unit = {}
         var onDeletedRead: () -> Unit = {}
         var isCurrent = true
+        var isReadable = true
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
@@ -226,8 +229,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
                 contacts = contacts + it
             }
 
-        override suspend fun reload() {
+        override suspend fun reload(): Boolean {
             changes += "reload"
+            return isReadable
         }
 
         fun peers() = PaykitPeers(contacts - blocked, blocked)
@@ -363,6 +367,54 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertFailsWith<AppError> { sut.run(list) }
 
         assertEquals(listOf("reload", "add $SAVED ${names()}", "reload"), list.changes)
+    }
+
+    @Test
+    fun `a contact refused for good holds up nobody of the next ten`() = test {
+        val others = (1..11).map { n -> PubkyPublicKeyFormat.fromBytes(ByteArray(32) { n.toByte() })!! }
+        reader.server = { state(others.map { contact(it, null) }) }
+        // Saved in this order, ten at a time.
+        val refused = WalletException.Permanent(mock<WalletFailure>())
+        list.beforeChange = { if (it == others.first()) throw refused }
+
+        assertEquals(refused, assertFails { sut.run(list) })
+
+        assertEquals(setOf(others.last()), list.contacts)
+        assertEquals(List(3) { "reload" }, list.changes.filter { it == "reload" })
+        assertFalse(isDone())
+
+        list.beforeChange = {}
+        assertTrue(sut.run(list))
+
+        assertEquals(others.toSet(), list.contacts)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `an import asks for nobody of the next ten once the connection or the contacts are lost`() = test {
+        val others = (1..11).map { n -> PubkyPublicKeyFormat.fromBytes(ByteArray(32) { n.toByte() })!! }
+        reader.server = { state(others.map { contact(it, null) }) }
+        val ends = listOf(
+            WalletException.RetryLater(mock<WalletFailure>()) to true,
+            AppError("signed out") to true,
+            WalletException.Permanent(mock<WalletFailure>()) to false,
+        )
+        for ((error, isReadable) in ends) {
+            val asked = mutableListOf<String>()
+            list.changes.clear()
+            list.isReadable = isReadable
+            list.beforeChange = {
+                asked += it
+                throw error
+            }
+
+            assertEquals(error, assertFails { sut.run(list) })
+
+            assertEquals(listOf(others.first()), asked)
+            assertEquals(listOf("reload", "reload"), list.changes)
+            assertEquals(emptySet(), list.contacts)
+            assertFalse(isDone())
+        }
     }
 
     @Test
