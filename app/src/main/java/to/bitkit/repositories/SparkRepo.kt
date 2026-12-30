@@ -78,6 +78,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
+import to.bitkit.services.withPendingMessage
 import to.bitkit.services.withRequestNote
 import to.bitkit.services.withSwapHold
 import to.bitkit.utils.Logger
@@ -3261,6 +3262,9 @@ class SparkRepo @Inject constructor(
         if (payment.status == PaymentStatus.FAILED && !isOwnAttempt && isHeldFrom(payment)) {
             return true
         }
+        // Read before the row: once Send sets the comment on the row it drops it here, so one of the two reads has it.
+        val comment = id.takeIf { payment.paymentType == SparkPaymentType.SEND }
+            ?.let { cacheStore.data.first().pendingLightningMessages[it] }
         // A failed read would drop the stored note, contact and seen time, so the write waits for the next refresh.
         val stored = activityRepo.get().getActivity(id).getOrElse {
             unsavedPayments.add(payment.id)
@@ -3298,7 +3302,8 @@ class SparkRepo @Inject constructor(
             preimage = lightning.htlcDetails.preimage,
             contact = existing?.contact ?: paykitContact(payment, id),
             seenAt = existing?.seenAt,
-        ).withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
+        ).withPendingMessage(comment, lightning.description)
+            .withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
             .withRequestNote(cacheStore.data.first().paykitRequestNotes[id.lowercase()])
         val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
@@ -3309,6 +3314,9 @@ class SparkRepo @Inject constructor(
         }
         unsavedPayments.remove(payment.id)
         markUnsavedOwnFailure(payment.id, isUnsaved = false)
+        if (comment != null && failedRow == null) {
+            bestEffort("drop the comment of Spark send '$id'") { cacheStore.removePendingLightningMessage(id) }
+        }
         if (activity.contact == null) linkContactKeptSince(payment, id)
         if (payment.paymentType == SparkPaymentType.SEND && payment.fees.toLong() == 0L) {
             sendsRecordedWithoutFee.add(payment.id)
