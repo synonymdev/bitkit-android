@@ -1,5 +1,6 @@
 package to.bitkit.viewmodels
 
+import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.app.NotificationManager
@@ -124,6 +125,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import to.bitkit.App
 import to.bitkit.BuildConfig
@@ -260,6 +262,7 @@ import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRailOnchainSend
+import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopEnding
@@ -280,6 +283,7 @@ import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
@@ -921,6 +925,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     private fun createViewModel(
+        context: Context = this.context,
         timedSheetManagerProvider: (CoroutineScope) -> TimedSheetManager = { timedSheetManager },
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
@@ -10157,6 +10162,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn("{amount} to {name}")
         whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
         whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description)).thenReturn("{name}")
+        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("No rate")))
         sut.setIsAuthenticated(false)
@@ -10168,15 +10176,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        allowanceOffers.value = listOf(acceptedOffer())
         runCurrent()
         verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
         verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceOfferAcceptedToast" })
 
         signInEnds.emit(Unit)
         runCurrent()
+        assertEquals(shown, toasts.currentToast.value)
         toasts.dismissCurrentToast()
 
         assertNull(toasts.currentToast.value)
+    }
+
+    @Test
+    fun `notifications about allowances go with their identity, and no other does`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val posted = shadowOf(app.getSystemService(NotificationManager::class.java))
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        sut.viewModelScope.cancel()
+        sut = createViewModel(context = app)
+        sut.setIsAuthenticated(false)
+        app.pushNotification(title = "Payment Received", text = "")
+        val other = posted.allNotifications.single()
+        runCurrent()
+
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        allowanceOffers.value = listOf(acceptedOffer())
+        runCurrent()
+        assertEquals(4, posted.size())
+
+        // As once the wallet closes, also in a later run of the app.
+        PaykitRequestNotifications(app, isEnabled = true).clear()
+        assertEquals(listOf(other), posted.allNotifications)
+
+        // The next identity has its own.
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 5_000uL))
+        runCurrent()
+        assertEquals(2, posted.size())
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
@@ -10233,6 +10275,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getSystemService(Context.NOTIFICATION_SERVICE)).thenReturn(notificationManager)
     }
 
+    private fun acceptedOffer() = PaykitAllowance(
+        id = "record",
+        counterparty = testPublicKey,
+        role = PaykitAllowance.Role.ALLOWEE,
+        lifecycle = AllowanceStatus.ACCEPTED,
+        isProposedByMe = false,
+        perPaymentMaxSats = 1_000uL,
+        monthlyLimitSats = 10_000uL,
+    )
+
     @Test
     fun `an offer accepted without asking is announced, then marked`() = test {
         turnNotificationsOff()
@@ -10241,15 +10293,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
         whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title))
             .thenReturn("Allowance Added")
-        val offer = PaykitAllowance(
-            id = "record",
-            counterparty = testPublicKey,
-            role = PaykitAllowance.Role.ALLOWEE,
-            lifecycle = AllowanceStatus.ACCEPTED,
-            isProposedByMe = false,
-            perPaymentMaxSats = 1_000uL,
-            monthlyLimitSats = 10_000uL,
-        )
+        val offer = acceptedOffer()
 
         allowanceOffers.value = listOf(offer)
         advanceUntilIdle()

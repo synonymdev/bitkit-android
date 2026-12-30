@@ -28,6 +28,7 @@ const val UNCONFIRMED_TOAST = "PaymentRequestUnconfirmedToast"
 /** Marks the toast that an Allowance paid. */
 const val ALLOWANCE_PAID_TOAST = "AllowancePaidToast"
 const val ALLOWANCE_LIMIT_TOAST = "AllowanceLimitToast"
+const val ALLOWANCE_OFFER_TOAST = "AllowanceOfferAcceptedToast"
 
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
