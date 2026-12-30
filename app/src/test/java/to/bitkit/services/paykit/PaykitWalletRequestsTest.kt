@@ -2948,7 +2948,7 @@ class PaykitWalletRequestsTest {
             "store kept" to { closes++ },
             "store replaced" to { sut.onStoreReplaced() },
             "began to close before" to { listed = null },
-            "began to close before, and opened again" to { listed = mock() },
+            "began to close before, and opened again" to { listed = mock<NativeWallet>() },
         )
         for ((name, end) in ends) {
             listed = wallet
