@@ -29,6 +29,7 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import com.synonym.paykit.WalletRestoreState
 import dagger.Lazy
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
@@ -4033,6 +4034,30 @@ class PaykitAutomaticPaymentsTest {
             assertEquals(covered, paid.map { it.first })
             assertEquals(4.seconds.inWholeMilliseconds, currentTime)
         }
+
+    @Test
+    fun `an allowance pays while a push call gets no answer, unless Paykit owes its first read`() = runTest {
+        startPaying()
+        whenever(nativeWallet.restoreState()).thenReturn(WalletRestoreState(true, cursor = null, alarm = null))
+        val first = launchNow { requests.callingPush(nativeWallet) { awaitCancellation() } }
+        val covered = mutableListOf(receive(1))
+
+        val pass = startPass()
+        advanceTimeBy(1.seconds)
+        assertEquals(emptyList(), paid.map { it.first }, "Paykit can read the feed by itself in that call")
+        first.cancel()
+        pass.join()
+        assertEquals(covered, paid.map { it.first })
+
+        whenever(nativeWallet.restoreState()).thenReturn(WalletRestoreState(false, cursor = null, alarm = null))
+        val second = launchNow { requests.callingPush(nativeWallet) { awaitCancellation() } }
+        covered += receive(2)
+        sut.pay()
+
+        assertEquals(covered, paid.map { it.first })
+        assertTrue(second.isActive)
+        second.cancel()
+    }
 
     @Test
     fun `a request canceled by the read its payment waits for is never paid`() = runTest {

@@ -758,9 +758,6 @@ class PaykitWalletRequests internal constructor(
     /** Returns once no request is open to pay and nobody waits for a payment by hand. */
     suspend fun awaitNothingToPay() = awaited.awaitNoneByHandOrOpen()
 
-    /** Whether [awaitNothingToPay] would wait now. */
-    val isSomethingToPay: Boolean get() = awaited.isAnyByHandOrOpen
-
     /** Whether an Allowance is about to pay, so that what asks the wallet and can as well come after it waits. */
     val isAutomaticPaymentFirst: Boolean get() = awaited.isAutomaticFirst
 
@@ -3395,46 +3392,124 @@ class PaykitWalletRequests internal constructor(
         transfers: List<PaykitUsdtReceived> = emptyList(),
     ) {
         val isChanged = mutateOrders(wallet) { orders ->
-            val known = transfers + orders.mapNotNull { it.usdtReceived }
-            settleTransfers(requests.fold(orders, ::withCopy), known)
+            val known = transfers + (orders + requests).mapNotNull { it.usdtReceived }
+            settled(requests, orders, known)
         }
         if (isChanged) notifyChanged()
     }
 
-    private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
+    // Where the request with the ID or the hash of a backup's copy is.
+    private fun indexOfCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): Int {
         val hash = backedUp.requestHash
         // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
-        val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
-            // Or this phone doesn't know that it went out.
-            ?: orders.filter { hash != null && it.isSendUnclear && it.hasCarriedTermsOf(backedUp) }.singleOrNull()
-        // One transfer shows with one request only: the one it was credited to.
-        val holders = orders.filter {
-            it !== order && it.usdtReceived != null && it.usdtReceived.transfer == backedUp.usdtReceived?.transfer
-        }
-        val isHeld = holders.any { backedUp.receiptMsgId == null || it.receiptMsgId != null }
-        val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
-        val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
-        return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
+        return orders.indexOfFirst { it.id == backedUp.id || hash != null && it.requestHash == hash }
     }
 
-    // A transfer that a receipt names belongs to that receipt's request, and every other request without such a receipt
-    // gives it up. [known] has the transfers as they were before the merge. Unread receipts change nothing.
-    private fun settleTransfers(
+    private fun withCopy(
+        orders: List<PaykitSentRequest>,
+        backedUp: PaykitSentRequest,
+        index: Int = indexOfCopy(orders, backedUp),
+    ): List<PaykitSentRequest> {
+        if (index < 0) return orders + backedUp
+        return orders.toMutableList().also { it[index] = it[index].filledFrom(backedUp) }
+    }
+
+    // Those that match one here by ID or hash go first. A send that is unclear here is then matched by its terms only
+    // where one request of the backup and one here have them: otherwise the order of the copies would say which it is.
+    private fun merged(backedUp: List<PaykitSentRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
+        val (known, others) = backedUp.sortedWith(compareBy({ it.requestHash ?: it.id }, { it.id }))
+            .partition { indexOfCopy(orders, it) >= 0 }
+        val matched = known.map { indexOfCopy(orders, it) }.toSet()
+        val filled = known.fold(orders) { all, copy -> withCopy(all, copy) }
+        // One whose hash is known here by now belongs to that request.
+        val new = others.filter { indexOfCopy(filled, it) < 0 }
+        val unclear = filled.indices.filter { filled[it].isSendUnclear && it !in matched }
+        val byTerms = unclear.mapNotNull { index ->
+            val hashes = new.filter { filled[index].hasCarriedTermsOf(it) }.map { it.requestHash }.distinct()
+            val hash = hashes.singleOrNull() ?: return@mapNotNull null
+            val here = unclear.count { other ->
+                new.any { it.requestHash == hash && filled[other].hasCarriedTermsOf(it) }
+            }
+            if (here == 1) hash to index else null
+        }.toMap()
+        val result = others.fold(filled) { all, copy ->
+            withCopy(all, copy, byTerms[copy.requestHash] ?: indexOfCopy(all, copy))
+        }
+        // The sorting only settles the matching. The new ones stay in the order the backup has them.
+        val added = result.drop(orders.size).sortedBy { order ->
+            backedUp.indexOfFirst { indexOfCopy(listOf(order), it) >= 0 }
+        }
+        return result.take(orders.size) + added
+    }
+
+    // All but the USDT transfers is merged first, which nothing else depends on. Then each transfer goes to one request
+    // and each request gets one, in an order that doesn't depend on that of the copies, and none that the request's own
+    // receipt doesn't name. One whose payments can't be read takes a transfer only from who has that same receipt.
+    // [known] has the transfers as they were before the merge.
+    private fun settled(
+        backedUp: List<PaykitSentRequest>,
         orders: List<PaykitSentRequest>,
         known: List<PaykitUsdtReceived>,
     ): List<PaykitSentRequest> {
+        val result = merged(
+            backedUp.map { it.copy(usdtReceived = null) },
+            orders.map { it.copy(usdtReceived = null) },
+        ).toMutableList()
         val transfers = known.associateBy { it.transfer.lowercase() }
-        if (transfers.isEmpty()) return orders
+        if (transfers.isEmpty()) return result
         val payments = receipts.paymentsByMessage()
-        val owned = orders.flatMapTo(mutableSetOf()) { order -> order.receiptMsgId?.let(payments::get).orEmpty() }
-        return orders.map { order ->
-            val named = order.receiptMsgId?.let(payments::get)
-            when {
-                named != null -> order.copy(usdtReceived = named.firstNotNullOfOrNull(transfers::get))
-                order.usdtReceived?.transfer?.lowercase() in owned -> order.copy(usdtReceived = null)
-                else -> order
-            }
+        fun namedBy(order: PaykitSentRequest) = order.receiptMsgId?.let(payments::get).orEmpty()
+        val namings = result.flatMap { namedBy(it).distinct() }.groupingBy { it }.eachCount()
+        val given = mutableSetOf<String>()
+
+        // [source] is the receipt of the request or copy that has the transfer.
+        fun give(transfer: PaykitUsdtReceived?, index: Int, source: String? = null) {
+            val id = transfer?.transfer?.lowercase() ?: return
+            val named = namedBy(result[index])
+            val receipt = result[index].receiptMsgId
+            val mayShow = id in named || named.isEmpty() && (receipt == null || receipt == source)
+            if (result[index].usdtReceived != null || id in given || !mayShow) return
+            result[index] = result[index].copy(usdtReceived = transfer)
+            given += id
         }
+        // One that a single receipt names is that receipt's request's.
+        result.indices.forEach { index ->
+            give(namedBy(result[index]).firstNotNullOfOrNull { id -> transfers[id].takeIf { namings[id] == 1 } }, index)
+        }
+        val copies = backedUp.mapNotNull { copy ->
+            indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
+        }
+        fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead,
+        // unless two receipts name the one held. That other one is given at once, where it is free and each request
+        // that holds it here got another: only then is the one held let go. In the order of the hashes, not the
+        // phone's.
+        orders.indices.sortedBy { orders[it].requestHash ?: orders[it].id }.forEach { index ->
+            val order = orders[index]
+            val held = order.usdtReceived ?: return@forEach
+            if ((namings[held.transfer.lowercase()] ?: 0) < 2 && !order.isPaid()) {
+                copies.filter { (at, copy) -> at == index && copy.isPaid() }
+                    .sortedBy { (_, copy) -> copy.usdtReceived?.transfer?.lowercase().orEmpty() }
+                    .forEach { (_, copy) ->
+                        val other = copy.usdtReceived?.transfer?.lowercase()
+                        val isHeld = orders.indices.any {
+                            orders[it].usdtReceived?.transfer?.lowercase() == other && result[it].usdtReceived == null
+                        }
+                        if (!isHeld) give(copy.usdtReceived, index, copy.receiptMsgId)
+                    }
+            }
+            give(held, index, order.receiptMsgId)
+        }
+        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
+        copies.sortedWith(
+            compareBy<Pair<Int, PaykitSentRequest>>(
+                { result[it.first].receiptMsgId == null },
+                { !it.second.isPaid() },
+                { result[it.first].requestHash ?: result[it.first].id },
+                { it.second.usdtReceived?.transfer.orEmpty() },
+            )
+        ).forEach { (index, copy) -> give(copy.usdtReceived, index, copy.receiptMsgId) }
+        return result
     }
 
     // The other phone can have listed it from Paykit's record, which has the note as it was carried.
@@ -3652,6 +3727,15 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun <T> editingRecord(wallet: NativeWallet, edit: suspend () -> T): T =
         reading(wallet, isOneRead = false) { edit() }
+
+    /**
+     * Makes the push [call] of [wallet]. Paykit reads the feed by itself in it only as long as it owes a first read, as
+     * after a restore. Without one nothing under an Allowance waits while the relay is asked.
+     */
+    suspend fun <T> callingPush(wallet: NativeWallet, call: suspend () -> T): T {
+        val owesRead = runSuspendCatching { wallet.restoreState().reconciling }.getOrDefault(true)
+        return if (owesRead) editingRecord(wallet, call) else call()
+    }
 
     private suspend fun <T> reading(
         wallet: NativeWallet,
