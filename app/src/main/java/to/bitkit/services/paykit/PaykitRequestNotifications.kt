@@ -67,15 +67,19 @@ class PaykitRequestNotifications internal constructor(
         )
     }
 
-    private fun post(key: String, title: String, text: String, tag: String, expiresAtMs: Long?) =
+    private fun post(key: String, title: String, text: String, tag: String, expiresAtMs: Long?) {
+        val leftMs = expiresAtMs?.let { it - nowMillis() }
+        // It can expire while the rest is read.
+        if (leftMs != null && leftMs <= 0) return
         context.pushNotification(
             title = title,
             text = text,
             extras = Bundle().apply { putString(EXTRA_PAYKIT_PAYMENT, key) },
             id = requestNotificationId(key),
             tag = tag + key,
-            timeoutAfterMs = expiresAtMs?.let { (it - nowMillis()).coerceAtLeast(1) },
+            timeoutAfterMs = leftMs,
         )
+    }
 
     /** Reminds of the subscription payment that [key] names, which is due now. A tap opens it. */
     fun postReminder(key: String) = post(

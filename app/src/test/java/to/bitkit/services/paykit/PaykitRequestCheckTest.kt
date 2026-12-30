@@ -569,6 +569,16 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what expires while the rest is read notifies nothing`() = test {
+        listed = listOf(request(1).copy(expiresAtMs = nowMillis()))
+        offers = listOf(subscription("a").copy(expiresAt = Clock.System.now()))
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
     fun `on screen nothing notifies, also when the app came there during the check`() = test {
         val screen = CurrentActivity()
         App.currentActivity = screen
