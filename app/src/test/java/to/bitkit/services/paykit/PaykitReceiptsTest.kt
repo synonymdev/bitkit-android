@@ -74,6 +74,24 @@ class PaykitReceiptsTest {
         assertEquals(PaykitReceiptStatus.SENT, sut.status("one"))
     }
 
+    // "x" paid the first request in full and a part of the second, "y" the rest of the second.
+    @Test
+    fun `a payment listed as sent doesn't say that a receipt for it and another payment was sent`() = runTest {
+        sut.restore(listOf("x"), listOf(PaykitReceipt(listOf("x", "y"), "second", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(mapOf("x" to PaykitReceiptStatus.SENT), sut.statuses.first())
+        assertEquals(listOf("x"), sut.sent().filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments })
+    }
+
+    @Test
+    fun `a receipt added after a restore that lists only a part of its payments is not sent yet`() = runTest {
+        sut.restore(listOf("x"))
+
+        sut.add("second", listOf("x", "y"))
+
+        assertEquals(PaykitReceiptStatus.SENDING, sut.status("y"))
+    }
+
     @Test
     fun `a backup that knows an unknown receipt as sent shows it as sent`() = runTest {
         sut.add("by-message", listOf("one"))
