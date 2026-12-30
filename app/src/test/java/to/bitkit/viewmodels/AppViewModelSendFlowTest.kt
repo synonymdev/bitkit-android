@@ -808,6 +808,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             isSparkAloneReady.value && !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         }
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
+        whenever { lightningRepo.canNodeStillPay(any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
@@ -11811,6 +11812,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1failurebeforelookup"
         val paymentHash = "node_hash"
         val lookUp = CompletableDeferred<Event?>()
+        whenever { lightningRepo.canNodeStillPay(paymentHash) }.thenReturn(true)
         payWithLookUp(bolt11, paymentHash) { lookUp.await() }
 
         sut.sendEffect.test {
@@ -11827,19 +11829,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that failed shows its reason once its look-up has no answer`() = test {
+    fun `a payment that failed shows its reason while it is still looked up`() = test {
         val bolt11 = "lnbcrt1failurewithoutanswer"
         val paymentHash = "node_hash"
-        val lookUp = CompletableDeferred<Event?>()
         whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
-        payWithLookUp(bolt11, paymentHash) { lookUp.await() }
+        payWithLookUp(bolt11, paymentHash) { awaitCancellation() }
 
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PayConfirmed)
             runCurrent()
             emitNodeEvent(Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.RETRIES_EXHAUSTED))
-            runCurrent()
-            lookUp.complete(null)
             runCurrent()
 
             assertEquals("No route worked", assertIs<SendEffect.NavigateToError>(awaitItem()).failure.message)
@@ -11869,6 +11868,148 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
         }
         collected.cancel()
+    }
+
+    @Test
+    fun `an earlier attempt's failure that comes while Send waits for the retry leaves it open`() = test {
+        val pending = usePendingPayments()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for ((hash, isPaid) in mapOf("01" to true, "02" to false)) {
+            whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+            payInOpenSend(hash) { null }
+            effects.clear()
+
+            emitNodeEvent(failed(hash))
+            runCurrent()
+            assertEquals(emptyList(), effects, "Paid: $isPaid")
+            if (isPaid) emitNodeEvent(succeeded(hash))
+            advanceUntilIdle()
+
+            assertEquals(isPaid, effects.single() == SendEffect.PaymentSuccess)
+            assertEquals(!isPaid, effects.single() is SendEffect.NavigateToPending)
+            assertEquals(!isPaid, pending.isPending(hash))
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `a failure that Send showed shows nothing more when its event is handled late`() = test {
+        val told = stubPaymentMessages()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for ((hash, isPaidAgain) in mapOf("01" to false, "02" to true)) {
+            val handled = CompletableDeferred<Unit>()
+            whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+                .doSuspendableAnswer {
+                    if (!it.getArgument<Boolean>(2)) handled.await()
+                    QuickPayCompletionOutcome.None
+                }
+            payInOpenSend(hash) { null }
+            effects.clear()
+            emitNodeEvent(failed(hash))
+            runCurrent()
+            assertIs<SendEffect.NavigateToError>(effects.single(), "Paid again: $isPaidAgain")
+            if (isPaidAgain) {
+                confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+                emitNodeEvent(succeeded(hash))
+                runCurrent()
+                assertEquals(SendEffect.PaymentSuccess, effects.last())
+            }
+            effects.clear()
+
+            handled.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(emptyList(), effects, "Paid again: $isPaidAgain")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        assertEquals(emptyList(), told)
+        collected.cancel()
+    }
+
+    @Test
+    fun `the failure of a payment left pending doesn't end the retry that started meanwhile`() = test {
+        val pending = usePendingPayments()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        val refreshed = CompletableDeferred<Unit>()
+        whenever { activityRepo.handlePaymentEvent("01") }.doSuspendableAnswer { refreshed.await() }
+        payInOpenSend("01") { null }
+        advanceUntilIdle()
+        assertTrue(pending.isPending("01"))
+
+        // Send stopped waiting for the first one, and its failure is still handled when the second one goes out.
+        emitNodeEvent(failed("01"))
+        runCurrent()
+        payInOpenSend("01") { null }
+        effects.clear()
+        refreshed.complete(Unit)
+        runCurrent()
+
+        assertTrue(pending.isPending("01"))
+        assertEquals(emptyList(), effects)
+        emitNodeEvent(succeeded("01"))
+        advanceUntilIdle()
+        assertFalse(pending.isPending("01"))
+        assertTrue(SendEffect.PaymentSuccess in effects)
+        collected.cancel()
+    }
+
+    @Test
+    fun `a failure that the node couldn't confirm ends the payment after a sync once it can`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        val resolutions = mutableListOf<PendingPaymentResolution>()
+        val collected = launch { pending.resolution.collect { resolutions += it } }
+        for ((hash, isOpen) in mapOf("01" to true, "02" to false)) {
+            var found: Event? = null
+            val sent = CompletableDeferred<Unit>()
+            payInOpenSend(hash, sent) { found }
+            emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            sent.complete(Unit)
+            advanceUntilIdle()
+            pending.setActiveHash(hash.takeIf { isOpen })
+            if (!isOpen) sut.hideSheet()
+            advanceUntilIdle()
+            told.clear()
+            resolutions.clear()
+
+            emitNodeEvent(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 100u))
+            advanceUntilIdle()
+            assertTrue(pending.isPending(hash), "The node still can't say")
+            found = failed(hash)
+            emitNodeEvent(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 101u))
+            advanceUntilIdle()
+
+            val failure = PendingPaymentResolution.Failure(hash, PaymentFailureReason.RETRIES_EXHAUSTED)
+            assertEquals(listOf<PendingPaymentResolution>(failure), resolutions, "Open: $isOpen")
+            assertEquals(if (isOpen) emptyList() else listOf("PendingPaymentFailedToast"), told, "Open: $isOpen")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `a failure that Spark couldn't confirm ends the payment once Spark is connected again`() = test {
+        val pending = usePendingPayments()
+        var found: Event? = null
+        val sent = CompletableDeferred<Unit>()
+        payInOpenSend("01", sent) { found }
+        emitNodeEvent(failed("01"))
+        sent.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(pending.isPending("01"))
+
+        found = failed("01")
+        isSparkReady.value = true
+        advanceUntilIdle()
+
+        assertFalse(pending.isPending("01"))
     }
 
     @Test
@@ -11914,15 +12055,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for (isPaid in listOf(true, false)) {
             val hash = if (isPaid) "01" else "02"
-            val lookUp = CompletableDeferred<Event?>()
-            payInOpenSend(hash) { lookUp.await() }
+            val canStillPay = CompletableDeferred<Boolean>()
+            whenever { lightningRepo.canNodeStillPay(hash) }.doSuspendableAnswer { canStillPay.await() }
+            payInOpenSend(hash) { if (canStillPay.await()) succeeded(hash) else awaitCancellation() }
             effects.clear()
 
             emitNodeEvent(failed(hash))
             runCurrent()
             assertEquals(emptyList(), effects, "Paid: $isPaid")
 
-            lookUp.complete(succeeded(hash).takeIf { isPaid })
+            canStillPay.complete(isPaid)
             runCurrent()
             val shown = effects.single()
             if (isPaid) assertEquals(SendEffect.PaymentSuccess, shown) else assertIs<SendEffect.NavigateToError>(shown)
@@ -11938,29 +12080,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         val sent = CompletableDeferred<Unit>()
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        // What the look-up finds has no reason, only the event does.
         payInOpenSend("01", sent) { includesFailure -> failed("01").takeIf { includesFailure } }
         effects.clear()
 
-        emitNodeEvent(failed("01"))
+        emitNodeEvent(Event.PaymentFailed("01", "01", PaymentFailureReason.RETRIES_EXHAUSTED))
         runCurrent()
         assertEquals(emptyList(), effects)
 
         sent.complete(Unit)
         runCurrent()
-        assertIs<SendEffect.NavigateToError>(effects.single())
+        assertEquals("No route worked", assertIs<SendEffect.NavigateToError>(effects.single()).failure.message)
         collected.cancel()
     }
 
     @Test
     fun `a failure left to a Send that closed meanwhile is told once by a message`() = test {
         val told = stubPaymentMessages()
-        val lookUp = CompletableDeferred<Event?>()
-        payInOpenSend("01") { lookUp.await() }
+        val canStillPay = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.canNodeStillPay("01") }.doSuspendableAnswer { canStillPay.await() }
+        payInOpenSend("01") { awaitCancellation() }
         emitNodeEvent(failed("01"))
         runCurrent()
 
         sut.hideSheet()
-        lookUp.complete(null)
+        canStillPay.complete(false)
         advanceUntilIdle()
 
         assertEquals(listOf("PaymentFailedToast"), told)
@@ -11970,14 +12115,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `an earlier attempt noted as pending ends with the failure of the retry`() = test {
         val pending = usePendingPayments()
         val told = toldByToasts()
-        val lookUp = CompletableDeferred<Event?>()
-        payInOpenSend("01") { includesFailure -> if (includesFailure) failed("01") else lookUp.await() }
+        payInOpenSend("01") { includesFailure -> if (includesFailure) failed("01") else awaitCancellation() }
         pending.track("01")
 
         emitNodeEvent(failed("01"))
-        runCurrent()
-        assertTrue(pending.isPending("01"))
-        lookUp.complete(null)
         runCurrent()
 
         assertFalse(pending.isPending("01"))

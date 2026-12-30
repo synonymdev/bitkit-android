@@ -2844,6 +2844,13 @@ class LightningRepo @Inject constructor(
     /** The node's payment of [paymentHash] if it went through, see [LightningService.paidSend]. */
     suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
 
+    /**
+     * Whether the node's last attempt to pay [paymentHash] can still go through, or did, so that a failure it told of
+     * is an earlier attempt's. Also true when the node can't say. Spark tells the end of a payment it sent by itself.
+     */
+    suspend fun canNodeStillPay(paymentHash: String): Boolean =
+        isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }

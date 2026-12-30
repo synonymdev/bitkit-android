@@ -4647,6 +4647,22 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node send can still pay until the node has it as failed`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
+        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
+
+        assertTrue(sut.canNodeStillPay("h"), "The node can't say")
+        for (status in PaymentStatus.entries) {
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", status))
+            assertEquals(status != PaymentStatus.FAILED, sut.canNodeStillPay("h"), "$status")
+        }
+        assertFalse(sut.canNodeStillPay("other"), "The node never sent it")
+    }
+
+    @Test
     fun `a node failure arriving while spark sends the retry never fails it`() = test {
         val onEvent = startNodeAndCaptureEvents()
         val events = mutableListOf<Event>()
