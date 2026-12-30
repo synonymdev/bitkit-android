@@ -55,6 +55,7 @@ import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.UsdtSpendingFixtures
+import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -76,6 +77,7 @@ class ActivityRepoTest : BaseUnitTest() {
     private val clock = mock<Clock>()
 
     private val hwWalletStore = mock<HwWalletStore>()
+    private val connectionRecovery = connectionRecoveryFixture(mock())
     private lateinit var sut: ActivityRepo
 
     private val testPaymentDetails = mock<PaymentDetails> {
@@ -177,6 +179,7 @@ class ActivityRepoTest : BaseUnitTest() {
         cacheStore = cacheStore,
         hwWalletStore = hwWalletStore,
         transferRepo = transferRepo,
+        connectionRecovery = connectionRecovery,
         clock = clock,
     )
 

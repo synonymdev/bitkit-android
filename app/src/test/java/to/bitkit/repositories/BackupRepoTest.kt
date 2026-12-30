@@ -4678,6 +4678,7 @@ class BackupRepoTest : BaseUnitTest() {
             cacheStore = cache,
             hwWalletStore = hwWalletStore,
             transferRepo = mock(),
+            connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
             clock = clock,
         )
         // Nothing is backed up while the node is off.
