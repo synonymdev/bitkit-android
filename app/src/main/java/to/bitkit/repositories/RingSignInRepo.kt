@@ -98,6 +98,8 @@ class RingSignInRepo @Inject constructor(
                 val ringSignIn = paykitWalletService.ringSignIn
                 if (pubkyRepo.isSeedPubky(pubky)) {
                     if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
+                    // What an earlier sign-in left to decide could sign this one out.
+                    settingsStore.setRingSignInUndecided(false)
                     return@inTurn pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
                         pubkyRepo.completeRingAdoption()
                         isOwn = true
@@ -291,13 +293,21 @@ class RingSignInRepo @Inject constructor(
         scope.launch { pubkyRepo.ringReturns.collect { launchGoOn() } }
     }
 
+    /** Goes on as when Ring returns, as the user can come back to the app without Ring returning. */
+    fun onForeground() = launchGoOn()
+
     private fun launchGoOn() {
-        if (resuming?.isActive == true || !signInMutex.tryLock()) return
-        resuming = scope.launch {
-            runSuspendCatching { goOn() }
-                .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
+        if (!signInMutex.tryLock()) return
+        try {
+            // Under the lock, as Ring's return and the app coming to the front can come together.
+            if (resuming?.isActive == true) return
+            resuming = scope.launch {
+                runSuspendCatching { goOn() }
+                    .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
+            }
+        } finally {
+            signInMutex.unlock()
         }
-        signInMutex.unlock()
     }
 
     private suspend fun goOn() {
@@ -350,7 +360,7 @@ class RingSignInRepo @Inject constructor(
             // Only an open wallet or a refused one told. Where none can open, as with payments off, nothing would use
             // Ring's approval.
             paykitWalletService.nativeWallet == null && !paykitWalletService.isRefused.value &&
-                paykitWalletService.hasSignerKey() -> return@withContext
+                paykitWalletService.mayGetRingKey() -> return@withContext
             else -> pubkyRepo.completeRingAdoption()
         }
         endUndecided()
