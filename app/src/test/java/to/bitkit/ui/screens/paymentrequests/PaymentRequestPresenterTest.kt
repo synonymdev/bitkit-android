@@ -1026,16 +1026,26 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a tapped request of a contact blocked since is told to be gone, whatever else can't be opened`() = test {
+    fun `a tapped payment of a contact blocked since is told to be gone, whatever else can't be opened`() = test {
         whenever(requests.isSynced).thenReturn(true)
-        whenever(requests.listedKeys()).thenReturn(null)
-        hidden = setOf(payable().key)
-        val opened = mutableListOf<PaykitNextToOpen>()
-        val sut = presenter().apply { open(payable().key) }
+        hasAllRecurring = false
+        for (tapped in listOf(payable(), due(1uL))) {
+            // Paykit can open it with the first read, or only by the next one.
+            for (isReadLate in listOf(false, true)) {
+                val blocked = setOf(PaykitIncomingRequest.key(tapped.id))
+                doAnswer {
+                    hidden = blocked
+                    setOf(tapped.key).takeIf { isReadLate }
+                }.whenever(requests).listedKeys()
+                hidden = if (isReadLate) emptySet() else blocked
+                val opened = mutableListOf<PaykitNextToOpen>()
+                val sut = presenter().apply { open(tapped.key) }
 
-        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+                sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
-        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened)
+                assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened, "${tapped.key} $isReadLate")
+            }
+        }
     }
 
     @Test
