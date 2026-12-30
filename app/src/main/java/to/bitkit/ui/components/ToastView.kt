@@ -1,6 +1,7 @@
 package to.bitkit.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -26,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -244,6 +246,7 @@ fun ToastView(
 private fun ToastHost(
     toast: Toast?,
     canShow: (Toast) -> Boolean,
+    onShown: (Toast) -> Unit,
     paymentLabel: (Toast.EarlierPayment) -> String?,
     hazeState: HazeState,
     onDismiss: () -> Unit,
@@ -262,6 +265,9 @@ private fun ToastHost(
     ) {
         // Recheck privacy inside the animation, including the message that is fading out.
         if (it != null && canShow(it)) {
+            // Not before it slid in. One that leaves before that reports the state it was on its way to.
+            val isIn = with(transition) { currentState == EnterExitState.Visible && targetState == currentState }
+            LaunchedEffect(it, isIn) { if (isIn) onShown(it) }
             ToastView(
                 toast = it,
                 paymentLabel = it.earlierPayment?.let(paymentLabel),
@@ -280,6 +286,7 @@ fun ToastOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     canShow: (Toast) -> Boolean = { true },
+    onShown: (Toast) -> Unit = {},
     paymentLabel: (Toast.EarlierPayment) -> String? = { null },
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     onDragStart: () -> Unit = {},
@@ -292,6 +299,7 @@ fun ToastOverlay(
         ToastHost(
             toast = toast,
             canShow = canShow,
+            onShown = onShown,
             paymentLabel = paymentLabel,
             hazeState = hazeState,
             onDismiss = onDismiss,

@@ -166,21 +166,28 @@ class CurrentActivity(
     /** Follows [hasStartedActivity]. */
     val isOnScreen: Flow<Boolean> = startedCount.map { it > 0 }.distinctUntilChanged()
 
-    private val startedMainCount = MutableStateFlow(0)
+    private val resumedMainCount = MutableStateFlow(0)
 
-    /** Follows whether [MainActivity] is started: no other one shows the toasts, as the configuration of a widget. */
-    val showsToasts: Flow<Boolean> = startedMainCount.map { it > 0 }.distinctUntilChanged()
+    /**
+     * Follows whether [MainActivity] is in front. No other activity shows the toasts, as the configuration of a widget,
+     * and another window can cover a paused one.
+     */
+    val showsToasts: Flow<Boolean> = resumedMainCount.map { it > 0 }.distinctUntilChanged()
 
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
         this.value = activity
-        if (activity is MainActivity) startedMainCount.update { it + 1 }
         if (startedCount.updateAndGet { it + 1 } == 1) onForeground()
     }
-    override fun onActivityResumed(activity: Activity) = run { this.value = activity }
-    override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
+    override fun onActivityResumed(activity: Activity) = run {
+        this.value = activity
+        if (activity is MainActivity) resumedMainCount.update { it + 1 }
+    }
+    override fun onActivityPaused(activity: Activity) = run {
+        if (activity is MainActivity) resumedMainCount.update { maxOf(0, it - 1) }
+        clearIfCurrent(activity)
+    }
     override fun onActivityStopped(activity: Activity) = run {
-        if (activity is MainActivity) startedMainCount.update { maxOf(0, it - 1) }
         val started = startedCount.updateAndGet { maxOf(0, it - 1) }
         clearIfCurrent(activity)
         // An activity stopped for a configuration change is replaced at once.

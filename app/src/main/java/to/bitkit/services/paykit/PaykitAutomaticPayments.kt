@@ -1288,7 +1288,7 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Saves that the user was told of [attemptId], so nobody tells it after a restart. Only once they were: when the
-     * app closes before that, Paykit's outcome still tells it.
+     * app closes before that, Paykit's outcome still tells it, unless it came already.
      */
     suspend fun onPaidTold(attemptId: String) = withContext(ioDispatcher) {
         runSuspendCatching { requests().journal.noteToldPaid(attemptId) }

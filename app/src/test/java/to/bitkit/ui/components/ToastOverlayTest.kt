@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.models.Toast
 import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.test.assertEquals
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -26,6 +27,7 @@ class ToastOverlayTest {
 
     private var toast by mutableStateOf<Toast?>(null)
     private var isUnlocked by mutableStateOf(true)
+    private val shown = mutableListOf<Toast>()
 
     @Test
     fun `a message that waits for the unlock is gone at once behind the lock, also while it fades out`() {
@@ -63,6 +65,24 @@ class ToastOverlayTest {
         composeRule.onNodeWithText(TEXT).assertExists()
     }
 
+    @Test
+    fun `a message counts as shown once it slid in`() {
+        showOverlay()
+        val message = message(waitsForUnlock = true)
+
+        // It leaves before that.
+        change { toast = message }
+        composeRule.mainClock.advanceTimeBy(100)
+        composeRule.onNodeWithText(TEXT).assertExists()
+        change { toast = null }
+        composeRule.mainClock.advanceTimeBy(1_000)
+        assertEquals(emptyList(), shown)
+
+        change { toast = message }
+        composeRule.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf(message), shown)
+    }
+
     private fun showOverlay() {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
@@ -71,6 +91,7 @@ class ToastOverlayTest {
                     toast = toast,
                     onDismiss = {},
                     canShow = { isUnlocked || !it.waitsForUnlock },
+                    onShown = { shown += it },
                 )
             }
         }
