@@ -4772,10 +4772,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(mayOpenLater, sut.mayOpenLater.value, "$error")
         }
 
-        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
-            .thenReturn(Result.failure(PubkyException.Transport("offline")))
-        sut.start(DISPATCH_ORIGIN)
-        assertTrue(sut.mayOpenLater.value)
+        // A keychain that fails while the session is extended refuses nothing.
+        for (error in listOf(KeychainError.FailedToLoad("key"), PubkyException.Transport("offline"))) {
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(error))
+            sut.start(DISPATCH_ORIGIN)
+            assertTrue(sut.mayOpenLater.value, "$error")
+            assertFalse(sut.isRefused.value, "$error")
+        }
 
         // A start whose caller goes away tells nothing.
         doSuspendableAnswer { awaitCancellation() }.whenever(pubkyRepo)

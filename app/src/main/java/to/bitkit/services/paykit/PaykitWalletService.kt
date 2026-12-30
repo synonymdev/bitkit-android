@@ -73,6 +73,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
@@ -286,9 +287,13 @@ class PaykitWalletService @Inject constructor(
         fun isAccountUnknown(error: Throwable): Boolean =
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
 
-        /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
+        /**
+         * Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for, or
+         * because this phone's keychain failed, which tells nothing about the wallet.
+         */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
-            error is RingApprovalUnanswered || error is PaykitStartTooEarly || error.isTemporaryBackupFailure()
+            error is RingApprovalUnanswered || error is PaykitStartTooEarly || error is KeychainError ||
+            error.isTemporaryBackupFailure()
 
         /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
         fun hadNoAnswer(error: Throwable): Boolean =
