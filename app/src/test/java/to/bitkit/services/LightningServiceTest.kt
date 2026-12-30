@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1027,37 +1028,110 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `address balance lookups run beside each other and a sync, and a stop waits for all of them`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-lookups-ldk")
+        val io = Executors.newFixedThreadPool(3).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupsStarted = CountDownLatch(2)
+        val releases = listOf("bcrt1qfirst", "bcrt1qsecond").associateWith { CountDownLatch(1) }
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupsStarted.countDown()
+            releases.getValue(it.getArgument(0)).await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        try {
+            val lookups = releases.keys.map { launch(Dispatchers.Default) { sut.getAddressBalance(it) } }
+            assertTrue(lookupsStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.sync() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+            releases.getValue("bcrt1qfirst").countDown()
+            withTimeout(STOP_BOUND_MS) { lookups.first().join() }
+            // One that begins now would keep the node from stopping even longer.
+            val late = runSuspendCatching { sut.getAddressBalance("bcrt1qlate") }
+            assertTrue(late.exceptionOrNull() is ServiceError.NodeNotSetup)
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releases.getValue("bcrt1qsecond").countDown()
+            withTimeout(STOP_BOUND_MS) { (lookups + stop).joinAll() }
+            verify(node).stop()
+        } finally {
+            releases.values.forEach { it.countDown() }
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `an address balance lookup asks the node for nothing when a stop begins right before it would`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-late-ldk")
+        val io = newSingleThreadDispatcher("test-late-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val threadTaken = CountDownLatch(1)
+        val releaseThread = CountDownLatch(1)
+        try {
+            val other = launch(io) {
+                threadTaken.countDown()
+                releaseThread.await()
+            }
+            assertTrue(threadTaken.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            // Runs until it waits for the thread its call needs.
+            val lookup = async(Dispatchers.Unconfined) { runSuspendCatching { sut.getAddressBalance("bcrt1qaddress") } }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseThread.countDown()
+            val result = withTimeout(STOP_BOUND_MS) {
+                joinAll(other, stop)
+                lookup.await()
+            }
+            assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
+            verify(node, never()).getAddressBalance(any())
+            verify(node).stop()
+        } finally {
+            releaseThread.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
     fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-skip-ldk")
         val io = newSingleThreadDispatcher("test-skip-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val lookupStarted = CountDownLatch(1)
-        val releaseLookup = CountDownLatch(1)
-        // The ULong return is a long on the JVM, which only an untyped stub can give.
-        doAnswer {
-            lookupStarted.countDown()
-            releaseLookup.await()
-            0L
-        }.whenever(node).getAddressBalance(any())
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
         try {
-            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
-            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val waiting = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
             delay(RELEASE_GATE_PROBE_MS)
             val stop = launch(Dispatchers.Default) { sut.stop() }
             withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
 
-            releaseLookup.countDown()
+            releaseSync.countDown()
             val result = withTimeout(STOP_BOUND_MS) {
-                lookup.join()
+                sync.join()
                 stop.join()
-                sync.await()
+                waiting.await()
             }
             assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
             verify(node).stop()
-            verify(node, never()).syncWallets()
+            verify(node).syncWallets()
         } finally {
-            releaseLookup.countDown()
+            releaseSync.countDown()
             ldk.close()
             io.close()
         }

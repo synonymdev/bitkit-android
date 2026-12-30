@@ -146,6 +146,9 @@ class PaykitContactLists internal constructor(
         private const val FIRST_GROUP = 8
         private const val LATER_GROUP = 24
 
+        /** How many addresses the server is asked about at a time, so one that doesn't answer is waited for once. */
+        private const val BALANCES_AT_ONCE = 8
+
         /** How many invoices Spark makes at a time, as each waits for its server. */
         private const val INVOICES_AT_ONCE = 4
     }
@@ -945,7 +948,7 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        val unasked = due.dropWhile { askServer(it, nowMs) }
+        val unasked = due.chunked(BALANCES_AT_ONCE).dropWhile { askServer(it, nowMs) }.flatten()
         return PaidLists(
             reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { ADDRESS_PAID },
             unchecked = lists.filterValues { it.address in unasked }.keys,
@@ -953,12 +956,17 @@ class PaykitContactLists internal constructor(
     }
 
     // False when the server can't be reached. The node then says no for every address, after a long wait.
-    private suspend fun askServer(address: String, nowMs: Long): Boolean {
+    private suspend fun askServer(addresses: List<String>, nowMs: Long): Boolean {
         if (!isServerReachable()) return false
-        val isFunded = addressReservationRepo.get().isFunded(address)
-        if (isFunded != true && !isServerReachable()) return false
-        isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
-        return true
+        val repo = addressReservationRepo.get()
+        val answers = coroutineScope { addresses.map { async { it to repo.isFunded(it) } }.awaitAll() }
+        val isReachable = isServerReachable()
+        answers.forEach { (address, isFunded) ->
+            if (isFunded == true || (isFunded == false && isReachable)) {
+                balanceChecks[address] = BalanceCheck(isFunded, nowMs)
+            }
+        }
+        return isReachable
     }
 
     // A sync the clock shows as still to come is from before it was set back.

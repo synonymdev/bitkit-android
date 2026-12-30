@@ -138,6 +138,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var canAskServer = true
     private var answerTime = Duration.ZERO
 
+    /** What happens before the server answers. */
+    private var onAsk: suspend () -> Unit = {}
+
     /** When the node last synced, which it does all the time while the server answers. */
     private var lastSync: () -> Instant? = { now }
     private val unwatchedAddresses = mutableSetOf<String>()
@@ -219,9 +222,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             onLook()
             (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
         }
-        whenever(addressReservationRepo.isFunded(any())).thenAnswer {
+        whenever(addressReservationRepo.isFunded(any())).doSuspendableAnswer {
             val asked = it.getArgument<String>(0)
             askedAddresses += asked
+            onAsk()
             now += answerTime
             if (canAskServer) asked in fundedAddresses else null
         }
@@ -1476,7 +1480,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         answerTime = 10.seconds
         activitiesChanged.update { it + 1 }
         runCurrent()
-        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
         askedAddresses.clear()
         lastSync = { now }
         fundedAddresses += "bcrt1qaddress1"
@@ -1612,22 +1616,41 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `new lists wait once for a server that doesn't answer and go out all the same`() = test {
-        peers += listOf(BOB_BYTES, CAROL_BYTES).map { AllowedPeer(it, kept = true, reply = null) }
+        val contacts = manyContacts()
         val syncedAt = now
         lastSync = { syncedAt }
         answerTime = 61.seconds
 
         open()
 
-        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
-        assertEquals(listOf(ALICE to list(1), BOB to list(2), CAROL to list(3)), seen())
+        assertEquals(List(8) { "bcrt1qaddress${it + 1}" }, askedAddresses)
+        assertEquals(contacts, seen().map { it.first })
         askedAddresses.clear()
         answerTime = Duration.ZERO
         lastSync = { now }
 
         read()
 
-        assertEquals(List(3) { "bcrt1qaddress${it + 1}" }, askedAddresses)
+        assertEquals(List(contacts.size) { "bcrt1qaddress${it + 1}" }, askedAddresses)
+    }
+
+    @Test
+    fun `the server is asked about eight addresses at a time`() = test {
+        val contacts = manyContacts()
+        var asking = 0
+        var most = 0
+        onAsk = {
+            most = maxOf(most, ++asking)
+            delay(1.seconds)
+            asking--
+        }
+
+        open()
+        advanceTimeBy(1.hours)
+
+        assertEquals(contacts, seen().map { it.first })
+        assertEquals(contacts.size, askedAddresses.size)
+        assertEquals(8, most)
     }
 
     @Test
