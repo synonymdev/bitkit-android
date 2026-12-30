@@ -7106,29 +7106,36 @@ class AppViewModel @Inject constructor(
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
             .getOrElse { return Result.failure(it) }
-        val result = lightningRepo.retryOriginalOnchainSend(
-            original.attemptId,
-            original.walletId,
-            feeRateSatsPerVByte,
-            recheckBeforeSubmission = recheckBeforeSubmission,
-            approvePrepared = { receipt ->
-                val fee = requireNotNull(receipt.miningFeeSats)
-                check(fee <= Long.MAX_VALUE.toULong())
-                val feeInUsd = currencyRepo.convertSatsToFiat(fee.toLong(), USD).getOrNull()
-                val warnings = buildList {
-                    if (fee > original.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
-                    if (feeInUsd != null && feeInUsd.value > BigDecimal(TEN_USD)) add(SanityWarning.FEE_OVER_10_USD)
-                }
-                approvePrepared(receipt, warnings)
-            },
-        ) { attempt ->
-            check(
-                attempt.attemptId == original.attemptId && attempt.requestId == original.requestId &&
-                    attempt.orderId == original.orderId && attempt.payerIdentity == original.payerIdentity
-            )
-            // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
-            sparkExitRepo.authorizePayAgain(attempt)
-            paykitSavingsRetry.authorize(attempt)
+        // It moves money from Savings to Spark, as when it was sent first.
+        if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+        val result = try {
+            lightningRepo.retryOriginalOnchainSend(
+                original.attemptId,
+                original.walletId,
+                feeRateSatsPerVByte,
+                recheckBeforeSubmission = recheckBeforeSubmission,
+                approvePrepared = { receipt ->
+                    val fee = requireNotNull(receipt.miningFeeSats)
+                    check(fee <= Long.MAX_VALUE.toULong())
+                    val feeInUsd = currencyRepo.convertSatsToFiat(fee.toLong(), USD).getOrNull()
+                    val warnings = buildList {
+                        if (fee > original.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
+                        if (feeInUsd != null && feeInUsd.value > BigDecimal(TEN_USD)) add(SanityWarning.FEE_OVER_10_USD)
+                    }
+                    approvePrepared(receipt, warnings)
+                },
+            ) { attempt ->
+                check(
+                    attempt.attemptId == original.attemptId && attempt.requestId == original.requestId &&
+                        attempt.orderId == original.orderId && attempt.payerIdentity == original.payerIdentity
+                )
+                // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for
+                // it.
+                sparkExitRepo.authorizePayAgain(attempt)
+                paykitSavingsRetry.authorize(attempt)
+            }
+        } finally {
+            if (original.isSparkFunding) walletRepo.forgetSparkSplit()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {
