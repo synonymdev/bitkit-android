@@ -11782,6 +11782,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a payment that failed shows its reason once its look-up has no answer`() = test {
+        val bolt11 = "lnbcrt1failurewithoutanswer"
+        val paymentHash = "node_hash"
+        val lookUp = CompletableDeferred<Event?>()
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        payWithLookUp(bolt11, paymentHash) { lookUp.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            runCurrent()
+            lookUp.complete(null)
+            runCurrent()
+
+            assertEquals("No route worked", assertIs<SendEffect.NavigateToError>(awaitItem()).failure.message)
+        }
+        verify(pendingPaymentRepo, never()).track(paymentHash)
+    }
+
     private suspend fun payWithLookUp(bolt11: String, paymentHash: String, lookUp: suspend () -> Event?) {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
