@@ -3460,10 +3460,11 @@ class SparkRepoTest : BaseUnitTest() {
             .whenever(activityRepo).upsertActivity(any())
         doSuspendableAnswer { steps += "hold ended" }.whenever(cacheStore).removeSparkUncertainSend(any())
         backgroundScope.launch { sut.nodeEvents.collect { steps += "told" } }
-        // Of the payments, whether the balance is read first.
-        for ((payment, isReadFirst) in mapOf(
-            sentPayment(fees = 1) to false,
-            receivedPayment() to true,
+        // Of the payments told by an event, whether the balance is read first.
+        for ((event, isReadFirst) in mapOf(
+            SdkEvent.PaymentSucceeded(sentPayment(fees = 1)) to false,
+            SdkEvent.PaymentSucceeded(receivedPayment()) to true,
+            SdkEvent.PaymentFailed(sentPayment(fees = 1).copy(id = "failed", status = PaymentStatus.FAILED)) to true,
         )) {
             steps.clear()
             val read = CompletableDeferred<Unit>()
@@ -3472,7 +3473,7 @@ class SparkRepoTest : BaseUnitTest() {
                 info(40_000uL)
             }.whenever(sparkService).getInfo()
 
-            sparkEvents.emit(SdkEvent.PaymentSucceeded(payment))
+            sparkEvents.emit(event)
             runCurrent()
             val told = steps.toList()
             val next = launch {
