@@ -145,6 +145,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
         whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever { lightningRepo.needsSparkInvoice(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.isSparkInvoice(any(), any()) }.thenReturn(false)
         whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
             .thenReturn(Result.success(INVOICE), Result.success(NEW_INVOICE))
         whenever { coreService.decode(any()) }.thenAnswer { Scanner.Lightning(invoice(it.getArgument(0))) }
