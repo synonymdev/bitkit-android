@@ -3359,8 +3359,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     // The receipts decide about the USDT transfers. One that a single request's receipt names is that request's, so
-    // nothing else chooses it. One that two name stays where it is. [known] has the transfers as they were before the
-    // merge. Unread receipts change nothing.
+    // nothing else chooses it. One that two name stays where it is. No request shows one that its own receipt doesn't
+    // name. [known] has the transfers as they were before the merge. Unread receipts change nothing.
     private fun settled(
         backedUp: List<PaykitSentRequest>,
         orders: List<PaykitSentRequest>,
@@ -3374,20 +3374,28 @@ class PaykitWalletRequests internal constructor(
         fun namedBy(order: PaykitSentRequest) = order.receiptMsgId?.let(payments::get).orEmpty()
         val namings = merged.flatMap { namedBy(it).distinct() }.groupingBy { it }.eachCount()
         val decided = namings.filterValues { it == 1 }.keys
-        // A backup moves nothing that two receipts name and a request here holds.
-        val staying = orders.mapNotNull { it.usdtReceived?.transfer?.lowercase() }
-            .filterTo(mutableSetOf()) { (namings[it] ?: 0) > 1 }
+        fun PaykitSentRequest.givingUp(): PaykitSentRequest {
+            val receipted = merged.firstOrNull { it.id == id || requestHash != null && it.requestHash == requestHash }
+            val named = receipted?.let(::namedBy).orEmpty()
+            val transfer = usdtReceived?.transfer?.lowercase()
+            return if (transfer != null && named.isNotEmpty() && transfer !in named) copy(usdtReceived = null) else this
+        }
         fun PaykitSentRequest.without(aside: Set<String>) =
             if (usdtReceived?.transfer?.lowercase() in aside) copy(usdtReceived = null) else this
-        val copies = backedUp.map { it.without(decided + staying) }
-        return copies.fold(orders.map { it.without(decided) }, ::withCopy).map { order ->
+        // What is given up goes first, so the copies merge the same way in any order, and again at the next restore.
+        val present = orders.map { it.without(decided).givingUp() }
+        // A backup moves nothing that two receipts name and a request here keeps.
+        val staying = present.mapNotNull { it.usdtReceived?.transfer?.lowercase() }
+            .filterTo(mutableSetOf()) { (namings[it] ?: 0) > 1 }
+        val copies = backedUp.map { it.without(decided + staying).givingUp() }
+        return copies.fold(present, ::withCopy).map { order ->
             val named = namedBy(order).firstOrNull { it in decided && it in transfers }
-            val held = orders.firstOrNull { it.id == order.id }?.usdtReceived
+            val held = present.firstOrNull { it.id == order.id }?.usdtReceived
             when {
                 named != null -> order.copy(usdtReceived = transfers[named])
                 held != null && held.transfer.lowercase() in staying -> order.copy(usdtReceived = held)
                 else -> order
-            }
+            }.givingUp()
         }
     }
 

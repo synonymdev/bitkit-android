@@ -359,7 +359,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         val own = mapRequests(other) { own, theirs ->
             val here = own.receipt
             val there = theirs.receipt
-            val isSent = here != null && there != null && here[MSG_ID] == there[MSG_ID] && DELIVERY_UNKNOWN !in there
+            val isSent = here != null && there != null && here[MSG_ID] == there[MSG_ID] &&
+                (there[DELIVERY_UNKNOWN] as? JsonPrimitive)?.booleanOrNull != true
             val settled = if (isSent) own.withReceipt(here - DELIVERY_UNKNOWN) else own
             // Of two transfers the one that the receipt names.
             val named = (here ?: there)?.get(PAYMENTS) as? JsonArray
