@@ -199,10 +199,10 @@ interface PaykitPaymentRails {
 
     /**
      * Has the wallet look at the chain, once for each [attemptId], for the payment to the output [script] that its
-     * payer says is made, unless it sees one there already. Nothing waits for the look, and only [receivedOnchain]
-     * tells what arrived.
+     * payer says is made, unless it sees one there already or [isWalletOpen] turned false. Nothing waits for the look,
+     * and only [receivedOnchain] tells what arrived.
      */
-    fun lookForOnchain(script: String, attemptId: String)
+    fun lookForOnchain(script: String, attemptId: String, isWalletOpen: () -> Boolean = { true })
 }
 
 data class PaykitSpendable(
@@ -1241,7 +1241,7 @@ class PaykitWalletPaymentMethod(
         val received = received { rails.receivedOnchain(script, sats) }
         if (received == null) {
             // The proof can be here before the wallet's next look at the chain
-            requestAttemptId(proof)?.let { rails.lookForOnchain(script, it) }
+            requestAttemptId(proof)?.let { rails.lookForOnchain(script, it, isWalletOpen) }
             return null
         }
         tellVerified(proof, received.txids)

@@ -2069,9 +2069,12 @@ class PaykitWalletPaymentMethodTest {
         assertNull(sut.verify(proof))
         assertEquals(listOf(SCRIPT to proof.attemptId), rails.lookedFor)
 
+        assertNull(method(isWalletOpen = { false }).verify(proof))
+        assertEquals(SCRIPT to "${proof.attemptId}, closed", rails.lookedFor.last(), "It can tell that it closed")
+
         rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
         assertEquals(3uL, sut.verify(proof))
-        assertEquals(1, rails.lookedFor.size, "It has arrived")
+        assertEquals(2, rails.lookedFor.size, "It has arrived")
     }
 
     @Test
@@ -3560,8 +3563,8 @@ class PaykitWalletPaymentMethodTest {
             return receivedOnchain[script]?.takeIf { it.first >= sats }?.second
         }
 
-        override fun lookForOnchain(script: String, attemptId: String) {
-            lookedFor += script to attemptId
+        override fun lookForOnchain(script: String, attemptId: String, isWalletOpen: () -> Boolean) {
+            lookedFor += script to if (isWalletOpen()) attemptId else "$attemptId, closed"
         }
     }
 }

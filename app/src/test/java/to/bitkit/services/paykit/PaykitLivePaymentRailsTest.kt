@@ -1430,10 +1430,29 @@ class PaykitLivePaymentRailsTest {
         sut.lookForOnchain(SCRIPT, "seen")
         verifyBlocking(repo, times(2)) { sync() }
 
+        // One to another address is another payment.
+        sut.lookForOnchain("0014ee", "elsewhere")
+        verifyBlocking(repo, times(3)) { sync() }
+
         // A payment of its own to that address isn't the payer's.
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
         sut.lookForOnchain(SCRIPT, "own")
-        verifyBlocking(repo, times(3)) { sync() }
+        verifyBlocking(repo, times(4)) { sync() }
+    }
+
+    @Test
+    fun `the wallet looks for no payment once it closed, also while its payments are read`() = runTest {
+        val repo = mock<LightningRepo>()
+        var isOpen = true
+        whenever(repo.listPaymentsOrNull()).thenAnswer {
+            isOpen = false
+            emptyList<PaymentDetails>()
+        }
+
+        rails(repo).lookForOnchain(SCRIPT, ATTEMPT) { isOpen }
+
+        verifyBlocking(repo) { listPaymentsOrNull() }
+        verifyBlocking(repo, never()) { sync() }
     }
 
     @Test

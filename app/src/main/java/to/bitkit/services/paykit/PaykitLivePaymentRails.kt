@@ -887,10 +887,10 @@ class PaykitLivePaymentRails @Inject constructor(
         return null
     }
 
-    override fun lookForOnchain(script: String, attemptId: String) {
+    override fun lookForOnchain(script: String, attemptId: String, isWalletOpen: () -> Boolean) {
         if (!lookedFor.add(attemptId)) return
         scope.launch {
-            if (!seesUnconfirmed(script)) lightningRepo.get().sync()
+            if (!seesUnconfirmed(script) && isWalletOpen()) lightningRepo.get().sync()
         }
     }
 
