@@ -601,6 +601,7 @@ fun ContentView(
         val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
+        val profilePublicKey by settingsViewModel.pubkyPublicKey.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
         val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
         val isPaykitSwitchOn by settingsViewModel.isPaykitSwitchOn.collectAsStateWithLifecycle()
@@ -944,19 +945,23 @@ fun ContentView(
                     LaunchedEffect(
                         isPaykitEnabled,
                         isPubkyProfileSetupPending,
-                        isProfileAuthenticated,
+                        profilePublicKey,
                         currentSheet,
                         currentRoute,
                     ) {
                         if (pubkyProfileSetupNavigation.shouldNavigate(
                                 isEnabled = isPaykitEnabled,
                                 isPending = isPubkyProfileSetupPending,
-                                isAuthenticated = isProfileAuthenticated,
+                                publicKey = profilePublicKey,
                                 canNavigate = currentSheet == null,
-                                isOpen = currentDestination?.hasRoute<Routes.CreateProfile>() == true,
+                                openPageId = navBackStackEntry
+                                    ?.takeIf { it.destination.hasRoute<Routes.CreateProfile>() }?.id,
                             )
                         ) {
-                            navController.navigateTo(Routes.CreateProfile)
+                            // A page still there is for another pubky.
+                            navController.navigateTo(Routes.CreateProfile) {
+                                popUpTo<Routes.CreateProfile> { inclusive = true }
+                            }
                         }
                     }
                     val currentHardwareWalletId = navBackStackEntry
@@ -1023,24 +1028,29 @@ fun ContentView(
 }
 
 internal class PubkyProfileSetupNavigation {
-    private var didResume = false
+    private var resumedFor: String? = null
+
+    // The id of the page last open and the pubky it is for, which a restored page knows once its session is back.
+    private var openPage: Pair<String, String?>? = null
 
     fun shouldNavigate(
         isEnabled: Boolean,
         isPending: Boolean,
-        isAuthenticated: Boolean,
+        publicKey: String?,
         canNavigate: Boolean,
-        isOpen: Boolean,
+        openPageId: String?,
     ): Boolean {
+        if (openPageId != null) {
+            openPage = openPage?.takeIf { it.first == openPageId && it.second != null } ?: (openPageId to publicKey)
+        }
         if (!isPending) {
-            didResume = false
+            resumedFor = null
             return false
         }
-        // Whatever opened it, leaving it doesn't open it again.
-        if (isOpen) didResume = true
-        if (didResume) return false
-        if (!isEnabled || !isAuthenticated || !canNavigate) return false
-        didResume = true
+        // Whatever opened it, leaving it doesn't open it again. One for another pubky doesn't count.
+        if (openPageId != null && openPage?.second == publicKey) resumedFor = publicKey
+        if (!isEnabled || publicKey == null || !canNavigate || resumedFor == publicKey) return false
+        resumedFor = publicKey
         return true
     }
 }

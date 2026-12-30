@@ -187,6 +187,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     val isPubkyAuthenticated = pubkyRepo.isAuthenticated
+    val pubkyPublicKey = pubkyRepo.publicKey
     val pubkyIdentityExists = pubkyRepo.identityExists
 
     val arePubkyContactsConfirmedEmpty = combine(

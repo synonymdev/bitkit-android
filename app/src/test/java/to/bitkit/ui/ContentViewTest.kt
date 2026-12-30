@@ -208,30 +208,52 @@ class ContentViewTest {
     fun `pending profile opens once and rearms after completion or cold start`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
-        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = true))
-        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = false))
-        assertFalse(navigation.shouldNavigate(true, false, true, true, isOpen = false))
-        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
-        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, true, true, isOpen = false))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, false, "a", true, openPageId = null))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, "a", true, openPageId = null))
     }
 
     @Test
     fun `pending profile doesn't open again after leaving a page something else opened`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = true))
-        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
+    }
+
+    @Test
+    fun `pending profile opens for the next pubky though the page of the one before is still there`() {
+        val navigation = PubkyProfileSetupNavigation()
+
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        // Signed out over it, then back on it.
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = "1"))
+        assertTrue(navigation.shouldNavigate(true, true, "b", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = "2"))
+        assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = null))
+    }
+
+    @Test
+    fun `pending profile keeps a page restored before its session`() {
+        val navigation = PubkyProfileSetupNavigation()
+
+        assertFalse(navigation.shouldNavigate(true, true, null, true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
     }
 
     @Test
     fun `pending profile waits for auth feature and sheet gates`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertFalse(navigation.shouldNavigate(false, true, true, true, isOpen = false))
-        assertFalse(navigation.shouldNavigate(true, true, false, true, isOpen = false))
-        assertFalse(navigation.shouldNavigate(true, true, true, false, isOpen = false))
-        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(false, true, "a", true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, null, true, openPageId = null))
+        assertFalse(navigation.shouldNavigate(true, true, "a", false, openPageId = null))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = null))
     }
 
     @Test
