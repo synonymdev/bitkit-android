@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -5916,6 +5917,7 @@ class LightningRepoTest : BaseUnitTest() {
         val data = InMemoryDataStore(AppCacheData())
         relaunch(data)
         assertFalse(sut.isBeforeFirstNodeRun())
+        assertTrue(sut.isBeforeFirstNodeRun(hasAwaitedNodeId = false), "Nobody waited for the node yet")
         launchWithNodeId("test_node_id", data)
         relaunch(data)
         assertEquals("test_node_id", sut.awaitNodeId())
@@ -5932,6 +5934,27 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.stop()).thenReturn(Unit)
         sut.stop()
         assertFalse(sut.isBeforeFirstNodeRun())
+        assertFalse(sut.isBeforeFirstNodeRun(hasAwaitedNodeId = false))
+    }
+
+    @Test
+    fun `the first run of the node is still to come before the kept data is read`() = test {
+        val isRead = CompletableDeferred<Unit>()
+        val kept = InMemoryDataStore(knownNode)
+        val data = object : DataStore<AppCacheData> by kept {
+            override val data = flow {
+                isRead.await()
+                emitAll(kept.data)
+            }
+        }
+        launchWhileNodeStarts(data = data)
+
+        assertTrue(sut.isBeforeFirstNodeRun(hasAwaitedNodeId = false))
+        assertFalse(sut.canPayWithSparkAlone(1_000uL), "That it has no channel isn't known yet")
+
+        isRead.complete(Unit)
+        runCurrent()
+        assertTrue(sut.canPayWithSparkAlone(1_000uL))
     }
 
     @Test

@@ -539,11 +539,11 @@ class AppViewModel @Inject constructor(
 
     /**
      * Waits for the node's channels before a Lightning send. When Spark covers [amountSats] there is no wait for a
-     * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
-     * running yet is skipped, so a payment opened right after launch does not wait for the node to start, but for what
-     * [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait ends then in a wallet known to
-     * have no channel, but for a payment that [needsNode], as one to a contact does. Without [needsChannel], asked once
-     * no start is pending any more, the wait is only for the node.
+     * usable channel, also when the payment [needsNode]: a running node only publishes its current channels, which the
+     * send limit reads, and a node not running yet is skipped, so a payment opened right after launch does not wait for
+     * the node to start, but for what [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait
+     * ends then in a wallet known to have no channel, unless the payment [needsNode], as one to a contact does. Without
+     * [needsChannel], asked once no start is pending any more, the wait is only for the node.
      */
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
@@ -574,10 +574,10 @@ class AppViewModel @Inject constructor(
     /**
      * Waits for the node's first run since launch before an invoice for [sats] is paid, also when Spark covers it: a
      * channel nobody knows of yet may cover it too, and is used first then. A wallet known to have no channel doesn't
-     * wait once Spark alone can pay.
+     * wait once Spark alone can pay. [hasAwaitedNodeId] is false where [isOwnInvoice] wasn't asked before.
      */
-    private suspend fun awaitFirstNodeRun(sats: ULong) {
-        if (!lightningRepo.isBeforeFirstNodeRun() || lightningRepo.canPayWithSparkAlone(sats)) return
+    private suspend fun awaitFirstNodeRun(sats: ULong, hasAwaitedNodeId: Boolean = true) {
+        if (!lightningRepo.isBeforeFirstNodeRun(hasAwaitedNodeId) || lightningRepo.canPayWithSparkAlone(sats)) return
         showingNodeWait { waitUnless({ awaitSparkAlonePays(sats) }) { lightningRepo.awaitFirstNodeRun() } }
     }
 
@@ -6631,7 +6631,7 @@ class AppViewModel @Inject constructor(
         }
 
         // Checked before QuickPay, which pays without review
-        awaitFirstNodeRun(amount.coerceAtLeast(1u))
+        awaitFirstNodeRun(amount.coerceAtLeast(1u), hasAwaitedNodeId = !replaysOpenQuickPay)
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
         val isOwnSparkInvoice = !replaysOpenQuickPay && invoice.isOwnSparkInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
