@@ -663,9 +663,10 @@ class WalletRepo @Inject constructor(
     }
 
     /**
-     * Call as money starts to move between Savings and Spark, and [endSparkMove] once that call ended, however it did:
-     * the shown balance then waits for the node, as adding Spark's new balance to Savings from before would count that
-     * money twice or not at all. No balances read in between are shown or kept.
+     * Call right before money goes out between Savings and Spark, not before its quote, which can stay unanswered, and
+     * [endSparkMove] once that call ended, however it did: the shown balance then waits for the node, as adding Spark's
+     * new balance to Savings from before would count that money twice or not at all. No balances read in between are
+     * shown or kept.
      */
     suspend fun beginSparkMove() = forgetSparkSplit(sparkMoves = 1)
 
