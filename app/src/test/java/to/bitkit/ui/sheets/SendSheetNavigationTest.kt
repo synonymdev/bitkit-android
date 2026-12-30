@@ -1,6 +1,8 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.SemanticsActions
@@ -23,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
@@ -94,6 +97,41 @@ class SendSheetNavigationTest {
         effects.tryEmit(SendEffect.NavigateToComingSoon)
         composeRule.waitForIdle()
         order.verify(app).onPaymentResultShown(false)
+    }
+
+    @Test
+    fun `a switch of the balance that waits ends as soon as the sheet shows another screen`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState())
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        lateinit var back: OnBackPressedDispatcher
+        composeRule.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.WithdrawConfirm) }
+        }
+        composeRule.waitForIdle()
+
+        clearInvocations(app)
+        effects.tryEmit(SendEffect.NavigateToComingSoon)
+        composeRule.waitForIdle()
+        verify(app).endFundingSourceWait()
+
+        clearInvocations(app)
+        composeRule.runOnUiThread { back.onBackPressed() }
+        composeRule.waitForIdle()
+        verify(app).endFundingSourceWait()
     }
 
     @Test

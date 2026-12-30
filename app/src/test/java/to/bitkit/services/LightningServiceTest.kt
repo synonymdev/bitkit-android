@@ -969,6 +969,18 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node's own send of the invoice is read however it stands`() = test {
+        for (status in PaymentStatus.entries) {
+            val payment = paidSend().copy(status = status)
+            whenever(node.payment(PAID_HASH)).thenReturn(payment)
+            assertEquals(payment, sut.sentPayment(PAID_HASH))
+
+            whenever(node.payment(PAID_HASH)).thenReturn(payment.copy(direction = PaymentDirection.INBOUND))
+            assertNull(sut.sentPayment(PAID_HASH), "$status")
+        }
+    }
+
+    @Test
     fun `only the node's own send of the invoice that went through counts as paid`() = test {
         val others = listOf(
             null,

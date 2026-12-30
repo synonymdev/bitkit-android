@@ -499,7 +499,9 @@ class ActivityService(
         insertActivity(activity)
     }
 
-    suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
+    /** Writes [activity] if [isCurrent] still holds right before that, on the queue where a wipe clears the rows. */
+    suspend fun upsert(activity: Activity, isCurrent: () -> Boolean = { true }) = ServiceQueue.CORE.background {
+        check(isCurrent()) { "The wallet of the activity was wiped" }
         invalidatePaykitContactBackfill()
         upsertActivity(activity)
     }
@@ -1199,18 +1201,18 @@ class ActivityService(
     /**
      * Applies a pending LNURL-pay comment to the Lightning activity for [paymentHash] if the row exists.
      *
+     * A comment is stored only for invoices without a direct description, so a message that isn't the hash LDK reports
+     * for such a one is a saved note, which stays. The node isn't asked for the description, as it can be in a sync.
+     *
      * The row is read and written with no suspension point in between, so on the single-threaded Core
      * queue no payment sync can write the same row from a stale snapshot. The pending comment is kept
      * when the row does not exist yet, so the payment sync applies it later.
      */
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
-        // As in [handlePaymentEvent], a send that went through is asked for alone first.
-        val payment = lightningService.paidSend(paymentHash)
-            ?: lightningService.listPayments()?.firstOrNull { it.id == paymentHash }
-        val description = (payment?.kind as? PaymentKind.Bolt11)?.description
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
-        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = description)
+        val descriptionHash = existing.v1.message.takeIf { it.isDescriptionHash() }
+        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = descriptionHash)
         if (updated != existing.v1) {
             update(paymentHash, Activity.Lightning(updated))
         }

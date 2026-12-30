@@ -706,6 +706,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         sut.onForeground()
         advanceUntilIdle()
         verify(paykitWalletService, times(1)).onReturn()
+        verify(ringSignInRepo, times(1)).onForeground()
 
         online.value = ConnectivityState.DISCONNECTED
         advanceUntilIdle()

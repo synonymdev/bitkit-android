@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -81,6 +82,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.TransportType
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.LightningRepo.SyncRun
+import to.bitkit.repositories.LightningRepo.SyncRuns
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
@@ -118,6 +120,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val settingsStore = mock<SettingsStore>()
     private val lightningRepo = mock<LightningRepo>()
+    private val syncRuns = MutableStateFlow(SyncRuns())
     private val cacheStore = mock<CacheStore>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val deriveBalanceStateUseCase = mock<DeriveBalanceStateUseCase>()
@@ -180,6 +183,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(bolt11 = "", onchainAddress = ADDRESS)))
         whenever { cacheStore.update(any()) }.thenReturn(Unit)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(lightningRepo.syncRuns).thenReturn(syncRuns)
         whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
         whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
         whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
@@ -899,6 +903,7 @@ class WalletRepoTest : BaseUnitTest() {
             verify(cacheStore, never()).cacheBalance(any())
 
             nextRead.complete(read)
+            if (!isExit) syncNode()
             sut.syncBalances()
             assertEquals(read, sut.balanceState.value, "exit: $isExit")
         }
@@ -916,15 +921,33 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
         sut.syncBalances()
 
-        // Spark has sent the money off and the node hasn't heard of it.
-        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        // Spark has sent the money off and the node hasn't heard of it. What can be sent is known all the same, for
+        // Spending as it was read, as the channel's peer can be gone since it was published.
+        val channel = mock<ChannelDetails> {
+            on { isUsable } doReturn true
+            on { nextOutboundHtlcLimitMsat } doReturn 15_000_000uL
+        }
+        val left = balanceWithSpark.copy(
+            totalLightningSats = 20_000uL,
+            sparkBalanceSats = 0uL,
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
+        val kept = balanceWithSpark.withoutSparkSplit().copy(
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
         sut.beginSparkMove()
         read = Result.success(left)
+        node.update { it.copy(channels = persistentListOf(channel)) }
         sut.syncBalances()
-        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        assertEquals(kept, sut.balanceState.value)
         val keptMeanwhile = store.data.first()
 
         sut.endSparkMove()
+        syncNode()
         sut.syncBalances()
         assertEquals(left, sut.balanceState.value)
 
@@ -957,7 +980,9 @@ class WalletRepoTest : BaseUnitTest() {
         ): BalanceState {
             val end = CompletableDeferred<Unit>()
             doSuspendableAnswer {
+                val run = syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
                 end.await()
+                if (result.getOrNull() == SyncRun.Synced) syncRuns.update { it.copy(lastSucceeded = run) }
                 // The node's sync passes a cancellation on.
                 result.onFailure { if (it is CancellationException) throw it }
             }.whenever(lightningRepo).sync()
@@ -982,6 +1007,8 @@ class WalletRepoTest : BaseUnitTest() {
         val failed = listOf(AppError("offline"), requireNotNull(timeout)).map { Result.failure<SyncRun>(it) }
         for (result in failed + Result.success(SyncRun.Deferred)) {
             assertEquals(kept, sync(result), "$result")
+            // Nor does any other read.
+            sut.syncBalances()
             assertEquals(kept, sut.balanceState.value, "$result")
         }
         assertEquals(kept, sync(synced, readAfter = arrived))
@@ -1001,6 +1028,87 @@ class WalletRepoTest : BaseUnitTest() {
         }
         assertEquals(left.withoutSparkSplit(), sut.balanceState.value)
     }
+
+    @Test
+    fun `a sync that began before a transfer ended keeps its total, also after another sync ended the wait`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        var read = balanceWithSpark
+        var held = CompletableDeferred(Unit)
+        doSuspendableAnswer {
+            held.await()
+            Result.success(read)
+        }.whenever(deriveBalanceStateUseCase).invoke()
+        val ends = List(2) { CompletableDeferred<Unit>() }
+        var syncs = 0
+        doSuspendableAnswer {
+            val run = syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
+            ends[syncs++].await()
+            syncRuns.update { it.copy(lastSucceeded = run) }
+            Result.success(SyncRun.Synced)
+        }.whenever(lightningRepo).sync()
+        sut.syncBalances()
+
+        sut.beginSparkMove()
+        launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        // The second one waits for this read before its sync begins, and the first one ends meanwhile.
+        held = CompletableDeferred()
+        launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        val second = launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        ends[0].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(1, syncs)
+        held.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, syncs)
+
+        read = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        sut.endSparkMove()
+        ends[1].complete(Unit)
+        second.join()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `transfers ask for one sync once none is in progress, and any that began after them shows the total`() = test {
+        val node = MutableStateFlow(
+            LightningState(nodeLifecycleState = NodeLifecycleState.Running, isSyncingWallet = true)
+        )
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = balanceWithSpark
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { Result.success(read) }
+        sut.syncBalances()
+        syncRuns.value = SyncRuns(began = 1)
+
+        repeat(2) { sut.moveSparkMoney() }
+        read = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        testScheduler.runCurrent()
+        verify(lightningRepo, never()).syncAsync()
+        syncRuns.value = SyncRuns(began = 1, lastSucceeded = 1)
+        node.update { it.copy(isSyncingWallet = false) }
+        testScheduler.runCurrent()
+        verify(lightningRepo).syncAsync()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        syncNode()
+        testScheduler.runCurrent()
+        assertEquals(read, sut.balanceState.value)
+
+        // One that something else asked for meanwhile does as well.
+        node.update { it.copy(isSyncingWallet = true) }
+        sut.moveSparkMoney()
+        read = read.copy(totalOnchainSats = 149_000uL)
+        syncNode()
+        node.update { it.copy(isSyncingWallet = false) }
+        testScheduler.runCurrent()
+        assertEquals(read, sut.balanceState.value)
+        verify(lightningRepo).syncAsync()
+    }
+
+    /** One sync of the node, from its begin to its end. */
+    private fun syncNode() = syncRuns.update { SyncRuns(began = it.began + 1, lastSucceeded = it.began + 1) }
 
     private suspend fun WalletRepo.moveSparkMoney() {
         beginSparkMove()

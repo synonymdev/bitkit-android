@@ -1068,6 +1068,57 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `payments received during a refresh read the balance once more`() = test {
+        val repo = syncedRepo()
+        val received = listOf(incoming("first"), incoming("second"))
+        whenever(wallet.balance()).thenReturn(1uL, 3uL)
+        whenever(wallet.history()).thenReturn(emptyList(), received)
+
+        repo.refresh(history = true, force = true).getOrThrow()
+
+        assertEquals(received, repo.state.value.pendingReceipts)
+        assertEquals(3uL, repo.state.value.balance)
+        verify(wallet, times(3)).balance()
+        repo.readBalanceAfterPayment("first")
+        repo.refresh(history = true, force = true).getOrThrow()
+        verify(wallet, times(4)).balance()
+
+        // One whose proof was checked before the history shows it.
+        repo.readBalanceAfterPayment("third")
+        verify(wallet, times(5)).balance()
+        whenever(wallet.history()).thenReturn(received, received + incoming("third"))
+        repo.refresh(history = true, force = true).getOrThrow()
+        assertEquals(received + incoming("third"), repo.state.value.pendingReceipts)
+        verify(wallet, times(6)).balance()
+    }
+
+    @Test
+    fun `the proof of a received payment reads the balance unless a read for it succeeded`() = test {
+        val repo = syncedRepo()
+        val pending = CompletableDeferred<ULong>()
+        val received = listOf(incoming("first"))
+        whenever(wallet.history()).thenReturn(emptyList(), received, received, received + incoming("second"))
+        whenever(wallet.balance()).thenReturn(0uL).thenThrow(UsdtException.NetworkUnavailable()).thenReturn(3uL, 3uL)
+            .doSuspendableAnswer { pending.await() }.thenReturn(5uL)
+
+        repo.refresh(history = true, force = true).getOrThrow()
+        assertEquals(0uL, repo.state.value.balance)
+        repo.readBalanceAfterPayment("first")
+        assertEquals(3uL, repo.state.value.balance)
+
+        // This time the read is still under way.
+        repo.refresh(history = true, force = true).getOrThrow()
+        repo.readBalanceAfterPayment("second")
+        assertEquals(5uL, repo.state.value.balance)
+        pending.completeExceptionally(UsdtException.NetworkUnavailable())
+        runCurrent()
+
+        assertEquals(5uL, repo.state.value.balance)
+        listOf("first", "second").forEach(repo::readBalanceAfterPayment)
+        verify(wallet, times(7)).balance()
+    }
+
+    @Test
     fun `no balance is read after a payment while the servers limit the requests`() = test {
         val repo = sentRepo()
         whenever(wallet.checkRecentExecution("sent")).thenThrow(UsdtException.RateLimited())
@@ -1137,6 +1188,54 @@ class UsdtRepoTest : BaseUnitTest() {
         runCurrent()
         assertEquals(3, read)
         assertEquals(UsdtWalletState(), repo.state.value)
+    }
+
+    @Test
+    fun `a balance still being read is shown when a later read failed`() = test {
+        val repo = syncedRepo()
+        val pending = CompletableDeferred<ULong>()
+        whenever(wallet.history()).thenReturn(emptyList(), listOf(incoming("first")))
+        whenever(wallet.balance()).thenReturn(3uL).doSuspendableAnswer { pending.await() }
+            .thenThrow(UsdtException.RateLimited())
+
+        repo.refresh(history = true, force = true).getOrThrow()
+        repo.readBalanceAfterPayment("first")
+        assertEquals(3uL, repo.state.value.balance)
+        pending.complete(5uL)
+        runCurrent()
+
+        assertEquals(5uL, repo.state.value.balance)
+        verify(wallet, times(4)).balance()
+    }
+
+    @Test
+    fun `a balance limited after a wipe holds nothing of the next wallet back`() = test {
+        val repo = sentRepo()
+        val balance = CompletableDeferred<ULong>()
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        whenever(wallet.balance()).doSuspendableAnswer { balance.await() }
+        repo.readBalanceAfterPayment("sent")
+        repo.wipe().getOrThrow()
+
+        balance.completeExceptionally(UsdtException.RateLimited())
+        runCurrent()
+
+        assertEquals(UsdtWalletState(), repo.state.value)
+        doReturn(2uL).whenever(wallet).balance()
+        repo.refresh(history = false, force = true).getOrThrow()
+        assertEquals(2uL, repo.state.value.balance)
+    }
+
+    private suspend fun syncedRepo(): UsdtRepo {
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        repo.refresh(history = true, force = true).getOrThrow()
+        return repo
     }
 
     private suspend fun sentRepo(): UsdtRepo {
