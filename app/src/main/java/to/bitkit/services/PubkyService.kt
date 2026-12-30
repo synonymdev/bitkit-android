@@ -16,9 +16,11 @@ import com.synonym.bitkitcore.pubkyAppProfileSessionCapabilities
 import com.synonym.bitkitcore.pubkyApproveGrantAuth
 import com.synonym.bitkitcore.pubkyConfigureClient
 import com.synonym.bitkitcore.pubkyDeliverCompanionMessage
+import com.synonym.bitkitcore.pubkyDiscardPreparedGrantSignUp
 import com.synonym.bitkitcore.pubkyGrantSignIn
 import com.synonym.bitkitcore.pubkyGrantSignUp
 import com.synonym.bitkitcore.pubkyImportGrantSession
+import com.synonym.bitkitcore.pubkyPrepareGrantSignUp
 import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import com.synonym.bitkitcore.pubkyRepublishIdentity
 import com.synonym.bitkitcore.pubkyRevokeGrantSession
@@ -266,6 +268,17 @@ class PubkyService @Inject constructor(
     // endregion
 
     // region Homeserver auth
+
+    /**
+     * Looks up, ahead of its sign-up, whether [publicKey] has a homeserver record. True when it has none, so it has no
+     * profile to read, and a sign-up within the next minute looks less. Nothing is published.
+     */
+    suspend fun prepareSignUp(publicKey: String): Boolean = cancellableCall {
+        pubkyPrepareGrantSignUp(publicKey)
+    }
+
+    /** Forgets what [prepareSignUp] found, when its page is left without a sign-up. */
+    fun discardPreparedSignUp() = pubkyDiscardPreparedGrantSignUp()
 
     suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) {
         val registered = registerIdentity(secretKeyHex, homeserverZ32, signupCode)
