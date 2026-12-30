@@ -478,7 +478,11 @@ class PaykitAutomaticPayments internal constructor(
         val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
         }
-        val open = others.filter { !listed.hasAll && it.sats != null && isLeftOpen(it, tried, kept, since) }
+        val open = others.filter {
+            !listed.hasAll && it.sats != null && isLeftOpen(it, tried, kept, since) &&
+                // Only these pay it, whichever others can't be read.
+                kept.coveredBefore[it.key]?.let(listed.entries.ids::containsAll) != true
+        }
         return PaykitCoveredOnWake(covered.keys, mayCover = open.keys)
     }
 
