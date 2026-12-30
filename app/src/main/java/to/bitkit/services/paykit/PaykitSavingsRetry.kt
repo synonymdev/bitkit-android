@@ -47,8 +47,8 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
-     * request can end, or the wallet be paused or closed, while the transaction waits for the node. Throws when the
-     * request can't be read.
+     * request can end, or the wallet be paused or closed, while the transaction waits for the node. It reads the
+     * request anew, as a feed read still under way ends the reviewed one only later. Throws when it can't be read.
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
@@ -59,8 +59,10 @@ class PaykitSavingsRetry @Inject constructor(
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
         return {
+            val isPayable = payment.paysFor == null || isPayable(payment.paysFor, isLastCheck = true)
+            // Last, as the wallet can close or the request end during that read.
             val hasEnded = reviewed != null && (reviewed.refusal != null || !isWalletOpen())
-            if (requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
+            if (!isPayable || requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
         }
     }
 
@@ -79,6 +81,10 @@ class PaykitSavingsRetry @Inject constructor(
         val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
+        return isPayable(paysFor, isLastCheck)
+    }
+
+    private suspend fun isPayable(paysFor: String, isLastCheck: Boolean): Boolean {
         val request = request(paysFor, isLastCheck)
         return request != null && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }

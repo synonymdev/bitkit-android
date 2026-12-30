@@ -3177,11 +3177,12 @@ class PaykitWalletSubscriptionsTest {
                 { recurringRequestList(open) } to true,
                 failed to false,
             )
-            for ((name, check) in retry.lastChecks(send)) {
+            for ((name, prepare) in retry.lastChecks(send)) {
                 for ((brought, goesOut) in cases) {
                     listed = { recurringRequestList(open) }
                     sut.notifyChanged()
                     assertTrue(retry.isOffered(send))
+                    val check = prepare()
                     duringRead = {
                         listed = brought
                         if (goesOut) check() else assertFailsWith<OnchainSendBlockedError>(name) { check() }

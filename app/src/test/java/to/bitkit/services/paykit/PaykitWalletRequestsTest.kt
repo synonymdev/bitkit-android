@@ -2897,11 +2897,12 @@ class PaykitWalletRequestsTest {
         var listed = { open }
         doAnswer { listed() }.whenever(wallet).requests()
         val failed = { throw WalletException.RetryLater(failure("store_busy")) }
-        for ((name, check) in retry.lastChecks(send)) {
+        for ((name, prepare) in retry.lastChecks(send)) {
             for ((brought, goesOut) in listOf({ canceled } to false, { open } to true, failed to false)) {
                 listed = { open }
                 sut.notifyChanged()
                 assertTrue(retry.isOffered(send))
+                val check = prepare()
 
                 read {
                     listed = brought
