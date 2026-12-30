@@ -111,6 +111,7 @@ import to.bitkit.models.mergedWith
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -1828,13 +1829,31 @@ class PubkyRepo @Inject constructor(
     private suspend fun fetchHomegateSignupCode(): HomegateResponse =
         httpClient.post("${Env.homegateUrl}/ip_verification").body()
 
+    /**
+     * Creates the profile of [onlyFor], which has to be signed in, or with null of the wallet's own pubky, which signs
+     * in for it. It writes nothing and fails with [PubkyProfileIdentityChangedError] while another one is signed in, or
+     * where the key stored on this phone is another one's.
+     */
     suspend fun createIdentity(
         name: String,
         bio: String,
         links: List<PubkyProfileLink>,
         tags: List<String>,
         avatarBytes: ByteArray?,
-    ): Result<Unit> = identityChange { createIdentityAdmitted(name, bio, links, tags, avatarBytes).getOrThrow() }
+        onlyFor: String?,
+    ): Result<Unit> = identityChange {
+        createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor).getOrThrow()
+    }
+
+    // The wallet's own pubky is signed in already when an earlier try got as far as its sign-up.
+    private suspend fun mayCreateProfile(onlyFor: String?): Boolean = withContext(ioDispatcher) {
+        val signedIn = _publicKey.value
+        if (onlyFor != null) return@withContext signedIn == onlyFor
+        // With nobody signed in the stored key would sign in, and that can be another pubky's.
+        val pubky = signedIn ?: keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)?.takeIf { it.isNotEmpty() }
+            ?.let { pubkyService.publicKeyFromSecret(it) }
+        pubky == null || isSeedPubky(pubky)
+    }
 
     private suspend fun createIdentityAdmitted(
         name: String,
@@ -1842,8 +1861,12 @@ class PubkyRepo @Inject constructor(
         links: List<PubkyProfileLink>,
         tags: List<String>,
         avatarBytes: ByteArray?,
+        onlyFor: String?,
     ): Result<Unit> {
         val result = withInitializedLock {
+            if (!mayCreateProfile(onlyFor)) {
+                return@withInitializedLock Result.failure(PubkyProfileIdentityChangedError())
+            }
             if (settingsStore.isPubkyProfileSetupPending.first() && _publicKey.value != null) {
                 return@withInitializedLock runSuspendCatching {
                     withContext(ioDispatcher) {

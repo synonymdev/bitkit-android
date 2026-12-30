@@ -137,12 +137,13 @@ class PaykitContactLists internal constructor(
         private const val SPARK = "spark"
 
         /**
-         * How many contacts go in one call: as many as Paykit writes at a time, so more of them save nothing. Each
-         * call of a deletion has a time limit, and on a slow phone one contact can take over a second.
+         * How many contacts go in one call: as many as Paykit writes at a time, so more of them save little. Each
+         * call of a deletion has a time limit, a sign-out waits only shortly for one under way, and on a slow phone
+         * one contact can take over a second.
          */
         const val CONTACTS_AT_ONCE = 8
 
-        /** How many lists are made and sent before the next ones: few at first, so that those go out soon. */
+        /** How many lists are made before they go out and the next are made: few at first, so those go out soon. */
         private const val FIRST_GROUP = 8
         private const val LATER_GROUP = 24
 
@@ -688,9 +689,8 @@ class PaykitContactLists internal constructor(
     /**
      * Sends the lists of [contacts]. Making them takes long, and nothing here tells when another phone removes or
      * blocks a contact. So the contacts are read again first, unless they [areAdded] right now. If that fails, the
-     * lists wait for the next pass. Payments to them were looked up as of [activities]. If those moved on since, as
-     * while the backup went up, they are looked up again. One that was paid is replaced in the pass that the change
-     * starts.
+     * lists wait for the next pass, and so do those left once a contact is added meanwhile. Payments to them were
+     * looked up as of [activities].
      */
     private suspend fun send(open: OpenWallet, contacts: List<String>, activities: Long, areAdded: Boolean) {
         // Each by itself, as an invoice can take long and a removal or a sign-out waits for the lock.
@@ -698,18 +698,30 @@ class PaykitContactLists internal constructor(
             mutex.withLock { freshen(open, contact) }?.let { contact to it }
         }.toMap()
         if (before.isEmpty()) return
-        mutex.withLock {
-            val current = if (areAdded) before.keys else readAllowList(open.native).list.contacts().toSet()
-            var left = before.keys.intersect(current)
-            var lookedUpAsOf = activities
-            while (lookedUpAsOf != activitiesVersion()) {
-                lookedUpAsOf = activitiesVersion()
-                val paid = paidLists(record().lists.filterKeys { it in left })
-                left = left - paid.reasons.keys - paid.unchecked
-            }
+        // Also without the lock. Whoever is removed here meanwhile has no list any more.
+        val current = if (areAdded) before.keys else readAllowList(open.native).list.contacts().toSet()
+        before.filterKeys { it in current }.toList().chunked(CONTACTS_AT_ONCE).forEach { some ->
+            if (!areAdded && isAdding(open)) return
             // Paykit only keeps them until it is told to send.
-            if (left.isNotEmpty() && sendGroup(open, before.filterKeys { it in left })) onQueued()
+            if (mutex.withLock { sendUnpaid(open, some.toMap(), activities) }) onQueued()
         }
+    }
+
+    // If the activities moved on since, as while the backup went up, payments are looked up again first. A list that
+    // was paid is replaced in the pass that the change starts.
+    private suspend fun sendUnpaid(
+        open: OpenWallet,
+        before: Map<String, PaykitContactList>,
+        activities: Long,
+    ): Boolean {
+        var left = before
+        var lookedUpAsOf = activities
+        while (lookedUpAsOf != activitiesVersion()) {
+            lookedUpAsOf = activitiesVersion()
+            val paid = paidLists(record().lists.filterKeys { it in left })
+            left = left - paid.reasons.keys - paid.unchecked
+        }
+        return left.isNotEmpty() && sendGroup(open, left)
     }
 
     // The new lists, and those a crash or a failure may have kept from going out: the same again sends nothing twice.
@@ -833,7 +845,9 @@ class PaykitContactLists internal constructor(
         val calls = made.mapNotNull { (contact, result) -> result.getOrNull()?.let { contact to it } }
         val unmade = made.mapNotNull { (contact, result) -> result.exceptionOrNull()?.let { contact to it } }.toMap()
         if (calls.isEmpty()) return unmade
-        return unmade + runSuspendCatching { wallet.queueLists(calls.map { it.second }) }.fold(
+        return unmade + runSuspendCatching {
+            wallet.queueLists(calls.map { it.second }).also { check(it.size == calls.size) { "Paykit left one out" } }
+        }.fold(
             onSuccess = { answers ->
                 calls.zip(answers).mapNotNull { (call, answer) -> answer.error?.let { call.first to it } }.toMap()
             },
