@@ -11746,6 +11746,64 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment's success event shows it as sent while it is still looked up`() = test {
+        val bolt11 = "lnbcrt1eventbeforelookup"
+        val paymentHash = "node_hash"
+        payWithLookUp(bolt11, paymentHash) { awaitCancellation() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(paymentSuccessful(paymentHash))
+            runCurrent()
+
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+    }
+
+    // The event can be an earlier attempt's, after which the node paid the invoice all the same.
+    @Test
+    fun `a payment's failure event isn't shown before its look-up says that it wasn't paid`() = test {
+        val bolt11 = "lnbcrt1failurebeforelookup"
+        val paymentHash = "node_hash"
+        val lookUp = CompletableDeferred<Event?>()
+        payWithLookUp(bolt11, paymentHash) { lookUp.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            runCurrent()
+            expectNoEvents()
+            lookUp.complete(paymentSuccessful(paymentHash))
+            runCurrent()
+
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+    }
+
+    private suspend fun payWithLookUp(bolt11: String, paymentHash: String, lookUp: suspend () -> Event?) {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).doSuspendableAnswer { lookUp() }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+    }
+
+    private fun paymentSuccessful(paymentHash: String) = Event.PaymentSuccessful(
+        paymentId = paymentHash,
+        paymentHash = paymentHash,
+        paymentPreimage = "preimage",
+        feePaidMsat = 0uL,
+    )
+
+    @Test
     fun `pending spark send whose success was handled before it was tracked resolves as sent`() = test {
         val bolt11 = "lnbcrt1sparkpending"
         val paymentHash = "spark_hash"

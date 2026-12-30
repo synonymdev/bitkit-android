@@ -7645,10 +7645,16 @@ class AppViewModel @Inject constructor(
                     }
                 }
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
-                lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
-                    ?.let(::outcome)
-                    ?.also { watch.cancel() }
-                    ?: watch.await()
+                val lookUp = async {
+                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)?.let(::outcome)
+                }
+                select {
+                    lookUp.onAwait { it?.also { watch.cancel() } ?: watch.await() }
+                    // Once an event says it was paid, nothing has to look it up. A failure can be an earlier attempt's.
+                    watch.onAwait {
+                        if (it?.isSuccess == true) it.also { lookUp.cancel() } else lookUp.await() ?: it
+                    }
+                }
             }
             return result ?: Result.failure(PaymentPendingException(hash))
         }
