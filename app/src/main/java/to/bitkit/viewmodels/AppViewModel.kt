@@ -566,6 +566,10 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var usdtRefreshJob: Job? = null
 
+    /** Reads the rates of an on-chain payment beside the send that may need them; see [awaitFeeRates]. */
+    @Volatile
+    private var feeRatesJob: Job? = null
+
     @Volatile
     private var sendStateGeneration = 0L
     private var paykitAmountConversion = PaykitAmountConversion()
@@ -2169,11 +2173,17 @@ class AppViewModel @Inject constructor(
                             if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
                                 val generation = sendStateGeneration
                                 val walletGeneration = connectionRecovery.currentGeneration()
+                                val swiped = swipedSend
+                                // The refresh this one replaces has then not checked the maximum yet.
+                                val awaitsFeeRates = feeRatesJob?.isActive == true
                                 launchOnchainFeeRefresh(generation, walletGeneration) {
+                                    if (awaitsFeeRates) refreshMaxSendOnchain()
                                     refreshOnchainFeeUi(walletGeneration)
                                     val refreshJob = currentCoroutineContext().job
                                     setSendEffect(SendEffect.NavigateToFee) {
+                                        // A payment swiped since the tap goes on instead.
                                         refreshJob.isActive && generation == sendStateGeneration &&
+                                            swiped === swipedSend && !isSendApprovalPending.value &&
                                             connectionRecovery.isCurrentGeneration(walletGeneration)
                                     }.join()
                                 }
@@ -4912,8 +4922,10 @@ class AppViewModel @Inject constructor(
         refreshOnchainSendIfNeeded(walletGeneration) {
             val shouldResetUtxos = when (settingsStore.data.first().coinSelectAuto) {
                 true -> {
-                    val currentSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(previous.speed)
-                    val newSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(speed)
+                    // Not the rates of the earlier state, which may still have been loading.
+                    val feeRates = _sendUiState.value.feeRates
+                    val currentSatsPerVByte = feeRates?.getSatsPerVByteFor(previous.speed)
+                    val newSatsPerVByte = feeRates?.getSatsPerVByteFor(speed)
                     currentSatsPerVByte != newSatsPerVByte
                 }
 
@@ -5101,6 +5113,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun selectHardwareFundingSource(walletId: String, current: SendUiState) {
+        awaitFeeRates()
         val initialAvailable = hardwareEstimatedAvailable(walletId, current.speed)
         val retainedAmount = retainedRetry(walletId, current.address)?.amountSats
         val walletName = hwWalletRepo.wallets.value.find { it.id == walletId }?.name
@@ -5129,8 +5142,9 @@ class AppViewModel @Inject constructor(
         amount: ULong,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ): Boolean {
-        val state = _sendUiState.value
         val wallets = hwWalletRepo.wallets.value.sortedByDescending { it.fundingBalanceSats }
+        if (wallets.isNotEmpty()) awaitFeeRates()
+        val state = _sendUiState.value
         // A retained send was fundable when signed, so its retry goes out at the original fee, not today's.
         val retainedWallet = wallets.firstOrNull { retainedRetry(it.id, state.address)?.amountSats == amount }
         for (wallet in listOfNotNull(retainedWallet) + wallets) {
@@ -7910,7 +7924,10 @@ class AppViewModel @Inject constructor(
         }
         updateOnchainFeeUi { it.copy(isLoading = true) }
         cancelOnchainSendRefresh()
-        val job = viewModelScope.launch(bgDispatcher, start = CoroutineStart.LAZY) { refresh() }
+        val job = viewModelScope.launch(bgDispatcher, start = CoroutineStart.LAZY) {
+            awaitFeeRates()
+            if (generation == sendStateGeneration) refresh()
+        }
         onchainSendRefreshJob = job
         job.invokeOnCompletion { cause ->
             if (cause != null) {
@@ -8219,6 +8236,7 @@ class AppViewModel @Inject constructor(
         sendSession++
         contactQuoteJob?.cancel()
         usdtRefreshJob?.cancel()
+        feeRatesJob?.cancel()
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
@@ -8251,9 +8269,9 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         val speed = settingsStore.data.first().defaultTransactionSpeed
         if (!canPrepareSend(walletGeneration)) return false
-        blocktankRepo.refreshInfo()
-        if (!canPrepareSend(walletGeneration)) return false
-        val rates = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
+        // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other loads them beside.
+        if (hardwareWalletId != null) blocktankRepo.refreshInfo()
+        val rates = if (hardwareWalletId != null) knownFeeRates() else null
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
         if (!canPrepareSend(walletGeneration)) return false
         if (payment == null) dropPaymentPreparation()
@@ -8291,8 +8309,27 @@ class AppViewModel @Inject constructor(
                 initialSubscriptionPaymentAutoStartPending = payment?.isFirstPayment == true,
             )
         }
+        if (hardwareWalletId == null) loadFeeRates(walletGeneration)
         return true
     }
+
+    private fun knownFeeRates(): FeeRates? = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
+
+    /**
+     * Refreshes the fee rates of the send that just started. Its state has none until that ended, so the ones from
+     * before never price a payment meanwhile. A failed refresh leaves those.
+     */
+    private fun loadFeeRates(walletGeneration: Long?) {
+        val session = sendSession
+        feeRatesJob = viewModelScope.launch {
+            blocktankRepo.refreshInfo()
+            if (session != sendSession || !connectionRecovery.isCurrentGeneration(walletGeneration)) return@launch
+            _sendUiState.update { if (it.session == session) it.copy(feeRates = knownFeeRates()) else it }
+        }
+    }
+
+    /** Waits for the fee rates of this send, before anything on-chain is priced or picked by its price. */
+    private suspend fun awaitFeeRates() = awaitInSend(feeRatesJob)
 
     fun contactProfile(publicKey: String): PubkyProfile = namedContact(publicKey) ?: PubkyProfile.placeholder(publicKey)
 
