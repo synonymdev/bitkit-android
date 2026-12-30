@@ -3887,10 +3887,12 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a withdrawal tells its caller right before spark sends it`() = test {
         val steps = mutableListOf<String>()
+        var duringQuote = {}
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenAnswer {
             steps += "quote"
+            duringQuote()
             withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL)
         }
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer {
@@ -3904,6 +3906,11 @@ class SparkRepoTest : BaseUnitTest() {
 
         sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) { steps += "tell" }.getOrThrow()
         assertEquals(listOf("quote", "tell", "send"), steps)
+
+        steps.clear()
+        duringQuote = { sut.holdForExit() }
+        assertTrue(sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) { steps += "tell" }.isFailure)
+        assertEquals(listOf("quote"), steps, "one that an exit overtook isn't sent")
     }
 
     @Test

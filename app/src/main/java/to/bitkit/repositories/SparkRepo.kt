@@ -1511,8 +1511,9 @@ class SparkRepo @Inject constructor(
             val prepared = prepareWithdrawAll(address)
             if (prepared.feeSats() > confirmedFeeSats) throw SparkError.WithdrawalFeeChanged()
             val payment = spending {
+                // Preparing suspends, so an exit can start meanwhile, and so does [onSend].
+                ensureNotExiting()
                 onSend()
-                // Preparing suspends, so an exit can start meanwhile.
                 ensureNotExiting()
                 sparkService.send(prepared.response)
             }
