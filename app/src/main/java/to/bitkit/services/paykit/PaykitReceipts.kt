@@ -17,9 +17,12 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** How far the receipt for a received payment got: signed and on its way, taken by the payer's inbox, or stopped. */
+/**
+ * How far the receipt for a received payment got: signed and on its way, taken by the payer's inbox, or stopped. It is
+ * unknown once Paykit keeps nothing of its delivery, so whether it was sent can't be told any more; it shows no line.
+ */
 enum class PaykitReceiptStatus {
-    SENDING, SENT, FAILED;
+    SENDING, SENT, FAILED, UNKNOWN;
 
     companion object {
         fun of(delivery: MessageDelivery): PaykitReceiptStatus = when (delivery) {
@@ -67,7 +70,9 @@ class PaykitReceipts internal constructor(
     val statuses: Flow<Map<String, PaykitReceiptStatus>> = flow {
         emitAll(
             state.map { receipts ->
-                receipts.flatMap { receipt -> receipt.payments.map { it to receipt.status } }.toMap()
+                receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }
+                    .flatMap { receipt -> receipt.payments.map { it to receipt.status } }
+                    .toMap()
             }
         )
     }
@@ -81,7 +86,7 @@ class PaykitReceipts internal constructor(
         receipts + PaykitReceipt(known, msgId, if (wasSent) PaykitReceiptStatus.SENT else PaykitReceiptStatus.SENDING)
     }
 
-    /** Reads how far each receipt still on its way got; one Paykit no longer knows of goes, as nothing can be said. */
+    /** Reads how far each receipt still on its way got; one Paykit no longer knows of becomes unknown. */
     suspend fun refresh(wallet: NativeWallet) {
         val sending = synchronized(lock) { file.load() }.filter { it.status == PaykitReceiptStatus.SENDING }
         val deliveries = sending.mapNotNull { it.msgId }.mapNotNull { msgId ->
@@ -94,24 +99,36 @@ class PaykitReceipts internal constructor(
         }.toMap()
         if (deliveries.isEmpty()) return
         change { receipts ->
-            receipts.mapNotNull { receipt ->
-                if (receipt.msgId !in deliveries) return@mapNotNull receipt
-                deliveries[receipt.msgId]?.let { receipt.copy(status = PaykitReceiptStatus.of(it)) }
+            receipts.map { receipt ->
+                // Another refresh can have settled it meanwhile.
+                if (receipt.msgId !in deliveries || receipt.status != PaykitReceiptStatus.SENDING) return@map receipt
+                val status = deliveries[receipt.msgId]?.let(PaykitReceiptStatus::of) ?: PaykitReceiptStatus.UNKNOWN
+                receipt.copy(status = status)
             }
         }
     }
 
-    /** The receipts the payer has, for the wallet's backup; throws when they can't be read. */
+    /** The receipts the payer has or may have, for the wallet's backup; throws when they can't be read. */
     fun sent(): List<PaykitReceipt> = sent(synchronized(lock) { file.load() })
 
     /**
      * Adds a backup's [payments], and the [receipts] its requests came with. A receipt or payment this wallet has
-     * already keeps its own. The file goes next to the Paykit store, so this throws until the wallet has been opened.
+     * already keeps its own, except that an unknown one a backup knows as sent is sent.
+     * The file goes next to the Paykit store, so this throws until the wallet has been opened.
      */
     fun restore(payments: List<String>, receipts: List<PaykitReceipt> = emptyList()) = change { here ->
         val known = here.mapNotNullTo(mutableSetOf()) { it.msgId }
-        val all = here + receipts.filter { it.msgId !in known }
-        val rest = payments.map { it.lowercase() } - all.flatMapTo(mutableSetOf()) { it.payments }
+        val restored = payments.map { it.lowercase() }
+        val sentMessages = receipts.filter { it.status == PaykitReceiptStatus.SENT }.mapNotNullTo(mutableSetOf()) {
+            it.msgId
+        }
+        val settled = here.map { receipt ->
+            val wasSent = receipt.msgId in sentMessages || receipt.payments.any(restored::contains)
+            if (receipt.status != PaykitReceiptStatus.UNKNOWN || !wasSent) return@map receipt
+            receipt.copy(status = PaykitReceiptStatus.SENT)
+        }
+        val all = settled + receipts.filter { it.msgId !in known }
+        val rest = restored - all.flatMapTo(mutableSetOf()) { it.payments }
         if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }
 
@@ -125,5 +142,6 @@ class PaykitReceipts internal constructor(
         if (sent(changed) != sentBefore) onBackupChanged()
     }
 
-    private fun sent(receipts: List<PaykitReceipt>) = receipts.filter { it.status == PaykitReceiptStatus.SENT }
+    private fun sent(receipts: List<PaykitReceipt>) =
+        receipts.filter { it.status == PaykitReceiptStatus.SENT || it.status == PaykitReceiptStatus.UNKNOWN }
 }

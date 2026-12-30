@@ -36,6 +36,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val PAID = "paid"
         private const val PAID_AT = "paidAt"
         private const val RECEIPT = "receipt"
+        private const val MSG_ID = "msgId"
+        private const val DELIVERY_UNKNOWN = "deliveryUnknown"
         private const val USDT_RECEIVED = "usdtReceived"
         private val UNANSWERED = setOf("sending", "requested")
         private val UNPAYABLE = setOf("failed", "cancelled")
@@ -322,7 +324,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
      * and the one saved later stays. USDT contacts, sent requests, Locks readers, what the user chose for Allowances
      * and subscriptions and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a
      * request is paid or ended as the one that knows so says, a payment ends as the one that knows more of it says and
-     * a name replaces a missing one, and a part this version doesn't know as a whole.
+     * a name replaces a missing one, and a part this version doesn't know as a whole. What a receipt says of its
+     * delivery stays with that receipt, and one of the two knowing it as sent is enough.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -330,7 +333,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name == SENT_REQUESTS -> own.withEndsOf(theirs).withMissing(theirs)
+                name == SENT_REQUESTS -> own.withSentRequestsOf(theirs)
                 name in MERGED_BY_ENTRY -> own.withMissing(theirs)
                 name == LEGACY_IMPORT -> own.withMissing(theirs).withLegacyOf(theirs)
                 own is JsonNull -> theirs
@@ -349,6 +352,40 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             JsonObject(this + other.mapValues { (key, theirs) -> this[key]?.withMissing(theirs) ?: theirs })
         else -> this
     }
+
+    private fun JsonElement.withSentRequestsOf(other: JsonElement): JsonElement {
+        val own = mapRequests(other) { own, theirs ->
+            val here = own.receipt
+            val there = theirs.receipt
+            val isSent = here != null && there != null && here[MSG_ID] == there[MSG_ID] && DELIVERY_UNKNOWN !in there
+            if (isSent) own.withReceipt(here - DELIVERY_UNKNOWN) else own
+        }
+        val theirs = other.mapRequests(this) { theirs, own ->
+            val there = theirs.receipt
+            if (there != null && own.receipt != null) theirs.withReceipt(there - DELIVERY_UNKNOWN) else theirs
+        }
+        return own.withEndsOf(theirs).withMissing(theirs)
+    }
+
+    // Each request that [other] has too, changed by [change], which gets both.
+    private fun JsonElement.mapRequests(
+        other: JsonElement,
+        change: (JsonElement, JsonElement) -> JsonElement,
+    ): JsonElement {
+        if (this !is JsonObject || other !is JsonObject) return this
+        return JsonObject(
+            mapValues { (identity, saved) ->
+                val theirs = other[identity] as? JsonObject
+                if (saved !is JsonObject || theirs == null) return@mapValues saved
+                JsonObject(saved.mapValues { (id, own) -> theirs[id]?.let { change(own, it) } ?: own })
+            }
+        )
+    }
+
+    private val JsonElement.receipt: JsonObject? get() = (this as? JsonObject)?.get(RECEIPT) as? JsonObject
+
+    private fun JsonElement.withReceipt(receipt: Map<String, JsonElement>) =
+        JsonObject((this as JsonObject) + (RECEIPT to JsonObject(receipt)))
 
     // The sent requests, each paid or ended as [other] has it where only that knows so.
     private fun JsonElement.withEndsOf(other: JsonElement): JsonElement {

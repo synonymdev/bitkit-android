@@ -194,6 +194,21 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `one phone knowing a receipt as sent is enough, whichever it is`() {
+        fun backup(receipt: String) = Json.decodeFromString<PaykitWalletBackup>(
+            """{"sentRequests":{"me":{"request":{"status":"paid","receipt":$receipt}}}}""",
+        )
+        val sent = """{"msgId":"m","payments":["a"]}"""
+        val unknown = """{"msgId":"m","payments":["a"],"deliveryUnknown":true}"""
+        val other = """{"msgId":"other","payments":["b"],"deliveryUnknown":true}"""
+
+        assertEquals(backup(sent), backup(unknown) + backup(sent))
+        assertEquals(backup(sent), backup(sent) + backup(unknown))
+        assertEquals(backup(unknown), backup(unknown) + backup(unknown))
+        assertEquals(backup(sent), backup(sent) + backup(other))
+    }
+
+    @Test
     fun `whom the user added since is no contact of 3_2, whichever phone says so`() {
         val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
         val added = named.withLegacyAdded(identity, setOf("a", "b"))
