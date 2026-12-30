@@ -14,16 +14,10 @@ Follow `AGENTS.md` under Stable QA case IDs. Reference the PR’s existing manua
 IDs in review and test reports, with the assessed revision; do not renumber the cases
 or present an old result as validation of changed expectations.
 
-## Review summary metadata
+## Models used
 
-Follow `AGENTS.md` under "Review summary metadata": end the review summary with
-`Reviewer model: <model name>` and `Reasoning effort: <effort>` on separate lines, once per review
-(including no-findings reviews), not on each inline comment. Follow AGENTS.md under Resolving
-model metadata: check available session/run records for the actual reviewer, use fallbacks only
-after that lookup, and briefly explain any unavailable metadata. Do not infer values from the tool
-name or copy the implementation model. If multiple model/effort combinations contributed, list each
-pair. This is informational and does not replace
-the PR's Models used section. Unassisted human reviews do not need this footer.
+End the review summary, once, with "Reviewed by" and the model that ran the review, as `AGENTS.md`
+says under Models used: Reviewed by `gpt-6.3-astra-high`
 
 ## Architecture & Patterns
 

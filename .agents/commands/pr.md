@@ -173,25 +173,9 @@ When the user provides custom instructions after `--`:
 - If custom instructions include automated checks or coverage notes, place them under `#### Automated Checks`
 
 **Models used:**
-- Include `### Models used` using the policy in `AGENTS.md` under Agent workflow.
-- Always include `Planning/scoping`, `Implementation`, and one `Review` entry. Aggregate all review
-  passes into that entry: list each distinct model/effort pair once, separated by commas. Do not
-  create numbered review-model rows. Repeated use of the same pair needs no duplicate entry.
-- Optionally add `- Review rounds: N` when the number of completed review passes is known. Omit it
-  when unknown; count passes, not individual parallel reviewer agents.
-- Use reported model names, `Not used` for a phase without AI involvement, or `Unknown` if the model
-  was not recorded. Use `Review: Not performed` if there has been no review. The same model is valid
-  in every phase; never substitute the PR-writing model for an unknown earlier model.
-- Include each model's actual reasoning effort as `` `model-name` (reasoning: `medium`) ``. Consult
-  the session/run records using AGENTS.md under Resolving model metadata, including separate
-  reviewer/subagent records. Use fallback values only after that lookup and add the required brief
-  metadata note. Never infer effort from the model or current configuration; omit effort for
-  `Not used` and `Not performed`.
-- Wrap the model name and reasoning value in separate inline-code spans; keep the phase label
-  and `(reasoning: ...)` punctuation outside them.
-- When updating an older PR, collapse per-round rows into Review without losing known model/effort
-  pairs. Preserve any known round count if included. Update the aggregate after subsequent reviews.
-  This is informational; it does not require different models or certify review quality.
+- Fill `### Models used` as `AGENTS.md` says under Models used: `Planning`, `Implementation` and
+  `Review`, each model as one `slug-effort` code span read from the session records.
+- Update `Review` after later reviews, and keep the models already listed.
 
 **QA Notes / Validation:**
 - QA Notes separate actionable human QA instructions from automated verification coverage.
@@ -320,8 +304,7 @@ as drafts and do not undraft as a side effect of description updates.
 
 Before publishing, apply the verification requirements in `AGENTS.md` under Agent workflow.
 Prefer an independent subagent review with fresh context as described there before marking the PR
-ready for human review. Summarize the models used for completed reviews under Review; include a
-round count only when known.
+ready for human review. List the models of completed reviews under Review.
 A dry run only prepares the description; it does not certify verification or review completion.
 
 ### 7. Save PR Description
