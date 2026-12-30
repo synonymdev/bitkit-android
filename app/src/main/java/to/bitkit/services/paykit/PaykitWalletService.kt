@@ -1568,8 +1568,7 @@ class PaykitWalletService @Inject constructor(
         // One a restore left open is told in its review only, as with the requests.
         val subscriptions = recurring.received(nowMs)
             .filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
-            .mapNotNull { it.toSubscription() }
-            .filter { it.isProposalActionable(now) }
+            .toProposals(now)
         subscriptions.map { it.toOffer() } + listed?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
     }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
 

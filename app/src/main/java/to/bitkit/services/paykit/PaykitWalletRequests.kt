@@ -1000,6 +1000,18 @@ class PaykitWalletRequests internal constructor(
         if (isWithoutPaidWith()) read.withPaidWaysOf(lastRecurring.value) else read
     }
 
+    /** The proposed subscriptions the open wallet has right now, for a look that shows nothing. */
+    suspend fun listedProposals(): PaykitListedProposals = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val list = recurringRead.timed(wallet, sinceMs = clock.nowMs()).value.whole(wallet)
+        val blocked = blockedRead.of(wallet)
+        val nowMs = clock.nowMs()
+        val requests = list.entries.filterNot { isBlocked(it, blocked) }.mapNotNull { request ->
+            PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
+        }
+        PaykitListedProposals(requests.toProposals(clock.now()), isWhole = list.leftOut == 0uL)
+    }
+
     private suspend fun readRecurringRequests(): PaykitRecurringRead {
         val wallet = openWallet()
         val askedAt = news.get()

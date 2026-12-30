@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.paymentrequests
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -40,13 +42,14 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.allDuePayments
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.toOffer
-import to.bitkit.services.paykit.toSubscription
+import to.bitkit.services.paykit.toProposals
 import to.bitkit.services.paykit.withoutPaidWith
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.ContactPaymentContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Opens the sheet for each new payable request, and for each due period of a subscription the user pays, once, when
@@ -96,6 +99,8 @@ class PaymentRequestPresenter internal constructor(
 
     companion object {
         private const val TAG = "PaymentRequestPresenter"
+        private val TAP_TIMEOUT = 10.seconds
+        private val TAP_RETRY_PAUSE = 1.seconds
 
         /**
          * The requests nothing has paid yet that weren't shown before. A request that may already be paid, or that an
@@ -161,6 +166,7 @@ class PaymentRequestPresenter internal constructor(
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ) {
+        if (presentTappedOffer(withAllowances, canPresent, present)) return
         checking {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(lock) { generation }
@@ -175,12 +181,68 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
                 return
             }
-            if (proposals?.presentTapped(recurring, withAllowances) == true) return
             if (proposals?.presentSubscription(recurring) == true) return
             val isOpened = presentRequest(identity, started, isSynced, recurring, canPresent, present)
             if (isSynced && !isOpened) removeSettledOffers(notifiedOffers, recurring, withAllowances)
         }
     }
+
+    /**
+     * Opens the offer whose notification the user tapped, shown before or not, or tells that it waits no more, and
+     * answers whether it did either. It holds the others back until the feed was read and nothing else is on screen.
+     * Then it goes by a read that began after the tap. One that says neither is made again for [TAP_TIMEOUT] at most,
+     * without holding up a wipe. After that the tap is over, and the others open.
+     */
+    private suspend fun presentTappedOffer(
+        withAllowances: Boolean,
+        canPresent: suspend () -> Boolean,
+        present: (PaykitNextToOpen) -> Unit,
+    ): Boolean {
+        val (key, started) = synchronized(lock) { requested to generation }
+        val kind = key?.let(PaykitOffer::kindOf) ?: return false
+        requests.awaitNothingToPay()
+        fun isWaiting() = requests.isSynced && synchronized(lock) { requested == key && generation == started }
+        if (!isWaiting() || !canPresent()) return false
+        val next = withTimeoutOrNull(TAP_TIMEOUT) {
+            while (isWaiting()) {
+                tappedOffer(key, kind, withAllowances)?.let { return@withTimeoutOrNull it }
+                delay(TAP_RETRY_PAUSE)
+            }
+            null
+        }
+
+        // One tapped meanwhile, and one whose wallet closed, is the next check's.
+        fun answer() = synchronized(lock) { isWaiting().also { if (it) requested = null } }
+        if (next == null) {
+            if (answer()) Logger.warn("Gave up on a tapped offer Paykit can't list", context = TAG)
+            return false
+        }
+        return checkMutex.withLock {
+            val isAnswered = canPresent() && answer()
+            if (isAnswered) present(next)
+            isAnswered
+        }
+    }
+
+    /** What the tap on the offer [key] names opens or tells, null while Paykit's list doesn't say. */
+    private suspend fun tappedOffer(key: String, kind: PaykitOffer.Kind, withAllowances: Boolean): PaykitNextToOpen? =
+        runSuspendCatching {
+            val (found, isWhole) = when (kind) {
+                PaykitOffer.Kind.SUBSCRIPTION -> requests.listedProposals().run {
+                    entries.firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Subscription) to isWhole
+                }
+
+                PaykitOffer.Kind.ALLOWANCE if !withAllowances -> null to true
+                PaykitOffer.Kind.ALLOWANCE -> allowances.listed().run {
+                    entries.firstOrNull { it.waitsForUser && it.toOffer().key == key }
+                        ?.let(PaykitNextToOpen::Allowance) to isWhole
+                }
+            }
+            found ?: PaykitNextToOpen.GoneOffer(kind).takeIf { isWhole }
+        }.getOrElse {
+            if (it !is PaykitWalletClosedError) Logger.warn("Failed to read a tapped offer", it, context = TAG)
+            null
+        }
 
     /** Whether one opened or a tapped one holds the others back, or this check is over. */
     private suspend fun presentRequest(
@@ -271,19 +333,13 @@ class PaymentRequestPresenter internal constructor(
         val waiting = runSuspendCatching {
             val asked = if (withAllowances) allowances.listed() else null
             if (requests.listedKeys() == null || asked?.hasAll == false) return@runSuspendCatching null
-            recurring.actionable().map { it.toOffer() } +
+            recurring.toProposals(clock.now()).map { it.toOffer() } +
                 asked?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
         }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to read which offers are left", it, context = TAG)
             return
         } ?: return
         notifications.removeSettledOffers(notified, waiting)
-    }
-
-    /** The proposed subscriptions the user can answer now. */
-    private fun List<PaykitIncomingRequest>.actionable(): List<PaykitSubscription> {
-        val now = clock.now()
-        return mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
     }
 
     // Nothing opens over a request open to pay or a payment by hand the user waits for, whose review and answer would
@@ -328,46 +384,19 @@ class PaymentRequestPresenter internal constructor(
         /** An offered Allowance costs this wallet nothing, so it needs no answer. */
         suspend fun presentAllowance(): Boolean {
             if (isNotificationTapped()) return false
-            val asked = askedAllowances() ?: return false
+            val asked = runSuspendCatching { allowances.allowances() }.getOrElse {
+                if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
+                return false
+            }.filter { it.waitsForUser }
             return presentUnseen(asked, PaykitWalletBackup::presentedAllowances, { it.id }, PaykitNextToOpen::Allowance)
         }
 
         suspend fun presentSubscription(recurring: List<PaykitIncomingRequest>): Boolean = presentUnseen(
-            recurring.actionable(),
+            recurring.toProposals(clock.now()),
             PaykitWalletBackup::presentedSubscriptions,
             { it.id },
             PaykitNextToOpen::Subscription,
         )
-
-        /**
-         * Opens the offer whose notification the user tapped, shown before or not, or tells that it waits no more.
-         * False for a payment's, and while it can't open yet: it still holds the others back then.
-         */
-        suspend fun presentTapped(recurring: List<PaykitIncomingRequest>, withAllowances: Boolean): Boolean {
-            val key = synchronized(lock) { requested } ?: return false
-            val kind = PaykitOffer.kindOf(key) ?: return false
-            val offered = when (kind) {
-                PaykitOffer.Kind.SUBSCRIPTION -> recurring.actionable().firstOrNull { it.toOffer().key == key }
-                    ?.let(PaykitNextToOpen::Subscription)
-
-                PaykitOffer.Kind.ALLOWANCE -> (if (withAllowances) askedAllowances() ?: return false else emptyList())
-                    .firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Allowance)
-            }
-            if (!canPresent()) return false
-            synchronized(lock) {
-                // One tapped meanwhile is the next check's.
-                if (generation != started || requested != key) return false
-                requested = null
-            }
-            present(offered ?: PaykitNextToOpen.GoneOffer(kind))
-            return true
-        }
-
-        private suspend fun askedAllowances(): List<PaykitAllowance>? =
-            runSuspendCatching { allowances.allowances() }.getOrElse {
-                if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
-                return null
-            }.filter { it.waitsForUser }
 
         private suspend fun <T> presentUnseen(
             asked: List<T>,

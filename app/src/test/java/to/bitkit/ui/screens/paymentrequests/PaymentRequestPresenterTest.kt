@@ -9,6 +9,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitListedAllowances
+import to.bitkit.services.paykit.PaykitListedProposals
 import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitRequestNotifications
@@ -60,6 +62,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestPresenterTest : BaseUnitTest() {
     companion object {
         /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
@@ -838,6 +841,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val asked = allowance("4")
         val answered = allowance("5", lifecycle = AllowanceStatus.ACCEPTED)
         whenever(allowances.allowances()).thenReturn(listOf(answered, asked))
+        whenever(requests.listedProposals()).thenReturn(PaykitListedProposals(listOf(subscription), isWhole = true))
+        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listOf(answered, asked), hasAll = true))
         presenter().markSubscriptionShown(proposal.key)
         presenter().markAllowanceShown(asked.id)
         val gone = PaykitOffer.Kind.entries.associateWith(PaykitNextToOpen::GoneOffer)
@@ -871,25 +876,102 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a tapped allowance holds the others back while Paykit can't list it`() = test {
-        whenever(requests.changes).thenReturn(MutableSharedFlow())
+    fun `a tapped offer goes by the list of its kind alone, however little of it can be read`() = test {
         whenever(requests.isSynced).thenReturn(true)
-        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal()))
+        val subscription = checkNotNull(proposal().toSubscription())
         val asked = allowance("4")
-        var isListed = false
-        whenever(allowances.allowances())
-            .thenAnswer { if (isListed) listOf(asked) else throw PaykitRequestsError.RecordsNotListed() }
-        val sut = presenter()
+        suspend fun opened(key: String) = mutableListOf<PaykitNextToOpen>().also { opened ->
+            val sut = presenter().apply { open(key) }
+            sut.presentNext(withAllowances = true, { true }) { opened += it }
+        }
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+
+        var proposals: PaykitListedProposals? = null
+        whenever(requests.listedProposals())
+            .thenAnswer { proposals ?: throw PaykitRequestsError.RecordsNotListed() }
+        var asks: PaykitListedAllowances? = PaykitListedAllowances(listOf(asked), hasAll = false)
+        whenever(allowances.listed()).thenAnswer { asks ?: throw PaykitRequestsError.RecordsNotListed() }
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened("allowance:4"))
+
+        proposals = PaykitListedProposals(listOf(subscription), isWhole = false)
+        asks = null
+        val opened = opened("subscription:${subscription.id}")
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Subscription(subscription)), opened)
+        assertEquals(0, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a tapped offer that no list tells of is asked for again, and let go without a word after ten seconds`() =
+        test {
+            whenever(requests.isSynced).thenReturn(true)
+            val request = payable()
+            whenever(requests.incomingRequests()).thenReturn(listOf(request))
+            val asked = allowance("4")
+            val unread = PaykitListedAllowances(emptyList(), hasAll = true, isWhole = false)
+            fun reads(last: suspend () -> PaykitListedAllowances) = listOf<suspend () -> PaykitListedAllowances>(
+                { throw PaykitRequestsError.RecordsNotListed() },
+                { unread },
+                last,
+            )
+            val others = PaykitNextToOpen.Request(request, emptyList())
+            for ((reads, next, seconds) in listOf(
+                Triple(
+                    reads { PaykitListedAllowances(listOf(asked), hasAll = true) },
+                    PaykitNextToOpen.Allowance(asked),
+                    2,
+                ),
+                Triple(
+                    reads { PaykitListedAllowances(emptyList(), hasAll = true) },
+                    PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE),
+                    2,
+                ),
+                Triple(reads { unread }, others, 10),
+                Triple(reads { awaitCancellation() }, others, 10),
+            )) {
+                var read = 0
+                whenever(allowances.listed()).doSuspendableAnswer { reads[minOf(read++, reads.lastIndex)]() }
+                val opened = mutableListOf<PaykitNextToOpen>()
+                val sut = presenter().apply { open("allowance:4") }
+                val startedAtMs = testScheduler.currentTime
+
+                sut.presentNext(withAllowances = true, { true }) { opened += it }
+
+                assertEquals(listOf(next), opened)
+                assertEquals(seconds * 1_000L, testScheduler.currentTime - startedAtMs)
+            }
+        }
+
+    @Test
+    fun `a tapped offer waits for a wallet that closed, and a wipe doesn't wait for its read`() = test {
+        val asked = allowance("4")
+        var isOpen = true
+        whenever(requests.isSynced).thenAnswer { isOpen }
         val opened = mutableListOf<PaykitNextToOpen>()
-        sut.open("allowance:4")
+        val sut = presenter().apply { open("allowance:4") }
+        suspend fun look() = sut.presentNext(withAllowances = true, { true }) { opened += it }
 
-        sut.presentNext(withAllowances = true, { true }) { opened += it }
-        assertEquals(emptyList(), opened)
-
-        isListed = true
-        sut.presentNext(withAllowances = true, { true }) { opened += it }
+        var closes = true
+        whenever(allowances.listed()).thenAnswer {
+            isOpen = !closes
+            if (closes) throw PaykitWalletClosedError()
+            PaykitListedAllowances(listOf(asked), hasAll = true)
+        }
+        look()
+        assertTrue(opened.isEmpty())
+        isOpen = true
+        closes = false
+        look()
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened)
+
+        sut.open("allowance:5")
+        whenever(allowances.listed()).doSuspendableAnswer { awaitCancellation() }
+        val check = launch { look() }
+        testScheduler.runCurrent()
+        val startedAtMs = testScheduler.currentTime
+        sut.resetForWipe()
+        assertEquals(startedAtMs, testScheduler.currentTime)
+        check.join()
+        assertEquals(1, opened.size)
     }
 
     @Test
