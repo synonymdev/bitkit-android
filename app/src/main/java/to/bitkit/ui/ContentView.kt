@@ -1019,11 +1019,11 @@ fun ContentView(
     }
 }
 
-/** Opens Create Profile for a signed-in pubky that has no profile yet, once for each. */
+/** Opens Create Profile for a signed-in pubky that has no profile yet, once each. [isPending] is null until read. */
 @Composable
 internal fun PubkyProfileSetupEffect(
     isEnabled: Boolean,
-    isPending: Boolean,
+    isPending: Boolean?,
     publicKey: String?,
     canNavigate: Boolean,
     openPageId: String?,
@@ -1050,7 +1050,7 @@ internal class PubkyProfileSetupNavigation(
 
     fun shouldNavigate(
         isEnabled: Boolean,
-        isPending: Boolean,
+        isPending: Boolean?,
         publicKey: String?,
         canNavigate: Boolean,
         openPageId: String?,
@@ -1058,6 +1058,7 @@ internal class PubkyProfileSetupNavigation(
         if (openPageId != null) {
             openPage = openPage?.takeIf { it.first == openPageId } ?: (openPageId to publicKey)
         }
+        if (isPending == null) return false
         if (!isPending) {
             resumedFor = null
             return false

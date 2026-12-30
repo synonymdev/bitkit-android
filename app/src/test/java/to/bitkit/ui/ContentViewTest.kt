@@ -249,18 +249,26 @@ class ContentViewTest {
     @Test
     fun `a profile page that was open stays as it was once android restores the screens`() {
         val tester = StateRestorationTester(composeRule)
+        var isPending: Boolean? by mutableStateOf(true)
         var publicKey: String? by mutableStateOf("a")
         var openPageId: String? by mutableStateOf("1")
         var opened = 0
         tester.setContent {
-            PubkyProfileSetupEffect(true, isPending = true, publicKey, canNavigate = true, openPageId) { opened++ }
+            PubkyProfileSetupEffect(true, isPending, publicKey, canNavigate = true, openPageId) { opened++ }
         }
         composeRule.waitForIdle()
 
         // Another page is open over it, as from the menu.
         openPageId = null
         composeRule.waitForIdle()
+        // Neither the stored value nor the session is there at first once Android ended the app.
+        isPending = null
+        publicKey = null
         tester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+        isPending = true
+        composeRule.waitForIdle()
+        publicKey = "a"
         composeRule.waitForIdle()
         assertEquals(0, opened)
 

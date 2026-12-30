@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -30,6 +31,7 @@ import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -81,7 +83,9 @@ class SettingsViewModelTest : BaseUnitTest() {
         isSignInUndecided.value = true
         isProfileSetupPending.value = true
 
-        sut.isPubkyProfileSetupPending.test {
+        // Not read yet, which isn't the same as nothing to set up.
+        assertNull(sut.isPubkyProfileSetupPending.value)
+        sut.isPubkyProfileSetupPending.filterNotNull().test {
             assertFalse(awaitItem())
             advanceUntilIdle()
             expectNoEvents()
