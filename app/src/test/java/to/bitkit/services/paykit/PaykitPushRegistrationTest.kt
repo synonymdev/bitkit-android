@@ -59,6 +59,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     private val requests = mock<PaykitWalletRequests> {
         onBlocking { editingRecord<Any?>(any(), any()) } doSuspendableAnswer {
             editing = it.getArgument(0)
+            onEditing()
             try {
                 it.getArgument<suspend () -> Any?>(1)()
             } finally {
@@ -76,6 +77,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     private var clockShift = Duration.ZERO
 
     private var onTokenRead: () -> Unit = {}
+    private var onEditing: () -> Unit = {}
 
     /** Each read of the token, true when it also had FCM register this install. */
     private val tokenReads = mutableListOf<Boolean>()
@@ -169,6 +171,44 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         isPaying.value = false
         runCurrent()
         assertEquals("unregister", calls.last())
+    }
+
+    @Test
+    fun `a payment that opens right before any push call goes first, but not at a sign-out`() = test {
+        val isPaying = MutableStateFlow(false)
+        whenever { requests.awaitNothingToPay() }.doSuspendableAnswer {
+            isPaying.first { !it }
+            Unit
+        }
+        whenever(requests.isSomethingToPay).thenAnswer { isPaying.value }
+        // One opens as each call begins, and none once that call is tried again.
+        var isFirstTry = true
+        onEditing = {
+            if (isFirstTry) isPaying.value = true
+            isFirstTry = !isFirstTry
+        }
+        failures += WalletException.NeedsUser(failure("push_relay_quota_exceeded"))
+        val sut = createSut()
+        val wallet = wallet()
+        follow(sut, wallet)
+
+        val expected = mutableListOf<String>()
+        for (call in listOf("register $HOOK token", "rotate", "unregister")) {
+            if (call == "unregister") settings.update { it.copy(notificationsGranted = false) }
+            runCurrent()
+            assertEquals(expected, calls)
+            isPaying.value = false
+            runCurrent()
+            expected += call
+            assertEquals(expected, calls)
+        }
+
+        settings.update { it.copy(notificationsGranted = true) }
+        runCurrent()
+        assertEquals(expected, calls)
+        sut.unregister(wallet)
+        assertEquals(expected + "unregister", calls)
+        assertTrue(isPaying.value)
     }
 
     @Test
@@ -529,6 +569,33 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         follow(sut, wallet())
 
         assertEquals(listOf("register $HOOK token", "rotate"), calls)
+    }
+
+    @Test
+    fun `a token that changes before a full push key is replaced registers after that`() = test {
+        val isPaying = MutableStateFlow(false)
+        whenever { requests.awaitNothingToPay() }.doSuspendableAnswer {
+            isPaying.first { !it }
+            Unit
+        }
+        whenever(requests.isSomethingToPay).thenAnswer { isPaying.value }
+        // A payment opens once the relay refused the first call.
+        onEditing = { isPaying.value = calls.isNotEmpty() }
+        failures += WalletException.NeedsUser(failure("push_relay_quota_exceeded"))
+        val sut = createSut()
+        follow(sut, wallet())
+        assertEquals(listOf("register $HOOK token"), calls)
+
+        onEditing = {}
+        token = "new"
+        sut.onFcmRegistered()
+        isPaying.value = false
+        runCurrent()
+
+        assertEquals(listOf("register $HOOK token", "rotate", "register $HOOK new"), calls)
+        sut.onFcmRegistered()
+        runCurrent()
+        assertEquals(3, calls.size)
     }
 
     @Test

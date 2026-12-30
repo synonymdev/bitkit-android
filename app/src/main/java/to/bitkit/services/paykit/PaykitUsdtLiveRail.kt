@@ -92,5 +92,8 @@ class PaykitUsdtLiveRail @Inject constructor(
             wallet().verifyPaymentProof(binding(payer, payee), core)
         }.getOrElse {
             if (it is UsdtException.InvalidPaymentProof) null else throw it
-        }?.let { PaykitUsdtVerified(it.transferId, it.recipient, it.amount, it.timestamp.toLong()) }
+        }?.let {
+            usdtRepo.readBalanceAfterPayment(it.transferId)
+            PaykitUsdtVerified(it.transferId, it.recipient, it.amount, it.timestamp.toLong())
+        }
 }
