@@ -62,6 +62,8 @@ data class PaykitAllowance(
     val canPayHere: Boolean = true,
     /** Another app of this identity pays under it, as it can until an end reaches the server. */
     val isPaidByOtherApp: Boolean = false,
+    /** The user blocked the counterparty, so Paykit accepts none from it. */
+    val isBlocked: Boolean = false,
 ) {
     enum class Role { ALLOWER, ALLOWEE }
 
@@ -105,6 +107,9 @@ data class PaykitAllowance(
 
     /** The counterparty offers to pay this wallet's requests, which costs it nothing: accepted without asking. */
     val isOfferFromAllower: Boolean get() = isAnswerable && !isAllower
+
+    /** The counterparty asks this wallet to pay its requests, which the user has to answer. */
+    val waitsForUser: Boolean get() = isAnswerable && isAllower && !isBlocked
 
     fun status(now: Instant): Status = when (lifecycle) {
         AllowanceStatus.PROPOSED -> if (isProposedByMe) Status.AWAITING_ANSWER else Status.AWAITING_MY_ANSWER
@@ -176,6 +181,7 @@ data class PaykitAllowance(
                 isReadyToPay = view.consented && view.totals != null,
                 canPayHere = canPayHere,
                 isPaidByOtherApp = isPaidByOtherApp,
+                isBlocked = view.blocked == true,
             )
         }
 
