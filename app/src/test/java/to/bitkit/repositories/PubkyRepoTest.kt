@@ -12604,6 +12604,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deferred restoration retries after a second and then every five`() = test {
+        val restore = stubSavedSessionRestore()
+        restore.answer = { throw PubkyException.ConcurrentUpdate("Locked") }
+        sut.initialize()
+        clearInvocations(pubkyService)
+
+        val retry = launch { sut.retryDeferredSessionRestoration() }
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        verify(pubkyService).importSession("saved_session")
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        verify(pubkyService).importSession("saved_session")
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        verify(pubkyService, times(2)).importSession("saved_session")
+        retry.cancelAndJoin()
+    }
+
+    @Test
     fun `the paykit wallet waits for a deferred restoration instead of signing in`() = test {
         val restore = stubSavedSessionRestore()
         restore.answer = { throw PubkyException.Transport("Offline") }

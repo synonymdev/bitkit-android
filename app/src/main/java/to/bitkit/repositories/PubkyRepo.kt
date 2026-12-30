@@ -313,6 +313,9 @@ class PubkyRepo @Inject constructor(
         /** Delay after a deferred restore before another attempt may begin. */
         private val DEFERRED_RESTORE_INTERVAL = 5.seconds
 
+        /** Delay before the first of those attempts, as what defers a restore is often gone within a second. */
+        private val DEFERRED_RESTORE_FIRST_DELAY = 1.seconds
+
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
 
@@ -901,11 +904,11 @@ class PubkyRepo @Inject constructor(
     suspend fun retryDeferredSessionRestoration() = withContext(ioDispatcher) {
         deferredRestoreMutex.withLock {
             awaitInitialization()
-            repeat(DEFERRED_RESTORE_ATTEMPTS) {
+            repeat(DEFERRED_RESTORE_ATTEMPTS) { attempt ->
                 val generation = initializeMutex.withLock {
                     deferredRestoreGeneration?.takeIf { it == signInGeneration.get() }
                 } ?: return@withLock
-                delay(DEFERRED_RESTORE_INTERVAL)
+                delay(if (attempt == 0) DEFERRED_RESTORE_FIRST_DELAY else DEFERRED_RESTORE_INTERVAL)
                 if (restoreSession(expectedGeneration = generation)) {
                     paykitWalletService.startIfInUse()
                     loadIdentityData()
