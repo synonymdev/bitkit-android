@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
+import com.synonym.bitkitcore.UsdtWallet
 import com.synonym.bitkitcore.usdtParseAmount
 import com.synonym.bitkitcore.usdtParsePaymentRequest
 import com.synonym.bitkitcore.usdtValidateRecipient
@@ -84,7 +85,7 @@ class UsdtRepo @Inject constructor(
     private val balanceReadFor = ConcurrentHashMap.newKeySet<String>()
 
     /** Counts the balance reads begun, and which of them is shown: one that began before that shows nothing. */
-    private var balanceReads = 0L
+    private val balanceReads = AtomicLong()
     private var shownBalanceRead = 0L
 
     /** How often the servers were asked for each payment, so its wait leaves out a check another one just made. */
@@ -153,13 +154,9 @@ class UsdtRepo @Inject constructor(
                     // A sync that was cut short can have stored some, and the next one may have to wait.
                     announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
-                        val read = ++balanceReads
+                        val read = balanceReads.incrementAndGet()
                         showBalance(address, wallet.balance(), read)
-                        val transfers = wallet.refreshTransfers().toImmutableList()
-                        _state.update { it.copy(transfers = transfers) }
-                        // The balance above can be from before these were confirmed.
-                        transfers.filter { it.isConfirmed && saved.isSendPending(it.id) }
-                            .forEach { readBalanceAfterPayment(it.id) }
+                        refreshTransfers(wallet, saved)
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
                     // With those from before the refresh, as the block that just confirmed one can be dated after now.
@@ -186,13 +183,20 @@ class UsdtRepo @Inject constructor(
         }
     }
 
+    /** Checks the pending payments. The balance shown can be from before those now confirmed. */
+    private suspend fun refreshTransfers(wallet: UsdtWallet, saved: List<UsdtTransfer>) {
+        val transfers = wallet.refreshTransfers().toImmutableList()
+        _state.update { it.copy(transfers = transfers) }
+        transfers.filter { it.isConfirmed && saved.isSendPending(it.id) }.forEach { readBalanceAfterPayment(it.id) }
+    }
+
     /**
      * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
      * payment this one doesn't, so the balance stays out of date while that is under way or once it failed.
      */
     private suspend fun showBalance(address: String, balance: ULong, read: Long) {
         shownBalanceRead = read
-        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads) }
+        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads.get()) }
         runSuspendCatching {
             cacheStore.update {
                 it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
@@ -217,15 +221,18 @@ class UsdtRepo @Inject constructor(
         if (!balanceReadFor.containsAll(ids)) readBalance("receipts '$ids'") { balanceReadFor += ids }
     }
 
+    /** What shows is out of date from now on, until this read or a later one succeeded. */
     private fun readBalance(reason: String, onRead: () -> Unit = {}) {
+        val read = balanceReads.incrementAndGet()
+        _state.update { it.copy(balanceIsStale = true) }
         repoScope.launch {
-            var read = 0L
             runSuspendCatching {
                 val (wallet, limitedUntil) = operation {
-                    read = ++balanceReads
+                    // A later read is shown already, or the wallet was wiped.
+                    if (read <= shownBalanceRead) return@operation null
                     if (isRateLimited()) throw UsdtException.RateLimited()
                     wallet() to rateLimitedUntil
-                }.getOrThrow()
+                }.getOrThrow() ?: return@runSuspendCatching
                 val balance = notingRateLimit(limitedUntil) { wallet.balance() }
                 operation {
                     if (read > shownBalanceRead) {
@@ -233,11 +240,7 @@ class UsdtRepo @Inject constructor(
                         onRead()
                     }
                 }.getOrThrow()
-            }.onFailure {
-                Logger.warn("Failed to read balance after $reason", it, context = TAG)
-                // What shows is from before the payment, unless a later read did.
-                operation { if (read > shownBalanceRead) _state.update { it.copy(balanceIsStale = true) } }
-            }
+            }.onFailure { Logger.warn("Failed to read balance after $reason", it, context = TAG) }
         }
     }
 
@@ -342,11 +345,9 @@ class UsdtRepo @Inject constructor(
 
     suspend fun retryTransfer(id: String): Result<Unit> = paymentOperation {
         val wallet = wallet()
-        val transfer = wallet.history().firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
-        if (transfer.status == UsdtTransferStatus.PENDING) {
-            val transfers = wallet.refreshTransfers().toImmutableList()
-            _state.update { it.copy(transfers = transfers) }
-        }
+        val saved = wallet.history()
+        val transfer = saved.firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
+        if (transfer.status == UsdtTransferStatus.PENDING) refreshTransfers(wallet, saved)
     }
 
     suspend fun restoreBackup(snapshot: String) = withContext(ioDispatcher) {
@@ -454,7 +455,7 @@ class UsdtRepo @Inject constructor(
     }
 
     private suspend fun clearDisplayBalance() {
-        shownBalanceRead = ++balanceReads
+        shownBalanceRead = balanceReads.incrementAndGet()
         runSuspendCatching { cacheStore.update { it.copy(usdtDisplayBalance = null) } }
             .onFailure { Logger.warn("Failed to clear display balance", it, context = TAG) }
     }
