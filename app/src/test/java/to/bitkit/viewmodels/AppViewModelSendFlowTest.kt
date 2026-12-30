@@ -9447,6 +9447,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second fee tap that finds an earlier send ends the first, whose fees still load`() = test {
+        val loaded = stubSlowFeeRates()
+        showUnifiedReview("lnbcrt1secondfeetap")
+        setSendState(sut.sendUiState.value.copy(feeRates = null, onchainFeeUi = OnchainFeeUi()))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.onchainFeeUi.isLoading)
+            whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            advanceUntilIdle()
+            assertEquals("", sut.sendUiState.value.address)
+            loaded.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a fee tapped right before a swipe changes nothing of what the swipe approved`() = test {
         showUnifiedReview("lnbcrt1feebeforeswipe")
         setSendState(sut.sendUiState.value.copy(isAmountInputValid = true))
@@ -23248,7 +23269,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
         whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         sut.setIsAuthenticated(true)
-        for (next in listOf("stay", "swipe", "leave")) {
+        for (next in listOf("stay", "swipe", "leave", "address")) {
             val loaded = stubSlowFeeRates()
             sut.onScanResult(uri)
             advanceUntilIdle()
@@ -23260,11 +23281,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 when (next) {
                     "swipe" -> swipeToPay()
                     "leave" -> sut.endFundingSourceWait()
+                    // Its screen is only there once the effect arrived
+                    "address" -> sut.setSendEvent(SendEvent.NavToAddress)
                 }
                 loaded.complete(Unit)
                 advanceUntilIdle()
 
                 if (next == "stay") assertEquals(SendEffect.NavigateToFee, awaitItem())
+                if (next == "address") assertEquals(SendEffect.NavigateToAddress, awaitItem())
                 expectNoEvents()
             }
             if (next == "leave") {

@@ -617,7 +617,7 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var fundingSourceWait: FundingSourceWait? = null
 
-    /** The look for an earlier payment before the fee picker opens, which the next send event ends. */
+    /** The tap on the fee until its picker opened: once cancelled, by the next send event too, it opens none. */
     @Volatile
     private var speedAndFeeJob: Job? = null
 
@@ -2383,16 +2383,19 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun onSpeedAndFeeClick() {
-        val state = _sendUiState.value
-        // Without an address it is only a Lightning payment, which has no speed: its fee row can't be tapped.
-        val isLightningOnly = state.payMethod == SendMethod.LIGHTNING && state.address.isEmpty()
-        if (state.isRetainedHardwarePayment || isLightningOnly) return
+        if (_sendUiState.value.isRetainedHardwarePayment) return
+        val tap = currentCoroutineContext().job
         val swiped = swipedSend
         val screen = sendScreen
 
-        // A payment swiped, a balance picked or a review left since the tap goes on instead.
-        fun isStillReviewed() = screen == sendScreen && swiped === swipedSend && !isSendApprovalPending.value &&
-            fundingSourceSwitch != sendSession
+        // A payment swiped, a balance picked, a review left or anything else tapped since the tap goes on instead.
+        fun isStillReviewed(): Boolean {
+            val state = _sendUiState.value
+            // Without an address it is only a Lightning payment, which has no speed: its fee row can't be tapped.
+            val isLightningOnly = state.payMethod == SendMethod.LIGHTNING && state.address.isEmpty()
+            return tap.isActive && screen == sendScreen && swiped === swipedSend && !isSendApprovalPending.value &&
+                fundingSourceSwitch != sendSession && !isLightningOnly
+        }
         // A speed picked for a Lightning payment moves it to Savings.
         if (!isStillReviewed() || staysOnLightning() || !isStillReviewed()) return
         if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
@@ -2407,9 +2410,9 @@ class AppViewModel @Inject constructor(
                     refreshJob.isActive && generation == sendStateGeneration && isStillReviewed() &&
                         connectionRecovery.isCurrentGeneration(walletGeneration)
                 }.join()
-            }
+            }?.join()
         } else {
-            setSendEffect(SendEffect.NavigateToFee) { isStillReviewed() }
+            setSendEffect(SendEffect.NavigateToFee) { isStillReviewed() }.join()
         }
     }
 
