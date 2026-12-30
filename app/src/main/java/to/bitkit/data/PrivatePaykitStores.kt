@@ -44,7 +44,7 @@ private val Context.paykitOutboundDeliveryDataStore: DataStore<PaykitOutboundDel
 class PaykitOutboundDeliveryStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store by lazy { context.paykitOutboundDeliveryDataStore }
+    private val store by lazy { context.paykitOutboundDeliveryDataStore.boundToWallet() }
     private val _backupStateVersion = MutableStateFlow(0L)
 
     /** Moves when a receipt is first seen sent. */
@@ -104,7 +104,7 @@ data class PaykitOutboundDeliveryRecords(
 class PrivatePaykitCacheStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store = context.privatePaykitCacheDataStore
+    private val store = context.privatePaykitCacheDataStore.boundToWallet()
 
     val data: Flow<PrivatePaykitCacheData> = store.data
 
@@ -121,7 +121,7 @@ class PrivatePaykitCacheStore @Inject constructor(
 class PrivatePaykitReservationStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store = context.privatePaykitReservationDataStore
+    private val store = context.privatePaykitReservationDataStore.boundToWallet()
 
     val data: Flow<PrivatePaykitReservationData> = store.data
 

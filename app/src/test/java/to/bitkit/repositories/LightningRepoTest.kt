@@ -98,6 +98,7 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -157,6 +158,7 @@ import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class LightningRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     companion object {
         private const val NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS = 2_500L
 
@@ -241,6 +243,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
     }
 
@@ -427,6 +430,7 @@ class LightningRepoTest : BaseUnitTest() {
             backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
             vssClients = vssClients,
             invoiceParser = { null },
+            walletSessions = walletSessions,
         )
     }
 
@@ -4017,6 +4021,7 @@ class LightningRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
         nodeStopWork = nodeStopWork,
+        walletSessions = walletSessions,
     )
 
     @Test
@@ -4123,6 +4128,7 @@ class LightningRepoTest : BaseUnitTest() {
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
+            walletSessions = walletSessions,
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -4143,6 +4149,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -5626,6 +5633,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -6090,6 +6098,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6495,6 +6504,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6569,6 +6579,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6654,6 +6665,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -7807,6 +7819,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())

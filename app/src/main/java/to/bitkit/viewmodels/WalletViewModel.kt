@@ -42,6 +42,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.of
+import to.bitkit.ext.relaunchApp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
@@ -95,6 +96,9 @@ class WalletViewModel @Inject constructor(
     private val nodeServiceFgState: NodeServiceFgState,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
+    /** Ends every process-wide job, for work of a wiped wallet that does not stop. */
+    internal var relaunchApp: () -> Unit = { context.relaunchApp() }
+
     companion object {
         private const val TAG = "WalletViewModel"
         private val TIMEOUT_RESTORE_WAIT = 30.seconds
@@ -1174,6 +1178,11 @@ class WalletViewModel @Inject constructor(
             ToastEventBus.send(it)
             return
         }
+        walletRepo.awaitPreviousWallet().getOrElse {
+            Logger.warn("Restarting the app to end work of the wiped wallet", it, context = TAG)
+            relaunchApp()
+            return
+        }
         setInitNodeLifecycleState()
         walletRepo.createWallet(bip39Passphrase)
             .onSuccess {
@@ -1192,6 +1201,11 @@ class WalletViewModel @Inject constructor(
         if (_isCheckingRNMigration.value) return
         walletRepo.checkWalletAvailable().getOrElse {
             ToastEventBus.send(it)
+            return
+        }
+        walletRepo.awaitPreviousWallet().getOrElse {
+            Logger.warn("Restarting the app to end work of the wiped wallet", it, context = TAG)
+            relaunchApp()
             return
         }
         setInitNodeLifecycleState()

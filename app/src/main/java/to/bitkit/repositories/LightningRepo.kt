@@ -16,7 +16,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -76,6 +76,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
@@ -157,6 +158,7 @@ class LightningRepo @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
     private val nodeStopWork: NodeStopWork,
+    private val walletSessions: WalletSessions,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -258,7 +260,7 @@ class LightningRepo @Inject constructor(
 
     init {
         observeConnectivityForSyncRetry()
-        scope.launch { sparkRepo.nodeEvents.collect { onSparkEvent(it) } }
+        scope.launch { sparkRepo.nodeEvents.collect { walletSessions.runBound { onSparkEvent(it) } } }
     }
 
     private fun observeConnectivityForSyncRetry() {
@@ -376,17 +378,17 @@ class LightningRepo @Inject constructor(
         operationName: String,
         waitTimeout: Duration = NODE_RUN_WAIT_TIMEOUT,
         operation: suspend () -> Result<T>,
-    ): Result<T> = withContext(bgDispatcher) {
+    ): Result<T> = inSession {
         Logger.verbose("Operation called: '$operationName'", context = TAG)
 
         val nodeLifecycleState = _lightningState.value.nodeLifecycleState
         if (nodeLifecycleState.isRunning()) {
-            return@withContext executeOperation(operationName, operation)
+            return@inSession executeOperation(operationName, operation)
         }
 
         // If node is not in a state that can become running, fail fast
         if (!nodeLifecycleState.canRun()) {
-            return@withContext Result.failure(
+            return@inSession Result.failure(
                 NodeNotRunningError(operationName, nodeLifecycleState)
             )
         }
@@ -401,10 +403,14 @@ class LightningRepo @Inject constructor(
             true
         } ?: false
 
-        if (!nodeRunning) return@withContext Result.failure(NodeRunTimeoutError(operationName))
+        if (!nodeRunning) return@inSession Result.failure(NodeRunTimeoutError(operationName))
 
-        return@withContext executeOperation(operationName, operation)
+        return@inSession executeOperation(operationName, operation)
     }
+
+    /** Binds [block] to its caller's wallet, or the current one, so none of it reaches a wallet opened after a wipe. */
+    private suspend fun <T> inSession(block: suspend CoroutineScope.() -> Result<T>): Result<T> =
+        walletSessions.boundResult { withContext(bgDispatcher, block) }
 
     private fun requireWalletRestoreComplete() {
         keychain.requireWalletRestoreComplete()
@@ -1296,7 +1302,7 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    fun syncAsync() = scope.launch {
+    fun syncAsync() = walletSessions.launchIn(scope) {
         sync().onFailure {
             Logger.warn("Sync failed", it, context = TAG)
         }
@@ -1336,12 +1342,14 @@ class LightningRepo @Inject constructor(
 
     private fun handleLdkEvent(event: Event) {
         when (event) {
-            is Event.ChannelPending, is Event.ChannelReady -> scope.launch {
+            is Event.ChannelPending, is Event.ChannelReady -> walletSessions.launchIn(scope) {
                 refreshChannelCache()
                 syncState()
             }
 
-            is Event.ChannelClosed -> scope.launch { registerClosedChannel(event.channelId, event.reason) }
+            is Event.ChannelClosed -> walletSessions.launchIn(scope) {
+                registerClosedChannel(event.channelId, event.reason)
+            }
             else -> Unit
         }
     }
@@ -2100,14 +2108,16 @@ class LightningRepo @Inject constructor(
         sats: ULong?,
         isAuthorizedAtSubmission: () -> Boolean,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
-        bolt11 = bolt11,
-        sats = sats,
-        paymentDeadlineAt = null,
-        maxTotalRoutingFeeMsat = null,
-        isAuthorizedAtSubmission = isAuthorizedAtSubmission,
-        onBeforeSend = onBeforeSend,
-    )
+    ): Result<PaymentId> = walletSessions.boundResult {
+        payInvoiceChecked(
+            bolt11 = bolt11,
+            sats = sats,
+            paymentDeadlineAt = null,
+            maxTotalRoutingFeeMsat = null,
+            isAuthorizedAtSubmission = isAuthorizedAtSubmission,
+            onBeforeSend = onBeforeSend,
+        )
+    }
 
     /**
      * Like [payInvoice], with [onBeforeSend] run again right before the send is submitted, after the last journal
@@ -2120,15 +2130,17 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong? = null,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
-        bolt11 = bolt11,
-        sats = sats,
-        paymentDeadlineAt = paymentDeadlineAt,
-        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
-        isAuthorizedAtSubmission = null,
-        rechecksBeforeSend = true,
-        onBeforeSend = onBeforeSend,
-    )
+    ): Result<PaymentId> = walletSessions.boundResult {
+        payInvoiceChecked(
+            bolt11 = bolt11,
+            sats = sats,
+            paymentDeadlineAt = paymentDeadlineAt,
+            maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+            isAuthorizedAtSubmission = null,
+            rechecksBeforeSend = true,
+            onBeforeSend = onBeforeSend,
+        )
+    }
 
     suspend fun payInvoice(
         bolt11: String,
@@ -2136,14 +2148,16 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
-        bolt11 = bolt11,
-        sats = sats,
-        paymentDeadlineAt = paymentDeadlineAt,
-        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
-        isAuthorizedAtSubmission = null,
-        onBeforeSend = onBeforeSend,
-    )
+    ): Result<PaymentId> = walletSessions.boundResult {
+        payInvoiceChecked(
+            bolt11 = bolt11,
+            sats = sats,
+            paymentDeadlineAt = paymentDeadlineAt,
+            maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+            isAuthorizedAtSubmission = null,
+            onBeforeSend = onBeforeSend,
+        )
+    }
 
     @Suppress("LongParameterList")
     private suspend fun payInvoiceChecked(
@@ -3073,18 +3087,18 @@ class LightningRepo @Inject constructor(
     private fun scheduleOrdinaryFollowupRetry() {
         val previous = ordinaryFollowupRetryJob.get()
         if (previous?.isActive == true) return
-        val retry = scope.launch(start = CoroutineStart.LAZY) {
+        val retry = walletSessions.launchIn(scope) {
             repeat(3) {
                 delay(1.seconds)
-                if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
-                val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
+                if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launchIn
+                val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launchIn
                 if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete || attempt.requestId != null) {
-                    return@launch
+                    return@launchIn
                 }
                 completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
             }
         }
-        if (ordinaryFollowupRetryJob.compareAndSet(previous, retry)) retry.start() else retry.cancel()
+        if (!ordinaryFollowupRetryJob.compareAndSet(previous, retry)) retry.cancel()
     }
 
     suspend fun completeAcceptedOrdinaryFollowup(txid: String) {

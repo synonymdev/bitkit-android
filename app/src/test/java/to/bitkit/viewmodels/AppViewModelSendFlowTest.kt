@@ -133,6 +133,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.UsdtPreference
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.PlatformDetails
 import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
@@ -1220,6 +1221,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         keychain = keychain,
         connectionRecovery = connectionRecovery,
+        walletSessions = WalletSessions(),
         pinVerifier = pinVerifier,
         wipeCoordinator = wipeCoordinator,
         lightningRepo = lightningRepo,
@@ -3692,6 +3694,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = Clock.System,
             backupRepo = { backupRepo },
+            walletSessions = WalletSessions(),
         )
         val activationStarted = CompletableDeferred<Unit>()
         val finishActivation = CompletableDeferred<Unit>()

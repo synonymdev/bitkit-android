@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.env.Env
 import to.bitkit.ext.nowMillis
@@ -68,6 +69,7 @@ class UsdtViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val sparkRepo: SparkRepo,
     private val currencyRepo: CurrencyRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
     companion object {
         private const val TAG = "UsdtViewModel"
@@ -622,10 +624,10 @@ class UsdtViewModel @Inject constructor(
     }
 
     /** Sends [quote] once: a second swipe, or a send racing this one, sends nothing. */
-    private fun sendSpending(quote: UsdtSpendingQuote) = viewModelScope.launch {
+    private fun sendSpending(quote: UsdtSpendingQuote) = walletSessions.launchIn(viewModelScope) {
         val state = _state.value
         if (state.spendingQuote?.id != quote.id || state.busy || state.submitted || isSendingFromSpending) {
-            return@launch
+            return@launchIn
         }
         isSendingFromSpending = true
         maximumSpendingQuote = null
@@ -635,11 +637,11 @@ class UsdtViewModel @Inject constructor(
             // A USDT payment to this recipient still pending may deliver too, so Spending doesn't pay meanwhile.
             val isUsdtPending = repo.hasPendingSend(quote.recipient).getOrElse {
                 _state.update { state -> state.failedSpendingQuote(it) }
-                return@launch
+                return@launchIn
             }
             if (isUsdtPending) {
                 _state.update { it.failedSpendingQuote(UsdtException.PendingTransfer()) }
-                return@launch
+                return@launchIn
             }
             sparkRepo.sendUsdt(quote)
                 .onSuccess { payment ->

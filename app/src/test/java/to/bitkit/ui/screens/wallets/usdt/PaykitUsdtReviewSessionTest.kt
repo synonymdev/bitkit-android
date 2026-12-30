@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.CurrencyRepo
@@ -223,7 +224,7 @@ class PaykitUsdtReviewSessionTest {
         assertTrue(presenters.isNotEmpty())
     }
 
-    private fun createViewModel() = UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+    private fun createViewModel() = UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo, WalletSessions())
 
     private fun setContent() {
         shown = listOf(viewModel)

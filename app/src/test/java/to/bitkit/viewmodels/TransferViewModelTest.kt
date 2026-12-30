@@ -22,6 +22,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
@@ -64,6 +65,7 @@ class TransferViewModelTest : BaseUnitTest() {
             transferRepo = transferRepo,
             clock = clock,
             sparkRepo = sparkRepo,
+            walletSessions = WalletSessions(),
         )
         sut.sharesNodeChain = { true }
     }

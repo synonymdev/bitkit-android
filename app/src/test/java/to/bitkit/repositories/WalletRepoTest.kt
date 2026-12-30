@@ -14,6 +14,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -62,6 +64,7 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -99,6 +102,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class WalletRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     private lateinit var sut: WalletRepo
 
     private val keychain = mock<Keychain>()
@@ -230,6 +234,7 @@ class WalletRepoTest : BaseUnitTest() {
         backupRepo = backupRepo,
         vssClients = vssClients,
         invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
+        walletSessions = walletSessions,
     )
 
     @Test
@@ -1801,6 +1806,26 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verify(lightningRepo, never()).markLegacyRoutingDataCleared(any())
+    }
+
+    @Test
+    fun `restoreWallet saves nothing while a wiped wallet's work still runs`() = test {
+        whenever(keychain.saveString(any(), any())).thenReturn(Unit)
+        val finish = CompletableDeferred<Unit>()
+        val payment = async {
+            runCatching { walletSessions.bound { withContext(NonCancellable) { finish.await() } } }
+        }
+        walletSessions.end()
+
+        val blocked = sut.restoreWallet("next mnemonic", null)
+
+        assertTrue(blocked.exceptionOrNull() is PreviousWalletStillStopping)
+        verify(keychain, never()).saveString(any(), any())
+        finish.complete(Unit)
+        payment.await()
+
+        assertTrue(sut.restoreWallet("next mnemonic", null).isSuccess)
+        assertFalse(walletSessions.current.isEnded)
     }
 
     @Test

@@ -6,6 +6,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.NodeException
@@ -18,6 +19,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.data.WalletSessions
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -29,6 +31,7 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val lightningService = mock<LightningService>()
     private val walletRepo = mock<WalletRepo>()
+    private val walletSessions = WalletSessions()
 
     @Test
     fun `loads the accounts and syncs the wallet`() = test {
@@ -90,6 +93,20 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
     }
 
     @Test
+    fun `stops loading when the wallet is wiped`() = test {
+        stubNodeRunning(true)
+        whenever(lightningService.reconcileWatchOnlyAccounts(syncAfterReconcile = false)).doSuspendableAnswer {
+            walletSessions.end()
+            awaitCancellation()
+        }
+
+        val result = worker().doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        verifyBlocking(walletRepo, never()) { syncNodeAndWallet(any()) }
+    }
+
+    @Test
     fun `the request needs a network and retries on a linear backoff`() {
         val spec = WatchOnlyAccountsWork(context).request().workSpec
 
@@ -110,5 +127,6 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
         workerParams = mock<WorkerParameters>(),
         lightningService = lightningService,
         walletRepo = walletRepo,
+        walletSessions = walletSessions,
     )
 }

@@ -37,6 +37,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PaykitAllowanceFixtures.ALLOWANCE_ID
@@ -125,6 +126,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = clock,
             backupRepo = { backupRepo },
+            walletSessions = WalletSessions(),
             allowanceTerms = { _, monthAnchor, endpoints ->
                 proposedTerms += monthAnchor to endpoints
                 terms
@@ -144,6 +146,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = clock,
             backupRepo = { backupRepo },
+            walletSessions = WalletSessions(),
         )
         val activation = async(start = CoroutineStart.UNDISPATCHED) { queued.activate(identity) }
 

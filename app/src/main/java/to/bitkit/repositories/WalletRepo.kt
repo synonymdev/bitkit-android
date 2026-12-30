@@ -41,6 +41,7 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
@@ -66,6 +67,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.Bip21Utils
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
@@ -101,6 +103,7 @@ class WalletRepo @Inject constructor(
     private val backupRepo: BackupRepo,
     private val vssClients: VssClientCoordinator,
     private val invoiceParser: QuickPayInvoiceParser,
+    private val walletSessions: WalletSessions,
 ) {
     private val repoScope = appScope(bgDispatcher, TAG)
 
@@ -144,15 +147,17 @@ class WalletRepo @Inject constructor(
         repoScope.launch {
             lightningRepo.nodeEventUpdates.collect { update ->
                 if (!walletExists()) return@collect
-                runSuspendCatching {
-                    refreshBip21ForEvent(
-                        event = update.event,
-                        settledReceiveInvoice = update.settledReceiveInvoice,
-                        settledReceiveAddress = update.settledReceiveAddress,
-                    )
-                }.onFailure {
-                    validateReceiveInvoiceAfterEventFailure()
-                    Logger.error("Failed to refresh receive state for event '${update.event}'", it, context = TAG)
+                walletSessions.runBound {
+                    runSuspendCatching {
+                        refreshBip21ForEvent(
+                            event = update.event,
+                            settledReceiveInvoice = update.settledReceiveInvoice,
+                            settledReceiveAddress = update.settledReceiveAddress,
+                        )
+                    }.onFailure {
+                        validateReceiveInvoiceAfterEventFailure()
+                        Logger.error("Failed to refresh receive state for event '${update.event}'", it, context = TAG)
+                    }
                 }
             }
         }
@@ -652,7 +657,7 @@ class WalletRepo @Inject constructor(
     /** Coalesces event syncs, then runs [onActivitiesSynced] only after a successful fresh activity sync. */
     fun debounceSyncByEvent(onActivitiesSynced: suspend () -> Unit = {}) {
         eventSyncJob?.cancel()
-        eventSyncJob = repoScope.launch {
+        eventSyncJob = walletSessions.launchIn(repoScope) {
             delay(EVENT_SYNC_DEBOUNCE_MS)
             syncBalances()
             transferRepo.syncTransferStates()
@@ -853,13 +858,24 @@ class WalletRepo @Inject constructor(
         return newBip21
     }
 
+    /**
+     * Waits until no work of a wiped wallet runs anymore, which it normally is long before the user gets here. Fails
+     * with [PreviousWalletStillStopping] when some still runs after [PREVIOUS_WALLET_TIMEOUT]: no wallet may start
+     * beside it, and only a restart of the app ends it.
+     */
+    suspend fun awaitPreviousWallet(): Result<Unit> = runSuspendCatching {
+        if (!walletSessions.awaitOver(PREVIOUS_WALLET_TIMEOUT)) throw PreviousWalletStillStopping()
+    }
+
     suspend fun createWallet(bip39Passphrase: String?): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
+            awaitPreviousWallet().getOrThrow()
             connectionRecovery.withIdentityChange(isStillNeeded = {
                 profileRemovalStore.requireWalletAvailable()
                 true
             }) {
                 profileRemovalStore.requireWalletAvailable()
+                walletSessions.open()
                 lightningRepo.setRecoveryMode(enabled = false)
                 val mnemonic = generateEntropyMnemonic()
                 keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
@@ -882,11 +898,13 @@ class WalletRepo @Inject constructor(
 
     suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
+            awaitPreviousWallet().getOrThrow()
             connectionRecovery.withIdentityChange(isStillNeeded = {
                 profileRemovalStore.requireWalletAvailable()
                 true
             }) {
                 profileRemovalStore.requireWalletAvailable()
+                walletSessions.open()
                 lightningRepo.setRecoveryMode(enabled = false)
                 keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
                 if (bip39Passphrase != null) {
@@ -1373,8 +1391,14 @@ class WalletRepo @Inject constructor(
         const val EVENT_SYNC_DEBOUNCE_MS = 500L
         val SLOW_SYNC_THRESHOLD = 5.seconds
         val KEPT_SPARK_INVOICE_MIN_VALIDITY = 1.hours
+
+        /** How long creating or restoring a wallet waits for a wiped one's work, such as a payment going out. */
+        val PREVIOUS_WALLET_TIMEOUT = 15.seconds
     }
 }
+
+/** A wiped wallet's work still runs, so no wallet can be created or restored before the app restarts. */
+class PreviousWalletStillStopping : AppError("Work of the wiped wallet is still stopping")
 
 @Immutable
 data class WalletState(

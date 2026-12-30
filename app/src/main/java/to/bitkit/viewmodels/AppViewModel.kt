@@ -111,6 +111,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
@@ -346,6 +347,7 @@ class AppViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val keychain: Keychain,
     private val connectionRecovery: WalletConnectionRecovery,
+    private val walletSessions: WalletSessions,
     private val pinVerifier: PinVerifier,
     private val wipeCoordinator: WipeCoordinator,
     private val lightningRepo: LightningRepo,
@@ -10749,7 +10751,10 @@ class AppViewModel @Inject constructor(
             val finishSubmission = beginPaymentSubmission()
             try {
                 _sendUiState.update { it.copy(shouldConfirmPay = false) }
-                whileSendSwipeRuns(session) { proceedWithPayment(contactPaymentContext) }
+                whileSendSwipeRuns(session) {
+                    // Bound from the swipe on, so a payment still preparing when the wallet is wiped goes nowhere.
+                    walletSessions.runBound { proceedWithPayment(contactPaymentContext) }
+                }
             } finally {
                 finishSubmission()
                 if (confirmedPaymentSubmission === submission) releaseConfirmedPaymentSubmission()

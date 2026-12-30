@@ -42,6 +42,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PubkyProfile
 import to.bitkit.test.BaseUnitTest
@@ -86,6 +87,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             lightningRepo = lightningRepo,
             cacheStore = cacheStore,
+            walletSessions = WalletSessions(),
         )
     }
 

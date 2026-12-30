@@ -41,16 +41,12 @@ import breez_sdk_spark.ReceivePaymentMethod
 import breez_sdk_spark.ReceivePaymentRequest
 import breez_sdk_spark.RecoverFundsRequest
 import breez_sdk_spark.RecoverFundsResponse
-import breez_sdk_spark.SdkBuilder
 import breez_sdk_spark.SdkEvent
-import breez_sdk_spark.Seed
 import breez_sdk_spark.SendPaymentMethod
 import breez_sdk_spark.SendPaymentOptions
 import breez_sdk_spark.SendPaymentRequest
 import breez_sdk_spark.SyncWalletRequest
-import breez_sdk_spark.defaultConfig
 import breez_sdk_spark.parseSparkConfig
-import com.synonym.bitkitcore.mnemonicToSeed
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -59,6 +55,8 @@ import kotlinx.coroutines.sync.withLock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
@@ -84,6 +82,7 @@ import breez_sdk_spark.Network as SparkNetwork
 class SparkService @Inject constructor(
     private val keychain: Keychain,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val sdkOpener: SparkSdkOpener,
 ) {
     companion object {
         /** When an invoice made at [timestamp] with [expiry] seconds to live expires, in epoch seconds. */
@@ -198,8 +197,12 @@ class SparkService @Inject constructor(
     @Volatile
     private var sendKeySecret: ByteArray? = null
 
-    private val _events = MutableSharedFlow<SdkEvent>(extraBufferCapacity = 64)
-    val events: SharedFlow<SdkEvent> = _events.asSharedFlow()
+    /** The session of the wallet [sdk] was connected for. */
+    @Volatile
+    private var sdkSession: WalletSession? = null
+
+    private val _events = MutableSharedFlow<SparkEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<SparkEvent> = _events.asSharedFlow()
 
     /** Spark runs on mainnet with a Breez API key, and on Lightspark's hosted regtest, which needs none. */
     val isSupported: Boolean
@@ -227,10 +230,16 @@ class SparkService @Inject constructor(
     /**
      * Connects the Spark wallet. While [isExiting], leaf optimization stays off: it swaps leaves with the operators,
      * which would hand the leaves an emergency exit is spending to someone else, whose refunds then confirm first.
-     * Returns true, or false when it was already connected.
+     * Returns true, or false when it was already connected. The wallet stays bound to the caller's [WalletSession].
      */
     suspend fun connect(walletIndex: Int, isExiting: Boolean = false): Boolean = mutex.withLock {
-        if (sdk != null) return@withLock false
+        val session = checkNotNull(WalletSession.ofCaller) { "Spark must be connected by work bound to its wallet" }
+        session.requireActive()
+        if (sdk != null) {
+            if (sdkSession === session) return@withLock false
+            // A wipe that failed before erasing anything leaves the wallet connected under its ended session.
+            closeSdk()
+        }
         if (isWiping) throw SparkError.WipeInProgress()
         // A pending wallet reset outlives the wipe flag after a failed wipe or a restart, and keeps the wallet out.
         profileRemovalStore.requireWalletAvailable()
@@ -238,41 +247,39 @@ class SparkService @Inject constructor(
         val network = sparkNetwork() ?: throw SparkError.Unsupported()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-        val secret = SparkSendKey.secret(mnemonicToSeed(mnemonic, passphrase))
-        val config = configure(defaultConfig(network), Env.breezApiKey, isExiting)
-        val storageDir = File(Env.sparkStoragePath(walletIndex)).apply { mkdirs() }.path
-        val apiType = configureLocalSpark(config, Env.localSparkSettings)
-        val chainServiceUrl = Env.sparkChainServiceUrl(Env.network)
-        val connected = SdkBuilder(config, Seed.Mnemonic(mnemonic, passphrase)).use { builder ->
-            builder.withDefaultStorage(storageDir)
-            chainServiceUrl?.let {
-                builder.withRestChainService(it, apiType, null)
-            }
-            builder.build()
+        val opened = sdkOpener.open(mnemonic, passphrase, network, walletIndex, isExiting)
+        val connected = opened.sdk
+        if (session.isEnded) {
+            runSuspendCatching { connected.disconnect() }
+                .onFailure { Logger.warn("Failed to disconnect the wiped Spark wallet", it, context = TAG) }
+            throw WalletSessionEnded()
         }
         listenerId = connected.addEventListener(
             object : EventListener {
                 override suspend fun onEvent(event: SdkEvent) {
-                    _events.emit(event)
+                    _events.emit(SparkEvent(event, session))
                 }
             },
         )
         // The secret comes first, so a send that sees the wallet connected can derive its key.
-        sendKeySecret = secret
+        sendKeySecret = opened.sendKeySecret
+        sdkSession = session
         sdk = connected
-        val chain = chainServiceUrl ?: "default"
-        Logger.info("Connected Spark wallet on '$network' with chain '$chain' and exit '$isExiting'", context = TAG)
+        Logger.info("Connected Spark wallet", context = TAG)
         true
     }
 
-    suspend fun disconnect() = mutex.withLock {
-        val current = sdk ?: return@withLock
+    suspend fun disconnect() = mutex.withLock { closeSdk() }
+
+    private suspend fun closeSdk() {
+        val current = sdk ?: return
         try {
             listenerId?.let { current.removeEventListener(it) }
             current.disconnect()
             Logger.info("Disconnected Spark wallet", context = TAG)
         } finally {
             sdk = null
+            sdkSession = null
             listenerId = null
             sendKeySecret = null
         }
@@ -336,8 +343,12 @@ class SparkService @Inject constructor(
         return SparkSendKey.key(secret, paymentHash, attempt)
     }
 
-    /** Sends [prepared]; Spark makes one payment per [idempotencyKey], a UUID that becomes the payment's id. */
+    /**
+     * Sends [prepared]; Spark makes one payment per [idempotencyKey], a UUID that becomes the payment's id. Only work
+     * bound to the connected wallet's [WalletSession] can send, so a payment never leaves another wallet than its own.
+     */
     suspend fun send(prepared: PrepareSendPaymentResponse, idempotencyKey: String? = null): Payment {
+        checkNotNull(WalletSession.ofCaller) { "A Spark send must be bound to its wallet" }
         val options = when (prepared.paymentMethod) {
             is SendPaymentMethod.Bolt11Invoice -> bolt11SendOptions(prefersSpark)
             is SendPaymentMethod.BitcoinAddress -> SendPaymentOptions.BitcoinAddress(OnchainConfirmationSpeed.MEDIUM)
@@ -437,12 +448,20 @@ class SparkService @Inject constructor(
         requireSdk().importUnilateralExitState(ImportUnilateralExitStateRequest(exitState))
 
     /** The SDK calls of an emergency exit, or null while Spark is not connected. */
-    fun exitRecovering(): SparkExitRecovering? = sdk?.let(::BreezSparkExitRecovering)
+    fun exitRecovering(): SparkExitRecovering? =
+        runCatching { requireSdk() }.getOrNull()?.let(::BreezSparkExitRecovering)
 
     /** The Spark network this build runs on, as exit data backups record it. */
     val networkName: String? get() = sparkNetwork()?.name?.lowercase()
 
-    private fun requireSdk(): BreezSdk = sdk ?: throw SparkError.NotConnected()
+    /** The connected wallet, which work bound to another wallet's session never gets. */
+    private fun requireSdk(): BreezSdk {
+        val session = WalletSession.ofCaller
+        session?.requireActive()
+        val connected = sdk ?: throw SparkError.NotConnected()
+        if (session != null && session !== sdkSession) throw SparkError.NotConnected()
+        return connected
+    }
 
     private fun sparkNetwork(): SparkNetwork? = when (Env.network) {
         Network.BITCOIN if Env.breezApiKey != null -> SparkNetwork.MAINNET
@@ -450,6 +469,9 @@ class SparkService @Inject constructor(
         else -> null
     }
 }
+
+/** An [event] of the Spark wallet connected in [session]. */
+data class SparkEvent(val event: SdkEvent, val session: WalletSession)
 
 class BreezSparkExitRecovering(private val sdk: BreezSdk) : SparkExitRecovering {
     override suspend fun prepare(request: PrepareRecoverFundsRequest): PrepareRecoverFundsResponse =

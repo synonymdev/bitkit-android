@@ -26,6 +26,8 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
@@ -103,6 +105,7 @@ class PaykitAllowanceRepo @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val clock: Clock,
     private val backupRepo: Provider<BackupRepo>,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "PaykitAllowanceRepo"
@@ -208,8 +211,9 @@ class PaykitAllowanceRepo @Inject constructor(
         activityRepo: ActivityRepo,
         clock: Clock,
         backupRepo: Provider<BackupRepo>,
+        walletSessions: WalletSessions,
         allowanceTerms: (PaykitAllowanceLimits, Instant, List<String>) -> AllowanceTerms,
-    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock, backupRepo) {
+    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock, backupRepo, walletSessions) {
         this.allowanceTerms = allowanceTerms
     }
 
@@ -733,7 +737,12 @@ class PaykitAllowanceRepo @Inject constructor(
         passRequestIds.update { covered.mapTo(mutableSetOf()) { it.id } }
         try {
             for (request in covered) {
-                val result = executor.autoPay(request, _allowances.value, identity)
+                val result = try {
+                    walletSessions.bound { executor.autoPay(request, _allowances.value, identity) }
+                } catch (_: WalletSessionEnded) {
+                    // The wallet these requests belong to was wiped, so the rest of the pass is over too.
+                    return handledAny
+                }
                 Logger.info("Decided '$result' for an incoming request covered by an allowance", context = TAG)
                 when (result) {
                     PaykitAllowanceAutoPayResult.STARTED -> handledAny = true

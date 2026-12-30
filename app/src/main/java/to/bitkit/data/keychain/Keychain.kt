@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.data.AppDb
+import to.bitkit.data.boundToWallet
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromBase64
 import to.bitkit.ext.toBase64
@@ -88,7 +89,7 @@ class Keychain @Inject constructor(
     }
 
     @Suppress("MemberNameEqualsClassName")
-    private val keychain = context.keychainDataStore
+    private val keychain = context.keychainDataStore.boundToWallet()
 
     private val profileCredentials by lazy {
         ProfileCredentialStore(

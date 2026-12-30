@@ -6,6 +6,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import to.bitkit.data.WalletSession
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.AppError
 import java.util.concurrent.Executors
@@ -26,10 +27,12 @@ enum class ServiceQueue {
         runSuspendCatching { block() }.getOrElse { throw AppError(it) }
     }
 
+    /** Runs [block] on this queue, unless its caller's wallet was wiped while it waited for its turn. */
     suspend fun <T> background(
         coroutineContext: CoroutineContext = scope.coroutineContext,
         block: suspend CoroutineScope.() -> T,
     ): T = withContext(coroutineContext) {
+        WalletSession.requireCallerActive()
         runSuspendCatching { block() }.getOrElse { throw AppError(it) }
     }
 }

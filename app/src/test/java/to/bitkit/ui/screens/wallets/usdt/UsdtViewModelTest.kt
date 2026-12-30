@@ -35,6 +35,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.FxRate
@@ -849,7 +850,7 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(sparkRepo.usdtSpendingPayments).thenReturn(spendingPayments)
         sparkRepo.stub { onBlocking { hasOpenUsdtSend(any()) } doReturn false }
         whenever(currencyRepo.currencyState).thenReturn(currencyState)
-        return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+        return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo, WalletSessions())
     }
 
     private val sparkRepo: SparkRepo = mock()

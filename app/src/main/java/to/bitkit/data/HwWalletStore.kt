@@ -28,7 +28,7 @@ class HwWalletStore @Inject constructor(
     @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    private val store = context.hwWalletDataStore
+    private val store = context.hwWalletDataStore.boundToWallet()
 
     val data: Flow<HwWalletData> = store.data
 

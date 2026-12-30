@@ -36,6 +36,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchGuardState
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.di.IoDispatcher
@@ -74,6 +75,7 @@ class QuickPayRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     clock: Clock,
     private val watchGuards: WatchGuardState,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "QuickPayRepo"
@@ -108,11 +110,13 @@ class QuickPayRepo @Inject constructor(
                 .map { it.nodeLifecycleState.isRunning() to it.isSyncHealthy }
                 .distinctUntilChanged()
                 .collect { (running, _) ->
-                    if (running) reconcileAgainstLdk()
+                    if (running) walletSessions.runBound { reconcileAgainstLdk() }
                 }
         }
         // The lookup waits for Spark's history, so a first Spark sync after the node's runs the reconcile again.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { reconcileAgainstLdk() } }
+        scope.launch {
+            lightningRepo.isSparkSynced.filter { it }.collect { walletSessions.runBound { reconcileAgainstLdk() } }
+        }
         scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
     }
 
@@ -159,7 +163,7 @@ class QuickPayRepo @Inject constructor(
      * to the swipe review. A payment already submitted keeps being tracked.
      */
     fun pay(session: QuickPaySession, request: QuickPayPayRequest, canDispatch: () -> Boolean = { true }) {
-        scope.launch { payNow(session, request, canDispatch) }
+        walletSessions.launchIn(scope) { payNow(session, request, canDispatch) }
     }
 
     suspend fun canApply(amountSats: ULong): Result<Boolean> = withContext(ioDispatcher) {

@@ -1,8 +1,10 @@
 package to.bitkit.usecases
 
+import android.content.Context
 import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -18,10 +20,12 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.awaitWipeDrain
+import to.bitkit.ext.notificationManagerCompat
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
@@ -31,6 +35,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PaykitReceiptRepo
 import to.bitkit.repositories.PaykitUsdtPaymentRepo
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
@@ -84,6 +89,9 @@ class WipeWalletUseCase @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
     private val quickPayRepo: QuickPayRepo,
+    private val pendingPaymentRepo: PendingPaymentRepo,
+    private val walletSessions: WalletSessions,
+    @ApplicationContext private val context: Context,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -108,6 +116,8 @@ class WipeWalletUseCase @Inject constructor(
                 lightningRepo.setWiping(true)
                 hwWalletRepo.setWiping(true)
                 wipeAdmitted = true
+                // Signals everything the wallet still runs to stop; the next wallet waits for it, the wipe does not.
+                walletSessions.end()
                 // Drain profile removal first: backup reset must follow it and still precede VSS client suspension.
                 contactPaymentSettingsRepo.get().withWalletWipe(pubkyRepo::withWalletWipeAdmission) {
                     connectionRecovery.withIdentityChange(
@@ -148,6 +158,8 @@ class WipeWalletUseCase @Inject constructor(
             }
         } finally {
             if (wipeAdmitted) {
+                // A wipe that failed before erasing the credentials leaves the wallet in place.
+                if (!credentialsMayBeErased) walletSessions.open()
                 hwWalletRepo.setWiping(false)
                 lightningRepo.setWiping(false)
                 backupRepo.setWiping(false)
@@ -206,9 +218,12 @@ class WipeWalletUseCase @Inject constructor(
         db.clearAllTables()
         requiredStep(WipeStep.SETTINGS) { settingsStore.reset() }
         quickPayRepo.resetForWipe()
+        pendingPaymentRepo.resetForWipe()
         cacheStore.reset()
         watchOnlyAccountRepo.clear()
         widgetsStore.reset()
+        // A notice of the wiped wallet, such as a received payment, must not greet the next one.
+        step("clear notifications") { context.notificationManagerCompat.cancelAll() }
         step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }
         blocktankRepo.resetState()
         activityRepo.resetState()

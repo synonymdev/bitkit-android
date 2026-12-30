@@ -26,6 +26,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.services.UsdtService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -58,7 +59,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(listOf(transfer))
         whenever(wallet.refreshTransfers()).thenThrow(UsdtException.RateLimited()).thenReturn(listOf(transfer))
         val cache = CacheStore(InMemoryDataStore(AppCacheData()))
-        val repo = UsdtRepo(service, cache, testDispatcher, clock)
+        val repo = UsdtRepo(service, cache, testDispatcher, WalletSessions(), clock)
         assertTrue(repo.retryTransfer("original").exceptionOrNull() is UsdtException.RateLimited)
         now += 59.seconds
         assertTrue(repo.retryTransfer("original").exceptionOrNull() is UsdtException.RateLimited)
@@ -77,7 +78,7 @@ class UsdtRepoTest : BaseUnitTest() {
     @Test
     fun `acknowledgement generation reads the current service value before any refresh`() {
         val cache = CacheStore(InMemoryDataStore(AppCacheData()))
-        val repo = UsdtRepo(service, cache, testDispatcher)
+        val repo = UsdtRepo(service, cache, testDispatcher, WalletSessions())
         whenever(service.recoveryGeneration).thenReturn(4L, 5L)
         assertEquals(4L, repo.recoveryGeneration)
         assertEquals(5L, repo.recoveryGeneration)
@@ -92,9 +93,9 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(emptyList())
         whenever(wallet.refreshTransfers()).thenReturn(emptyList())
         whenever(wallet.balance()).thenReturn(1_234_567uL)
-        assertTrue(UsdtRepo(service, cache, testDispatcher).refresh(history = false, force = true).isSuccess)
+        assertTrue(UsdtRepo(service, cache, testDispatcher, WalletSessions()).refresh(history = false, force = true).isSuccess)
         whenever(wallet.balance()).thenThrow(UsdtException.NetworkUnavailable())
-        val restarted = UsdtRepo(service, cache, testDispatcher)
+        val restarted = UsdtRepo(service, cache, testDispatcher, WalletSessions())
         assertTrue(restarted.refresh(history = false, force = true).isFailure)
         assertEquals(1_234_567uL, restarted.state.value.cachedBalance)
         assertNull(restarted.state.value.balance)
@@ -116,7 +117,7 @@ class UsdtRepoTest : BaseUnitTest() {
 
     @Test
     fun `display cache write failure does not prevent credential and wallet cleanup`() = test {
-        val repo = UsdtRepo(service, failingCache(), testDispatcher)
+        val repo = UsdtRepo(service, failingCache(), testDispatcher, WalletSessions())
         val pending: UsdtDeposit = mock {
             on { id }.thenReturn("pending")
             on { status }.thenReturn("confirming")
@@ -143,7 +144,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(emptyList())
         whenever(wallet.refreshTransfers()).thenReturn(emptyList())
         whenever(wallet.balance()).thenReturn(1_000_000uL)
-        val repo = UsdtRepo(service, failingCache(), testDispatcher)
+        val repo = UsdtRepo(service, failingCache(), testDispatcher, WalletSessions())
         repo.refresh(history = false, force = true).getOrThrow()
         whenever(wallet.receiveAddress()).thenReturn("restored")
         whenever(wallet.history()).thenReturn(listOf(incoming("restored-payment")))
@@ -172,7 +173,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.receiveAddress()).thenReturn("sender")
         whenever(wallet.quoteMaxTransfer("recipient", UsdtDestination.ARBITRUM))
             .thenThrow(UsdtException.RateLimited()).thenReturn(quote())
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
         assertTrue(
             repo.quoteMaximum("recipient", UsdtDestination.ARBITRUM).exceptionOrNull() is UsdtException.RateLimited
         )
@@ -196,7 +197,7 @@ class UsdtRepoTest : BaseUnitTest() {
 
     @Test
     fun `unused disabled wallet does not refresh but stored recovery and opt in do`() {
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertEquals(false, repo.shouldRefresh(enabled = false))
         assertTrue(repo.shouldRefresh(enabled = true))
         whenever(service.hasStoredWallet).thenReturn(true)
@@ -209,7 +210,7 @@ class UsdtRepoTest : BaseUnitTest() {
         val address = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"
         whenever(service.wallet()).thenReturn(wallet)
         whenever(wallet.receiveAddress()).thenReturn(address)
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         val recipient = " ${address.lowercase()} "
         assertTrue(repo.quote(recipient, "1", UsdtDestination.ARBITRUM).exceptionOrNull() is UsdtSelfSendError)
         assertTrue(repo.quoteMaximum(recipient, UsdtDestination.ARBITRUM).exceptionOrNull() is UsdtSelfSendError)
@@ -227,7 +228,7 @@ class UsdtRepoTest : BaseUnitTest() {
 
     @Test
     fun `known unsettled deposits protect the wallet until their updated status is settled`() = test {
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         val pending: UsdtDeposit = mock {
             on { id }.thenReturn("deposit-one")
             on { status }.thenReturn("confirming")
@@ -256,7 +257,7 @@ class UsdtRepoTest : BaseUnitTest() {
             finish.await()
             emptyList()
         }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         val deposits = UsdtDepositRepo(repo)
         val request = launch { deposits.depositNetworks().getOrThrow() }
         started.await()
@@ -281,7 +282,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.receiveUri()).thenReturn("uri")
         whenever(wallet.history()).thenReturn(listOf(transfer))
         whenever(wallet.balance()).thenThrow(UsdtException.NetworkUnavailable())
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertTrue(repo.refresh(true, force = true).isFailure)
         assertEquals(listOf(transfer), repo.state.value.transfers)
         assertEquals("address", repo.state.value.address)
@@ -296,7 +297,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.balance()).thenReturn(1_000_000uL)
         whenever(wallet.refreshTransfers()).thenThrow(UsdtException.NetworkUnavailable())
         whenever(wallet.syncHistory()).thenReturn(true)
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertTrue(repo.refresh(true, force = true).isFailure)
         assertEquals(listOf(incoming("received")), repo.state.value.transfers)
         assertTrue(repo.state.value.historyComplete)
@@ -311,7 +312,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(emptyList())
         whenever(wallet.balance()).thenReturn(1_000_000uL)
         whenever(wallet.refreshTransfers()).thenThrow(UsdtException.RateLimited())
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertTrue(repo.refresh(true, force = true).exceptionOrNull() is UsdtException.RateLimited)
         verify(wallet, never()).syncHistory()
     }
@@ -324,7 +325,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenReturn(emptyList())
         doReturn(0uL).whenever(wallet).balance()
         whenever(wallet.refreshTransfers()).thenThrow(UsdtException.RateLimited())
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertTrue(repo.refresh(history = false, force = true).isFailure)
         assertTrue(repo.refresh(history = false, force = true).exceptionOrNull() is UsdtException.RateLimited)
         verify(wallet).balance()
@@ -341,7 +342,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.syncHistory()).thenReturn(true)
         val balance = CompletableDeferred<ULong>()
         whenever(wallet.balance()).doSuspendableAnswer { balance.await() }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         val refresh = launch { repo.refresh(true, force = true).getOrThrow() }
         runCurrent()
         repo.setSendPresented("send", true)
@@ -360,7 +361,7 @@ class UsdtRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send that leaves the screen takes back only its own presentation`() = test {
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
 
         // Both are on screen while one takes the other's place.
         repo.setSendPresented("earlier", true)
@@ -379,7 +380,7 @@ class UsdtRepoTest : BaseUnitTest() {
             release.await()
             emptyList()
         }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         val preceding = launch { UsdtDepositRepo(repo).depositNetworks().getOrThrow() }
         runCurrent()
         val quote = quote()
@@ -414,7 +415,7 @@ class UsdtRepoTest : BaseUnitTest() {
         )
         val deadline = Instant.parse("2026-10-12T12:00:00.123456789Z")
         whenever(service.send(quote, deadline)).thenReturn(submitted)
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         assertEquals(submitted, repo.send(quote, deadline).getOrThrow())
         verify(service).send(quote, deadline)
         assertEquals(listOf(submitted), repo.state.value.transfers)
@@ -432,7 +433,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(service.send(quote)).thenAnswer { throw error }
         whenever(service.wallet()).thenReturn(wallet)
         whenever(wallet.history()).thenReturn(listOf(queued))
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
 
         assertEquals(error, repo.send(quote).exceptionOrNull())
         assertEquals(listOf(queued), repo.state.value.transfers)
@@ -448,7 +449,7 @@ class UsdtRepoTest : BaseUnitTest() {
             release.await()
             emptyList()
         }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
         val preceding = launch { UsdtDepositRepo(repo).depositNetworks().getOrThrow() }
         val quote = quote(now.epochSeconds.toULong() + 120u)
         var authorized = false
@@ -471,7 +472,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var now = Instant.fromEpochSeconds(1_800_000_000)
         val clock = object : Clock { override fun now() = now }
         val quote = quote(now.epochSeconds.toULong() + 120u)
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
 
         val result = repo.send(quote) { now += 120.seconds }
 
@@ -490,7 +491,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var history = listOf(old)
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         repo.refresh(true, force = true).getOrThrow()
         assertTrue(repo.state.value.pendingReceipts.isEmpty())
         val received = incoming("new")
@@ -534,7 +535,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var history = listOf(saved)
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
 
         repo.refresh(true, force = true).getOrThrow()
         assertTrue(repo.state.value.pendingReceipts.isEmpty())
@@ -565,7 +566,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var history = emptyList<UsdtTransfer>()
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
         repo.refresh(true, force = true).getOrThrow()
         assertTrue(repo.state.value.historyComplete)
 
@@ -600,7 +601,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var history = emptyList<UsdtTransfer>()
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
         repo.refresh(true, force = true).getOrThrow()
         history = listOf(consumed, queued)
         repo.refresh(true, force = true).getOrThrow()
@@ -628,7 +629,7 @@ class UsdtRepoTest : BaseUnitTest() {
         var history = emptyList<UsdtTransfer>()
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
         repo.refresh(true, force = true).getOrThrow()
 
         now = Instant.fromEpochSeconds(1_800_001_000)
@@ -660,7 +661,7 @@ class UsdtRepoTest : BaseUnitTest() {
         }
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions(), clock)
 
         repo.prepareForRecoveryRestore()
         now = Instant.fromEpochSeconds(1_800_000_090)
@@ -681,7 +682,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.history()).thenAnswer { history }
         whenever(wallet.refreshTransfers()).thenAnswer { history }
         val cache = CacheStore(InMemoryDataStore(AppCacheData()))
-        val repo = UsdtRepo(service, cache, testDispatcher, clock)
+        val repo = UsdtRepo(service, cache, testDispatcher, WalletSessions(), clock)
         repo.refresh(true, force = true).getOrThrow()
         val received = incoming("received").copy(timestamp = 1_800_000_002uL)
         history = listOf(received)
@@ -689,7 +690,7 @@ class UsdtRepoTest : BaseUnitTest() {
         assertTrue(repo.consumeReceipt(received.id))
 
         now = Instant.fromEpochSeconds(1_800_000_010)
-        val relaunched = UsdtRepo(service, cache, testDispatcher, clock)
+        val relaunched = UsdtRepo(service, cache, testDispatcher, WalletSessions(), clock)
         relaunched.refresh(true, force = true).getOrThrow()
         assertTrue(relaunched.state.value.pendingReceipts.isEmpty())
 
@@ -708,7 +709,7 @@ class UsdtRepoTest : BaseUnitTest() {
         whenever(wallet.balance()).thenReturn(1_000_000uL)
         whenever(wallet.refreshTransfers()).thenReturn(emptyList())
         whenever(wallet.syncHistory()).thenReturn(false, true)
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         repo.refresh(true, force = true).getOrThrow()
         assertEquals(1_000_000uL, repo.state.value.balance)
         assertEquals(listOf(incoming("old")), repo.state.value.transfers)
@@ -728,7 +729,7 @@ class UsdtRepoTest : BaseUnitTest() {
         val sent = incoming("sent").copy(isIncoming = false)
         whenever(wallet.checkRecentExecution("sent")).thenReturn(sent)
         whenever(wallet.checkRecentExecution("limited")).thenThrow(UsdtException.RateLimited())
-        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, WalletSessions())
         repo.refresh(false).getOrThrow()
         repo.waitForTransfer("sent").getOrThrow()
         assertEquals(listOf(sent), repo.state.value.transfers)

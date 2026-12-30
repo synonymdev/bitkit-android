@@ -87,6 +87,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WatchOnlyAccountBackupSnapshot
 import to.bitkit.data.WatchOnlyAccountData
@@ -175,6 +176,7 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class BackupRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -596,6 +598,9 @@ class BackupRepoTest : BaseUnitTest() {
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
         quickPayRepo = mock(),
+        pendingPaymentRepo = PendingPaymentRepo(),
+        walletSessions = walletSessions,
+        context = mock(),
     )
 
     @Test

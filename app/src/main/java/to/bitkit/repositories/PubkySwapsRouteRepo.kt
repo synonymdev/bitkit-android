@@ -39,6 +39,7 @@ import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
@@ -72,6 +73,7 @@ class PubkySwapsRouteRepo @Inject constructor(
     private val pubkyRepo: PubkyRepo,
     private val lightningRepo: LightningRepo,
     private val cacheStore: CacheStore,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "PubkySwapsRouteRepo"
@@ -281,7 +283,7 @@ class PubkySwapsRouteRepo @Inject constructor(
      */
     fun resumeUnfinishedSwaps() {
         watchHoldFailures()
-        scope.launch {
+        walletSessions.launchIn(scope) {
             cacheStore.data.first().unfinishedPubkySwaps
                 .filterNot { it in claiming }
                 .forEach { advanceInBackground(it) }
@@ -327,8 +329,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         swapId: String,
         timeout: Duration = CLAIM_TIMEOUT,
         holdFailure: Job? = null,
-    ): Result<String> = scope.async(walletJob) {
-        if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
+    ): Result<String> = walletSessions.asyncIn(scope, walletJob) {
+        if (swapId in dropped) return@asyncIn Result.failure(PubkySwapHoldFailedException(swapId))
         claiming.add(swapId)
         try {
             awaitClaimOnce(swapId, timeout, holdFailure)
@@ -376,7 +378,7 @@ class PubkySwapsRouteRepo @Inject constructor(
         if (advancing.containsKey(swapId) || swapId in dropped) return
         val loop = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                awaitConfirmation(swapId)
+                walletSessions.runBound { awaitConfirmation(swapId) }
             } finally {
                 advancing.remove(swapId, coroutineContext.job)
             }

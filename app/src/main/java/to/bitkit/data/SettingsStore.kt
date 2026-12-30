@@ -48,8 +48,8 @@ private val Context.localSettingsDataStore: DataStore<Preferences> by preference
 class SettingsStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store = context.settingsDataStore
-    private val localStore = context.localSettingsDataStore
+    private val store = context.settingsDataStore.boundToWallet()
+    private val localStore = context.localSettingsDataStore.boundToWallet()
 
     val data: Flow<SettingsData> = store.data
     val isPaykitEnabled: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }

@@ -20,7 +20,7 @@ private val Context.pubkyDataStore: DataStore<PubkyStoreData> by dataStore(
 class PubkyStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store = context.pubkyDataStore
+    private val store = context.pubkyDataStore.boundToWallet()
 
     val data: Flow<PubkyStoreData> = store.data
 

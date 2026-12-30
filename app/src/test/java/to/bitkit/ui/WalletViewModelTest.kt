@@ -58,6 +58,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeStartYieldedToStopError
+import to.bitkit.repositories.PreviousWalletStillStopping
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.RestoredPubkySwaps
@@ -131,6 +132,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(backupRepo.isWiping).thenReturn(isWiping)
         whenever(walletRepo.checkWalletAvailable()).thenReturn(Result.success(Unit))
+        whenever(walletRepo.awaitPreviousWallet()).thenReturn(Result.success(Unit))
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
@@ -182,6 +184,22 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(migrationService).migrateFromReactNative()
+    }
+
+    @Test
+    fun `a wiped wallet that still runs restarts the app instead of opening another wallet`() = test {
+        whenever(walletRepo.awaitPreviousWallet()).thenReturn(Result.failure(PreviousWalletStillStopping()))
+        val viewModel = createViewModel()
+        var relaunches = 0
+        viewModel.relaunchApp = { relaunches++ }
+
+        viewModel.createWallet(null)
+        viewModel.restoreWallet("mnemonic", null)
+
+        assertEquals(2, relaunches)
+        verify(walletRepo, never()).createWallet(anyOrNull())
+        verify(walletRepo, never()).restoreWallet(any(), anyOrNull())
+        verify(backupRepo, never()).setRestorePending(true)
     }
 
     @Test
