@@ -419,7 +419,7 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `only a payment that succeeded reads the balance`() = test {
+    fun `a payment that was sent or received reads the balance and one that failed doesn't`() = test {
         val events = MutableSharedFlow<NodeEventUpdate>()
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         sut = createSut()
@@ -427,13 +427,16 @@ class WalletRepoTest : BaseUnitTest() {
         clearInvocations(deriveBalanceStateUseCase)
 
         events.emit(NodeEventUpdate(Event.PaymentFailed("payment", "hash", PaymentFailureReason.UNEXPECTED_ERROR)))
-        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1000uL, emptyList())))
         testScheduler.runCurrent()
         verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
 
         events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
         testScheduler.runCurrent()
         verify(deriveBalanceStateUseCase).invoke(anyOrNull())
+
+        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1000uL, emptyList())))
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, times(2)).invoke(anyOrNull())
     }
 
     @Test
