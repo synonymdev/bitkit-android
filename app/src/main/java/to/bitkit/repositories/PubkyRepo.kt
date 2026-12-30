@@ -110,6 +110,7 @@ import to.bitkit.models.mergedWith
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -1821,13 +1822,20 @@ class PubkyRepo @Inject constructor(
     private suspend fun fetchHomegateSignupCode(): HomegateResponse =
         httpClient.post("${Env.homegateUrl}/ip_verification").body()
 
+    /**
+     * Creates the profile of the signed-in pubky, or of the wallet's own one when none is signed in. With [onlyFor], it
+     * writes nothing and fails with [PubkyProfileIdentityChangedError] unless that pubky is signed in.
+     */
     suspend fun createIdentity(
         name: String,
         bio: String,
         links: List<PubkyProfileLink>,
         tags: List<String>,
         avatarBytes: ByteArray?,
-    ): Result<Unit> = identityChange { createIdentityAdmitted(name, bio, links, tags, avatarBytes).getOrThrow() }
+        onlyFor: String? = null,
+    ): Result<Unit> = identityChange {
+        createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor).getOrThrow()
+    }
 
     private suspend fun createIdentityAdmitted(
         name: String,
@@ -1835,8 +1843,12 @@ class PubkyRepo @Inject constructor(
         links: List<PubkyProfileLink>,
         tags: List<String>,
         avatarBytes: ByteArray?,
+        onlyFor: String?,
     ): Result<Unit> {
         val result = withInitializedLock {
+            if (onlyFor != null && _publicKey.value != onlyFor) {
+                return@withInitializedLock Result.failure(PubkyProfileIdentityChangedError())
+            }
             if (settingsStore.isPubkyProfileSetupPending.first() && _publicKey.value != null) {
                 return@withInitializedLock runSuspendCatching {
                     withContext(ioDispatcher) {

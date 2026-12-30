@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.profile
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,6 +14,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -25,6 +27,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -55,12 +58,14 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            savedStateHandle = SavedStateHandle(),
         )
     }
 
     @Test
     fun `save should emit success effect without toast`() = test {
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.success(Unit))
 
         val effects = mutableListOf<CreateProfileEffect>()
         val toasts = mutableListOf<Toast>()
@@ -89,7 +94,9 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             clearInvocations(pubkyRepo, publicPaykitRepo)
             val created = CompletableDeferred<Unit>()
             val enabled = CompletableDeferred<Unit>()
-            whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            whenever(
+                pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()),
+            ).doSuspendableAnswer {
                 created.await()
                 if (tagsUnsaved) {
                     Result.failure(PubkyProfileTagsNotSavedError(ProfileEditBase(null, "revision")))
@@ -115,7 +122,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
             assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
             assertFalse(sut.uiState.value.isSaving)
-            verify(pubkyRepo, times(1)).createIdentity(any(), any(), any(), any(), anyOrNull())
+            verify(pubkyRepo, times(1)).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
             verify(publicPaykitRepo, times(1)).enableForNewProfile()
 
             effectsJob.cancel()
@@ -124,7 +131,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `save works again after a failure`() = test {
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull()))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
             .thenReturn(Result.failure(CreateProfileTestAppError("offline")), Result.success(Unit))
         val effects = mutableListOf<CreateProfileEffect>()
         val effectsJob = launch { sut.effects.collect { effects.add(it) } }
@@ -137,14 +144,15 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
-        verify(pubkyRepo, times(2)).createIdentity(any(), any(), any(), any(), anyOrNull())
+        verify(pubkyRepo, times(2)).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
 
         effectsJob.cancel()
     }
 
     @Test
     fun `save works again after it was cancelled at its end`() = test {
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.success(Unit))
         var isCancelled = true
         whenever { publicPaykitRepo.enableForNewProfile() }.doSuspendableAnswer {
             if (isCancelled) throw CancellationException("cancelled")
@@ -170,7 +178,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
     fun `save finishes setup and warns when tags could not be saved`() = test {
         val warning = "Your profile was saved. Try saving the tags again."
         whenever(context.getString(R.string.profile__edit_tags_error)).thenReturn(warning)
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull()))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
             .thenReturn(Result.failure(PubkyProfileTagsNotSavedError(ProfileEditBase(null, "revision"))))
         val effects = mutableListOf<CreateProfileEffect>()
         val toasts = mutableListOf<Toast>()
@@ -191,7 +199,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `save ends quietly and shares nothing once the sign-in it made ended`() = test {
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull()))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
             .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val effects = mutableListOf<CreateProfileEffect>()
         val toasts = mutableListOf<Toast>()
@@ -220,6 +228,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            savedStateHandle = SavedStateHandle(),
         )
 
         sut.onNameChange("Alice")
@@ -227,7 +236,45 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut.save()
         advanceUntilIdle()
 
-        verify(pubkyRepo, never()).createIdentity(any(), any(), any(), any(), anyOrNull())
+        verify(pubkyRepo, never()).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a page opened for a signed-in pubky saves for that one alone`() = test {
+        val publicKey = MutableStateFlow<String?>("pubkyring")
+        whenever(pubkyRepo.publicKey).thenReturn(publicKey)
+        whenever(pubkyRepo.fetchRemoteProfile(any()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("timeout")), Result.success(null))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), eq("pubkyring")))
+            .thenReturn(Result.failure(PubkyProfileIdentityChangedError()))
+        val savedStateHandle = SavedStateHandle()
+        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, savedStateHandle) }
+        sut = createPage()
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+        publicKey.value = null
+        val effects = mutableListOf<CreateProfileEffect>()
+        val toasts = mutableListOf<Toast>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        // Looks the profile up again, then saves.
+        sut.save()
+        advanceUntilIdle()
+        verify(pubkyRepo, times(2)).fetchRemoteProfile("pubkyring")
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).createIdentity(any(), any(), any(), any(), anyOrNull(), eq("pubkyring"))
+        assertEquals("Create failed" to null, toasts.single().run { title to description })
+        assertTrue(effects.isEmpty())
+        assertFalse(sut.uiState.value.isSaving)
+        verify(publicPaykitRepo, never()).enableForNewProfile()
+        // Also once Android restored the page.
+        assertEquals("pubkyring", createPage().uiState.value.derivedPublicKey)
+
+        effectsJob.cancel()
+        toastJob.cancel()
     }
 
     @Test
@@ -238,6 +285,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            savedStateHandle = SavedStateHandle(),
         )
 
         sut.onNameChange("Alice")
@@ -245,18 +293,20 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut.save()
         advanceUntilIdle()
 
-        verify(pubkyRepo, never()).createIdentity(any(), any(), any(), any(), anyOrNull())
+        verify(pubkyRepo, never()).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
     }
 
     @Test
     fun `save should still create a new pubky when the lookup fails before sign-up`() = test {
         whenever(pubkyRepo.fetchRemoteProfile(any()))
             .thenReturn(Result.failure(CreateProfileTestAppError("no homeserver")))
-        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.success(Unit))
         sut = CreateProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            savedStateHandle = SavedStateHandle(),
         )
 
         sut.onNameChange("Alice")
@@ -264,7 +314,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut.save()
         advanceUntilIdle()
 
-        verify(pubkyRepo).createIdentity(any(), any(), any(), any(), anyOrNull())
+        verify(pubkyRepo).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
     }
 }
 

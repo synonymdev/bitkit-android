@@ -11437,6 +11437,24 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `createIdentity for a pubky that isn't signed in any more writes nothing`() = test {
+        stubSeedPubky()
+        val ringPubky = VALID_CONTACT_KEY_A
+        authenticateForTesting(publicKey = ringPubky)
+        assertTrue(sut.abandonRingIdentity(checkNotNull(sut.currentSignIn())).getOrThrow())
+        clearInvocations(pubkyService, keychain)
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = ringPubky)
+
+        assertIs<PubkyProfileIdentityChangedError>(result.exceptionOrNull())
+        assertNull(sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+        verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    @Test
     fun `createIdentity retries local sign in without deleting the existing identity`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
