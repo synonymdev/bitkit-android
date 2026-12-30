@@ -111,6 +111,7 @@ import to.bitkit.models.toSettingsString
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
+import to.bitkit.services.FetchedFeeRates
 import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlChannelResponse
 import to.bitkit.services.LnurlService
@@ -3737,11 +3738,19 @@ class LightningRepo @Inject constructor(
         coreService.blocktank.getFees()
     }
 
+    /** The fee rates, and whether the fee service just gave them. */
+    suspend fun fetchFeeRates(): Result<FetchedFeeRates> = withContext(bgDispatcher) {
+        runSuspendCatching { coreService.blocktank.fetchFees().getOrThrow() }
+            .onFailure { Logger.error("Failed to fetch fee rates", it, context = TAG) }
+    }
+
     suspend fun getFeeRateForSpeed(
         speed: TransactionSpeed,
         feeRates: FeeRates? = null,
     ): Result<ULong> = withContext(bgDispatcher) {
         runCatching {
+            // A custom speed has its rate already, so none are asked for.
+            if (speed is TransactionSpeed.Custom) return@runCatching speed.satsPerVByte.toULong()
             val fees = feeRates ?: coreService.blocktank.getFees().getOrThrow()
             val satsPerVByte = fees.getSatsPerVByteFor(speed)
             satsPerVByte.toULong()

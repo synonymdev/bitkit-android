@@ -2497,6 +2497,9 @@ class ActivityService(
 
 // region Blocktank
 
+/** Fee [rates], and whether the fee service just gave them. Otherwise they are the ones saved last. */
+data class FetchedFeeRates(val rates: FeeRates, val isFresh: Boolean)
+
 class BlocktankService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
 ) {
@@ -2510,7 +2513,10 @@ class BlocktankService(
         return info(refresh)?.onchain?.feeRates
     }
 
-    suspend fun getFees(): Result<FeeRates> {
+    suspend fun getFees(): Result<FeeRates> = fetchFees().map { it.rates }
+
+    /** As [getFees], for a caller that has to know whether the rates are saved ones. */
+    suspend fun fetchFees(): Result<FetchedFeeRates> {
         val fresh = runSuspendCatching { fees(refresh = true) }
         val error = fresh.exceptionOrNull()
         if (error != null && !isInfoUnavailable(error)) throw error
@@ -2525,7 +2531,7 @@ class BlocktankService(
             return Result.failure(error ?: AppError("Fees unavailable from bitkit-core"))
         }
 
-        return Result.success(fees)
+        return Result.success(FetchedFeeRates(fees, isFresh = fresh.getOrNull() != null))
     }
 
     private fun isInfoUnavailable(error: Throwable): Boolean {
