@@ -279,6 +279,7 @@ import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.MainActivity
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
@@ -10177,8 +10178,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.setIsAuthenticated(true)
         runCurrent()
-        sut.setIsAuthenticated(false)
+        // The configuration of a widget is in front, too, but shows no toast.
         app.onActivityStarted(mock<Activity>())
+        runCurrent()
+        sut.setIsAuthenticated(false)
+        app.onActivityStarted(mock<MainActivity>())
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
@@ -10361,7 +10365,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached behind the pin screen still notifies, once unlocked`() = test {
         stubAllowanceToasts()
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<MainActivity>()) }
         sut.setIsAuthenticated(false)
         runCurrent()
 
@@ -10404,7 +10408,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private fun bringToFront() {
         App.currentActivity = App.currentActivity ?: CurrentActivity()
-        App.currentActivity?.onActivityStarted(mock<Activity>())
+        App.currentActivity?.onActivityStarted(mock<MainActivity>())
         sut.setIsAuthenticated(true)
     }
 

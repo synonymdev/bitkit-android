@@ -4640,7 +4640,7 @@ class AppViewModel @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun showOnceReadable(toast: Toast, onTold: suspend () -> Unit): Flow<Unit> {
         var isTold = false
-        return combine(isAuthenticated, App.currentActivity?.isOnScreen ?: flowOf(false)) { isUnlocked, isInFront ->
+        return combine(isAuthenticated, App.currentActivity?.showsToasts ?: flowOf(false)) { isUnlocked, isInFront ->
             isUnlocked && isInFront
         }.transformLatest { canRead ->
             if (canRead && !isTold) {
