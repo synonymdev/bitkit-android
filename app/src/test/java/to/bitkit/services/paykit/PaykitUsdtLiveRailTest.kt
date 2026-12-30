@@ -7,7 +7,11 @@ import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -23,6 +27,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
 import to.bitkit.repositories.UsdtRepo
+import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.services.UsdtService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -153,6 +158,33 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
 
         assertEquals(1_000_000uL, repo.state.value.balance)
         verify(wallet, times(1)).balance()
+    }
+
+    @Test
+    fun `a transfer proven just before a wipe reads no balance for the next wallet`() = test {
+        val transfer = UsdtVerifiedPayment("id", "transfer", "0xaa", OWN_ADDRESS, 1_000_000uL, 9uL)
+        val proven = CompletableDeferred<Unit>()
+        val repo = UsdtRepo(service, mock<CacheStore>(), testDispatcher)
+        whenever(service.wallet()).thenReturn(wallet)
+        doSuspendableAnswer {
+            proven.await()
+            transfer
+        }.whenever(wallet).verifyPaymentProof(any(), any())
+
+        // Its own dispatcher lets the wipe begin as soon as the lock is free.
+        val verified = async(StandardTestDispatcher(testScheduler)) {
+            PaykitUsdtLiveRail(repo).verify(PAYER, PAYEE, PROOF)
+        }
+        runCurrent()
+        val wipe = async { repo.wipe() }
+        runCurrent()
+        proven.complete(Unit)
+
+        assertEquals("transfer", verified.await()?.transferId)
+        wipe.await().getOrThrow()
+        runCurrent()
+        assertEquals(UsdtWalletState(), repo.state.value)
+        verify(wallet, never()).balance()
     }
 
     @Test

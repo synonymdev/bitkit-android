@@ -85,7 +85,7 @@ class UsdtRepo @Inject constructor(
     private val balanceReadFor = ConcurrentHashMap.newKeySet<String>()
 
     /** Counts the balance reads begun, and which of them is shown: one that began before that shows nothing. */
-    private val balanceReads = AtomicLong()
+    private var balanceReads = 0L
     private var shownBalanceRead = 0L
 
     /** How often the servers were asked for each payment, so its wait leaves out a check another one just made. */
@@ -154,7 +154,7 @@ class UsdtRepo @Inject constructor(
                     // A sync that was cut short can have stored some, and the next one may have to wait.
                     announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
-                        val read = balanceReads.incrementAndGet()
+                        val read = ++balanceReads
                         showBalance(address, wallet.balance(), read)
                         refreshTransfers(wallet, saved)
                     }
@@ -196,7 +196,7 @@ class UsdtRepo @Inject constructor(
      */
     private suspend fun showBalance(address: String, balance: ULong, read: Long) {
         shownBalanceRead = read
-        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads.get()) }
+        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads) }
         runSuspendCatching {
             cacheStore.update {
                 it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
@@ -207,7 +207,8 @@ class UsdtRepo @Inject constructor(
     /**
      * Reads the balance after payment [id], sent or received, was confirmed, once and without anything waiting for it.
      * The read itself is made without the wallet's lock, so the payment's proof never waits for it either. Core reads
-     * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile.
+     * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile. Called with the lock
+     * held, so what is noted here never mixes with a refresh or the next wallet.
      */
     internal fun readBalanceAfterPayment(id: String) {
         if (balanceReadFor.add(id)) readBalance("payment '$id'")
@@ -223,7 +224,7 @@ class UsdtRepo @Inject constructor(
 
     /** What shows is out of date from now on, until this read or a later one succeeded. */
     private fun readBalance(reason: String, onRead: () -> Unit = {}) {
-        val read = balanceReads.incrementAndGet()
+        val read = ++balanceReads
         _state.update { it.copy(balanceIsStale = true) }
         repoScope.launch {
             runSuspendCatching {
@@ -455,7 +456,7 @@ class UsdtRepo @Inject constructor(
     }
 
     private suspend fun clearDisplayBalance() {
-        shownBalanceRead = balanceReads.incrementAndGet()
+        shownBalanceRead = ++balanceReads
         runSuspendCatching { cacheStore.update { it.copy(usdtDisplayBalance = null) } }
             .onFailure { Logger.warn("Failed to clear display balance", it, context = TAG) }
     }
