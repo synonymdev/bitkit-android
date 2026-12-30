@@ -1597,6 +1597,29 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import that comes after the scan raises the next address and never lowers it`() = importTest {
+        for ((ldkIndex, next) in listOf(1u to 3u, 40u to 41u)) {
+            ldkReadError = IOException("not connected")
+            openUsedSeed()
+            sut.sync()
+            sut.runOwedScan()
+            assertEquals(listOf(0u, 1u, 2u), List(3) { sut.newAddress().index })
+            assertTrue(sut.facts().importOwed)
+
+            ldkReadError = null
+            ldkIndexes = listOf(index("native_segwit", ldkIndex))
+            sut.sync()
+
+            assertFalse(sut.facts().importOwed)
+            assertEquals(next, sut.newAddress().index, "ldk-node stored '$ldkIndex'")
+            sut.stop()
+            stores.clear()
+            floorStore.update(0) { null }
+            sut = service()
+        }
+    }
+
+    @Test
     fun `a sync of an account below its floor does not make the wallet complete`() = importTest {
         givenRecord(OnchainWalletFloors(isStoreCreated = true, requiredGap = WIDEST_STOP_GAP).raise(SEGWIT, 5u))
         val wallet = willOpen()
