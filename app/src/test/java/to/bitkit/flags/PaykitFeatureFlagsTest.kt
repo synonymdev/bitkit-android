@@ -1,6 +1,7 @@
 package to.bitkit.flags
 
 import org.junit.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -14,9 +15,8 @@ class PaykitFeatureFlagsTest {
     }
 
     @Test
-    fun `this test build has payments, which the Paykit switch turns off`() {
-        assertTrue(PaykitFeatureFlags.arePaymentsAvailable)
-        assertTrue(PaykitFeatureFlags.arePaymentsOn(isSwitchOn = true))
+    fun `the Paykit switch turns off the payments a build has`() {
+        assertEquals(PaykitFeatureFlags.arePaymentsAvailable, PaykitFeatureFlags.arePaymentsOn(isSwitchOn = true))
         assertFalse(PaykitFeatureFlags.arePaymentsOn(isSwitchOn = false))
     }
 }

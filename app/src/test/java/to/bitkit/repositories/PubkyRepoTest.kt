@@ -1805,6 +1805,36 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a deletion that took the profile has its paykit v0_1 endpoints removed at the next start`() = test {
+        // One owed before stays owed, whatever becomes of the profile.
+        listOf(
+            Triple("profile gone", false, 1),
+            Triple("profile kept", false, 0),
+            Triple("profile kept", true, 1),
+        ).forEachCase({ "${it.first}, owed before ${it.second}" }) { (case, isOwedBefore, removals) ->
+            resetForCase()
+            whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
+            val stored = stubStoredPubky()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            stored.value = stored.value.withLegacyPaykitWithdrawal(VALID_SELF_KEY, isOwed = isOwedBefore)
+            var isNoted = false
+            whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
+                isNoted = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
+                if (case == "profile kept") throw TestAppError("offline")
+                Unit
+            }
+            whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+
+            assertTrue(sut.deleteProfile().isFailure)
+
+            assertTrue(isNoted)
+            verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+            createSut().initialize()
+            verifyBlocking(pubkyService, times(removals)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        }
+    }
+
+    @Test
     fun `a profile deletion that outlived its sign-in records nothing for the next identity`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         settingsFlow.value = settingsFlow.value.copy(sharesPublicPaykitEndpoints = true)
@@ -2293,50 +2323,76 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal 3_2 left with nobody signed in isn't made for the next identity`() = test {
+        whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
+        stubStoredPubky()
+        settingsFlow.value = SettingsData(publicPaykitCleanupPending = true)
+        createSut().initialize()
+
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        createSut().initialize()
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
     fun `an identity signed out before its restore has its paykit v0_1 endpoints removed by its next sign-in`() = test {
-        listOf(VALID_SELF_KEY, null).forEachCase({ "stored key $it" }) { storedKey ->
+        listOf(
+            Triple("saved_session", "secret", 1),
+            // The secret alone brings the identity back too.
+            Triple(null, "secret", 1),
+            // Whose session it was can't be told.
+            Triple("saved_session", null, 0),
+        ).forEachCase({ "session ${it.first}, key ${it.second}" }) { (savedSession, savedKey, removals) ->
             resetForCase()
             whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
             stubStoredPubky()
-            settingsFlow.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitCleanupPending = true)
-            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(storedKey != null)
-            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(storedKey?.let { "secret" })
+            settingsFlow.value = SettingsData(publicPaykitCleanupPending = true)
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(savedSession)
+            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(savedKey != null)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(savedKey)
             whenever { pubkyService.publicKeyFromSecret("secret") }.thenReturn(VALID_SELF_KEY)
             assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
 
             whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(false)
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
-            whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-            createSut().initialize()
+            // Another identity that signs in first takes nothing over.
+            listOf(VALID_CONTACT_KEY_A, VALID_SELF_KEY).forEach {
+                whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(it)
+                whenever(pubkyService.importSession(it)).thenReturn(it)
+                createSut().initialize()
+            }
 
-            // Of an identity it can't name, nothing passes to the next one.
-            val tries = if (storedKey == null) 0 else 1
-            verifyBlocking(pubkyService, times(tries)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(VALID_CONTACT_KEY_A) }
+            verifyBlocking(pubkyService, times(removals)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
         }
     }
 
     @Test
     fun `a sign-out that doesn't finish its paykit v0_1 removal has the next sign-in run it again`() = test {
-        val removedOnce = setOf("other", VALID_SELF_KEY)
-        listOf<Triple<String, suspend () -> Unit, Set<String>>>(
-            Triple("homeserver refuses", { throw TestAppError("offline") }, setOf("other")),
-            Triple("homeserver never answers", { awaitCancellation() }, setOf("other")),
-            Triple("removal finishes", {}, removedOnce),
-        ).forEachCase({ it.first }) { (case, answer, expected) ->
+        listOf<Triple<String, suspend () -> Unit, Boolean>>(
+            Triple("homeserver refuses", { throw TestAppError("offline") }, false),
+            Triple("homeserver never answers", { awaitCancellation() }, false),
+            Triple("removal finishes", {}, true),
+        ).forEachCase({ it.first }) { (case, answer, isRemoved) ->
             resetForCase()
-            val stored = MutableStateFlow(PubkyStoreData(legacyPaykitEndpointsRemoved = removedOnce))
-            whenever(pubkyStore.data).thenReturn(stored)
-            whenever { pubkyStore.update(any()) }.thenAnswer {
-                stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-                Unit
-            }
+            val stored = stubStoredPubky()
+            stored.value = PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(VALID_CONTACT_KEY_A, VALID_SELF_KEY))
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
+            // The first thing a sign-out does, which can end there.
+            var isNotedFirst = false
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+                isNotedFirst = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
+                Result.success(Unit)
+            }
 
             assertTrue(sut.signOut().isSuccess, case)
 
-            assertEquals(expected, stored.value.legacyPaykitEndpointsRemoved, case)
+            assertTrue(isNotedFirst, case)
+            assertEquals(isRemoved, stored.value.hasRemovedLegacyPaykitEndpoints(VALID_SELF_KEY), case)
+            assertTrue(stored.value.hasRemovedLegacyPaykitEndpoints(VALID_CONTACT_KEY_A), case)
         }
     }
 
