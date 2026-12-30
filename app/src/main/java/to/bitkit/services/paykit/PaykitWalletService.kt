@@ -2210,11 +2210,14 @@ class PaykitWalletService @Inject constructor(
 
     /** Has [wallet] keep [peers], and returns whom it couldn't keep, and why. */
     private suspend fun keepPeers(wallet: NativeWallet, peers: List<ByteArray>): Map<String, Throwable> =
-        if (peers.isEmpty()) emptyMap() else wallet.keepPeers(peers).failures()
+        if (peers.isEmpty()) emptyMap() else wallet.keepPeers(peers).failures(of = peers.size)
 
-    private fun List<PeerAnswer>.failures(): Map<String, Throwable> = mapNotNull { answer ->
-        answer.error?.let { checkNotNull(PubkyPublicKeyFormat.fromBytes(answer.peer)) to it }
-    }.toMap()
+    private fun List<PeerAnswer>.failures(of: Int): Map<String, Throwable> {
+        check(size == of) { "Paykit left one out" }
+        return mapNotNull { answer ->
+            answer.error?.let { checkNotNull(PubkyPublicKeyFormat.fromBytes(answer.peer)) to it }
+        }.toMap()
+    }
 
     // First one after which something may still arrive, as the caller has to know of that, and else one that can keep
     // others from being written too.
@@ -2540,7 +2543,7 @@ class PaykitWalletService @Inject constructor(
             // One that was cut off can have removed any of them.
             var staying = emptySet<String>()
             try {
-                runSuspendCatching { wallet.removePeers(contacts.map(::peer)).failures() }
+                runSuspendCatching { wallet.removePeers(contacts.map(::peer)).failures(of = contacts.size) }
                     .onFailure { isAllRefused = true }
                     .recoverCatching { error -> contacts.associateWith { error } }
                     .getOrThrow()

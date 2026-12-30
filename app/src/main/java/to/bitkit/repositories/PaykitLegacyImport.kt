@@ -494,17 +494,15 @@ class PaykitLegacyImport @Inject constructor(
         }
         if (!source.isOutdated) endWait(open)
         contacts.reload()
-        // One refused for good holds up nobody else, and fails this at the end. After any other failure, or while the
-        // contacts can't be read, the next ones would most likely fail too.
-        var refusal: Throwable? = null
+        // One refused for good holds up nobody else, nor what comes after the contacts. After any other failure, or
+        // while the contacts can't be read, the next ones would most likely fail too.
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
             val error = runSuspendCatching { contacts.add(it) }.exceptionOrNull()
             // Those saved before a failure show too.
             val isReloaded = contacts.reload()
             if (error != null && (!isReloaded || !error.isRefusedForGood())) throw error
-            refusal = refusal ?: error
+            if (error != null) Logger.warn("Failed to add a contact from 3.2: '${describe(error)}'", context = TAG)
         }
-        refusal?.let { throw it }
 
         val after = wallet.peers()
         return after.missingBlocks(source.blocked, takenOver()).isEmpty() &&

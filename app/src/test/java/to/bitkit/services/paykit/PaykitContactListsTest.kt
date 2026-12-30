@@ -329,7 +329,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     // Alice goes in the first call, Bob in the next. Carol can still be added.
     private fun twoGroups(): List<String> {
-        peers += (4..66).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        peers += (4..10).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         return peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
     }
@@ -408,7 +408,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `lists go out sixty four at a time and come back eight at a time`() = test {
+    fun `lists go out and come back eight at a time`() = test {
         val contacts = twoGroups()
         val wallet = wallet()
 
@@ -417,11 +417,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.whileDeletingAll { sut.takeAllBack(wallet, contacts) { it() } }
 
         inOrder(wallet) {
-            verify(wallet).queueLists(publishing(contacts.take(64)))
+            verify(wallet).queueLists(publishing(contacts.take(8)))
             verify(wallet).queueLists(publishing(listOf(BOB)))
             contacts.chunked(8).forEach { verify(wallet).queueLists(withdrawing(*it.toTypedArray())) }
         }
-        verify(wallet, times(2 + 9)).queueLists(any())
+        verify(wallet, times(2 + 2)).queueLists(any())
     }
 
     @Test
@@ -441,6 +441,22 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         verify(wallet).queueLists(publishing(listOf(ALICE)))
         verify(wallet, times(2)).queueLists(any())
         assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `lists count as sent only once paykit answered for each of the call`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        doAnswer { queue(it.getArgument(0)).take(1) }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        open(wallet = wallet)
+        doAnswer { queue(it.getArgument(0)) }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+
+        now += 1.minutes
+        read()
+        read()
+
+        verify(wallet, times(2)).queueLists(publishing(listOf(ALICE, BOB)))
+        verify(wallet, times(2)).queueLists(any())
     }
 
     @Test
@@ -949,18 +965,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `lists in one backup all count as backed up before the first of them goes out`() = test {
-        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val contacts = twoGroups()
         val wallet = wallet()
         doAnswer {
-            // The backup comes back through the other phone, which so counts both addresses as reserved.
-            reservedElsewhere += listOf("bcrt1qaddress1", "bcrt1qaddress2")
+            // The backup comes back through the other phone, which so counts all addresses as reserved.
+            reservedElsewhere += List(contacts.size) { n -> "bcrt1qaddress${n + 1}" }
             queue(it.getArgument(0))
-        }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
 
         open(wallet = wallet)
 
-        verify(wallet).queueLists(publishing(listOf(ALICE, BOB)))
-        assertEquals(listOf(ALICE to list(1), BOB to list(2)), seen())
+        verify(wallet).queueLists(publishing(listOf(BOB)))
+        assertEquals(contacts.mapIndexed { n, contact -> contact to list(n + 1) }, seen())
     }
 
     @Test
@@ -1819,7 +1835,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         doSuspendableAnswer {
             answer.await()
             queue(it.getArgument(0))
-        }.whenever(wallet).queueLists(publishing(contacts.take(64)))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
 
         channels = listOf("other")
         read()
@@ -1828,7 +1844,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         answer.complete(Unit)
         runCurrent()
 
-        assertEquals(contacts.take(64) + CAROL + BOB, seen().map { it.first })
+        assertEquals(contacts.take(8) + CAROL + BOB, seen().map { it.first })
     }
 
     @Test
@@ -2392,7 +2408,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         doSuspendableAnswer {
             answer.await()
             queue(it.getArgument(0))
-        }.whenever(wallet).queueLists(publishing(contacts.take(64)))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
         open(wallet = wallet)
 
         val duringCall = sut.withoutLists {
@@ -2402,7 +2418,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             seen().map { it.first }
         }
 
-        assertEquals(contacts.take(64), duringCall, "Only those already on their way")
+        assertEquals(contacts.take(8), duringCall, "Only those already on their way")
         runCurrent()
         assertEquals(listOf(BOB), seen().map { it.first })
     }
@@ -2439,11 +2455,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `lists that take over a second each are all taken back, each step within its thirty seconds`() = test {
+    fun `lists that take over three seconds each are all taken back, each step within its thirty seconds`() = test {
         val contacts = twoGroups()
         val wallet = wallet()
         doSuspendableAnswer {
-            delay(1.1.seconds * it.getArgument<List<ListCall>>(0).size)
+            delay(3.5.seconds * it.getArgument<List<ListCall>>(0).size)
             queue(it.getArgument(0))
         }.whenever(wallet).queueLists(any())
 
@@ -2464,7 +2480,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             answer.await()
             steps += "arrive"
             queue(it.getArgument(0))
-        }.whenever(wallet).queueLists(publishing(contacts.take(64)))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
         open(wallet = wallet)
         val deletion = launch {
             sut.whileDeletingAll {
@@ -2481,7 +2497,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         answer.complete(Unit)
         deletion.join()
 
-        assertEquals(contacts.take(64), seen().map { it.first })
+        assertEquals(contacts.take(8), seen().map { it.first })
         val arrivals = steps.filter { it == "arrive" || it == "withdraw" }
         assertEquals(listOf("arrive") + List(contacts.size) { "withdraw" }, arrivals)
     }

@@ -11264,6 +11264,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts count as saved only once paykit answered for each of the call`() = test {
+        val list = allowList()
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            doReturn(listOf(PeerAnswer(ALICE_BYTES, null))).whenever(it).keepPeers(peersOf(ALICE, BOB))
+        }
+
+        assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE, BOB)) { _, _ -> } }
+
+        verify(wallet).keepPeers(peersOf(ALICE, BOB))
+        verify(contactLists, never()).contactSaved(any(), any())
+    }
+
+    @Test
     fun `a contact who can't be unblocked keeps no other from being saved, and isn't told as saved`() = test {
         val unanswered = WalletException.OutcomeUnknown(failure("transport_no_answer"))
         val wallet = runningWallet {
@@ -12211,14 +12225,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val first = peers.take(8).map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
         val list = allowList(peers)
         val refused = WalletException.Permanent(failure("refused"))
+        val unanswered = IllegalStateException("no answer for any of them")
         val ends = listOf(
             refused to listOf(first.toSet()),
             IllegalStateException("unknown") to emptyList<Set<String>>(),
+            unanswered to emptyList(),
         )
         val answer = AtomicReference<Exception>()
         val wallet = runningWallet {
             whenever(it.allowList()).thenReturn(list)
-            whenever(it.removePeers(any())).thenAnswer { throw answer.get() }
+            whenever(it.removePeers(any())).thenAnswer {
+                answer.get().takeIf { error -> error !== unanswered }?.let { error -> throw error }
+                emptyList<PeerAnswer>()
+            }
         }
 
         for ((error, stays) in ends) {

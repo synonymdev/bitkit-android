@@ -370,15 +370,18 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact refused for good holds up nobody of the next ten`() = test {
+    fun `a contact refused for good holds up nobody of the next ten, nor the receipts sent on 3_2`() = test {
         val others = (1..11).map { n -> PubkyPublicKeyFormat.fromBytes(ByteArray(32) { n.toByte() })!! }
-        reader.server = { state(others.map { contact(it, null) }) }
+        keepReceipts()
+        reader.server = { state(others.map { contact(it, null) }, receipts = RECEIPTS) }
+        receivedOn32()
         // Saved in this order, ten at a time.
         val refused = WalletException.Permanent(mock<WalletFailure>())
         list.beforeChange = { if (it == others.first()) throw refused }
 
-        assertEquals(refused, assertFails { sut.run(list) })
+        assertFalse(sut.run(list))
 
+        assertEquals(PaykitReceiptStatus.SENT, sentReceipts.statuses.first()[ONCHAIN])
         assertEquals(setOf(others.last()), list.contacts)
         assertEquals(List(3) { "reload" }, list.changes.filter { it == "reload" })
         assertFalse(isDone())

@@ -132,13 +132,11 @@ class PaykitContactLists internal constructor(
         private const val SPARK = "spark"
 
         /**
-         * How many contacts go in one call: as many as Paykit writes at a time, so more of them save nothing. Each
-         * call of a deletion has a time limit, and on a slow phone one contact can take over a second.
+         * How many contacts go in one call: as many as Paykit writes at a time, so more of them save little. Each
+         * call of a deletion has a time limit, a sign-out waits only shortly for one under way, and on a slow phone
+         * one contact can take over a second.
          */
         const val CONTACTS_AT_ONCE = 8
-
-        /** More of the lists to send, as Paykit goes through all it has at each call. A removal waits as long. */
-        private const val LISTS_AT_ONCE = 64
     }
 
     @Inject
@@ -533,7 +531,7 @@ class PaykitContactLists internal constructor(
         backUp(ready)
         val saved = current().filterValues { it.isSaved }.keys.intersect(contacts.toSet())
         added.keys.removeAll(saved)
-        val sent = ready.filter { it in saved }.chunked(LISTS_AT_ONCE)
+        val sent = ready.filter { it in saved }.chunked(CONTACTS_AT_ONCE)
             .count { group -> sendLists(open, group) }
         if (sent > 0) onQueued()
     }
@@ -621,7 +619,7 @@ class PaykitContactLists internal constructor(
     private suspend fun send(open: OpenWallet, contacts: List<String>): Boolean {
         val unsent = unsent(contacts)
         backUp(unsent)
-        return unsent.chunked(LISTS_AT_ONCE).asSequence().takeWhile { !isAdding(open) }
+        return unsent.chunked(CONTACTS_AT_ONCE).asSequence().takeWhile { !isAdding(open) }
             .count { group -> sendLists(open, group) } > 0
     }
 
@@ -751,7 +749,9 @@ class PaykitContactLists internal constructor(
         val calls = made.mapNotNull { (contact, result) -> result.getOrNull()?.let { contact to it } }
         val unmade = made.mapNotNull { (contact, result) -> result.exceptionOrNull()?.let { contact to it } }.toMap()
         if (calls.isEmpty()) return unmade
-        return unmade + runSuspendCatching { wallet.queueLists(calls.map { it.second }) }.fold(
+        return unmade + runSuspendCatching {
+            wallet.queueLists(calls.map { it.second }).also { check(it.size == calls.size) { "Paykit left one out" } }
+        }.fold(
             onSuccess = { answers ->
                 calls.zip(answers).mapNotNull { (call, answer) -> answer.error?.let { call.first to it } }.toMap()
             },
