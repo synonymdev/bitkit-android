@@ -407,6 +407,31 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         }
 
     @Test
+    fun `a withdrawal that failed is made again after twice the pause each time, though notifications stay off`() =
+        test {
+            val expected = mutableListOf("register $HOOK token")
+            follow(createSut(), wallet())
+            failures += WalletException.OutcomeUnknown(failure("transport_unavailable"))
+            failures += WalletException.RetryLater(failure("push_relay_unavailable"))
+            failures += WalletException.NeedsUser(failure("push_relay_refused"))
+
+            settings.update { it.copy(notificationsGranted = false) }
+            runCurrent()
+            for (pause in listOf(30, 60)) {
+                expected += "unregister"
+                advanceTimeBy(pause.seconds)
+                assertEquals(expected, calls)
+                runCurrent()
+            }
+
+            // What is refused waits for the next opening.
+            expected += "unregister"
+            advanceTimeBy(1.days)
+            assertEquals(expected, calls)
+            assertTrue(records.isNotEmpty())
+        }
+
+    @Test
     fun `a relay that names a long time is asked after an hour`() = test {
         failures += WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 9.days))
         follow(createSut(), wallet())

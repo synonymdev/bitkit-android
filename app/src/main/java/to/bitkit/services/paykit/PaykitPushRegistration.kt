@@ -170,16 +170,17 @@ class PaykitPushRegistration internal constructor(
         // Revoking permission must also stop a pending retry. FCM events themselves stay in order
         // because reading the token can cause FCM to report a new registration.
         isAllowed.collectLatest { allowed ->
-            // Retry a failed withdrawal only once the same signed-in wallet is open again, never on its own.
-            if (!allowed || registrations()[owner] == true) {
+            // Retry a failed withdrawal only while the same signed-in wallet is open, never by opening it for that.
+            while (!allowed || registrations()[owner] == true) {
                 if (owner in registrations()) {
                     awaitPause(Call.WITHDRAW, owner)
                     awaitPayments()
                 }
-                runSuspendCatching { unregister(wallet) }.getOrElse {
-                    Logger.warn("Could not withdraw request notifications", context = TAG)
-                    return@collectLatest
-                }
+                val last = pauses[Call.WITHDRAW]
+                if (runSuspendCatching { unregister(wallet) }.isSuccess) break
+                Logger.warn("Could not withdraw request notifications", context = TAG)
+                // Without a new pause it isn't one that may pass.
+                if (pauses[Call.WITHDRAW] === last) return@collectLatest
             }
             if (allowed) {
                 occasions.collect {
