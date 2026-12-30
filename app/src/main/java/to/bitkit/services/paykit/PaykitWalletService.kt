@@ -1566,8 +1566,10 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun offersOnWake(wallet: NativeWallet): List<PaykitOffer>? = runSuspendCatching {
         val recurring = wallet.recurringRequests().whole(wallet)
-        val listed = if (settingsStore.areAllowancesEnabled.first()) allowances.get().listed(wallet) else null
-        if (recurring.leftOut != 0uL || listed?.hasAll == false) return@runSuspendCatching null
+        val listed = PaykitListedAllowances.whileOn({ settingsStore.areAllowancesEnabled.first() }) {
+            allowances.get().listed(wallet)
+        }
+        if (recurring.leftOut != 0uL || !listed.hasAll) return@runSuspendCatching null
         val blocked = blockedOn(wallet)
         val nowMs = nowMillis()
         val now = Instant.fromEpochMilliseconds(nowMs)
@@ -1575,7 +1577,7 @@ class PaykitWalletService @Inject constructor(
         val subscriptions = recurring.received(nowMs)
             .filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
             .toProposals(now)
-        subscriptions.map { it.toOffer() } + listed?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
+        subscriptions.map { it.toOffer() } + listed.entries.filter { it.waitsForUser }.map { it.toOffer() }
     }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
 
     private suspend fun blockedOn(wallet: NativeWallet): Set<String> =

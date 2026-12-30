@@ -2993,7 +2993,7 @@ class AppViewModel @Inject constructor(
         if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
         paymentRequestPresenter.presentNext(
-            withAllowances = settingsStore.areAllowancesEnabled.first(),
+            areAllowancesOn = { settingsStore.areAllowancesEnabled.first() },
             canPresent = ::canPresentPaymentRequest,
         ) {
             when (it) {

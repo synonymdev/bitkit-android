@@ -15371,6 +15371,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(listOf(subscription, allowance), sut.offersOnWake(wallet))
             areAllowancesEnabled.value = false
             assertEquals(listOf(subscription), sut.offersOnWake(wallet))
+            // Switched off during the read.
+            areAllowancesEnabled.value = true
+            whenever(allowances.listed(wallet)).thenAnswer {
+                areAllowancesEnabled.value = false
+                PaykitListedAllowances(listOf(asked), hasAll = true)
+            }
+            assertEquals(listOf(subscription), sut.offersOnWake(wallet))
 
             areAllowancesEnabled.value = true
             whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(listOf(asked), hasAll = false))

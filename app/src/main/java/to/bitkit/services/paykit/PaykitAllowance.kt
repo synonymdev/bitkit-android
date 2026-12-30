@@ -363,7 +363,18 @@ data class PaykitListedAllowances(
     val entries: List<PaykitAllowance>,
     val hasAll: Boolean,
     val isWhole: Boolean = hasAll,
-)
+) {
+    companion object {
+        /** What [read] lists, or that there is none while Allowances are off, also once that comes during the read. */
+        suspend fun whileOn(
+            areOn: suspend () -> Boolean,
+            read: suspend () -> PaykitListedAllowances,
+        ): PaykitListedAllowances {
+            val listed = if (areOn()) read() else null
+            return listed?.takeIf { areOn() } ?: PaykitListedAllowances(emptyList(), hasAll = true)
+        }
+    }
+}
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
 @Singleton
