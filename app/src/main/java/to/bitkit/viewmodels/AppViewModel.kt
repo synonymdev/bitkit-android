@@ -81,6 +81,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -549,7 +550,8 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
     }
 
-    private val sendEvents = MutableSharedFlow<SendEvent>()
+    /** The events of Send in their order, each with the [sendVisit] it was sent in. */
+    private val sendEvents = MutableSharedFlow<Pair<SendEvent, Long>>()
     private var amountContinuePending = false
 
     /**
@@ -557,7 +559,10 @@ class AppViewModel @Inject constructor(
      * still waiting can tell.
      */
     private var amountResets = 0L
-    private var fundingSourceSwitchPending = false
+
+    /** The session of the send whose balance is being switched. */
+    @Volatile
+    private var fundingSourceSwitch: Long? = null
 
     /** Reads the USDT balance a switch to USDT waits for; see [waitForUsdtBalance]. */
     @Volatile
@@ -566,6 +571,10 @@ class AppViewModel @Inject constructor(
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
     private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
+
+    /** The load of the fee rates, with the [sendSession] it is for; see [startFeeRatesLoad]. */
+    @Volatile
+    private var feeRatesLoad: Pair<Long, Job>? = null
 
     @Volatile
     private var sendStateGeneration = 0L
@@ -656,21 +665,19 @@ class AppViewModel @Inject constructor(
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
 
-            // Applied at once: behind an event that takes long, these could reach the next send, or start a payment
-            // after Send was closed.
+            // Applied at once: behind an event that takes long, it could reach the next send.
             is SendEvent.CommentChange -> return onCommentChange(event)
-            SendEvent.Paste -> return onPasteClick()
-            is SendEvent.AddressContinue -> return onAddressContinue(event)
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
-                if (fundingSourceSwitchPending) return
-                fundingSourceSwitchPending = true
+                if (fundingSourceSwitch == sendSession) return
+                fundingSourceSwitch = sendSession
                 endContactQuote()
             }
 
             else -> Unit
         }
-        viewModelScope.launch { sendEvents.emit(event) }
+        val queued = event to sendVisit
+        viewModelScope.launch { sendEvents.emit(queued) }
     }
 
     private fun keepSwipedContactWay() {
@@ -869,6 +876,10 @@ class AppViewModel @Inject constructor(
      * enters a request manually.
      */
     private var sendVisitScanJob: Job? = null
+
+    /** Counts the visits of Send, which end when it is closed or opened anew, not when a scan resets its payment. */
+    @Volatile
+    private var sendVisit = 0L
 
     /**
      * True from Enter Manually, Contacts or Send closing until the recipient screen shows again. A read the screen
@@ -2146,14 +2157,19 @@ class AppViewModel @Inject constructor(
 
     private fun observeSendEvents() {
         viewModelScope.launch {
-            sendEvents.collect {
+            sendEvents.mapNotNull { (event, visit) ->
+                // Behind an event that takes long, a paste or read must not start a payment once Send was closed.
+                event.takeIf { visit == sendVisit || !event.startsScan() }
+            }.collect {
                 try {
                     when (it) {
                         SendEvent.EnterManually -> onEnterManuallyClick()
+                        SendEvent.Paste -> onPasteClick()
                         SendEvent.Scan -> onScanClick()
 
                         is SendEvent.AddressChange -> onAddressChange(it.value)
                         SendEvent.AddressReset -> resetAddressInput()
+                        is SendEvent.AddressContinue -> onAddressContinue(it)
 
                         is SendEvent.AmountChange -> onAmountChange(it.amount)
                         is SendEvent.AmountMax -> onAmountMax(it.amount)
@@ -2175,8 +2191,7 @@ class AppViewModel @Inject constructor(
 
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
-                        // Applied in setSendEvent
-                        SendEvent.Paste, is SendEvent.AddressContinue, is SendEvent.CommentChange -> Unit
+                        is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
                         SendEvent.SpeedAndFee -> {
                             if (_sendUiState.value.isRetainedHardwarePayment) return@collect
@@ -5020,7 +5035,7 @@ class AppViewModel @Inject constructor(
         }
         val wait = viewModelScope.launch(start = CoroutineStart.LAZY) {
             awaitUsdtBalance()
-            sendEvents.emit(SendEvent.UsdtBalanceRead(currentCoroutineContext().job))
+            sendEvents.emit(SendEvent.UsdtBalanceRead(currentCoroutineContext().job) to sendVisit)
         }
         usdtSwitchWait = wait
         wait.invokeOnCompletion { cause -> if (cause != null && usdtSwitchWait === wait) endUsdtSwitchWait() }
@@ -5032,18 +5047,21 @@ class AppViewModel @Inject constructor(
         val wait = usdtSwitchWait ?: return
         usdtSwitchWait = null
         wait.cancel()
-        endFundingSourceSwitch()
+        endFundingSourceSwitch(sendSession)
     }
 
-    private fun endFundingSourceSwitch() {
-        fundingSourceSwitchPending = false
-        _sendUiState.update { it.copy(isFundingSourceLoading = false) }
+    private fun endFundingSourceSwitch(session: Long) {
+        if (fundingSourceSwitch == session) fundingSourceSwitch = null
+        _sendUiState.update { if (it.session == session) it.copy(isFundingSourceLoading = false) else it }
     }
 
-    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource?) = try {
-        switchFundingSource(requested)
-    } finally {
-        endFundingSourceSwitch()
+    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource?) {
+        val session = sendSession
+        try {
+            switchFundingSource(requested)
+        } finally {
+            endFundingSourceSwitch(session)
+        }
     }
 
     private suspend fun switchFundingSource(requested: SendFundingSource?) {
@@ -7226,6 +7244,7 @@ class AppViewModel @Inject constructor(
     fun onSendReviewVisible(isVisible: Boolean) {
         isSendReviewVisible = isVisible
         if (isVisible) return
+        endUsdtSwitchWait()
         preparedFeeReview?.isRouteLost = true
         cancelPreparedFeeReview()
     }
@@ -7900,7 +7919,7 @@ class AppViewModel @Inject constructor(
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         // A switched balance has no fee until its switch is done.
-        if (fundingSourceSwitchPending || state.differsFrom(shown)) return false
+        if (fundingSourceSwitch == sendSession || state.differsFrom(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -8312,9 +8331,10 @@ class AppViewModel @Inject constructor(
     }
 
     private fun endSendSession() {
+        endUsdtSwitchWait()
         sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()
-        endUsdtSwitchWait()
+        feeRatesLoad?.second?.cancel()
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
@@ -8347,8 +8367,8 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         val speed = settingsStore.data.first().defaultTransactionSpeed
         if (!canPrepareSend(walletGeneration)) return false
-        // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other loads them
-        // once it needs them.
+        // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other opens while they
+        // load.
         if (hardwareWalletId != null) blocktankRepo.refreshInfo()
         val rates = if (hardwareWalletId != null) knownFeeRates() else null
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
@@ -8376,7 +8396,6 @@ class AppViewModel @Inject constructor(
                     hwWalletRepo.wallets.value.find { it.id == walletId }?.name
                 },
                 hardwareAvailableSats = hardwareAvailableSats,
-                isFundingSourceLoading = it.isFundingSourceLoading,
                 selectedTags = selectedTags,
                 isPaymentRequest = request != null,
                 isMerchantPaymentRequest = request?.isMerchantRequest == true,
@@ -8388,19 +8407,29 @@ class AppViewModel @Inject constructor(
                 initialSubscriptionPaymentAutoStartPending = payment?.isFirstPayment == true,
             )
         }
+        if (hardwareWalletId == null) startFeeRatesLoad()
         return true
     }
 
     private fun knownFeeRates(): FeeRates? = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
 
+    /** Loads the current fee rates once for each send, from its start. Only a price that needs them waits for it. */
+    @Synchronized
+    private fun startFeeRatesLoad(): Job {
+        val session = sendSession
+        feeRatesLoad?.let { (loadSession, load) -> if (loadSession == session) return load }
+        return viewModelScope.launch { blocktankRepo.refreshInfo() }.also { feeRatesLoad = session to it }
+    }
+
     /**
-     * Loads the fee rates of this send before the first on-chain price needs them. Its state has none until then, so
-     * the ones from before never price a payment meanwhile. A failed refresh leaves those.
+     * Waits for the fee rates of this send before the first on-chain price needs them. Its state has none until then,
+     * so the ones from before never price a payment meanwhile. A failed load leaves those.
      */
     private suspend fun loadFeeRates() {
         if (_sendUiState.value.feeRates != null) return
         val session = sendSession
-        whileSendLasts { blocktankRepo.refreshInfo() }
+        val load = startFeeRatesLoad()
+        whileSendLasts { load.join() }
         _sendUiState.update { if (it.session == session) it.copy(feeRates = knownFeeRates()) else it }
     }
 
@@ -8621,8 +8650,11 @@ class AppViewModel @Inject constructor(
             receiveSheetContext = null
             if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
-                // A send that starts anew has ended the one before it already.
-                if (_currentSheet.value is Sheet.Send && sheetType !is Sheet.Send) endSendSession()
+                if (_currentSheet.value is Sheet.Send) {
+                    sendVisit++
+                    // A send that starts anew has ended the one before it already.
+                    if (sheetType !is Sheet.Send) endSendSession()
+                }
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
                 delay(SCREEN_TRANSITION_DELAY)
@@ -8663,6 +8695,7 @@ class AppViewModel @Inject constructor(
             if (isRunningScan.get() != true) cancelSendVisitScan() else sendVisitScanJob = null
             cancelAddressValidation()
             hasLeftSendRecipient = true
+            sendVisit++
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.
             endSendSession()
@@ -10099,6 +10132,8 @@ sealed interface SendEvent {
     data object NavToAddress : SendEvent
     data object Contacts : SendEvent
 }
+
+private fun SendEvent.startsScan() = this is SendEvent.Paste || this is SendEvent.AddressContinue
 
 private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
     SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.NavToAddress, SendEvent.PaymentMethodSwitch,

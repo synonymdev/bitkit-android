@@ -19193,64 +19193,151 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.sendUiState.value.isFundingSourceLoading)
     }
 
-    @Test
-    fun `a paste behind a balance that is still loading starts at once and ends with its send`() = test {
+    /** Pays a contact, whose switch to [source] waits for the returned fee rates, and goes back to the recipient. */
+    private suspend fun TestScope.leaveSlowSwitch(
+        source: SendFundingSource,
+        whileWaiting: () -> Unit = {},
+    ): CompletableDeferred<Unit> {
         val invoice = "lnbcrt1amountless"
-        val pasted = "lnbcrt1pasted"
-        enableQuickPay()
         stubLightningScan(invoice, amountSats = 0u)
-        stubLightningScan(pasted, amountSats = 500u)
-        stubClipboard(pasted)
-        val scan = Scanner.Lightning(lightningInvoice(pasted, 500u))
-        var isDecoding = CompletableDeferred<Unit>()
-        var decodes = CompletableDeferred<Unit>()
-        whenever { coreService.decode(pasted) }.doSuspendableAnswer {
-            isDecoding.complete(Unit)
-            decodes.await()
-            scan
-        }
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
         whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
-        val sources = listOf(
-            SendFundingSource.Usdt,
-            SendFundingSource.Savings,
-            SendFundingSource.Hardware(HARDWARE_WALLET_ID),
-        )
-        val ways = listOf(lightningDestination(invoice, 1u), onchainDestination(1u), usdtDestination(1u))
-        for (source in sources) {
-            for (isClosed in listOf(true, false)) {
-                val case = "$source closed $isClosed"
-                val read = stubSlowUsdtBalance(balance = 50_000_000u)
-                val loaded = stubSlowFeeRates()
-                isDecoding = CompletableDeferred()
-                decodes = CompletableDeferred()
-                openContact(private = { ways })
-                sut.setSendEvent(SendEvent.AmountChange(2_000u))
-                advanceUntilIdle()
-                sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
-                advanceUntilIdle()
+        val loaded = stubSlowFeeRates()
+        openContact(private = { listOf(lightningDestination(invoice, 1u), onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.AmountChange(2_000u))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
+        advanceUntilIdle()
+        whileWaiting()
+        sut.onAmountLeft()
+        return loaded
+    }
 
-                sut.onAmountLeft()
+    private suspend fun stubQuickPayInvoice(): String {
+        val invoice = "lnbcrt1pasted"
+        enableQuickPay()
+        stubLightningScan(invoice, amountSats = 500u)
+        stubClipboard(invoice)
+        return invoice
+    }
+
+    @Test
+    fun `a paste behind a slow event is skipped once its send was closed and else runs in its turn`() = test {
+        stubQuickPayInvoice()
+        for (source in listOf(SendFundingSource.Savings, SendFundingSource.Hardware(HARDWARE_WALLET_ID))) {
+            for (action in listOf("stay", "scan", "close", "open anew")) {
+                val case = "$source $action"
+                val loaded = leaveSlowSwitch(source)
                 sut.setSendEvent(SendEvent.Paste)
                 advanceUntilIdle()
-                assertTrue(isDecoding.isCompleted, case)
-                if (isClosed) sut.hideSheet()
-                advanceUntilIdle()
-                decodes.complete(Unit)
-                advanceUntilIdle()
+                assertNull(sut.quickPayData.value, case)
 
-                assertEquals(!isClosed, sut.quickPayData.value != null, case)
-                assertEquals(!isClosed, sut.currentSheet.value != null, case)
-                read.complete(Unit)
+                when (action) {
+                    // Another scan resets the payment of the same open Send.
+                    "scan" -> sut.onScanResult("lnbcrt1amountless", fromSendScanner = true)
+                    "close" -> sut.hideSheet()
+                    "open anew" -> {
+                        sut.showSheet(Sheet.Send())
+                        advanceUntilIdle()
+                        sut.beginSend(hardwareWalletId = null)
+                    }
+                }
+                advanceUntilIdle()
                 loaded.complete(Unit)
                 advanceUntilIdle()
-                assertFalse(sut.sendUiState.value.paykitUsesUsdt, case)
-                assertFalse(sut.sendUiState.value.isFundingSourceLoading, case)
+
+                assertEquals(action == "stay" || action == "scan", sut.quickPayData.value != null, case)
+                assertEquals(action != "close", sut.currentSheet.value != null, case)
                 sut.hideSheet()
                 advanceUntilIdle()
             }
         }
+    }
+
+    @Test
+    fun `a read behind a slow event is dropped once the user left the recipient before it`() = test {
+        val read = stubQuickPayInvoice()
+        for (leave in listOf(SendEvent.EnterManually, SendEvent.Contacts)) {
+            val loaded = leaveSlowSwitch(SendFundingSource.Savings)
+            sut.onSendRecipientShown()
+            sut.setSendEvent(leave)
+            sut.setSendEvent(SendEvent.AddressContinue(read, isRecipientRead = true))
+            advanceUntilIdle()
+
+            loaded.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull(sut.quickPayData.value, "$leave")
+            assertNotNull(sut.sendUiState.value.contactPaymentProfile, "$leave")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `an amount typed behind a slow event never reaches the recipient pasted after it`() = test {
+        stubClipboard(stubOnchainAmountScan(amountSats = 0u))
+        val loaded = leaveSlowSwitch(SendFundingSource.Savings) {
+            sut.setSendEvent(SendEvent.AmountChange(5_000u))
+            sut.setSendEvent(SendEvent.AmountContinue)
+        }
+        sut.setSendEvent(SendEvent.Paste)
+        advanceUntilIdle()
+
+        loaded.complete(Unit)
+        advanceUntilIdle()
+
+        val state = sut.sendUiState.value
+        assertEquals(REGTEST_ADDRESS, state.address)
+        assertEquals(0uL, state.amount)
+        assertNull(state.contactPaymentProfile)
+    }
+
+    @Test
+    fun `leaving the review ends a switch to usdt that waits for its balance`() = test {
+        val read = stubSlowUsdtBalance(balance = 50_000_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), onchainDestination(2_000u), usdtDestination(2_000_000u))
+        sut.onSendReviewVisible(true)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.isFundingSourceLoading)
+
+            sut.onSendReviewVisible(false)
+            read.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(sut.sendUiState.value.paykitUsesUsdt)
+        assertFalse(sut.sendUiState.value.isFundingSourceLoading)
+    }
+
+    @Test
+    fun `a switch still running for an earlier send leaves the next one ready to pay`() = test {
+        val bolt11 = "lnbcrt1nextready"
+        stubLightningScan(bolt11, 2_000u)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        val composed = CompletableDeferred<Unit>()
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.doSuspendableAnswer {
+            composed.await()
+            Result.success(48_000uL)
+        }
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isFundingSourceLoading)
+
+        openRequest(incomingRequest(id = 2), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertFalse(sut.sendUiState.value.isFundingSourceLoading)
+        composed.complete(Unit)
+        advanceUntilIdle()
+
+        val next = sut.sendUiState.value
+        assertEquals(SendMethod.LIGHTNING to null, next.payMethod to next.hardwareWalletId)
+        assertTrue(sut.onSendSwipeRelease(next))
     }
 
     @Test
@@ -20652,7 +20739,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(SendRoute.Confirm to false, sheet.route to sheet.isPreparing)
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
         assertTrue(sut.sendUiState.value.canSwipeToPay())
-        verifyBlocking(blocktankRepo, never()) { refreshInfo() }
+        verifyBlocking(blocktankRepo) { refreshInfo() }
         stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
         confirmCurrentPayment()
         verifyBlocking(paykitRequests) { payReviewedRequest() }
@@ -20664,6 +20751,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
         assertTrue(sut.sendUiState.value.canSwipeToPay())
+    }
+
+    @Test
+    fun `a switch to savings waits for the fee rates its send began to load and asks for no others`() = test {
+        val bolt11 = "lnbcrt1joinsrates"
+        val loaded = stubSlowFeeRates()
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        verifyBlocking(blocktankRepo) { refreshInfo() }
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertFeeLoading()
+        loaded.complete(Unit)
+        advanceUntilIdle()
+
+        assertFeeShown(sats = 600L, rates = currentFeeRates)
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+        assertEquals(900L, sut.sendUiState.value.onchainFeeUi.sats)
+        verifyBlocking(blocktankRepo) { refreshInfo() }
     }
 
     @Test
