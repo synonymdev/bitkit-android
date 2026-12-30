@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -40,6 +41,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
     companion object {
         private const val OWN_ADDRESS = "0x00000000000000000000000000000000000000bb"
