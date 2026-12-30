@@ -966,12 +966,18 @@ class RingSignInRepoTest : BaseUnitTest() {
         // Ring signs for it, and Bitkit has no app.
         signInWithOwnPubky()
         whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
+        // Left by an earlier sign-in, which has nothing to say about this one.
+        isUndecided.value = true
 
         val result = sut.signIn(PUBKY)
         runCurrent()
 
         assertEquals(true, result.getOrThrow())
-        verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
+        assertFalse(isUndecided.value)
+        inOrder(settingsStore, pubkyRepo) {
+            verify(settingsStore).setRingSignInUndecided(false)
+            verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
+        }
         verify(pubkyRepo).completeRingAdoption()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo).ringSignInLink(PUBKY, isOwn = true)

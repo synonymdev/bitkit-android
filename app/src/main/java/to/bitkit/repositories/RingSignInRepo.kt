@@ -98,6 +98,8 @@ class RingSignInRepo @Inject constructor(
                 val ringSignIn = paykitWalletService.ringSignIn
                 if (pubkyRepo.isSeedPubky(pubky)) {
                     if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
+                    // What an earlier sign-in left to decide could sign this one out.
+                    settingsStore.setRingSignInUndecided(false)
                     return@inTurn pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
                         pubkyRepo.completeRingAdoption()
                         isOwn = true
