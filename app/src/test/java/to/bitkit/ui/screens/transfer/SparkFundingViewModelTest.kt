@@ -58,6 +58,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -256,6 +257,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     fun `a fixed amount whose prepared fee rose is refused and priced again at that fee`() = test {
         whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_network))
             .thenReturn("rose {amount}")
+        var sends = 0
         whenever {
             lightningRepo.sendOnChain(
                 any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
@@ -268,7 +270,16 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 onPrepared = any(),
                 paykitAttemptId = anyOrNull(),
             )
-        }.thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 700uL))))
+        }.doSuspendableAnswer {
+            if (sends++ == 0) {
+                val changed = OnchainSendChangedError(preparedFeeSats = 700uL)
+                return@doSuspendableAnswer Result.failure(OnchainSendNotDispatchedError(changed))
+            }
+            // The receipt can't be written once it is prepared.
+            it.getArgument<suspend () -> Unit>(19)()
+            it.getArgument<suspend (String) -> Unit>(20)("txid")
+            Result.failure(OnchainSendNotDispatchedError(AppError("disk")))
+        }
         val sut = createSut()
         advanceUntilIdle()
         sut.onAmountChange(50_000)
@@ -288,9 +299,6 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             onPrepared = any(),
             paykitAttemptId = anyOrNull(),
         )
-        // Nothing left Savings.
-        verify(walletRepo, never()).beginSparkMove()
-        verify(walletRepo, never()).endSparkMove()
         assertEquals("Changed", toasts.single().title)
         assertTrue(toasts.single().description.orEmpty().startsWith("rose "), "${toasts.single().description}")
         assertEquals(50_700L, sut.uiState.value.quote?.totalSats, "the new quote shows the fee that was refused")
@@ -310,6 +318,10 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             onPrepared = any(),
             paykitAttemptId = anyOrNull(),
         )
+        // Nothing left Savings either time.
+        assertEquals(2, sends)
+        verify(walletRepo, never()).beginSparkMove()
+        verify(walletRepo, never()).endSparkMove()
     }
 
     @Test
@@ -406,9 +418,12 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer {
-            // The node syncs and prepares it first, and until then nothing leaves Savings.
-            verify(walletRepo, never()).beginSparkMove()
+            // It is prepared and its receipt is kept first, and until it is asked again nothing leaves Savings.
+            val recheck = it.getArgument<suspend () -> Unit>(19)
+            recheck()
             it.getArgument<suspend (String) -> Unit>(20)("txid")
+            verify(walletRepo, never()).beginSparkMove()
+            recheck()
             verify(walletRepo).beginSparkMove()
             verify(walletRepo, never()).endSparkMove()
             Result.success(OnchainSendOutcome.Accepted("txid", 50_000uL))
