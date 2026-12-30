@@ -25,6 +25,7 @@ import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
@@ -158,6 +159,14 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
         verify(notifications).removeSettled(setOf(reminder), emptyList())
         verify(notifications, times(1)).removeSettled(any(), any())
+
+        // One that is listed says itself that it is settled.
+        val paid = payable(3).copy(status = PaykitIncomingRequest.Status.PAID)
+        whenever(requests.incomingRequests()).thenReturn(listOf(paid))
+        posted = setOf("2", paid.key)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications).removeSettled(setOf(paid.key), listOf(paid))
+        verify(notifications, never()).removeSettled(eq(setOf("2")), any())
     }
 
     @Test

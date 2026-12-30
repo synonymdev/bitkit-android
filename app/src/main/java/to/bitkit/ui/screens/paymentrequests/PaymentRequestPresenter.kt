@@ -356,13 +356,15 @@ class PaymentRequestPresenter internal constructor(
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
-        val told = notified.filterNot(PaykitIncomingRequest::isPeriod).toSet()
-        if (told.isEmpty() && unlisted.isEmpty()) return
+        // One that is listed says itself whether it is settled. One that isn't may be among those that can't be read.
+        val (known, missing) = notified.filterNot(PaykitIncomingRequest::isPeriod).partition { it in listed }
+        if (known.isNotEmpty()) notifications.removeSettled(known.toSet(), unpaid)
+        if (missing.isEmpty() && unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
-        if (told.isNotEmpty()) notifications.removeSettled(told, unpaid)
+        if (missing.isNotEmpty()) notifications.removeSettled(missing.toSet(), unpaid)
         // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
