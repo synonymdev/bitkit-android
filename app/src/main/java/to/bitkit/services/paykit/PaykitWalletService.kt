@@ -2369,11 +2369,11 @@ class PaykitWalletService @Inject constructor(
         withContext(ioDispatcher) { contactLists.get().isLeaving(openWallet(), contact) }
 
     /**
-     * Deletes every contact, as deleting the profile does. Every payment list is taken back and sent before the first
-     * one goes, as the wallet's store is deleted after this; while the identity's own server keeps that from being
-     * done, nothing is deleted. It goes on for as long as that server answers, and once it stays silent it ends with
-     * [PaykitRequestsError.DeletionTimeout]. Contacts who can't be reached never end it, and are waited for only
-     * shortly: one of them can hold the list until it expires.
+     * Deletes every contact, as deleting the profile does. Every payment list is taken back before the first one goes,
+     * as the wallet's store is deleted after this; while the identity's own server keeps that from being done, nothing
+     * is deleted. It goes on for as long as that server answers, and once it stays silent it ends with
+     * [PaykitRequestsError.DeletionTimeout]. Sending that to the contacts takes only a short while and never
+     * ends it: one who can't be reached by then can hold the list until it expires.
      * [onRemoving] comes for each as in [deleteContact].
      */
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {

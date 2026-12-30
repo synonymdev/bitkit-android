@@ -953,7 +953,8 @@ class PaykitContactLists internal constructor(
     }
 
     // Forgotten first, so a contact whose removal is cut short gets a new list. A failure stops no removal: the passes
-    // that follow try again, until Paykit kept the withdrawal and delivers it by itself. Whether it did now.
+    // that follow try again, until Paykit kept the withdrawal and delivers it by itself, as long as the wallet's store
+    // is there. Whether it did now.
     private suspend fun withdraw(wallet: NativeWallet, contact: String): Boolean = tryWithdraw(wallet, contact) == null
 
     // As [withdraw]. Answers with what kept Paykit from it.
