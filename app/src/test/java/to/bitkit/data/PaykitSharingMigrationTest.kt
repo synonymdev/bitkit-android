@@ -10,17 +10,18 @@ import kotlin.test.assertTrue
 class PaykitSharingMigrationTest : BaseUnitTest() {
     @Test
     fun `legacy combined sharing is not public consent and keeps private intent`() = test {
-        for (privateEnabled in listOf(false, true)) {
+        for ((privateEnabled, wasShared) in listOf(false to true, true to true, true to false)) {
             val legacy = json.decodeFromString<SettingsData>(
-                """{"hasConfirmedPublicPaykitEndpoints":true,"sharesPublicPaykitEndpoints":true,
-                    "sharesPrivatePaykitEndpoints":$privateEnabled}""",
+                """{"hasConfirmedPublicPaykitEndpoints":$wasShared,"sharesPublicPaykitEndpoints":$wasShared,
+                    "publicPaykitCleanupPending":true,"sharesPrivatePaykitEndpoints":$privateEnabled}""",
             )
             assertTrue(PaykitSharingMigration.shouldMigrate(legacy))
             val migrated = PaykitSharingMigration.migrate(legacy)
             assertFalse(migrated.sharesPublicPaykitEndpoints)
             assertFalse(migrated.hasConfirmedPublicPaykitEndpoints)
             assertEquals(privateEnabled, migrated.sharesPrivatePaykitEndpoints)
-            assertTrue(migrated.publicPaykitCleanupPending)
+            // Only once they were no longer shared had the user asked to remove them.
+            assertEquals(!wasShared, migrated.isPublicPaykitWithdrawalOwed)
             assertTrue(migrated.legacyPublicAddressQuarantinePending)
             assertFalse(PaykitSharingMigration.shouldMigrate(migrated))
             assertEquals(migrated, migrated.withIndependentPaykitSharing())

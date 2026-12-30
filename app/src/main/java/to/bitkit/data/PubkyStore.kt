@@ -70,6 +70,8 @@ data class PubkyStoreData(
     val pubkyAppAvatarPending: Set<String> = emptySet(),
     /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
     val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
+    /** Identities whose removal the user asked for while it failed, as by a sign-out: it waits for nothing. */
+    val legacyPaykitEndpointsWithdrawn: Set<String> = emptySet(),
     /**
      * Contacts of Pubky Ring identities, kept by Bitkit until the identity enrolls in Paykit. Keyed by the identity's
      * canonical pubky.
@@ -103,6 +105,7 @@ data class PubkyStoreData(
         ringContacts = ringContacts,
         deletedContacts = deletedContacts,
         legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved,
+        legacyPaykitEndpointsWithdrawn = legacyPaykitEndpointsWithdrawn,
         authorizedAppNames = authorizedAppNames,
         disconnectedApps = disconnectedApps,
         contactPhotosInBackup = contactPhotosInBackup,
@@ -114,6 +117,20 @@ data class PubkyStoreData(
 
     fun hasRemovedLegacyPaykitEndpoints(publicKey: String): Boolean =
         legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }
+
+    fun hasWithdrawnLegacyPaykitEndpoints(publicKey: String): Boolean =
+        legacyPaykitEndpointsWithdrawn.any { PubkyPublicKeyFormat.matches(it, publicKey) }
+
+    /** With the removal the user asked for [publicKey] still owed, which drops an earlier one's record, or done. */
+    fun withLegacyPaykitWithdrawal(publicKey: String, isOwed: Boolean): PubkyStoreData {
+        fun Set<String>.without() = filterNot { PubkyPublicKeyFormat.matches(it, publicKey) }.toSet()
+        val withdrawn = legacyPaykitEndpointsWithdrawn.without()
+        if (!isOwed) return copy(legacyPaykitEndpointsWithdrawn = withdrawn)
+        return copy(
+            legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved.without(),
+            legacyPaykitEndpointsWithdrawn = withdrawn + publicKey,
+        )
+    }
 }
 
 /** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */

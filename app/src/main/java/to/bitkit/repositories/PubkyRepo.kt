@@ -71,6 +71,7 @@ import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.ensureSetupForUpload
+import to.bitkit.data.isPublicPaykitWithdrawalOwed
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
@@ -987,17 +988,22 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun removeLegacyPaymentEndpointsIfPendingOrThrow(signIn: PubkySignIn) {
-        // Without a wallet nothing takes their place, and contacts on Paykit v0.1 pay to them. They stay owed.
-        if (!paykitWalletService.canOpenInThisBuild) return
         val publicKey = signIn.publicKey
         if (pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(publicKey)) return
         // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.
         if (!canRemoveLegacyEndpointsFor(signIn)) return
+        // 3.2 kept a removal the user asked for without its identity, which is the first one signed in since.
+        if (settingsStore.data.first().isPublicPaykitWithdrawalOwed) noteLegacyWithdrawal(publicKey, isOwed = true)
+        // Without a wallet nothing takes their place, and contacts on Paykit v0.1 pay to them. So their removal stays
+        // owed, unless the user already asked for it.
+        val isAskedFor = pubkyStore.data.first().hasWithdrawnLegacyPaykitEndpoints(publicKey)
+        if (!paykitWalletService.canOpenInThisBuild && !isAskedFor) return
         val removed = deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
         if (!removed) return
         pubkyStore.update {
             if (!canRemoveLegacyEndpointsFor(signIn)) return@update it
-            it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey)
+            it.withLegacyPaykitWithdrawal(publicKey, isOwed = false)
+                .copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey)
         }
     }
 
@@ -1011,16 +1017,12 @@ class PubkyRepo @Inject constructor(
         return pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(publicKey)
     }
 
-    // Drops an earlier sign-in's record too, so the next sign-in as this identity runs the removal again.
-    private suspend fun oweLegacyPaymentEndpointsRemoval(publicKey: String) {
+    // Keeps whether a removal the user asked for is still owed, so the next sign-in as this identity runs it. The mark
+    // 3.2 left ends with it, as it was about this identity and no later one.
+    private suspend fun noteLegacyWithdrawal(publicKey: String, isOwed: Boolean) {
         runSuspendCatching {
-            pubkyStore.update { data ->
-                val removed = data.legacyPaykitEndpointsRemoved
-                data.copy(
-                    legacyPaykitEndpointsRemoved =
-                    removed.filterNot { PubkyPublicKeyFormat.matches(it, publicKey) }.toSet(),
-                )
-            }
+            pubkyStore.update { it.withLegacyPaykitWithdrawal(publicKey, isOwed) }
+            settingsStore.update { it.copy(publicPaykitCleanupPending = false) }
         }.onFailure { Logger.warn("Failed to record an owed Paykit v0.1 endpoint removal", it, context = TAG) }
     }
 
@@ -2447,7 +2449,12 @@ class PubkyRepo @Inject constructor(
     private suspend fun stopSharingPublicEndpoints() {
         runSuspendCatching {
             settingsStore.update {
-                it.copy(sharesPublicPaykitEndpoints = false, hasConfirmedPublicPaykitEndpoints = false)
+                it.copy(
+                    sharesPublicPaykitEndpoints = false,
+                    hasConfirmedPublicPaykitEndpoints = false,
+                    // Pending while they were shared was no wish to remove them.
+                    publicPaykitCleanupPending = it.isPublicPaykitWithdrawalOwed,
+                )
             }
         }.onFailure { Logger.warn("Failed to clear public endpoint sharing", it, context = TAG) }
     }
@@ -4457,7 +4464,7 @@ class PubkyRepo @Inject constructor(
                     withTimeoutOrNull(SIGN_OUT_REVOKE_TIMEOUT) { signOutRemotely() }
                         ?: Logger.warn("Signed out before the homeserver ended the session", context = TAG)
                     endRingRequests()
-                    if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
+                    if (publicKey != null) noteLegacyWithdrawal(publicKey, isRemovalOwed)
                     // Forgets a session the homeserver didn't revoke, too.
                     val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
                     if (forgotten.isFailure && !deleteIdentityKeys()) {
@@ -4514,6 +4521,8 @@ class PubkyRepo @Inject constructor(
                 // The wallet can be open all the same, as at launch it doesn't wait for the session.
                 signingOut {
                     stopPaykitWallet()
+                    // Without the session nothing removes its Paykit v0.1 endpoints now: its next sign-in does.
+                    storedIdentityPublicKey()?.let { noteLegacyWithdrawal(it, isOwed = true) }
                     pubkyService.clearSessionAccess()
                     endRingRequests()
                     clearLocalState(isPaykitWalletStopped = true)
