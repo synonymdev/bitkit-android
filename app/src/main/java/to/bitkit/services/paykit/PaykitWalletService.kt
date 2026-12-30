@@ -1338,7 +1338,7 @@ class PaykitWalletService @Inject constructor(
         stop {
             if (nativeWallet !== open.wallet) return@stop
             beginIdentityEnd()
-            _signInId.update { it + 1 }
+            endSignInId()
             requests.get().forgetActions()
             removeNotifications()
             shutdownLocked()
@@ -2947,11 +2947,17 @@ class PaykitWalletService @Inject constructor(
         accountLoss.reset()
     }
 
+    // The sign-in counts as ended first: what the user was told of it goes with its number, and nothing more may come.
+    private fun endSignInId() {
+        hasSignedOut = true
+        _signInId.update { it + 1 }
+    }
+
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
         beginIdentityEnd()
         generation.incrementAndGet()
-        _signInId.update { it + 1 }
+        endSignInId()
         // At once, though [block] may have to wait for a start under way.
         openSigningWallet?.close()
         // So do the lists, as the wallet finishes its call and takes back what the identity shares before it closes.
@@ -2966,6 +2972,8 @@ class PaykitWalletService @Inject constructor(
      */
     fun endLists() {
         hasSignedOut = true
+        // Before that backup too, as it can wait for a server.
+        removeNotifications()
         requests.get().endAutomaticPayment()
         requests.get().forgetActions()
         requests.get().onStoreReplaced()

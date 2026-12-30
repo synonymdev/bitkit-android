@@ -81,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
@@ -192,6 +193,7 @@ import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executor
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -423,9 +425,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.signOut()
         sut.wipe()
 
-        // Each of them before the wallet closes and after.
-        verify(reminders, times(4)).removeAll()
-        verify(requestNotifications, times(4)).clear()
+        // Each of them at once, before the wallet closes and after.
+        verify(reminders, times(6)).removeAll()
+        verify(requestNotifications, times(6)).clear()
         verify(requests, times(2)).forgetActions()
         verify(allowances, times(2)).reset()
         verify(automaticPayments, times(2)).reset()
@@ -642,6 +644,49 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(service.nativeWallet)
         verifyBlocking(pubkyRepo) { ensureDispatchSession(eq("cc"), any()) }
         verifyBlocking(pubkyService) { publicKeyFromSecret("cc") }
+    }
+
+    @Test
+    fun `a sign-in with another pubky first ends the one before, until its own wallet can open`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var key = SECRET_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.failure(AppError("offline")))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        whenever(wallet.shutdown()).doSuspendableAnswer { delay(5.seconds) }
+        service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        val ends = signInEnds(service)
+
+        service.start(DISPATCH_ORIGIN)
+        assertSame(wallet, service.nativeWallet)
+        assertFalse(service.hasSignedOut)
+        assertEquals(emptyList(), ends)
+
+        key = "cc"
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertEquals(listOf(true), ends)
+        assertTrue(service.hasSignedOut)
+        verify(requestNotifications).clear()
+        assertFalse(start.isCompleted)
+
+        start.join()
+        assertNull(service.nativeWallet)
+        assertFalse(service.hasSignedOut)
+        assertEquals(listOf(true), ends)
+    }
+
+    /** Whether the sign-in counted as ended, each time its number moved on. */
+    private fun TestScope.signInEnds(service: PaykitWalletService): List<Boolean> {
+        val ends = mutableListOf<Boolean>()
+        // Runs as the number moves on, before anything that follows.
+        backgroundScope.launch(Executor { it.run() }.asCoroutineDispatcher()) {
+            service.signInId.drop(1).collect { ends += service.hasSignedOut }
+        }
+        return ends
     }
 
     @Test
@@ -1729,8 +1774,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val signOut = async { service.signOut() }
         runCurrent()
         // Nothing of the identity is told while that takes.
-        verify(requestNotifications).clear()
-        verify(reminders).removeAll()
+        verify(requestNotifications, times(2)).clear()
+        verify(reminders, times(2)).removeAll()
         signOut.await()
 
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
@@ -1763,10 +1808,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             runCurrent()
             assertSame(wallet, service.listedWallet)
             clearInvocations(requests, allowances)
+            val signInEnds = signInEnds(service)
 
             val ended = launch(start = CoroutineStart.UNDISPATCHED) { end(service) }
             runCurrent()
 
+            assertEquals(listOf(true), signInEnds)
             assertNull(service.listedWallet)
             verify(requests).forgetActions()
             verify(requests, atLeastOnce()).onStoreReplaced()
@@ -1788,6 +1835,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests).onStoreReplaced()
         verify(requests).notifyChanged()
         verify(allowances).reload()
+        // Nor does a notice stay visible until then.
+        verify(reminders).removeAll()
+        verify(requestNotifications).clear()
         assertSame(wallet, sut.nativeWallet)
         verify(wallet, never()).shutdown()
     }
@@ -15159,7 +15209,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
 
         assertFalse(signOut.isCompleted)
-        verify(requestNotifications).clear()
+        verify(requestNotifications, times(2)).clear()
         signOut.join()
     }
 

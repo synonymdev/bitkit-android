@@ -1888,6 +1888,14 @@ class PaykitAutomaticPaymentsTest {
         sut.onPaid("a2", PAYEE, 2_000uL)
 
         assertEquals(1, heard.size)
+
+        // The wallet closed, and the next identity's opens.
+        sut.reset()
+        hasSignedOut = false
+        sut.onPaid("a3", PAYEE, 3_000uL)
+
+        assertEquals(PaykitAllowanceEvent.PaidAutomatically("a3", PAYEE, 3_000uL), heard.last())
+        assertEquals(2, heard.size)
     }
 
     @Test
