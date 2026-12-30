@@ -2944,6 +2944,8 @@ class PaykitWalletService @Inject constructor(
      */
     fun endLists() {
         hasSignedOut = true
+        // Before that backup too, as it can wait for a server.
+        removeNotifications()
         requests.get().endAutomaticPayment()
         requests.get().forgetActions()
         requests.get().onStoreReplaced()

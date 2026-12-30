@@ -417,9 +417,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.signOut()
         sut.wipe()
 
-        // Each of them before the wallet closes and after.
-        verify(reminders, times(4)).removeAll()
-        verify(requestNotifications, times(4)).clear()
+        // Each of them at once, before the wallet closes and after.
+        verify(reminders, times(6)).removeAll()
+        verify(requestNotifications, times(6)).clear()
         verify(requests, times(2)).forgetActions()
         verify(allowances, times(2)).reset()
         verify(automaticPayments, times(2)).reset()
@@ -1766,8 +1766,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val signOut = async { service.signOut() }
         runCurrent()
         // Nothing of the identity is told while that takes.
-        verify(requestNotifications).clear()
-        verify(reminders).removeAll()
+        verify(requestNotifications, times(2)).clear()
+        verify(reminders, times(2)).removeAll()
         signOut.await()
 
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
@@ -1827,6 +1827,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests).onStoreReplaced()
         verify(requests).notifyChanged()
         verify(allowances).reload()
+        // Nor does a notice stay visible until then.
+        verify(reminders).removeAll()
+        verify(requestNotifications).clear()
         assertSame(wallet, sut.nativeWallet)
         verify(wallet, never()).shutdown()
     }
@@ -15177,7 +15180,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
 
         assertFalse(signOut.isCompleted)
-        verify(requestNotifications).clear()
+        verify(requestNotifications, times(2)).clear()
         signOut.join()
     }
 
