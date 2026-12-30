@@ -758,9 +758,6 @@ class PaykitWalletRequests internal constructor(
     /** Returns once no request is open to pay and nobody waits for a payment by hand. */
     suspend fun awaitNothingToPay() = awaited.awaitNoneByHandOrOpen()
 
-    /** Whether [awaitNothingToPay] would wait now. */
-    val isSomethingToPay: Boolean get() = awaited.isAnyByHandOrOpen
-
     /** Whether an Allowance is about to pay, so that what asks the wallet and can as well come after it waits. */
     val isAutomaticPaymentFirst: Boolean get() = awaited.isAutomaticFirst
 
@@ -3633,6 +3630,15 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun <T> editingRecord(wallet: NativeWallet, edit: suspend () -> T): T =
         reading(wallet, isOneRead = false) { edit() }
+
+    /**
+     * Makes the push [call] of [wallet]. Paykit reads the feed by itself in it only as long as it owes a first read, as
+     * after a restore. Without one nothing under an Allowance waits while the relay is asked.
+     */
+    suspend fun <T> callingPush(wallet: NativeWallet, call: suspend () -> T): T {
+        val owesRead = runSuspendCatching { wallet.restoreState().reconciling }.getOrDefault(true)
+        return if (owesRead) editingRecord(wallet, call) else call()
+    }
 
     private suspend fun <T> reading(
         wallet: NativeWallet,
