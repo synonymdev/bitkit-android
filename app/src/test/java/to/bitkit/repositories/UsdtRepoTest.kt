@@ -1266,6 +1266,23 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send whose block was replaced has the balance read again once it is confirmed anew`() = test {
+        val repo = syncedRepo()
+        suspend fun refresh(saved: UsdtTransfer, now: UsdtTransfer, balance: ULong) {
+            whenever(wallet.history()).thenReturn(listOf(saved))
+            whenever(wallet.refreshTransfers()).thenReturn(listOf(now))
+            whenever(wallet.balance()).thenReturn(5uL).thenReturn(balance)
+            repo.refresh(history = false, force = true).getOrThrow()
+            runCurrent()
+            assertEquals(balance, repo.state.value.balance)
+        }
+
+        refresh(outgoing(1uL), now = confirmed(), balance = 4uL)
+        refresh(confirmed(), now = outgoing(1uL), balance = 5uL)
+        refresh(outgoing(1uL), now = confirmed(), balance = 4uL)
+    }
+
+    @Test
     fun `a receipt found just before a wipe reads and marks nothing for the next wallet`() = test {
         val repo = syncedRepo()
         val sync = CompletableDeferred<Boolean>()

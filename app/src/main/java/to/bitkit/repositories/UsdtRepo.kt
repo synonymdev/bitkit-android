@@ -194,8 +194,12 @@ class UsdtRepo @Inject constructor(
     }
 
     /** Reads the balance for each send that was pending [before] and is confirmed [now]. */
-    private fun readBalanceAfterSends(before: List<UsdtTransfer>, now: List<UsdtTransfer>) =
-        now.filter { it.isConfirmed && before.isSendPending(it.id) }.forEach { readBalanceAfterPayment(it.id) }
+    private fun readBalanceAfterSends(before: List<UsdtTransfer>, now: List<UsdtTransfer>) {
+        // One whose block was replaced is pending again, and can be confirmed anew.
+        balanceReadFor.removeAll(now.pendingSends())
+        val pending = before.pendingSends()
+        now.filter { it.isConfirmed && it.id in pending }.forEach { readBalanceAfterPayment(it.id) }
+    }
 
     /**
      * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
@@ -551,8 +555,11 @@ class UsdtRepo @Inject constructor(
 
 private val UsdtTransfer.isConfirmed get() = status == UsdtTransferStatus.CONFIRMED
 
-private fun List<UsdtTransfer>.isSendPending(id: String) =
-    any { it.id == id && !it.isIncoming && it.status == UsdtTransferStatus.PENDING }
+private fun List<UsdtTransfer>.isSendPending(id: String) = any { it.id == id && it.isPendingSend }
+
+private fun List<UsdtTransfer>.pendingSends() = filter { it.isPendingSend }.mapTo(mutableSetOf()) { it.id }
+
+private val UsdtTransfer.isPendingSend get() = !isIncoming && status == UsdtTransferStatus.PENDING
 
 /** Whether a send to [recipient] in these transfers is still pending. */
 internal fun List<UsdtTransfer>.hasPendingSend(recipient: String): Boolean = any {
