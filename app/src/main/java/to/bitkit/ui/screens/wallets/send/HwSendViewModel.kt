@@ -100,11 +100,13 @@ class HwSendViewModel @Inject constructor(
         hwWalletRepo.warmUpKnownDevice(walletId)
     }
 
+    /** Signs [request] and sends it. A new signature needs [maySign] first, and one there is already doesn't. */
     fun signAndBroadcast(
         request: HwSendRequest,
         payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = { HwRequestPayment.NotSent },
         beginPaymentSubmission: () -> (() -> Unit) = { {} },
         session: Long? = null,
+        maySign: suspend () -> Boolean = { true },
     ) {
         if (isOperationInFlight) return
         // A different request ends it. Otherwise it lasts until a new transaction is signed and retained.
@@ -132,6 +134,7 @@ class HwSendViewModel @Inject constructor(
                         return@runCatching
                     }
                     if (pending == null) {
+                        if (!isAllowed(maySign)) return@runCatching
                         val signedTx = prepareSignedTransaction(
                             walletId = request.walletId,
                             address = request.address,
@@ -536,6 +539,17 @@ class HwSendViewModel @Inject constructor(
 
         ensureConnected(walletId)
         return signWithTimeoutCleanup(walletId, funding)
+    }
+
+    /** Asks [maySign] before the device is asked for anything, so the sheet may be left meanwhile. */
+    private suspend fun isAllowed(maySign: suspend () -> Boolean): Boolean {
+        val attempt = signingAttempt
+        _uiState.update { it.copy(isConnectingDevice = true) }
+        return try {
+            maySign()
+        } finally {
+            if (signingAttempt == attempt) _uiState.update { it.copy(isConnectingDevice = false) }
+        }
     }
 
     private suspend fun ensureConnected(walletId: String) {

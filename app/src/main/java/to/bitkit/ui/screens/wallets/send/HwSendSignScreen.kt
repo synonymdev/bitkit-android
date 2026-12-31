@@ -53,6 +53,7 @@ fun HwSendSignScreen(
     viewModel: HwSendViewModel,
     payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment,
     beginPaymentSubmission: () -> (() -> Unit),
+    maySign: suspend (session: Long) -> Boolean,
     onBack: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -87,7 +88,8 @@ fun HwSendSignScreen(
     BackHandler(onBack = onBackRequest)
 
     val signAndBroadcast = {
-        viewModel.signAndBroadcast(request, payRequest, beginPaymentSubmission, sendUiState.session)
+        val session = sendUiState.session
+        viewModel.signAndBroadcast(request, payRequest, beginPaymentSubmission, session) { maySign(session) }
     }
 
     HwSendSignContent(

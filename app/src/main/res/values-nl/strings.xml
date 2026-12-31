@@ -1777,6 +1777,8 @@
     <string name="hardware__remove_keep_error">Kon de tags van deze wallet niet in uw backup bewaren. Probeer het opnieuw, of verwijder de wallet zonder ze te bewaren.</string>
     <string name="hardware__rename_error">Kon de naam van de hardwarewallet niet wijzigen. Probeer het opnieuw.</string>
     <string name="hardware__search_error">Kon niet zoeken naar hardwarewallets. Controleer uw verbinding en probeer het opnieuw.</string>
+    <string name="hardware__send_already_paid_text">Deze factuur is al betaald via Lightning.</string>
+    <string name="hardware__send_already_paid_title">Al betaald</string>
     <string name="hardware__send_broadcast_failed_text">Controleer uw verbinding en probeer het opnieuw.</string>
     <string name="hardware__send_broadcast_failed_title">Betaling niet bevestigd</string>
     <string name="hardware__send_broadcast_uncertain_text">Uw transactie is mogelijk uitgezonden. Controleer uw activiteit voordat u het opnieuw probeert.</string>
@@ -1787,6 +1789,8 @@
     <string name="hardware__send_onchain_only_title">Bitcoin-adres vereist</string>
     <string name="hardware__send_open_connect">Trezor Connect openen</string>
     <string name="hardware__send_open_connect_jade">Ondertekenen met Jade</string>
+    <string name="hardware__send_payment_pending_text">Er is nog een Lightning-betaling voor deze factuur in behandeling. Opnieuw betalen kan leiden tot een dubbele betaling.</string>
+    <string name="hardware__send_payment_pending_title">Betaling in behandeling</string>
     <string name="hardware__send_sign_title">Ondertekenen met apparaat</string>
     <string name="hardware__verify_address">Verifiëren op apparaat</string>
     <string name="hardware__verify_address_error">Adresverificatie mislukt. Controleer het adres op uw apparaat en probeer het opnieuw.</string>

@@ -1785,6 +1785,8 @@
     <string name="hardware__remove_keep_error">Nie udało się zachować tagów tego portfela w kopii zapasowej. Spróbuj ponownie lub usuń go bez ich zachowywania.</string>
     <string name="hardware__rename_error">Nie udało się zmienić nazwy portfela sprzętowego. Spróbuj ponownie.</string>
     <string name="hardware__search_error">Nie udało się wyszukać portfeli sprzętowych. Sprawdź połączenie i spróbuj ponownie.</string>
+    <string name="hardware__send_already_paid_text">Ta faktura została już opłacona przez Lightning.</string>
+    <string name="hardware__send_already_paid_title">Już opłacona</string>
     <string name="hardware__send_broadcast_failed_text">Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="hardware__send_broadcast_failed_title">Płatność niepotwierdzona</string>
     <string name="hardware__send_broadcast_uncertain_text">Twoja transakcja mogła zostać rozgłoszona. Sprawdź swoją aktywność przed ponowną próbą.</string>
@@ -1795,6 +1797,8 @@
     <string name="hardware__send_onchain_only_title">Wymagany adres Bitcoin</string>
     <string name="hardware__send_open_connect">Otwórz Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Podpisz za pomocą Jade</string>
+    <string name="hardware__send_payment_pending_text">Płatność Lightning za tę fakturę jest nadal w toku. Ponowna zapłata może spowodować podwójną płatność.</string>
+    <string name="hardware__send_payment_pending_title">Płatność w toku</string>
     <string name="hardware__send_sign_title">Podpisz urządzeniem</string>
     <string name="hardware__verify_address">Zweryfikuj na urządzeniu</string>
     <string name="hardware__verify_address_error">Weryfikacja adresu nie powiodła się. Sprawdź adres na urządzeniu i spróbuj ponownie.</string>

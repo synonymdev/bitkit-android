@@ -195,6 +195,7 @@ import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
+import to.bitkit.nearby.isBolt11Invoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -743,8 +744,10 @@ class AppViewModel @Inject constructor(
 
     /** Whether [this] still counts at its turn, behind an event that took long. */
     private fun QueuedSendEvent.isCurrent() = when (event) {
-        // A paste or read must not start a payment once Send was closed.
-        SendEvent.Paste, is SendEvent.AddressContinue -> visit == sendVisit
+        // A paste or read must not start a payment once Send was closed, or while it tells of an earlier one.
+        SendEvent.Paste, is SendEvent.AddressContinue ->
+            visit == sendVisit && _sendUiState.value.refusedByEarlierSend == null
+
         SendEvent.SpeedAndFee -> screen == sendScreen
         // An amount or a balance is only for the payment it was picked for.
         is SendEvent.AmountChange, is SendEvent.AmountMax, SendEvent.AmountContinue, SendEvent.PaymentMethodSwitch,
@@ -2847,12 +2850,15 @@ class AppViewModel @Inject constructor(
     ): Boolean = decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
         ?.let { it.isPayee(lightningRepo.getLastKnownNodeId()) || it.isOwnSparkInvoice() } == true
 
+    /** The invoice of a code, which nothing is fetched for: anything else in its Lightning part is left out. */
+    private suspend fun decodeBolt11Param(params: Map<String, String>?): LightningInvoice? =
+        params?.get("lightning")?.removeLightningSchemes()?.takeIf(::isBolt11Invoice)?.let { decodeInvoice(it) }
+
     private suspend fun decodeLightningParam(params: Map<String, String>?): LightningInvoice? =
-        params?.get("lightning")?.let { bolt11 ->
-            runSuspendCatching { coreService.decode(bolt11) }.getOrNull()
-                ?.let { it as? Scanner.Lightning }
-                ?.invoice
-        }
+        params?.get("lightning")?.let { decodeInvoice(it) }
+
+    private suspend fun decodeInvoice(bolt11: String): LightningInvoice? =
+        (runSuspendCatching { coreService.decode(bolt11) }.getOrNull() as? Scanner.Lightning)?.invoice
 
     private fun showAddressValidationError(
         @StringRes titleRes: Int,
@@ -6284,7 +6290,16 @@ class AppViewModel @Inject constructor(
             )
             return
         }
+        val session = sendSession
+        val visit = sendVisit
         val hardwareWalletId = activeHardwareWalletId
+        val hardwareCodeInvoice = if (hardwareWalletId != null) decodeBolt11Param(invoice.params) else null
+        val earlier = hardwareCodeInvoice?.earlierSend(asksQuickPay = true)?.getOrNull()
+        if (hardwareWalletId != null) {
+            requireCurrentPaymentPreparation(walletGeneration)
+            if (isSendOver(session, visit)) throw CancellationException("Send of the code is over")
+        }
+        if (earlier != null) return refuseHardwareSend(session, visit, earlier)
         // With no amount the next screen is Amount, so it opens on the cached estimate and the exact maximum, which
         // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
         val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL
@@ -6377,6 +6392,7 @@ class AppViewModel @Inject constructor(
                 },
                 hardwareWalletId = hardwareWalletId,
                 hardwareAvailableSats = selectedMaxSendOnchain.takeIf { hardwareWalletId != null } ?: 0uL,
+                hardwareCodeInvoice = hardwareCodeInvoice,
                 fixedOnchainAmount = fixedOnchainAmount,
             )
         }
@@ -7544,6 +7560,9 @@ class AppViewModel @Inject constructor(
     /** Whether the Send of [session] closed or shows another payment by now, which no screen of that one may cover. */
     private fun isSendReplaced(session: Long) = session != sendSession
 
+    /** As [isSendReplaced], and already once another payment opens Send anew, which can take long to get ready. */
+    private fun isSendOver(session: Long, visit: Long) = isSendReplaced(session) || visit != sendVisit
+
     private fun showOnchainPaymentFailure(
         error: Throwable,
         session: Long,
@@ -7943,11 +7962,11 @@ class AppViewModel @Inject constructor(
 
     /**
      * The Lightning payment of the invoice that went through or still can. Fails when that can't be told, also within
-     * [EARLIER_SEND_TIMEOUT].
+     * [EARLIER_SEND_TIMEOUT]. With [asksQuickPay] one that QuickPay still has open is pending too.
      */
-    private suspend fun LightningInvoice.earlierSend(): Result<EarlierSend?> {
+    private suspend fun LightningInvoice.earlierSend(asksQuickPay: Boolean = false): Result<EarlierSend?> {
         // Left behind at the limit, as the node's list can't be stopped while it is read.
-        val asked = viewModelScope.async(bgDispatcher) { askEarlierSend() }
+        val asked = viewModelScope.async(bgDispatcher) { askEarlierSend(asksQuickPay) }
         return try {
             withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
                 ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
@@ -7957,7 +7976,7 @@ class AppViewModel @Inject constructor(
     }
 
     /** What the app knows itself comes first, as the rails can take too long to tell. */
-    private suspend fun LightningInvoice.askEarlierSend(): Result<EarlierSend?> {
+    private suspend fun LightningInvoice.askEarlierSend(asksQuickPay: Boolean): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
         if (synchronized(processedPaymentsLock) { hash in processedPayments }) {
             return Result.success(EarlierSend.Paid(hash))
@@ -7969,6 +7988,11 @@ class AppViewModel @Inject constructor(
             PaymentState.SUCCEEDED -> return Result.success(EarlierSend.Paid(hash))
             PaymentState.PENDING -> return Result.success(EarlierSend.Pending(hash))
             PaymentState.FAILED, null -> Unit
+        }
+        if (asksQuickPay) {
+            val isOpen = runSuspendCatching { hasOpenQuickPay() }
+                .onFailure { Logger.warn("Failed to look for an open QuickPay of an invoice", it, context = TAG) }
+            if (isOpen.getOrDefault(false)) return Result.success(EarlierSend.Pending(hash))
         }
         return lightningRepo.earlierSend(bolt11, hash).mapCatching { it ?: activity.map { null }.getOrThrow() }
     }
@@ -8799,6 +8823,12 @@ class AppViewModel @Inject constructor(
         ).also { requireCurrentPaymentPreparation(walletGeneration) }.getOrDefault(0u).toLong()
     }
 
+    /** Send is closed or opened anew, and what it told of its code goes with it. */
+    private fun endSendVisit() {
+        sendVisit++
+        _sendUiState.update { it.copy(refusedByEarlierSend = null) }
+    }
+
     private fun endSendSession() {
         endFundingSourceWait()
         sendSessions.update { it + 1 }
@@ -8827,11 +8857,16 @@ class AppViewModel @Inject constructor(
         usdtRepo.state.value.transfers.firstOrNull { it.id == transferId }
     }
 
+    /**
+     * Empties Send for the next payment. Without [startsPayment] none begins yet, so no rates are loaded and a payment
+     * being prepared goes on.
+     */
     suspend fun resetSendState(
         hardwareWalletId: String? = activeHardwareWalletId,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         payment: ContactPaymentContext? = null,
         selectedTags: ImmutableList<String> = persistentListOf(),
+        startsPayment: Boolean = true,
     ): Boolean {
         val request = payment?.request
         if (!canPrepareSend(walletGeneration)) return false
@@ -8839,11 +8874,11 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other opens while they
         // load.
-        if (hardwareWalletId != null) blocktankRepo.refreshInfo()
+        if (hardwareWalletId != null && startsPayment) blocktankRepo.refreshInfo()
         val rates = if (hardwareWalletId != null) knownFeeRates() else null
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
         if (!canPrepareSend(walletGeneration)) return false
-        if (payment == null) dropPaymentPreparation()
+        if (payment == null && startsPayment) dropPaymentPreparation()
         sendStateGeneration++
         endSendSession()
         cancelPreparedFeeReview()
@@ -9122,7 +9157,7 @@ class AppViewModel @Inject constructor(
             if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
                 if (_currentSheet.value is Sheet.Send) {
-                    sendVisit++
+                    endSendVisit()
                     // A send that starts anew has ended the one before it already.
                     if (sheetType !is Sheet.Send) endSendSession()
                 }
@@ -9166,7 +9201,7 @@ class AppViewModel @Inject constructor(
             if (isRunningScan.get() != true) cancelSendVisitScan() else sendVisitScanJob = null
             cancelAddressValidation()
             hasLeftSendRecipient = true
-            sendVisit++
+            endSendVisit()
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.
             endSendSession()
@@ -9506,6 +9541,38 @@ class AppViewModel @Inject constructor(
     }
 
     fun beginHardwarePaymentSubmission(): () -> Unit = beginPaymentSubmission()
+
+    /**
+     * Whether a hardware wallet may sign the send of [session]: not when the invoice of its code was paid or can still
+     * be paid over Lightning, which Send tells then. It may when nobody can tell.
+     */
+    suspend fun maySignHardwareSend(session: Long): Boolean {
+        val visit = sendVisit
+        if (isSendReplaced(session)) return false
+        val invoice = _sendUiState.value.hardwareCodeInvoice ?: return true
+        val earlier = invoice.earlierSend(asksQuickPay = true).getOrNull()
+        if (earlier != null) refuseHardwareSend(session, visit, earlier)
+        return earlier == null && !isSendOver(session, visit)
+    }
+
+    private suspend fun refuseHardwareSend(session: Long, visit: Long, earlier: EarlierSend) =
+        // Where Send is closed and opened anew, so the next one never gets this
+        withContext(Dispatchers.Main.immediate) {
+            if (!isSendOver(session, visit)) _sendUiState.update { it.copy(refusedByEarlierSend = earlier) }
+        }
+
+    /** The user read that the code was paid or is pending over Lightning: nothing of it stays for the next one. */
+    fun onEarlierSendRead() {
+        val state = _sendUiState.value
+        if (state.refusedByEarlierSend == null) return
+        val visit = sendVisit
+        _sendUiState.update { it.copy(refusedByEarlierSend = null) }
+        setSendEffect(SendEffect.ReturnToCodeEntry)
+        viewModelScope.launch {
+            // Another payment opened meanwhile resets it itself
+            scanMutex.withLock { if (!isSendOver(state.session, visit)) resetSendState(startsPayment = false) }
+        }
+    }
 
     private fun beginPaymentSubmission(): () -> Unit {
         val submission = Any()
@@ -10317,6 +10384,10 @@ data class SendUiState(
     val requiresAmountReview: Boolean = false,
     /** The amount of a scanned on-chain request; the payee set it, so it cannot be edited. */
     val fixedOnchainAmount: ULong? = null,
+    /** The invoice of a code read in a hardware wallet's own Send, which pays the code's address. */
+    val hardwareCodeInvoice: LightningInvoice? = null,
+    /** The code's Lightning payment that keeps the hardware wallet from paying it, told until the user read it. */
+    val refusedByEarlierSend: EarlierSend? = null,
     /** What Spending pays, kept while another balance pays the [fixedOnchainAmount] instead. */
     val spendingAmount: ULong? = null,
     /** Whether a first payment waits for a swipe: what it pays isn't all known, or the user picked another balance. */
@@ -10575,6 +10646,9 @@ sealed class SendEffect {
 
     /** Shows the review again, ready for another swipe, as the last one paid nothing. */
     data object ReviewAgain : SendEffect()
+
+    /** Shows the screen the last code was entered on, for another one. */
+    data object ReturnToCodeEntry : SendEffect()
 }
 
 sealed class MainScreenEffect {

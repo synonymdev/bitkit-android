@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.ViewModelStore
@@ -39,6 +40,7 @@ import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.LocalSettingsViewModel
@@ -329,6 +331,87 @@ class SendSheetNavigationTest {
         verify(app, never()).onSendSuccess(any(), any(), any(), any())
         verify(app, never()).onPaymentResultShown(true)
         verify(hardware, times(late.size)).completeBroadcast()
+    }
+
+    @Test
+    fun `Send tells that a code was paid or is pending over Lightning and has one button`() {
+        // There already when Send is drawn, as after picking a picture
+        val state = MutableStateFlow(SendUiState(refusedByEarlierSend = EarlierSend.Paid("hash")))
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn state
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn MutableSharedFlow()
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.ComingSoon) }
+        }
+        val pendingText = "A Lightning payment for this invoice is still pending. " +
+            "Paying again could result in a double payment."
+        val texts = mapOf(
+            EarlierSend.Paid("hash") to ("Already Paid" to "This invoice has already been paid via Lightning."),
+            EarlierSend.Pending("hash") to ("Payment Pending" to pendingText),
+        )
+        for ((earlier, titleAndText) in texts) {
+            val (title, text) = titleAndText
+            clearInvocations(app)
+            ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+            state.value = SendUiState(refusedByEarlierSend = earlier)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(title).assertExists()
+            composeRule.onNodeWithText(text).assertExists()
+            composeRule.onNodeWithTag("DialogCancel").assertDoesNotExist()
+
+            composeRule.onNodeWithTag("DialogConfirm").performClick()
+            composeRule.waitForIdle()
+            verify(app).onEarlierSendRead()
+
+            state.value = SendUiState()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(title).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun `another code is entered on the screen the last one was entered on`() {
+        val signing = arrayOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.HardwareSign(0L))
+        val cases = listOf(
+            listOf(SendRoute.Recipient) to false,
+            listOf(SendRoute.Recipient, *signing) to false,
+            listOf(SendRoute.Recipient, SendRoute.Address) to true,
+            listOf(SendRoute.Recipient, SendRoute.Address, *signing) to true,
+            // The result of another send replaced every screen before it
+            listOf(SendRoute.Success) to false,
+        )
+        for ((routes, isTyped) in cases) {
+            val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
+                navigatorProvider.addNavigator(ComposeNavigator())
+                graph = createGraph(startDestination = routes.first()) {
+                    composable<SendRoute.Recipient> {}
+                    composable<SendRoute.Address> {}
+                    composable<SendRoute.Amount> {}
+                    composable<SendRoute.Confirm> {}
+                    composable<SendRoute.HardwareSign> {}
+                    composable<SendRoute.Success> {}
+                }
+            }
+            routes.drop(1).forEach { navController.navigateTo(it) }
+
+            navController.returnToCodeEntry()
+
+            val shown = requireNotNull(navController.currentDestination)
+            assertEquals(isTyped, shown.hasRoute<SendRoute.Address>(), "$routes")
+            assertEquals(!isTyped, shown.hasRoute<SendRoute.Recipient>(), "$routes")
+            assertEquals(!isTyped, navController.previousBackStackEntry == null, "$routes")
+        }
     }
 
     @Test
