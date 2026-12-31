@@ -5193,6 +5193,25 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice spark reports paid while the node is still asked counts as paid`() = test {
+        val kept = mapOf(
+            "none known" to AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = 1L),
+            "can't tell" to AppCacheData(),
+        )
+        for ((name, cache) in kept) {
+            var isToldPaid = false
+            whenever(sparkRepo.isToldPaid("hash")).thenAnswer { isToldPaid }
+            val history = flow {
+                isToldPaid = true
+                emit(cache)
+            }
+            whenever(cacheStore.data).thenReturn(history)
+
+            assertEquals(EarlierSend.Paid("hash"), sut.earlierSend("bolt11", "hash").getOrThrow(), name)
+        }
+    }
+
+    @Test
     fun `an earlier send of an invoice from before a restore can't be told by its expiry`() = test {
         startNodeForTesting()
         whenever(lightningService.listPayments()).thenReturn(emptyList())

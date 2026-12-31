@@ -6296,12 +6296,16 @@ class AppViewModel @Inject constructor(
         val session = sendSession
         val visit = sendVisit
         val hardwareWalletId = activeHardwareWalletId
+        // Another payment can open over a hardware wallet's own Send whenever this waits.
+        val requireHardwareSend = {
+            if (hardwareWalletId != null && isSendOver(session, visit)) {
+                throw CancellationException("Send of the code is over")
+            }
+        }
         val hardwareCodeInvoice = if (hardwareWalletId != null) decodeBolt11Param(invoice.params) else null
         val earlier = hardwareCodeInvoice?.earlierSend(asksQuickPay = true)?.getOrNull()
-        if (hardwareWalletId != null) {
-            requireCurrentPaymentPreparation(walletGeneration)
-            if (isSendOver(session, visit)) throw CancellationException("Send of the code is over")
-        }
+        if (hardwareWalletId != null) requireCurrentPaymentPreparation(walletGeneration)
+        requireHardwareSend()
         if (earlier != null) return refuseHardwareSend(session, visit, earlier)
         // With no amount the next screen is Amount, so it opens on the cached estimate and the exact maximum, which
         // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
@@ -6379,6 +6383,7 @@ class AppViewModel @Inject constructor(
                 walletGeneration = walletGeneration,
             )
         }
+        requireHardwareSend()
         _sendUiState.update {
             it.copy(
                 address = invoice.address,
@@ -7970,21 +7975,28 @@ class AppViewModel @Inject constructor(
     private suspend fun LightningInvoice.earlierSend(asksQuickPay: Boolean = false): Result<EarlierSend?> {
         // Left behind at the limit, as the node's list can't be stopped while it is read.
         val asked = viewModelScope.async(bgDispatcher) { askEarlierSend(asksQuickPay) }
-        return try {
+        val told = try {
             withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
                 ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
         } finally {
             asked.cancel()
         }
+        if (told.getOrNull() != null) return told
+        // It can go through, or be found pending, while it is looked for.
+        return recordedSend(paymentHash.toHex())?.let { Result.success(it) } ?: told
+    }
+
+    /** The payment of the invoice with [paymentHash] by what the app itself recorded since it started. */
+    private fun recordedSend(paymentHash: String): EarlierSend? = when {
+        synchronized(processedPaymentsLock) { paymentHash in processedPayments } -> EarlierSend.Paid(paymentHash)
+        pendingPaymentRepo.isPending(paymentHash) -> EarlierSend.Pending(paymentHash)
+        else -> null
     }
 
     /** What the app knows itself comes first, as the rails can take too long to tell. */
     private suspend fun LightningInvoice.askEarlierSend(asksQuickPay: Boolean): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
-        if (synchronized(processedPaymentsLock) { hash in processedPayments }) {
-            return Result.success(EarlierSend.Paid(hash))
-        }
-        if (pendingPaymentRepo.isPending(hash)) return Result.success(EarlierSend.Pending(hash))
+        recordedSend(hash)?.let { return Result.success(it) }
         val activity = activityRepo.getActivity(hash)
         val sent = (activity.getOrNull() as? Activity.Lightning)?.v1?.takeIf { it.txType == PaymentType.SENT }
         when (sent?.status) {

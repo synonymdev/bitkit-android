@@ -7768,7 +7768,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a payment request opened over a hardware wallet's own Send gets nothing of its code`() = test {
         whenever { paykitRequests.destinations(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
-        for (name in listOf("told already", "still looked for", "not decoded")) {
+        for (name in listOf("told already", "still looked for", "not sent before", "not decoded")) {
             val uri = openHardwareSend()
             val paid = KnownSend.PAID_ON_A_RAIL.stub()
             val answer = CompletableDeferred<Unit>()
@@ -7784,6 +7784,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     throw AppError("no invoice")
                 }
             }
+            if (name == "not sent before") {
+                null.stub()
+                whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.doSuspendableAnswer {
+                    answer.await()
+                    Result.success(48_000uL)
+                }
+            }
             sut.onScanResult(uri)
             runCurrent()
 
@@ -7796,6 +7803,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertNull(sut.sendUiState.value.refusedByEarlierSend, name)
             assertEquals("", sut.sendUiState.value.address, name)
+            assertNull(sut.sendUiState.value.hardwareCodeInvoice, name)
             sut.onEarlierSendRead()
             advanceTimeBy(1.seconds)
             assertEquals<Sheet?>(sheet, sut.currentSheet.value, name)
@@ -7927,6 +7935,51 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceTimeBy(200.milliseconds)
         assertTrue(maySign.await())
         assertHardwarePays("Before signing")
+    }
+
+    @Test
+    fun `a payment recorded while it is looked for keeps a hardware wallet from paying`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        null.stub()
+        var isPending = false
+        whenever(pendingPaymentRepo.isPending(hash)).thenAnswer { isPending }
+        var answer: suspend () -> Result<EarlierSend?> = { Result.success(null) }
+        whenever(lightningRepo.earlierSend(HARDWARE_CODE_INVOICE, hash)).doSuspendableAnswer { answer() }
+        val pendingCases = mapOf<String, suspend () -> Result<EarlierSend?>>(
+            "none known" to { Result.success(null) },
+            "can't tell" to { Result.failure(AppError("no answer")) },
+            "takes long" to { awaitCancellation() },
+        )
+        for ((name, told) in pendingCases) {
+            isPending = false
+            answer = {
+                isPending = true
+                told()
+            }
+
+            sut.onScanResult(uri)
+            advanceUntilIdle()
+
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+        }
+
+        isPending = false
+        answer = {
+            val details = NewTransactionSheetDetails(
+                type = NewTransactionSheetType.LIGHTNING,
+                direction = NewTransactionSheetDirection.SENT,
+                paymentHashOrTxId = hash,
+                sats = 2_000,
+            )
+            sut.onSendSuccess(details, isReplaced = true)
+            Result.success(null)
+        }
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+        assertEquals(EarlierSend.Paid(hash), sut.sendUiState.value.refusedByEarlierSend)
     }
 
     @Test

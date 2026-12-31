@@ -2685,6 +2685,10 @@ class LightningRepo @Inject constructor(
             node.cancel()
             spark.cancel()
         }
+    }.let {
+        // Spark can report it as paid after its own answer, while the node was still asked.
+        val isPaidMeanwhile = it.getOrNull() == null && sparkRepo.isToldPaid(paymentHash)
+        if (isPaidMeanwhile) Result.success(EarlierSend.Paid(paymentHash)) else it
     }.onFailure {
         Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
     }
