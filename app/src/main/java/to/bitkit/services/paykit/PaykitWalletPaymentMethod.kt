@@ -726,6 +726,7 @@ class PaykitWalletPaymentMethod(
             createdAtMs = clock.nowMs(),
             paysFor = plan?.request?.key,
             payee = payment.payee.toHex(),
+            payer = payment.payer.toHex(),
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
@@ -947,6 +948,7 @@ class PaykitWalletPaymentMethod(
             createdAtMs = clock.nowMs(),
             paysFor = plan?.request?.key,
             payee = payment.payee.toHex(),
+            payer = payment.payer.toHex(),
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
             usdtPayer = payer,
@@ -1083,8 +1085,10 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun lightningOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
-        // The payment hash is saved right before the send leaves, so once `pay` stopped without one nothing went out.
-        val paymentHash = attempt.paymentHash ?: return endUnpaid(lookup, "never sent")
+        // The payment hash and then the send's admission are saved right before it leaves, so once `pay` stopped
+        // without both nothing went out, whatever the rails show of an earlier try of the invoice.
+        val paymentHash = attempt.paymentHash?.takeUnless { attempt.awaitsLightningAdmission }
+            ?: return endUnpaid(lookup, "never sent")
         val payment = runSuspendCatching { rails.lightningPayment(paymentHash, attempt.lightningRail) }
             .getOrElse { return MethodOutcome.Pending }
             ?: return if (isNeverSent(attempt)) endUnpaid(lookup, "never sent") else MethodOutcome.Pending

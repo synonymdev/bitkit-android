@@ -30,6 +30,9 @@ class PrivatePaykitContactResolver @Inject constructor(
         return receivedPaymentContacts().contactsForPaymentHash(paymentHash).singleOrNull()
     }
 
+    /** See [PaykitWalletRequests.failuresPaidAgain]. */
+    suspend fun failuresPaidAgain(): Map<String, Long> = requests.get().failuresPaidAgain()
+
     /** Whether this wallet gave [address] to a contact, with a request or otherwise, so it is one of its own. */
     suspend fun isGivenAddress(address: String): Boolean = withContext(ioDispatcher) {
         addressReservationRepo.get().contacts(forAddresses = listOf(address)).isNotEmpty() ||

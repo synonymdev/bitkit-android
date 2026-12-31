@@ -434,6 +434,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { signInId } doReturn signInId
         on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
         on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
+        on { listedWallet } doReturn mock()
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
@@ -24368,6 +24369,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         app.onFocusChanged(main, true)
         runCurrent()
         assertQueued()
+        assertEquals("ContactPaymentUnclearToast", toasts.currentToast.value?.testTag)
+        verifyBlocking(paykitRequests) { noteToldUnclear(testPublicKey) }
+    }
+
+    @Test
+    fun `an earlier payment without an end isn't told while no open wallet can note it`() = test {
+        whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(PaykitContactHold.UNCLEAR)
+        // The launch screen is gone by then.
+        advanceTimeBy(2.seconds)
+        bringToFront()
+        val toasts = showToasts()
+        val wallet = paykitWalletService.listedWallet
+        whenever(paykitWalletService.listedWallet).thenReturn(null)
+
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(paykitRequests, never()) { noteToldUnclear(any()) }
+
+        whenever(paykitWalletService.listedWallet).thenReturn(wallet)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
         assertEquals("ContactPaymentUnclearToast", toasts.currentToast.value?.testTag)
         verifyBlocking(paykitRequests) { noteToldUnclear(testPublicKey) }
     }

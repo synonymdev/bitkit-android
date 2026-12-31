@@ -595,7 +595,7 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `a journal saved before attempts named their Allowance still loads`() {
+    fun `a journal saved before attempts named their Allowance or who pays still loads`() {
         file.writeText(
             """
             [{"attemptId":"attempt","endpoint":"btc-lightning-bolt11","payload":"$INVOICE","amountValue":"0.00001",
@@ -607,6 +607,7 @@ class PaykitWalletPaymentMethodTest {
 
         assertEquals(PaykitMethodAttempt.State.PAID, attempt.state)
         assertNull(attempt.allowance)
+        assertNull(attempt.payer)
     }
 
     @Test
@@ -978,20 +979,20 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `the journal names who is paid before anything leaves, from any balance`() = runTest {
+    fun `the journal names who pays and who is paid before anything leaves, from any balance`() = runTest {
         val usdt = FakeUsdt(spendable = 2_000_000uL)
         val sut = method(usdt)
 
         for ((plan, payment) in reviewedPayments()) {
             rails.reviewed = destination(payment)
             rails.plan = plan
-            var savedPayee: String? = null
-            rails.beforeCheck = { savedPayee = journal().attempt(payment.attemptId)?.payee }
+            var saved: PaykitMethodAttempt? = null
+            rails.beforeCheck = { saved = journal().attempt(payment.attemptId) }
             usdt.beforeCheck = rails.beforeCheck
 
             sut.pay(payment)
 
-            assertEquals(PAYEE.toHex(), savedPayee, payment.attemptId)
+            assertEquals(PAYER.toHex() to PAYEE.toHex(), saved?.payer to saved?.payee, payment.attemptId)
         }
     }
 
@@ -1935,6 +1936,20 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a payment the app died in while its send was still prepared ends unpaid at the next start`() = runTest {
+        val earlier = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 7_000L)
+        for ((rail, listed) in LightningRail.entries.flatMap { listOf(it to null, it to earlier) }) {
+            dieSending(rail, nodeRecordMs = listed?.timestampMs, isLeaving = false)
+            rails.lightning = listed
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt("attempt")?.state, "$rail $listed")
+
+            assertEquals(MethodOutcome.Failed, sut.payment("attempt"), "$rail $listed")
+            assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state, "$rail $listed")
+        }
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
     fun `an on-chain payment the app died in before its rail had it on record ends unpaid at the next start`() =
         runTest {
             val stops = listOf(
@@ -2010,11 +2025,16 @@ class PaykitWalletPaymentMethodTest {
     }
 
     // Pays until [rail] is about to send, where the app dies: then only the journal's file is left.
-    private suspend fun CoroutineScope.dieSending(rail: LightningRail, nodeRecordMs: Long? = null) {
+    private suspend fun CoroutineScope.dieSending(
+        rail: LightningRail,
+        nodeRecordMs: Long? = null,
+        isLeaving: Boolean = true,
+    ) {
         file.delete()
         journal = journal()
         rails.lightningRail = rail
         rails.nodeRecordMs = nodeRecordMs
+        rails.isLeaving = isLeaving
         rails.onPay = { awaitCancellation() }
         launch(start = CoroutineStart.UNDISPATCHED) {
             method().pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
@@ -3408,6 +3428,7 @@ class PaykitWalletPaymentMethodTest {
         var lnurlAsked: Pair<String, ULong>? = null
         var lightningTags = emptyList<String>()
         val begun = mutableListOf<String>()
+        var isLeaving = true
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
         val sparkOnly = mutableListOf<Boolean>()
@@ -3483,7 +3504,7 @@ class PaykitWalletPaymentMethodTest {
             onLightning()
             if (isRefusedBeforeSubmit) throw requireNotNull(payError)
             beforeCheck()
-            beforeSubmit(PaykitLightningSubmission(lightningRail, nodeRecordMs))
+            beforeSubmit(PaykitLightningSubmission(lightningRail, nodeRecordMs, isLeaving))
             onPay()
             lightningSends++
             lightningFeeCaps += maxRoutingFeeMsats

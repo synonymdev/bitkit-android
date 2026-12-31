@@ -3375,8 +3375,8 @@ class AppViewModel @Inject constructor(
         job.invokeOnCompletion { _openingContact.update { null } }
     }
 
-    // It counts as told only once it can be read on the screen, so a payment never goes out with nobody told. A lock or
-    // the end of the sign-in ends it, and the next tap tells it again.
+    // It counts as told only once it can be read on the screen, so a payment never goes out with nobody told. Noting it
+    // takes the open wallet. A lock or the end of the sign-in ends it, and the next tap tells it again.
     private fun tellUnclearPayment(publicKey: String) {
         val signIn = paykitWalletService.currentSignIn ?: return
         val refusal = PaykitRefusal.EARLIER_UNCLEAR
@@ -3392,7 +3392,12 @@ class AppViewModel @Inject constructor(
         unclearPaymentJob?.cancel()
         unclearPaymentJob = viewModelScope.launch {
             merge(
-                showOnceReadable(toast, signIn) { paykitRequests.noteToldUnclear(publicKey) },
+                showOnceReadable(
+                    toast = toast,
+                    signIn = signIn,
+                    onTold = { paykitRequests.noteToldUnclear(publicKey) },
+                    canTell = { paykitWalletService.listedWallet != null },
+                ),
                 isAuthenticated.filterNot { it },
                 paykitWalletService.signedIn.filter { it != signIn },
             ).first()
@@ -4995,9 +5000,14 @@ class AppViewModel @Inject constructor(
     }
 
     // Emits once [toast] was on screen and [onTold] ran. While nothing can show it, as when the app is locked or not in
-    // front, or once the sign-in [signIn] ended, it isn't even queued.
+    // front, or once the sign-in [signIn] ended, it isn't even queued, nor while [canTell] says no.
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun showOnceReadable(toast: Toast, signIn: Long, onTold: suspend () -> Unit): Flow<Unit> {
+    private fun showOnceReadable(
+        toast: Toast,
+        signIn: Long,
+        onTold: suspend () -> Unit,
+        canTell: () -> Boolean = { true },
+    ): Flow<Unit> {
         var isTold = false
         return combine(
             isAuthenticated,
@@ -5007,7 +5017,7 @@ class AppViewModel @Inject constructor(
         ) { isUnlocked, isInFront, isSplashVisible, areDisabled ->
             isUnlocked && isInFront && !isSplashVisible && !areDisabled
         }.transformLatest { canRead ->
-            if (canRead && !isTold && paykitWalletService.currentSignIn == signIn) {
+            if (canRead && !isTold && paykitWalletService.currentSignIn == signIn && canTell()) {
                 // It can have shown just as the last try was cut short.
                 shownToast.update { shown -> shown.takeUnless { it == toast } }
                 showQueued(toast, shownToast)
