@@ -437,7 +437,6 @@ class LightningRepoTest : BaseUnitTest() {
             wipeCoordinator = { mock() },
             profileRemovalStore = to.bitkit.data.ProfileRemovalStore.inMemoryForTesting(),
             sparkRepo = sparkRepo,
-            storedPayments = storedPayments,
             sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
             backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
             vssClients = vssClients,
