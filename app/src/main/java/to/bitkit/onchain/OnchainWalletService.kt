@@ -1464,8 +1464,9 @@ class OnchainWalletService @Inject constructor(
             if (it !is OnchainLdkImportError || !it.isFinal) throw it
             // Whether the recovery scan stands in is decided for each account: one that owes no import owes none
             val message = "Found no index of ldk-node to import '${it::class.simpleName}'"
-            // Normal for a wallet that ldk-node cannot have run before
-            val isNormal = it is OnchainLdkImportError.EmptyStore && !storeTurn.withLock { record(open).importOwed }
+            // Normal for a wallet that ldk-node cannot have run before and whose store never held an index
+            val isNormal = it is OnchainLdkImportError.EmptyStore &&
+                storeTurn.withLock { record(open) }.run { !importOwed && imported.isEmpty() }
             if (isNormal) Logger.info(message, context = TAG) else Logger.error(message, context = TAG)
             null
         }
