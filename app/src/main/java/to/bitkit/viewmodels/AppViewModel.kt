@@ -557,6 +557,13 @@ class AppViewModel @Inject constructor(
     /** The sheet can outlast the wait until the payment opens Send. */
     private fun isSavingsWaiting() = _savingsWait.value != SavingsWait.NONE || _currentSheet.value is Sheet.SavingsWait
 
+    /** Send takes the place of the sheet itself. */
+    private fun endSavingsWaitSheet() {
+        if (isSendSheetShownOrPending()) return
+        closeSavingsWaitSheet()
+        if (_currentSheet.value == null && sheetTransitionJob?.isActive != true) showQueuedSheet()
+    }
+
     private fun closeSavingsWaitSheet() {
         if (_savingsWait.value == SavingsWait.NONE) _currentSheet.update { if (it is Sheet.SavingsWait) null else it }
     }
@@ -4510,11 +4517,8 @@ class AppViewModel @Inject constructor(
             admission.cancel()
             if (scheduledScan === nextScheduledScan) {
                 scheduledScan = null
-                // The sheet stays for a scan that replaced this one, and Send takes its place itself
-                if (!isSendSheetShownOrPending()) {
-                    closeSavingsWaitSheet()
-                    if (_currentSheet.value == null && sheetTransitionJob?.isActive != true) showQueuedSheet()
-                }
+                // The sheet stays for a scan that replaced this one
+                endSavingsWaitSheet()
             }
             if (nextJob.isCancelled) return@invokeOnCompletion clearCancelledContactContext(contactPaymentContext)
             viewModelScope.launch {
