@@ -1115,6 +1115,7 @@
     <string name="wallet__send_fee_error_max">Nie można dalej zwiększyć opłaty. W przeciwnym razie przekroczy połowę obecnego salda wejściowego.</string>
     <string name="wallet__send_fee_changed_not_sent">Opłata sieciowa jest wyższa niż potwierdzona, dlatego płatność nie została wysłana. Spróbuj ponownie.</string>
     <string name="wallet__send_amount_changed">Z oszczędności można teraz wysłać {amount}, a nie kwotę pokazaną na początku. Nic nie zostało wysłane. Przesuń ponownie, aby potwierdzić.</string>
+    <string name="wallet__send_server_unreachable">Bitkit nie mógł połączyć się z serwerem. Nic nie zostało wysłane. Spróbuj ponownie.</string>
     <string name="wallet__send_amount_changed_title">Kwota się zmieniła</string>
     <string name="wallet__send_fee_custom">Ustaw opłatę niestandardową</string>
     <string name="wallet__send_fee_total">₿ {feeSats} dla tej transakcji</string>

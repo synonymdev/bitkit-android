@@ -1116,6 +1116,7 @@
     <string name="wallet__send_fee_minimum">Diese Zahlung ersetzt eine frühere und braucht mindestens {rate} sat/vB. Es wurde nichts gesendet.</string>
     <string name="wallet__send_fee_changed_not_sent">Die Netzwerkgebühr ist höher als die von dir bestätigte, daher wurde die Zahlung nicht gesendet. Bitte versuche es erneut.</string>
     <string name="wallet__send_amount_changed">Vom Sparguthaben können jetzt {amount} gesendet werden, nicht der zuerst angezeigte Betrag. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.</string>
+    <string name="wallet__send_server_unreachable">Bitkit konnte den Server nicht erreichen. Es wurde nichts gesendet. Bitte versuche es erneut.</string>
     <string name="wallet__send_amount_changed_title">Betrag geändert</string>
     <string name="wallet__send_fee_custom">Benutzerdefinierte Gebühr festlegen</string>
     <string name="wallet__send_fee_total">₿ {feeSats} für diese Transaktion</string>

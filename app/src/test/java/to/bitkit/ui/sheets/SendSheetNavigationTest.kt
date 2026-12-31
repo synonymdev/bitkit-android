@@ -30,6 +30,7 @@ import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
@@ -52,6 +53,7 @@ class SendSheetNavigationTest {
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { hasSavingsHistory } doReturn MutableStateFlow(true)
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { savingsWait } doReturn MutableStateFlow(SavingsWait.NONE)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { pubkyContacts } doReturn MutableStateFlow(emptyList())
             on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())

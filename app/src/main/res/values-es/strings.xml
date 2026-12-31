@@ -1108,6 +1108,7 @@
     <string name="wallet__max_possible_fee_rate_msg">Reduce la comisión personalizada e inténtalo de nuevo.</string>
     <string name="wallet__send_fee_changed_not_sent">La comisión de red es más alta que la que confirmó, por lo que el pago no se envió. Por favor, inténtelo de nuevo.</string>
     <string name="wallet__send_amount_changed">Los ahorros ahora pueden enviar {amount}, no lo mostrado al principio. No se ha enviado nada. Deslice de nuevo para confirmar.</string>
+    <string name="wallet__send_server_unreachable">Bitkit no ha podido conectar con el servidor. No se ha enviado nada. Por favor, inténtelo de nuevo.</string>
     <string name="wallet__send_amount_changed_title">El importe ha cambiado</string>
     <string name="wallet__send_fee_custom">Fijar tarifa personalizada</string>
     <string name="wallet__send_fee_total">₿ {feeSats} para esta transacción</string>

@@ -1155,6 +1155,7 @@
     <string name="wallet__send_again_unknown">Enviado de nuevo. Bitkit está comprobando si la red lo tiene.</string>
     <string name="wallet__send_amount">Cantidad de Bitcoin</string>
     <string name="wallet__send_amount_changed">Los ahorros ahora pueden enviar {amount}, no lo que se mostró al principio. No se ha enviado nada. Desliza de nuevo para confirmar.</string>
+    <string name="wallet__send_server_unreachable">Bitkit no ha podido conectar con el servidor. No se ha enviado nada. Por favor, inténtalo de nuevo.</string>
     <string name="wallet__send_amount_changed_title">El importe ha cambiado</string>
     <string name="wallet__send_available">Disponible</string>
     <string name="wallet__send_available_spending">Disponible (para gasto)</string>

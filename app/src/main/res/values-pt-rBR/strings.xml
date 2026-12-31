@@ -1187,6 +1187,7 @@
     <string name="wallet__send_fee_and_speed">Taxa e velocidade</string>
     <string name="wallet__send_fee_changed_not_sent">A taxa de rede é maior do que a que você confirmou, então o pagamento não foi enviado. Por favor, tente novamente.</string>
     <string name="wallet__send_amount_changed">A poupança agora pode enviar {amount}, e não o valor exibido inicialmente. Nada foi enviado. Deslize novamente para confirmar.</string>
+    <string name="wallet__send_server_unreachable">O Bitkit não conseguiu se conectar ao servidor. Nada foi enviado. Por favor, tente novamente.</string>
     <string name="wallet__send_amount_changed_title">Valor alterado</string>
     <string name="wallet__send_fee_custom">Definir Taxa Personalizada</string>
     <string name="wallet__send_fee_error">Taxa Inválida</string>
