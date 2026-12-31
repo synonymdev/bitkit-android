@@ -630,7 +630,7 @@ class OnchainSendAttemptStore @Inject constructor(
         }
         val versions = current.candidateTxids.map { current.inputsOf(it, stored = null) }
         require(conflictsWithEvery(versions, receipt.inputs, current))
-        val newest = current.newestAmountSats ?: return requireAmount(current, receipt, known = null)
+        val newest = current.newestAmountSats ?: current.amountSats
         if (receipt.amountSats == newest) return
         require(!current.hasFixedAmount && receipt.amountSats < newest)
         // A fee bump may add a coin, a smaller amount pays its fee from the original ones

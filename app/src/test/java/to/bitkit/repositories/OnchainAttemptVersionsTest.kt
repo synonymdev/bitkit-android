@@ -212,6 +212,11 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
 
         assertNull(attempt.newestAmountSats)
         assertFailsWith<IllegalArgumentException> { attempt.retry(receipt(third, coinA, coinB, amount = 100_001uL)) }
+        // A smaller amount pays its fee from the original coins only, here too
+        assertFailsWith<IllegalArgumentException> {
+            attempt.retry(receipt(third, coinA, coinB, coinC, amount = 98_000uL))
+        }
+        assertEquals(attempt, store.current())
         val whole = attempt.retry(receipt(third, coinA, coinB))
         assertEquals(AMOUNT, whole.newestAmountSats)
 
