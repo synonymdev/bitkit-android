@@ -5282,7 +5282,7 @@ class LightningRepoTest : BaseUnitTest() {
             onchainSendAttemptStore.admit(
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
-                contactPublicKey = anyOrNull(),
+                contactPublicKey = anyOrNull(), isAmountFixed = any(),
             )
         }
             .thenReturn(attempt)
@@ -6035,7 +6035,7 @@ class LightningRepoTest : BaseUnitTest() {
         ).admit(
             any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
             anyOrNull(),
-            contactPublicKey = anyOrNull(),
+            contactPublicKey = anyOrNull(), isAmountFixed = any(),
         )
     }
 
@@ -6055,7 +6055,7 @@ class LightningRepoTest : BaseUnitTest() {
             onchainSendAttemptStore.admit(
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
-                contactPublicKey = anyOrNull(),
+                contactPublicKey = anyOrNull(), isAmountFixed = any(),
             )
         ).thenReturn(attempt)
         startNodeForTesting()
@@ -6676,7 +6676,7 @@ class LightningRepoTest : BaseUnitTest() {
                 verify(onchainSendAttemptStore).admit(
                     any(), isNull(), eq("order-1"), any(), any(), any(), any(), eq(true), anyOrNull(), any(),
                     eq(context), any(), anyOrNull(),
-                    contactPublicKey = anyOrNull(),
+                    contactPublicKey = anyOrNull(), isAmountFixed = eq(true),
                 )
                 preparedOutcome(OnchainSendOutcome.Unknown("ab".repeat(32)))
             }
@@ -7847,7 +7847,7 @@ class LightningRepoTest : BaseUnitTest() {
             onchainSendAttemptStore.admit(
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
-                contactPublicKey = anyOrNull(),
+                contactPublicKey = anyOrNull(), isAmountFixed = any(),
             )
         ).thenReturn(attempt)
         whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
@@ -7880,6 +7880,8 @@ class LightningRepoTest : BaseUnitTest() {
             beforeSendAttempt = any(),
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            // The user chose the maximum, also when it is sent as an amount
+            isAmountFixed = eq(false),
         )
         // A send of everything names no amount: the wallet decides it.
         verify(sendPreparer).prepare(

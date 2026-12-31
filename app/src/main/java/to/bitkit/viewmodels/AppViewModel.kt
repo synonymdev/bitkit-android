@@ -5004,7 +5004,8 @@ class AppViewModel @Inject constructor(
         _sendUiState.update {
             val isWalletOnchain = it.payMethod == SendMethod.ONCHAIN && it.hardwareWalletId == null
             it.copy(
-                isMaxAmount = isWalletOnchain && it.amount == amount,
+                // An amount from a code is never a payment of everything: a retry could make that one smaller
+                isMaxAmount = isWalletOnchain && it.isAmountEditable && it.amount == amount,
                 isHardwareMax = it.hardwareWalletId != null && it.amount == amount,
             )
         }

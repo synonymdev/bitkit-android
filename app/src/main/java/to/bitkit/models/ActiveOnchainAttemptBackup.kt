@@ -1,8 +1,11 @@
 package to.bitkit.models
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
@@ -35,6 +38,13 @@ data class ActiveOnchainAttemptBackup(
     val transfer: Transfer? = null,
     // A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     val sparkFunding: Boolean? = null,
+    // Read by hand, so that a wrong value in them never fails the backup it is in. A version whose entry is missing or
+    // wrong is unknown. When none of the three is there, every version pays the same and spends all original inputs.
+    val isAmountFixed: JsonElement? = null,
+    // txid to decimal string
+    val candidateAmounts: JsonElement? = null,
+    // txid to a list of [Input]
+    val candidateInputs: JsonElement? = null,
 ) {
     @Serializable
     data class Wallet(val kind: String = "software", val network: String, val binding: String, val sourceIndex: String)
@@ -137,8 +147,39 @@ data class ActiveOnchainAttemptBackup(
             candidateMiningFees = restoredMiningFees,
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
+            isAmountFixed = restoredIsAmountFixed(),
+            candidateAmounts = restoredAmounts().takeIf { hasVersionDetails() },
+            candidateInputs = restoredInputs().takeIf { hasVersionDetails() },
         )
     }
+
+    private fun hasVersionDetails() = isAmountFixed != null || candidateAmounts != null || candidateInputs != null
+
+    // A value that cannot be read must not let the payment get smaller
+    private fun restoredIsAmountFixed(): Boolean? = isAmountFixed?.let { field ->
+        (field as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: true
+    }
+
+    private fun restoredAmounts(): Map<String, ULong> = entriesOf(candidateAmounts) { value ->
+        unsigned((value as JsonPrimitive).also { require(it.isString) }.content)
+            .also { require(it > 0uL && it <= unsigned(amountSats)) }
+    }
+
+    private fun restoredInputs(): Map<String, List<OnchainOutpoint>> = entriesOf(candidateInputs) { value ->
+        (value as JsonArray).map { input ->
+            val (txid, vout) = listOf("txid", "vout").map { key ->
+                ((input as JsonObject)[key] as JsonPrimitive).also { require(it.isString) }.content
+            }
+            require(txid.matches(HEX) && unsigned(vout) <= UInt.MAX_VALUE.toULong())
+            OnchainOutpoint(txid, unsigned(vout).toUInt())
+        }.also { require(it.isNotEmpty() && it.distinct().size == it.size) }
+    }
+
+    /** The entries of [field] that name a version of this attempt and that [read] accepts. */
+    private fun <T : Any> entriesOf(field: JsonElement?, read: (JsonElement) -> T): Map<String, T> =
+        (field as? JsonObject).orEmpty().filterKeys { it in candidateTxids }.mapNotNull { (txid, value) ->
+            runCatching { read(value) }.getOrNull()?.let { txid to it }
+        }.toMap()
 
     fun validateProofs(proofs: List<PaykitPaymentStateBackup.Proof>, defaultWalletId: String) {
         val originalRequest = requestId ?: return
@@ -157,6 +198,9 @@ data class ActiveOnchainAttemptBackup(
 
     companion object {
         private val HEX = Regex("[0-9a-f]{64}")
+        private fun OnchainOutpoint.toJson() =
+            JsonObject(mapOf("txid" to JsonPrimitive(txid), "vout" to JsonPrimitive(vout.toString())))
+
         private fun unsigned(value: String): ULong {
             require(value.matches(Regex("0|[1-9][0-9]*")))
             return value.toULong()
@@ -199,6 +243,13 @@ data class ActiveOnchainAttemptBackup(
                     )
                 },
                 sparkFunding = true.takeIf { attempt.isSparkFunding },
+                isAmountFixed = attempt.isAmountFixed?.let(::JsonPrimitive),
+                candidateAmounts = attempt.candidateAmounts?.let { amounts ->
+                    JsonObject(amounts.mapValues { JsonPrimitive(it.value.toString()) })
+                },
+                candidateInputs = attempt.candidateInputs?.let { inputs ->
+                    JsonObject(inputs.mapValues { entry -> JsonArray(entry.value.map { it.toJson() }) })
+                },
             )
             wire.restored(network, binding, attempt.walletId, attempt.walletIndex)
             return wire

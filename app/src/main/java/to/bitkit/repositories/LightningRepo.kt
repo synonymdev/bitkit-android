@@ -3064,6 +3064,8 @@ class LightningRepo @Inject constructor(
                 beforeSendAttempt = beforeSendAttempt,
                 payerIdentity = payerIdentity,
                 contactPublicKey = contactPublicKey,
+                // Max is off for an amount from a code or a request, so only a payment of everything is not fixed
+                isAmountFixed = !isMaxAmount,
             )
         }.getOrElse {
             val error = if (it is OnchainSendBlockedError || it is OnchainSendAttemptUnreadableError) {

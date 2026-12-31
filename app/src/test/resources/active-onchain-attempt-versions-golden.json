@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "createdAt": 1791234000000,
+  "transfers": [],
+  "paykitPaymentState": {
+    "subscriptions": {},
+    "pendingProofs": [],
+    "activeOnchainAttempt": {
+      "version": 1,
+      "wallet": {
+        "kind": "software",
+        "network": "regtest",
+        "binding": "fe843546f607f38ba7b1e8fe479c3103139ebea5b83628cbaa465e41cf6cb6c0",
+        "sourceIndex": "0"
+      },
+      "attemptId": "550e8400-e29b-41d4-a716-446655440001",
+      "requestId": null,
+      "orderId": null,
+      "payerIdentity": null,
+      "address": "bcrt1qoriginal",
+      "amountSats": "100000",
+      "isMaxAmount": true,
+      "status": "unknown",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "rejectionReason": null,
+      "originalInputs": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": "0"
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": "1"
+        }
+      ],
+      "candidateTxids": [
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      ],
+      "feeRateSatsPerVByte": "2",
+      "followup": {
+        "feeSats": "360",
+        "tags": [
+          "original tag"
+        ],
+        "contact": null,
+        "createdAtMillis": "1791234000000",
+        "channelId": null
+      },
+      "transfer": null,
+      "candidateFeeRates": {
+        "abababababababababababababababababababababababababababababababab": "2",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "4"
+      },
+      "candidateMiningFees": {
+        "abababababababababababababababababababababababababababababababab": "360",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "440"
+      },
+      "isAmountFixed": false,
+      "candidateAmounts": {
+        "abababababababababababababababababababababababababababababababab": "100000",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "99000"
+      },
+      "candidateInputs": {
+        "abababababababababababababababababababababababababababababababab": [
+          {
+            "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+            "vout": "0"
+          },
+          {
+            "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+            "vout": "1"
+          }
+        ],
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": [
+          {
+            "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+            "vout": "0"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -88,9 +88,72 @@ data class OnchainSendAttempt(
     // What the payment really pays, when it was found as a transaction the journal did not build and pays another
     // amount than asked. [amountSats] stays the asked amount: released versions compare a started proof with it.
     val paidAmountSats: ULong? = null,
+    // Whether the recipient gets the asked amount or nothing. Null in an attempt that was made before this was kept.
+    val isAmountFixed: Boolean? = null,
+    // What each version the journal built pays and spends. Null in an attempt that was made before this was kept. In
+    // one that keeps them, a version without an entry is unknown.
+    val candidateAmounts: Map<String, ULong>? = null,
+    val candidateInputs: Map<String, List<OnchainOutpoint>>? = null,
 ) {
     /** What the payment pays the address: shown and stored as paid. A proof compares with [amountSats]. */
-    val paidSats: ULong get() = paidAmountSats ?: amountSats
+    val paidSats: ULong
+        get() = paidAmountSats ?: txid?.takeIf { hasPositiveEvidence }?.let(::amountOf) ?: amountSats
+
+    /**
+     * Whether a version may never pay less than asked. A transfer to Spending counts as fixed: what is claimed there
+     * for another amount is not known.
+     */
+    val hasFixedAmount: Boolean
+        get() = isAmountFixed ?: !isMaxAmount || requestId != null || orderId != null || isTransfer
+
+    /** An attempt that was made before the versions' amounts and inputs were kept. Every version pays the same then. */
+    private val isWithoutVersionDetails: Boolean
+        get() = isAmountFixed == null && candidateAmounts == null && candidateInputs == null
+
+    /** What the version [txid] pays the address, or null when the journal cannot tell. */
+    fun amountOf(txid: String): ULong? {
+        val version = txid.lowercase()
+        return candidateAmounts?.get(version)
+            ?: amountSats.takeIf { isWithoutVersionDetails && version in candidateTxids }
+    }
+
+    /**
+     * The coins the version [txid] spends, or null when neither the journal nor [stored], the details the wallet keeps
+     * of it, can tell, or when the two differ. In an attempt without version details every version spends all original
+     * coins.
+     */
+    fun inputsOf(txid: String, stored: List<OnchainOutpoint>?): Set<OnchainOutpoint>? {
+        val version = txid.lowercase()
+        val kept = candidateInputs?.get(version)?.toSet()
+        val told = stored?.toSet()?.takeIf { it.isNotEmpty() }
+        if (kept != null && told != null && kept != told) return null
+        return kept ?: told ?: originalInputs?.toSet()?.takeIf {
+            isWithoutVersionDetails && version in candidateTxids
+        }
+    }
+
+    /**
+     * Adds what the version of [receipt] pays and spends. One that is already listed keeps what it has. The first time
+     * this is kept in an older attempt its versions get the one amount they all pay, and the first its coins; what a
+     * later one spends is read from the wallet.
+     */
+    fun withVersionOf(receipt: OnchainPreparedReceipt): OnchainSendAttempt {
+        val version = receipt.txid.lowercase()
+        if (version in candidateTxids) return this
+        val amounts = candidateAmounts
+            ?: if (isWithoutVersionDetails) candidateTxids.associateWith { amountSats } else emptyMap()
+        val first = candidateTxids.firstOrNull()
+        val inputs = candidateInputs
+            ?: if (isWithoutVersionDetails && first != null && originalInputs != null) {
+                mapOf(first to originalInputs)
+            } else {
+                emptyMap()
+            }
+        return copy(
+            candidateAmounts = amounts + (version to receipt.amountSats),
+            candidateInputs = inputs + (version to receipt.inputs),
+        )
+    }
 
     /**
      * A request's payment that pays less than was asked proves nothing to the payee: it is finished as an ordinary
@@ -125,6 +188,8 @@ data class OnchainSendAttempt(
             localFollowupComplete = false,
             candidateTxids = own,
             candidateMiningFees = candidateMiningFees.filterKeys { it in own },
+            candidateAmounts = candidateAmounts?.filterKeys { it in own },
+            candidateInputs = candidateInputs?.filterKeys { it in own },
             // The follow-up carries the first transaction's fee, or 0 for one that is not known; never the fee of
             // the transaction that was found.
             backupFollowup = backupFollowup?.copy(feeSats = (candidateMiningFees[own.first()] ?: 0uL).toString()),
@@ -301,6 +366,7 @@ class OnchainSendAttemptStore @Inject constructor(
         beforeSendAttempt: suspend () -> Unit,
         payerIdentity: String? = null,
         contactPublicKey: String? = null,
+        isAmountFixed: Boolean = true,
     ): OnchainSendAttempt = withContext(ioDispatcher) {
         mutex.withLock {
             val walletIndex = lightningService.currentWalletIndex
@@ -331,6 +397,7 @@ class OnchainSendAttemptStore @Inject constructor(
                 payerIdentity = payerIdentity,
                 preparationPending = requestId != null,
                 initialDispatchAttempted = false,
+                isAmountFixed = isAmountFixed || requestId != null || orderId != null || isTransfer,
                 backupFollowup = ActiveOnchainAttemptBackup.Followup(
                     feeSats = "0",
                     tags = tags,
@@ -474,7 +541,7 @@ class OnchainSendAttemptStore @Inject constructor(
             }
             val existingFeeRate = current.candidateFeeRates[receipt.txid.lowercase()]
             require(existingFeeRate == null || existingFeeRate == feeRate)
-            current.copy(
+            current.withVersionOf(receipt).copy(
                 amountSats = receipt.amountSats,
                 originalInputs = current.originalInputs ?: receipt.inputs,
                 candidateTxids = (current.candidateTxids + receipt.txid.lowercase()).distinct(),
@@ -531,6 +598,8 @@ class OnchainSendAttemptStore @Inject constructor(
                             candidateTxids = current.candidateTxids - candidate,
                             candidateFeeRates = current.candidateFeeRates - candidate,
                             candidateMiningFees = current.candidateMiningFees - candidate,
+                            candidateAmounts = original.candidateAmounts,
+                            candidateInputs = original.candidateInputs,
                         )
                     }
                 )
@@ -587,6 +656,8 @@ class OnchainSendAttemptStore @Inject constructor(
                             candidateTxids = emptyList(),
                             candidateFeeRates = emptyMap(),
                             candidateMiningFees = emptyMap(),
+                            candidateAmounts = null,
+                            candidateInputs = null,
                             preparationPending = current.requestId != null,
                             initialDispatchAttempted = false,
                         )
@@ -795,6 +866,10 @@ class OnchainSendAttemptStore @Inject constructor(
                     candidateTxids = attempt.candidateTxids,
                     candidateFeeRates = attempt.candidateFeeRates,
                     candidateMiningFees = attempt.candidateMiningFees,
+                    // An older app writes the attempt back without them, so they do not tell operations apart.
+                    isAmountFixed = attempt.isAmountFixed,
+                    candidateAmounts = attempt.candidateAmounts,
+                    candidateInputs = attempt.candidateInputs,
                     backupFollowup = existing.backupFollowup?.copy(feeSats = attempt.backupFollowup?.feeSats.orEmpty()),
                     restoredFromBackup = attempt.restoredFromBackup,
                     preparationPending = attempt.preparationPending,
