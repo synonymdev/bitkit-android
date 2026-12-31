@@ -382,7 +382,7 @@ class SendPendingViewModel @Inject constructor(
                 onchainReadiness.state.map { it.lastSyncAt to it.isViewComplete },
                 openPayments.openPayments,
                 lightningRepo.onchainSendAttemptUpdates,
-                uiState.map { it.isAbandoning || it.isRecovering },
+                uiState.map { it.isAbandoning || it.isRecovering || it.isAskingCancel },
             ) { sync, payments, updates, isBusy -> listOf(sync, payments, updates, isBusy) }
                 .distinctUntilChanged()
                 .first { isOfferFinal(attempt) }
@@ -395,7 +395,7 @@ class SendPendingViewModel @Inject constructor(
         val state = _uiState.value
         if (state.recoveryAttempt?.attemptId != shown.attemptId || state.isCancelWaiting) return true
         // Its own work holds coins of the attempt
-        if (state.isAbandoning || state.isRecovering) return false
+        if (state.isAbandoning || state.isRecovering || state.isAskingCancel) return false
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
         if (!attempt.isUnresolved) return true
@@ -408,6 +408,7 @@ class SendPendingViewModel @Inject constructor(
             return true
         }
         if (isSpent) {
+            if (isUserDeciding) return false
             offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
             return true
         }
@@ -422,9 +423,13 @@ class SendPendingViewModel @Inject constructor(
         return false
     }
 
+    // What the open dialog asks stays as it is. Closing it, or agreeing, reads the offer again
+    private val isUserDeciding: Boolean get() = _uiState.value.let { it.isAskingCancel && !it.isAbandoning }
+
     /** Offers the cancel with the coins that are left while some are missing. True when that changed. */
     private suspend fun updateCoinOffer(attempt: OnchainSendAttempt): Boolean {
         val isMissing = paykitPaymentProofRepo.canCancelWithRemainingCoins(attempt)
+        if (isUserDeciding) return false
         val wasMissing = _uiState.value.isCoinMissing
         if (isMissing) {
             offerEnd(attempt) { it.copy(isCoinMissing = true) }
@@ -433,6 +438,7 @@ class SendPendingViewModel @Inject constructor(
         // An incomplete view does not tell that the coins are back
         if (!wasMissing || !onchainReadiness.state.value.isViewComplete) return false
         val hasEnded = hasRequestEnded(attempt)
+        if (isUserDeciding) return false
         _uiState.update { it.copy(isCoinMissing = false, abandonableAttempt = attempt.takeIf { hasEnded }) }
         if (!hasEnded) offerWhenRequestEnds(attempt)
         return true
@@ -447,6 +453,7 @@ class SendPendingViewModel @Inject constructor(
     private fun showCancelled() = _uiState.update {
         it.copy(
             isAbandoning = false,
+            isAskingCancel = false,
             abandoned = true,
             isCancelWaiting = false,
             abandonableAttempt = null,
@@ -459,6 +466,7 @@ class SendPendingViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 isAbandoning = false,
+                isAskingCancel = false,
                 isCancelWaiting = true,
                 isCoinMissing = false,
                 abandonableAttempt = null,
@@ -477,15 +485,19 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
+    fun askCancel() = _uiState.update { it.copy(isAskingCancel = it.abandonableAttempt != null) }
+
+    fun dismissCancel() = _uiState.update { it.copy(isAskingCancel = false) }
+
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
         val wait = onchainReadiness.waitForUser()
         if (wait != null && !_uiState.value.isSpentElsewhere) {
-            _uiState.update { it.copy(abandonError = wait.toAbandonError()) }
+            _uiState.update { it.copy(isAskingCancel = false, abandonError = wait.toAbandonError()) }
             return
         }
-        _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
+        _uiState.update { it.copy(isAbandoning = true, isAskingCancel = false, abandonError = null) }
         isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
@@ -496,8 +508,6 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
-    fun onCancelAskedAgain() = _uiState.update { it.copy(asksCancelAgain = false) }
-
     private suspend fun releaseExpired(shown: OnchainSendAttempt, requiresPin: Boolean, useBiometrics: Boolean) {
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
@@ -507,7 +517,8 @@ class SendPendingViewModel @Inject constructor(
             _uiState.update {
                 val isOffered = it.abandonableAttempt != null
                 it.copy(
-                    asksCancelAgain = isOffered,
+                    isAbandoning = false,
+                    isAskingCancel = isOffered,
                     abandonError = AbandonError.MayStillConfirm.takeUnless { isOffered },
                 )
             }
@@ -683,8 +694,8 @@ data class SendPendingUiState(
     val isSpentElsewhere: Boolean = false,
     /** Some of the payment's coins are missing: the others can cancel it, for any kind of send. */
     val isCoinMissing: Boolean = false,
-    /** The cancel changed after the user agreed to it, so it is asked again with its text of now. */
-    val asksCancelAgain: Boolean = false,
+    /** The dialog that asks before the cancel is open. Asked again when the cancel changed after the user agreed. */
+    val isAskingCancel: Boolean = false,
     /** Such a cancel was sent and is in no block yet, so the payment can still go through. */
     val isCancelWaiting: Boolean = false,
     /** The payment went through although a cancel was sent. */

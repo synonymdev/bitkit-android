@@ -644,12 +644,47 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.asksCancelAgain)
+        assertTrue(sut.uiState.value.isAskingCancel)
         assertTrue(sut.uiState.value.isCoinMissing)
         assertFalse(sut.uiState.value.isAbandoning)
         verify(paykitPaymentProofRepo, never()).abandonUnbroadcastOnchainPayment(any(), any(), any())
-        sut.onCancelAskedAgain()
-        assertFalse(sut.uiState.value.asksCancelAgain)
+    }
+
+    @Test
+    fun `the offer stays as it is while its dialog is open and is read again once it closes`() = test {
+        val original = offerCancel()
+        sut.askCancel()
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        syncEnds(1)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isAskingCancel)
+        assertFalse(sut.uiState.value.isCoinMissing)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        sut.dismissCancel()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isAskingCancel)
+        assertTrue(sut.uiState.value.isCoinMissing)
+    }
+
+    @Test
+    fun `a cancel that is gone when the user agrees tells so and sends nothing`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        syncEnds(1)
+        advanceUntilIdle()
+        sut.askCancel()
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(false)
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isAskingCancel)
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertEquals(AbandonError.MayStillConfirm, sut.uiState.value.abandonError)
+        verify(paykitPaymentProofRepo, never()).abandonUnbroadcastOnchainPayment(any(), any(), any())
     }
 
     @Test

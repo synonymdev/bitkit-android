@@ -129,12 +129,6 @@ fun SendPendingScreen(
         }
     }
 
-    var showAbandonConfirmation by remember { mutableStateOf(false) }
-    LaunchedEffect(uiState.asksCancelAgain) {
-        if (!uiState.asksCancelAgain) return@LaunchedEffect
-        showAbandonConfirmation = true
-        viewModel.onCancelAskedAgain()
-    }
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,
@@ -149,12 +143,9 @@ fun SendPendingScreen(
         } else {
             R.string.wallet__send_pending__abandon_done
         },
-        showConfirmation = showAbandonConfirmation,
-        onConfirm = { requiresPin, useBiometrics ->
-            showAbandonConfirmation = false
-            viewModel.abandonExpired(requiresPin, useBiometrics)
-        },
-        onDismiss = { showAbandonConfirmation = false },
+        showConfirmation = uiState.isAskingCancel,
+        onConfirm = viewModel::abandonExpired,
+        onDismiss = viewModel::dismissCancel,
         onClose = onClose,
     )
 
@@ -171,7 +162,6 @@ fun SendPendingScreen(
         onNavigateToPin,
         viewModel,
         beginPaymentReview,
-        showAbandonConfirmation,
         { rate, approve -> viewModel.retryOriginal(rate) { attempt, fee -> retryOriginal(attempt, fee, approve) } },
     ) { onRetry ->
         SendPendingContent(
@@ -192,7 +182,7 @@ fun SendPendingScreen(
             abandonTitle = uiState.abandonTitle,
             isCancelWaiting = uiState.isCancelWaiting,
             isAbandoning = uiState.isAbandoning,
-            onAbandon = { showAbandonConfirmation = true },
+            onAbandon = viewModel::askCancel,
             modifier = if (uiState.asksToKeepOpen) Modifier.keepScreenOn() else Modifier,
         )
     }
@@ -299,7 +289,6 @@ private fun RecoveryAuthorization(
     onNavigateToPin: () -> Unit,
     viewModel: SendPendingViewModel,
     beginPaymentReview: () -> (() -> Unit),
-    showAbandonConfirmation: Boolean,
     retryOriginal: (ULong, suspend (OnchainPreparedReceipt, List<SanityWarning>) -> Unit) -> Unit,
     content: @Composable (() -> Unit) -> Unit,
 ) {
@@ -313,7 +302,7 @@ private fun RecoveryAuthorization(
     val isBiometrySupported = rememberBiometricAuthSupported()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reviewing = (showFeeApproval && uiState.recoveryAttempt != null) ||
-        showAbandonConfirmation || uiState.recoveryApproval != null
+        uiState.isAskingCancel || uiState.recoveryApproval != null
     LaunchedEffect(reviewing, lifecycle, beginPaymentReview) {
         if (!reviewing) return@LaunchedEffect
         lifecycle.withPaymentReview(beginPaymentReview)
