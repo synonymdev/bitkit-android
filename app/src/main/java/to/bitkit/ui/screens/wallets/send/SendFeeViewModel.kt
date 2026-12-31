@@ -23,6 +23,7 @@ import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.WalletRepo
@@ -49,6 +50,7 @@ class SendFeeViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val currencyRepo: CurrencyRepo,
     private val walletRepo: WalletRepo,
+    private val hwWalletRepo: HwWalletRepo,
     private val settingsStore: SettingsStore,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -56,7 +58,6 @@ class SendFeeViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private lateinit var sendUiState: SendUiState
-    private var maxSatsPerVByte: UInt = MAX_VALUE
     private var maxFee: ULong = 0u
 
     fun init(sendUiState: SendUiState) {
@@ -77,7 +78,6 @@ class SendFeeViewModel @Inject constructor(
                     TransactionSpeed.Custom(satsPerVByte)
                 }
             }
-            calculateMaxSatPerVByte()
             val disabledRates = fees.filter { it.value.toULong() > maxFee }.keys.toImmutableSet()
             _uiState.update {
                 it.copy(
@@ -98,18 +98,13 @@ class SendFeeViewModel @Inject constructor(
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
         // Such an amount gets smaller with a higher fee
         if (sendUiState.paysHardwareMax) return halfBalance
-        // What such a wallet has left can't be told without the current fee
-        val isHardwareFeeUnknown = sendUiState.hardwareWalletId != null && (sendUiState.onchainFeeUi.sats ?: 0L) <= 0L
-        if (isHardwareFeeUnknown) return halfBalance
         val remainingFunds = totalBalance.safe() - sendUiState.onchainAmount.safe()
         return minOf(halfBalance, remainingFunds)
     }
 
     private fun payingBalance(): ULong {
-        if (sendUiState.hardwareWalletId == null) return walletRepo.balanceState.value.totalOnchainSats
-        // What it can send is already without the fee of the current speed
-        val currentFee = sendUiState.onchainFeeUi.sats?.toULong() ?: 0uL
-        return sendUiState.hardwareAvailableSats.safe() + currentFee.safe()
+        val hardwareWalletId = sendUiState.hardwareWalletId ?: return walletRepo.balanceState.value.totalOnchainSats
+        return hwWalletRepo.wallets.value.find { it.id == hardwareWalletId }?.fundingBalanceSats ?: 0uL
     }
 
     fun onKeyPress(key: String) {
@@ -122,6 +117,8 @@ class SendFeeViewModel @Inject constructor(
                 input = newInput,
                 isPresetSelected = false,
                 custom = TransactionSpeed.Custom(satsPerVByte),
+                // The check was for the rate before
+                shouldContinue = false,
             )
         }
         updateTotalFeeText()
@@ -129,14 +126,14 @@ class SendFeeViewModel @Inject constructor(
 
     fun validateCustomFee() {
         viewModelScope.launch {
-            val isValid = performValidation()
-            _uiState.update { it.copy(shouldContinue = isValid) }
+            val custom = _uiState.value.custom
+            val isValid = performValidation(custom?.satsPerVByte ?: 0u)
+            // Another rate can be typed while the fee of this one is looked up
+            _uiState.update { if (it.custom == custom) it.copy(shouldContinue = isValid) else it }
         }
     }
 
-    private suspend fun performValidation(): Boolean {
-        val satsPerVByte = _uiState.value.custom?.satsPerVByte ?: 0u
-
+    private suspend fun performValidation(satsPerVByte: UInt): Boolean {
         // TODO update to use minimum instead of slow when using mempool api
         val minSatsPerVByte = sendUiState.feeRates?.slow ?: 1u
         if (satsPerVByte < minSatsPerVByte) {
@@ -148,7 +145,7 @@ class SendFeeViewModel @Inject constructor(
             return false
         }
 
-        if (satsPerVByte > maxSatsPerVByte) {
+        if (!isAffordable(satsPerVByte)) {
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
                 title = context.getString(R.string.wallet__max_possible_fee_rate),
@@ -174,39 +171,39 @@ class SendFeeViewModel @Inject constructor(
             } ?: context.getString(R.string.wallet__send_fee_total).replace("{feeSats}", "$totalFee")
 
             _uiState.update {
-                it.copy(
-                    totalFeeText = totalFeeText,
-                )
+                if ((it.custom?.satsPerVByte ?: 0u) == satsPerVByte) it.copy(totalFeeText = totalFeeText) else it
             }
         }
     }
 
-    private fun calculateMaxSatPerVByte() {
-        viewModelScope.launch {
-            val feeFor1SatPerVByte = lightningRepo.calculateTotalFee(
+    private suspend fun isAffordable(satsPerVByte: UInt): Boolean {
+        // A hardware wallet can take other coins at another rate, so its fee at this one tells, unless it has none.
+        if (sendUiState.hardwareWalletId != null) feeAt(satsPerVByte)?.let { return it <= maxFee }
+        val feeFor1SatPerVByte = feeAt(1u) ?: 0uL
+        if (feeFor1SatPerVByte == 0uL) return satsPerVByte <= MAX_VALUE
+        return satsPerVByte <= (maxFee / feeFor1SatPerVByte).toUInt().coerceAtLeast(1u)
+    }
+
+    suspend fun calculateTotalFee(satsPerVByte: UInt): ULong = feeAt(satsPerVByte) ?: 0uL
+
+    /** What the wallet that pays has to pay at [satsPerVByte], null when that can't be told. */
+    private suspend fun feeAt(satsPerVByte: UInt): ULong? {
+        val hardwareWalletId = sendUiState.hardwareWalletId
+        val address = sendUiState.address
+        val rate = satsPerVByte.toULong()
+        return when {
+            hardwareWalletId == null -> lightningRepo.calculateTotalFee(
                 amountSats = sendUiState.onchainAmount,
-                address = sendUiState.address,
-                speed = TransactionSpeed.Custom(1u),
+                address = address.takeIf { it.isNotEmpty() },
+                speed = TransactionSpeed.Custom(satsPerVByte),
                 utxosToSpend = sendUiState.selectedUtxos,
                 feeRates = sendUiState.feeRates,
-            ).getOrDefault(0uL)
-
-            maxSatsPerVByte = if (feeFor1SatPerVByte > 0uL) {
-                (maxFee / feeFor1SatPerVByte).toUInt().coerceAtLeast(1u)
-            } else {
-                MAX_VALUE
-            }
-        }
-    }
-
-    suspend fun calculateTotalFee(satsPerVByte: UInt): ULong {
-        return lightningRepo.calculateTotalFee(
-            amountSats = sendUiState.onchainAmount,
-            address = sendUiState.address.takeIf { it.isNotEmpty() },
-            speed = TransactionSpeed.Custom(satsPerVByte),
-            utxosToSpend = sendUiState.selectedUtxos,
-            feeRates = sendUiState.feeRates,
-        ).getOrDefault(0u)
+            )
+            // Such an amount gets smaller with a higher fee
+            sendUiState.paysHardwareMax -> hwWalletRepo.maxSpendableFunding(hardwareWalletId, address, rate)
+                .map { payingBalance().safe() - it.safe() }
+            else -> hwWalletRepo.estimateFundingMiningFee(hardwareWalletId, address, sendUiState.onchainAmount, rate)
+        }.getOrNull()
     }
 }
 

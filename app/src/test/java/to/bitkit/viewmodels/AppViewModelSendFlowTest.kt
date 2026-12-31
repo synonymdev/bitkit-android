@@ -10492,6 +10492,81 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that expires while another balance pays its code is neither offered nor taken again`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        val hardware = SendFundingSource.Hardware(HARDWARE_WALLET_ID)
+        val returns = mapOf(
+            "balances" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+            "fee picker" to { sut.setSendEvent(SendEvent.SpeedAndFee) },
+        )
+        for (source in listOf(SendFundingSource.Savings, hardware)) {
+            for ((name, returnToSpending) in returns) {
+                val case = "$source, $name"
+                showUnifiedReview("lnbcrt1expiresaway")
+                var isExpired = false
+                val invoice = spy(lightningInvoice("lnbcrt1expiresaway", 2_000u))
+                whenever(invoice.isExpired).thenAnswer { isExpired }
+                setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice, fixedOnchainAmount = 3_000uL))
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
+                advanceUntilIdle()
+                assertTrue(isSpendingOffered(), case)
+                assertEquals(source == SendFundingSource.Savings, sut.sendUiState.value.canSwitchWallet, case)
+
+                isExpired = true
+                returnToSpending()
+                advanceUntilIdle()
+
+                val state = sut.sendUiState.value
+                assertEquals(SendMethod.ONCHAIN, state.payMethod, case)
+                assertEquals(HARDWARE_WALLET_ID.takeIf { source == hardware }, state.hardwareWalletId, case)
+                assertEquals("bcrt1qtest" to 3_000uL, state.address to state.amount, case)
+                assertFalse(isSpendingOffered(), case)
+                assertFalse(state.canSwitchWallet, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    @Test
+    fun `spending isn't taken for a code whose expired invoice was dropped before the tap`() = test {
+        val returns = mapOf(
+            "balances" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+        )
+        for ((name, returnToSpending) in returns) {
+            showUnifiedReview("lnbcrt1droppedbefore")
+            var isExpired = false
+            val invoice = spy(lightningInvoice("lnbcrt1droppedbefore", 2_000u))
+            whenever(invoice.isExpired).thenAnswer { isExpired }
+            setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice, fixedOnchainAmount = 3_000uL))
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            advanceUntilIdle()
+            assertTrue(isSpendingOffered(), name)
+
+            isExpired = true
+            hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL, id = name))
+            advanceUntilIdle()
+            assertNull(sut.sendUiState.value.decodedInvoice, name)
+            returnToSpending()
+            advanceUntilIdle()
+
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, name)
+            assertEquals(3_000uL, sut.sendUiState.value.amount, name)
+            assertFalse(isSpendingOffered(), name)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    private fun isSpendingOffered() =
+        sut.sendUiState.value.fundingOptions.single { it.source == SendFundingSource.Spending }.enabled
+
+    @Test
     fun `an amount entered for an amountless invoice comes back with spending also after savings failed`() = test {
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
         whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
@@ -13318,6 +13393,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         setSendState(
             SendUiState(
                 address = address,
+                decodedInvoice = lightningInvoice("lnbcrt1switched", amountSats = 0u),
                 amount = amount,
                 payMethod = SendMethod.ONCHAIN,
                 speed = TransactionSpeed.Medium,
