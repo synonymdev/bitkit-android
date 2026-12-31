@@ -6832,7 +6832,9 @@ class AppViewModel @Inject constructor(
 
     /**
      * Savings from the last run can predate a deposit, so until they synced in this run a refusal waits for a sync, for
-     * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. A hardware wallet reads its own balance.
+     * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. It also waits while the wallet catches up:
+     * after an update the first sync can end before the coins count as complete, and the starter runs the next one.
+     * A hardware wallet reads its own balance.
      */
     private suspend fun liveMaxSendOnchain(
         cachedMax: ULong,
@@ -6844,10 +6846,14 @@ class AppViewModel @Inject constructor(
         // Re-read: a Lightning check before this one can have waited while the savings were published
         val currentMax = maximumAvailableOnchainSats(walletRepo.balanceState.value.onchainAmountCapSats, null)
         val refuses = currentMax == 0uL || amountSats > currentMax
-        if (!refuses || walletRepo.savingsSyncedAt.value != null) return currentMax
+        val isSynced = walletRepo.savingsSyncedAt.value != null && !onchainReadiness.state.value.isCatchingUp
+        if (!refuses || isSynced) return currentMax
         showingNodeWait {
             withTimeoutOrNull(SAVINGS_SYNC_WAIT) {
-                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess { walletRepo.syncBalances() }
+                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess {
+                    onchainReadiness.state.first { !it.isCatchingUp }
+                    walletRepo.syncBalances()
+                }
             }
         }
         requireCurrentPaymentPreparation(walletGeneration)

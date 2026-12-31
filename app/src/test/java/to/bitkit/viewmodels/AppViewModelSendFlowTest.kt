@@ -12976,6 +12976,70 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address refused by savings that synced and still catch up waits until they are complete`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 0u)
+        savingsSynced()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        whenever(onchainStarter.sync(any())).thenReturn(Result.success(Unit))
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        // Two more syncs of the starter end, and only the last one completes the coins
+        advanceTimeBy(3.seconds)
+        savingsSyncedAt.value = Instant.fromEpochMilliseconds(2)
+        advanceTimeBy(3.seconds)
+        balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 49_000u)
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        advanceUntilIdle()
+
+        verify(onchainStarter).sync(OnchainSyncReason.SEND_REFUSED)
+        verify(toastManager, never()).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `an address refused by savings that never catch up is refused after the limit`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 0u)
+        savingsSynced()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        whenever(onchainStarter.sync(any())).thenReturn(Result.success(Unit))
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceTimeBy(9.seconds)
+        verify(toastManager, never()).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        verify(onchainStarter).sync(OnchainSyncReason.SEND_REFUSED)
+    }
+
+    @Test
+    fun `a sync that fails ends the wait for savings that catch up`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 0u)
+        savingsSynced()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        whenever(onchainStarter.sync(any())).thenReturn(Result.failure(AppError("no server")))
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceTimeBy(5.seconds)
+
+        verify(toastManager).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        verify(onchainStarter).sync(OnchainSyncReason.SEND_REFUSED)
+    }
+
+    @Test
     fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
         val first = stubOnchainAmountScan(amountSats = 12_000u)
         sut.showSheet(Sheet.Send())

@@ -457,10 +457,10 @@ class WalletViewModel @Inject constructor(
         if (walletRepo.checkWalletAvailable().isFailure) return
         Logger.error("RN migration failed", error, context = TAG)
         migrationService.markMigrationChecked()
-        refreshWalletExists()
+        val hasImportedWallet = refreshWalletExists()
         _isCheckingRNMigration.update { false }
         // What failed came after the words were stored: the wallet opens, and there is nothing to restore
-        if (walletExists) return
+        if (hasImportedWallet) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = "Migration Failed",
@@ -472,10 +472,13 @@ class WalletViewModel @Inject constructor(
         )
     }
 
-    private fun refreshWalletExists() {
+    /** Returns what it read: the main thread can collect an older state into [walletExists] at any time. */
+    private fun refreshWalletExists(): Boolean {
         walletRepo.setWalletExistsState()
-        walletExists = walletRepo.walletExists()
-        loadCacheIfWalletExists()
+        val exists = walletRepo.walletExists()
+        walletExists = exists
+        if (exists) walletRepo.loadFromCache()
+        return exists
     }
 
     private fun loadCacheIfWalletExists() {
@@ -719,7 +722,11 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
-        if (!walletExists) return
+        // Not the collected copy: the wallet screen that asks for this start can show before it is updated
+        if (!walletState.value.walletExists) {
+            Logger.warn("Refused wallet start because there is no wallet", context = TAG)
+            return
+        }
         synchronized(startLock) {
             if (isStarting) {
                 isStartQueued = true
@@ -884,7 +891,7 @@ class WalletViewModel @Inject constructor(
     private var openedReceivePresentationId: String? = null
 
     fun stop() {
-        if (!walletExists) return
+        if (!walletState.value.walletExists) return
 
         isStopRequested = true
         lightningRepo.stopDebounced()
