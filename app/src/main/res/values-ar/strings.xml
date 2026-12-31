@@ -1883,6 +1883,10 @@
     <string name="wallet__send_from">من</string>
     <string name="wallet__send_held_request_note">أرسلت {amount} في {date}، ربما للغرض نفسه.</string>
     <string name="wallet__send_pending__blocked_new_send">لم يتم إرسال الدفعة الجديدة. أكمل الدفعة السابقة قبل المحاولة مرة أخرى.</string>
+    <string name="wallet__send_pending__cancel_left">إلغاء الدفعة</string>
+    <string name="wallet__send_pending__cancel_left_note">بعض عملات هذه الدفعة مفقودة. يتحقق Bitkit من الشبكة أولًا، ثم يعيد العملات الأخرى إلى محفظتك. لا يزال من الممكن أن تكتمل الدفعة الأولى حتى يتم تأكيد الإلغاء. يكلف هذا رسوم شبكة.</string>
+    <string name="wallet__send_pending__cancel_lost">اكتملت الدفعة الأولى، لذلك لم يتم إلغاؤها.</string>
+    <string name="wallet__send_pending__cancel_waiting">تم إرسال الإلغاء. لا يزال من الممكن أن تكتمل الدفعة الأولى حتى يتم تأكيد الإلغاء. لا يمكنك الإرسال من المدخرات حتى ذلك الحين.</string>
     <string name="wallet__send_pending__description">تستغرق هذه الدفعة وقتًا أطول قليلاً من المتوقع. يمكنك متابعة استخدام Bitkit.</string>
     <string name="wallet__send_pending__nav_title">الدفعة معلقة</string>
     <string name="wallet__send_pending__onchain_description">نتيجة المعاملة لم تُحسم بعد. تحقق من حالتها قبل المحاولة مرة أخرى. تبقى المدفوعات الأخرى محظورة. إن توفر، استخدم «إعادة محاولة الدفعة الأصلية» لتفويض رسوم للدفعة نفسها.</string>

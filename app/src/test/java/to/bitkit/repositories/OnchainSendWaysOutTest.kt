@@ -37,6 +37,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -102,6 +103,12 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         override suspend fun prepareCancel(attempt: OnchainSendAttempt) =
             send.prepareCancel(open, attempt) { "bcrt1qown" }
+
+        override suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt) =
+            send.prepareCancel(open, attempt, onlyRemaining = true) { "bcrt1qown" }
+
+        override suspend fun missingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean) =
+            send.missingCoins(core, attempt)
 
         override suspend fun broadcastStatus(txids: List<String>) = send.broadcastStatus(core, txids)
 
@@ -509,6 +516,51 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         // An accepted attempt is not read again.
         coordinator.settle()
         assertEquals(1, fake.statusReads.size)
+    }
+
+    @Test
+    fun `an attempt whose cancel waits for a block ends only by a transaction in a block`() = test {
+        val f = Fixture(Kind.ORDINARY, State.N)
+        val fake = FakeOnchainSendWallet()
+        val coordinator = OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(fake), fake, testDispatcher)
+        val waiting = requireNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true))
+        var excluded = emptyList<String>()
+        fake.spender = { _, notIn ->
+            excluded = notIn
+            null
+        }
+
+        // Another server took the payment, and the cancel can still win
+        fake.status = { OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+        assertEquals(waiting, coordinator.settle())
+        assertEquals(waiting, f.reread())
+        // Its own cancel is looked for among the confirmed transactions, unlike one that ended with its broadcast
+        coordinator.confirmedSpender(waiting)
+        assertEquals(listOf(FIRST), excluded)
+        coordinator.confirmedSpender(waiting.copy(releaseWaitsForBlock = false))
+        assertEquals(listOf(FIRST, CANCEL), excluded)
+
+        fake.status = { OnchainBroadcastStatus.Accepted(FIRST, 141uL, isConfirmed = true) }
+        assertEquals(OnchainSendEvidence.Observed, coordinator.settle()?.evidence)
+    }
+
+    @Test
+    fun `a cancel that waits for a block is kept for every kind of send, and never after a restore`() = test {
+        for (kind in Kind.entries) {
+            val f = Fixture(kind, State.N)
+            assertNull(f.store.recordRelease(f.attempt, FIRST, waitsForBlock = true), "$kind")
+            val waiting = assertNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true), "$kind")
+            assertTrue(waiting.releaseWaitsForBlock)
+            assertEquals(CANCEL, waiting.releaseTxid)
+            assertEquals(waiting, f.reread())
+            // It is this phone's own knowledge
+            val wire = Json.encodeToString(ActiveOnchainAttemptBackup.from(waiting, "regtest", "11".repeat(32)))
+            assertFalse(CANCEL in wire || "release" in wire, "$kind")
+        }
+        val f = Fixture(Kind.ORDINARY, State.N)
+        val restored = f.attempt.copy(restoredFromBackup = true)
+        f.saved = Json.encodeToString(restored)
+        assertNull(f.store.recordRelease(restored, CANCEL, waitsForBlock = true))
     }
 
     @Test

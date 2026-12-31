@@ -1884,6 +1884,10 @@
     <string name="wallet__send_from">Z</string>
     <string name="wallet__send_held_request_note">Dnia {date} wysłano {amount}, być może za to samo.</string>
     <string name="wallet__send_pending__blocked_new_send">Nowa płatność nie została wysłana. Dokończ poprzednią płatność, zanim spróbujesz ponownie.</string>
+    <string name="wallet__send_pending__cancel_left">Anuluj płatność</string>
+    <string name="wallet__send_pending__cancel_left_note">Brakuje niektórych monet tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła pozostałe do Twojego portfela. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Kosztuje to opłatę sieciową.</string>
+    <string name="wallet__send_pending__cancel_lost">Pierwsza płatność doszła do skutku, więc nie została anulowana.</string>
+    <string name="wallet__send_pending__cancel_waiting">Anulowanie zostało wysłane. Pierwsza płatność nadal może dojść do skutku, dopóki anulowanie nie zostanie potwierdzone. Do tego czasu nie możesz wysyłać z Oszczędności.</string>
     <string name="wallet__send_pending__onchain_description">Wynik transakcji jest nierozstrzygnięty. Sprawdź jej status, zanim spróbujesz ponownie. Inne płatności pozostają zablokowane. Jeśli to możliwe, użyj opcji Ponów oryginalną płatność, aby zatwierdzić opłatę dla tej samej płatności.</string>
     <string name="wallet__send_pending__refusal">Rozgłoszenie odrzucone: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Zatwierdź ponowienie</string>

@@ -16,6 +16,8 @@ open class FakeOnchainSendWallet : OnchainSendWallet {
     var retry: suspend (OnchainSendAttempt, ULong, Instant?) -> PreparedOnchainSend = { _, _, _ ->
         error("no retry prepared")
     }
+    var missing: suspend (OnchainSendAttempt) -> Set<OnchainOutpoint>? = { null }
+    var cancelRemaining: suspend (OnchainSendAttempt) -> PreparedOnchainSend = { error("no cancel prepared") }
     var cancel: suspend (OnchainSendAttempt) -> PreparedOnchainSend = { error("no cancel prepared") }
     val statusReads = mutableListOf<List<String>>()
 
@@ -43,6 +45,12 @@ open class FakeOnchainSendWallet : OnchainSendWallet {
     ): PreparedOnchainSend = retry(attempt, satsPerVByte, deadline)
 
     override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend = cancel(attempt)
+
+    override suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt): PreparedOnchainSend =
+        cancelRemaining(attempt)
+
+    override suspend fun missingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean): Set<OnchainOutpoint>? =
+        missing(attempt)
 
     override suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus {
         statusReads += txids

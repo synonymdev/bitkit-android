@@ -1802,6 +1802,10 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit could not sync with the network. Check your connection and try again.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Transfers to spending are no longer available. Bitkit first checks the network, then sends this transfer\'s coins back to your wallet so the original transfer can never confirm. This costs a network fee.</string>
     <string name="wallet__send_pending__blocked_new_send">The new payment was not sent. Finish the previous payment before trying again.</string>
+    <string name="wallet__send_pending__cancel_left">Cancel payment</string>
+    <string name="wallet__send_pending__cancel_left_note">Some coins of this payment are missing. Bitkit first checks the network, then sends the others back to your wallet. The first payment can still go through until the cancellation is confirmed. This costs a network fee.</string>
+    <string name="wallet__send_pending__cancel_lost">The first payment went through, so it was not cancelled.</string>
+    <string name="wallet__send_pending__cancel_waiting">The cancellation was sent. The first payment can still go through until the cancellation is confirmed. You cannot send from Savings until then.</string>
     <string name="wallet__send_pending__description">This payment is taking a bit longer than expected. You can continue using Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Payment Pending</string>
     <string name="wallet__send_pending__onchain_description">The transaction outcome is unresolved. Check its status before trying again. Other payments remain blocked. If available, use Retry original payment to authorize a fee for the same payment.</string>

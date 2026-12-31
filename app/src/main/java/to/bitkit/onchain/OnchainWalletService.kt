@@ -1104,6 +1104,20 @@ class OnchainWalletService @Inject constructor(
     override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend =
         send.prepareCancel(readyToSend(attempt.walletIndex), attempt) { newAddress(null).address }
 
+    override suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt): PreparedOnchainSend =
+        send.prepareCancel(readyToSend(attempt.walletIndex), attempt, onlyRemaining = true) { newAddress(null).address }
+
+    override suspend fun missingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean): Set<OnchainOutpoint>? {
+        val open = readyToSend(attempt.walletIndex)
+        if (syncsFirst) syncBeforeCancel()
+        if (!open.isOpen()) throw OnchainWalletNotOpen()
+        return send.missingCoins(open.wallet, attempt).also { if (!open.isOpen()) throw OnchainWalletNotOpen() }
+    }
+
+    private suspend fun syncBeforeCancel() = runSuspendCatching { syncForCancel() }.onFailure {
+        throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
+    }
+
     override suspend fun pendingBroadcasts(): List<OnchainPendingBroadcastEntry> = send.pendingBroadcasts(wallet())
 
     override suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome =
@@ -1131,9 +1145,7 @@ class OnchainWalletService @Inject constructor(
      */
     override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
         val open = readyToSend(attempt.walletIndex)
-        runSuspendCatching { syncForCancel() }.onFailure {
-            throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
-        }
+        syncBeforeCancel()
         if (!open.isOpen()) throw OnchainWalletNotOpen()
         val isNeverReached = send.candidatesNeverReachedNetwork(open.wallet, attempt)
         // The coins are given back on this answer: one of a wallet that was closed or replaced meanwhile is none.

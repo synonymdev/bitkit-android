@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -211,6 +212,7 @@ class SendPendingViewModel @Inject constructor(
                                 recoveredTransfer = current.takeIf { current.isTransfer },
                                 amount = current.paidSats.toLong(),
                                 currentTxid = current.txid,
+                                isCancelLost = current.releaseWaitsForBlock,
                                 recoveryAttempt = null,
                                 recoveryError = null,
                             )
@@ -351,6 +353,7 @@ class SendPendingViewModel @Inject constructor(
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
                 val hasEnded = current.canBeAbandoned &&
                     runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(current) }.getOrDefault(false)
+                if (_uiState.value.isCancelWaiting) return@launch
                 if (hasEnded) {
                     _uiState.update { it.copy(abandonableAttempt = current) }
                     return@launch
@@ -367,11 +370,59 @@ class SendPendingViewModel @Inject constructor(
         viewModelScope.launch {
             val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
                 .getOrDefault(false)
-            if (!isSpent) return@launch
-            _uiState.update {
-                if (it.recoveryAttempt?.attemptId != attempt.attemptId) return@update it
-                it.copy(abandonableAttempt = attempt, isSpentElsewhere = true)
+            // The cancel this phone sent is in a block: nothing is left to ask
+            if (isSpent && attempt.releaseWaitsForBlock) {
+                runSuspendCatching { paykitPaymentProofRepo.endConfirmedCancel() }
+                    .onSuccess { isEnded -> if (isEnded) showCancelled() }
+                return@launch
             }
+            if (isSpent) return@launch offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
+            val isWaiting = runSuspendCatching {
+                paykitPaymentProofRepo.isCancelWaiting(attempt, lightningRepo.onchainSendWallet)
+            }.getOrDefault(false)
+            if (isWaiting) return@launch waitForCancel(attempt)
+            if (paykitPaymentProofRepo.canCancelWithRemainingCoins(attempt)) {
+                offerEnd(attempt) { it.copy(isCoinMissing = true) }
+            }
+        }
+    }
+
+    private fun offerEnd(attempt: OnchainSendAttempt, mark: (SendPendingUiState) -> SendPendingUiState) =
+        _uiState.update {
+            if (it.recoveryAttempt?.attemptId != attempt.attemptId) return@update it
+            mark(it.copy(abandonableAttempt = attempt))
+        }
+
+    private fun showCancelled() = _uiState.update {
+        it.copy(
+            isAbandoning = false,
+            abandoned = true,
+            isCancelWaiting = false,
+            abandonableAttempt = null,
+            recoveryAttempt = null,
+        )
+    }
+
+    // Until the cancel or the payment is in a block, which a sync tells while the screen may stay open
+    private suspend fun waitForCancel(attempt: OnchainSendAttempt) {
+        _uiState.update {
+            it.copy(
+                isAbandoning = false,
+                isCancelWaiting = true,
+                isCoinMissing = false,
+                abandonableAttempt = null,
+                recoveryAttempt = attempt,
+            )
+        }
+        lightningRepo.onchainSendAttemptUpdates.first {
+            val current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }
+                .getOrElse { return@first false }
+            when {
+                current?.attemptId != attempt.attemptId -> showCancelled()
+                current.hasPositiveEvidence -> _uiState.update { it.copy(isCancelWaiting = false, isCancelLost = true) }
+                else -> return@first false
+            }
+            true
         }
     }
 
@@ -406,9 +457,10 @@ class SendPendingViewModel @Inject constructor(
                 }
             }
         }.onSuccess {
-            _uiState.update {
-                it.copy(isAbandoning = false, abandoned = true, abandonableAttempt = null, recoveryAttempt = null)
-            }
+            // A cancel with the coins that were left ends nothing before it is in a block
+            val waiting = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+                ?.takeIf { it.attemptId == attempt.attemptId && it.releaseWaitsForBlock }
+            if (waiting == null) showCancelled() else viewModelScope.launch { waitForCancel(waiting) }
         }.onFailure { error ->
             Logger.warn("Could not release on-chain payment", error, context = TAG)
             _uiState.update {
@@ -556,6 +608,12 @@ data class SendPendingUiState(
     val isSparkExitFunding: Boolean = false,
     /** Another confirmed transaction spent the payment's coins: ending it sends nothing and costs no fee. */
     val isSpentElsewhere: Boolean = false,
+    /** Some of the payment's coins are missing: the others can cancel it, for any kind of send. */
+    val isCoinMissing: Boolean = false,
+    /** Such a cancel was sent and is in no block yet, so the payment can still go through. */
+    val isCancelWaiting: Boolean = false,
+    /** The payment went through although a cancel was sent. */
+    val isCancelLost: Boolean = false,
     /** The highest rate a retry from this screen went out at, 0 without one. [recoveryAttempt] can be older. */
     val sentFeeRate: ULong = 0uL,
     /** The lowest rate the wallet named when it refused a retry, 0 when it named none. */
@@ -582,7 +640,7 @@ data class SendPendingUiState(
         get() {
             val attempt = recoveryAttempt ?: return false
             // It fails again until the other payment is dealt with
-            if (coreRefusal?.earlierTxid != null && !isRefusingOver) return false
+            if (isCancelWaiting || (coreRefusal?.earlierTxid != null && !isRefusingOver)) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }

@@ -931,11 +931,11 @@ class OnchainCoreSendTest : BaseUnitTest() {
             coreRow(SECOND, OnchainBroadcastState.ACCEPTED, replaces = FIRST, kind = OnchainBroadcastKind.FEE_BUMP),
         )
         wallet.listed = listOf(coreTx(FIRST, height = 100u, feeSats = 141uL), coreTx(SECOND))
-        assertEquals(OnchainBroadcastStatus.Accepted(FIRST, 141uL), status(FIRST))
+        assertEquals(OnchainBroadcastStatus.Accepted(FIRST, 141uL, isConfirmed = true), status(FIRST))
 
         // A boost the journal never recorded is found through the record that replaces its transaction.
         wallet.listed = listOf(coreTx(SECOND, height = 101u))
-        assertEquals(OnchainBroadcastStatus.Accepted(SECOND, 141uL), status(FIRST))
+        assertEquals(OnchainBroadcastStatus.Accepted(SECOND, 141uL, isConfirmed = true), status(FIRST))
     }
 
     @Test
@@ -1117,6 +1117,77 @@ class OnchainCoreSendTest : BaseUnitTest() {
     // endregion
 
     // region boosts
+
+    /** Both versions share [COIN]; [OTHER_COIN] is missing, and the wallet knows none of the versions. */
+    private fun givenOtherCoinMissing() {
+        wallet.rows = emptyList()
+        wallet.listed = listOf(coreTx(COIN.txid, height = 1u))
+        wallet.spendable = listOf(COIN)
+    }
+
+    @Test
+    fun `the coins that are left can cancel a payment the wallet knows nothing of`() = test {
+        givenOtherCoinMissing()
+        assertEquals(setOf(OTHER_COIN), sut.missingCoins(wallet, attemptOfTwoCoins()))
+
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(COIN)) }
+        val cancel = sut.prepareCancel(open, attemptOfTwoCoins(), onlyRemaining = true) { OWN }
+        assertEquals(listOf(COIN), cancel.receipt.inputs)
+        assertTrue(wallet.built.all { it.endsWith(" 1") }, "names only the coin that is left: ${wallet.built}")
+    }
+
+    @Test
+    fun `a payment that could confirm beside the cancel, or that may come back by itself, is not cancelled`() = test {
+        val attempt = attemptOfTwoCoins()
+        suspend fun assertNone(attempt: OnchainSendAttempt, name: String) =
+            assertNull(sut.missingCoins(wallet, attempt), name)
+
+        givenOtherCoinMissing()
+        assertNone(attempt.copy(restoredFromBackup = true), "restored")
+        assertNone(attempt.copy(candidateInputs = mapOf(FIRST to listOf(COIN, OTHER_COIN))), "unknown coins")
+        val elsewhere = mapOf(FIRST to listOf(COIN, OTHER_COIN), SECOND to listOf(OTHER_COIN))
+        assertNone(attempt.copy(candidateInputs = elsewhere), "shares no coin with the second version")
+
+        wallet.spendable = emptyList()
+        assertNone(attempt, "no coin left")
+        wallet.spendable = listOf(COIN, OTHER_COIN)
+        assertNone(attempt, "no coin missing")
+
+        for (state in OnchainBroadcastState.entries) {
+            givenOtherCoinMissing()
+            wallet.rows = listOf(coreRow(SECOND, state))
+            assertNone(attempt, "a version is $state")
+        }
+        givenOtherCoinMissing()
+        wallet.listed += coreTx(SECOND)
+        assertNone(attempt, "a version is listed")
+
+        // Another payment of this wallet spends the coin, or one whose coins cannot be read
+        givenOtherCoinMissing()
+        wallet.listed += coreTx(FOREIGN)
+        assertNone(attempt, "unread")
+        storedDetails[FOREIGN] = OnchainStoredTransaction(listOf(OTHER_COIN), emptyList())
+        assertNone(attempt, "held")
+        storedDetails[FOREIGN] = OnchainStoredTransaction(listOf(OnchainOutpoint("44".repeat(32), 0u)), emptyList())
+        assertEquals(setOf(OTHER_COIN), sut.missingCoins(wallet, attempt))
+    }
+
+    @Test
+    fun `a cancel with the coins that are left is refused when one is left out or it pays too little`() = test {
+        val third = OnchainOutpoint("33".repeat(32), 0u)
+        val attempt = attemptOfTwoCoins().copy(originalInputs = listOf(COIN, OTHER_COIN, third))
+        givenOtherCoinMissing()
+        wallet.spendable = listOf(COIN, third)
+        // Of the two that are left the wallet leaves out the one the versions share
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(third)) }
+        assertFailsWith<OnchainSendAbandonRefusedError> { sut.prepareCancel(open, attempt, true) { OWN } }
+
+        // No lower rate is tried when these coins cannot outbid
+        wallet.sendAll = { _, _, _ -> throw OnchainWalletException.UneconomicalOutputs() }
+        wallet.built.clear()
+        assertFailsWith<OnchainWalletException.UneconomicalOutputs> { sut.prepareCancel(open, attempt, true) { OWN } }
+        assertTrue(wallet.built.all { it.split(" ")[2].toULong() > 750uL }, "${wallet.built}")
+    }
 
     /** The payment's coin is missing, and [FOREIGN] spent the coin of the transaction that paid it, [depth] deep. */
     private fun givenParentLost(depth: UInt = 6u) {

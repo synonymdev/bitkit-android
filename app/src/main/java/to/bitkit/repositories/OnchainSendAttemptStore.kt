@@ -85,6 +85,9 @@ data class OnchainSendAttempt(
     val releaseApproved: Boolean = false,
     // The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     val releaseTxid: String? = null,
+    // The release spends only the coins that are left, while the request may still be open: the attempt stays until
+    // the release or a version is in a block. Not in the backup: a restored attempt finds the release as a spender.
+    val releaseWaitsForBlock: Boolean = false,
     // What the payment really pays, when it was found as a transaction the journal did not build and pays another
     // amount than asked. [amountSats] stays the asked amount: released versions compare a started proof with it.
     val paidAmountSats: ULong? = null,
@@ -258,6 +261,14 @@ data class OnchainSendAttempt(
                 initialDispatchAttempted && txid != null && !originalInputs.isNullOrEmpty() &&
                 candidateTxids.isNotEmpty()
         }
+
+    /**
+     * What the journal must hold before the coins that are left can cancel a payment of any kind. Not after a restore:
+     * another phone can have made a version that spends only the missing coin.
+     */
+    val canCancelWithRemainingCoins: Boolean
+        get() = isUnresolved && !restoredFromBackup && walletId == WalletScope.default && initialDispatchAttempted &&
+            !originalInputs.isNullOrEmpty() && candidateTxids.isNotEmpty()
 }
 
 class OnchainSendBlockedError(val attempt: OnchainSendAttempt? = null) :
@@ -487,15 +498,27 @@ class OnchainSendAttemptStore @Inject constructor(
             }
         }
 
-    /** Saves the release transaction before it is broadcast, so a later cancel can find it in the wallet. */
-    suspend fun recordRelease(expected: OnchainSendAttempt, txid: String): OnchainSendAttempt? =
+    /**
+     * Saves the release transaction before it is broadcast, so a later cancel can find it in the wallet. One that
+     * [waitsForBlock] needs no ended request and no approval: nothing is removed before it is confirmed.
+     */
+    suspend fun recordRelease(
+        expected: OnchainSendAttempt,
+        txid: String,
+        waitsForBlock: Boolean = false,
+    ): OnchainSendAttempt? =
         withContext(ioDispatcher + NonCancellable) {
             mutex.withLock {
                 val current = loadWithRetainedAccepted(expected.walletIndex)
                 val isCandidate = current?.candidateTxids?.any { it.equals(txid, ignoreCase = true) } == true
-                val releasable = current == expected && current.canBeAbandoned && current.releaseApproved
-                if (!releasable || isCandidate) return@withLock null
-                current.copy(releaseTxid = txid.lowercase()).also { persist(it) }
+                val isAllowed = if (waitsForBlock) {
+                    current?.canCancelWithRemainingCoins == true && current.attemptId !in inFlightPreparations
+                } else {
+                    current?.canBeAbandoned == true && current.releaseApproved
+                }
+                if (current == null || current != expected || !isAllowed || isCandidate) return@withLock null
+                current.copy(releaseTxid = txid.lowercase(), releaseWaitsForBlock = waitsForBlock)
+                    .also { persist(it) }
             }
         }
 

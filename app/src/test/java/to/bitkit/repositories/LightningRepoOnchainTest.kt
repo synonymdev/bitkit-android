@@ -416,6 +416,39 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the coins that are left cancel only with a complete view and the missing coin's type on`() = test {
+        val missing = coin("gone", TAPROOT)
+        val attempt = openAttempt(coin("left", SEGWIT), missing)
+        whenever(backend.missingCoins(eq(attempt), any())).thenReturn(setOf(missing))
+        whenever(backend.confirmedSpender(any(), any())).thenReturn(null)
+        whenever(backend.isCoinGone(attempt)).thenReturn(false)
+        monitor("nativeSegwit", "taproot")
+        assertFalse(sut.canCancelWithRemainingCoins(attempt), "no sync in this run")
+
+        val complete = readiness.state.value.copy(lastSyncAt = Instant.fromEpochSeconds(1))
+        val incomplete = listOf(
+            complete.copy(isLastSyncFailed = true),
+            complete.copy(scanOwed = true),
+            complete.copy(importOwed = true),
+            complete.copy(syncOwed = true),
+            complete.copy(isScanRunning = true),
+        )
+        for (state in incomplete) {
+            readiness.update { state }
+            assertFalse(sut.canCancelWithRemainingCoins(attempt), "$state")
+        }
+        readiness.update { complete }
+        assertTrue(sut.canCancelWithRemainingCoins(attempt))
+
+        monitor("nativeSegwit")
+        assertFalse(sut.canCancelWithRemainingCoins(attempt), "the type is off")
+        monitor("nativeSegwit", "taproot")
+
+        whenever(backend.isCoinGone(attempt)).thenReturn(true)
+        assertFalse(sut.canCancelWithRemainingCoins(attempt), "the attempt can end without a transaction")
+    }
+
+    @Test
     fun `a type waits for the next sync while another change runs`() = test {
         startNode()
         payment("tx", TAPROOT)

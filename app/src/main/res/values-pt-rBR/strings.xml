@@ -1883,6 +1883,10 @@
     <string name="wallet__send_from">De</string>
     <string name="wallet__send_held_request_note">Você enviou {amount} em {date}, talvez pela mesma coisa.</string>
     <string name="wallet__send_pending__blocked_new_send">O novo pagamento não foi enviado. Conclua o pagamento anterior antes de tentar novamente.</string>
+    <string name="wallet__send_pending__cancel_left">Cancelar pagamento</string>
+    <string name="wallet__send_pending__cancel_left_note">Faltam algumas moedas deste pagamento. O Bitkit primeiro verifica a rede e depois envia as outras de volta para sua carteira. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Isso custa uma taxa de rede.</string>
+    <string name="wallet__send_pending__cancel_lost">O primeiro pagamento foi concluído, então não foi cancelado.</string>
+    <string name="wallet__send_pending__cancel_waiting">O cancelamento foi enviado. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Até lá você não pode enviar da Poupança.</string>
     <string name="wallet__send_pending__onchain_description">O resultado da transação não foi resolvido. Verifique o status dela antes de tentar novamente. Outros pagamentos continuam bloqueados. Se disponível, use Tentar novamente o pagamento original para autorizar uma taxa para o mesmo pagamento.</string>
     <string name="wallet__send_pending__refusal">Transmissão recusada: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizar nova tentativa</string>

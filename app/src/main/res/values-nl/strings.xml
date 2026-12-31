@@ -1881,6 +1881,10 @@
     <string name="wallet__send_from">Van</string>
     <string name="wallet__send_held_request_note">Je hebt op {date} {amount} verzonden, misschien voor hetzelfde.</string>
     <string name="wallet__send_pending__blocked_new_send">De nieuwe betaling is niet verzonden. Rond de vorige betaling af voordat u het opnieuw probeert.</string>
+    <string name="wallet__send_pending__cancel_left">Betaling annuleren</string>
+    <string name="wallet__send_pending__cancel_left_note">Sommige munten van deze betaling ontbreken. Bitkit controleert eerst het netwerk en stuurt dan de andere terug naar je wallet. De eerste betaling kan nog doorgaan totdat de annulering is bevestigd. Dit kost netwerkkosten.</string>
+    <string name="wallet__send_pending__cancel_lost">De eerste betaling is doorgegaan en is dus niet geannuleerd.</string>
+    <string name="wallet__send_pending__cancel_waiting">De annulering is verzonden. De eerste betaling kan nog doorgaan totdat de annulering is bevestigd. Tot dan kun je niet verzenden vanuit Spaargeld.</string>
     <string name="wallet__send_pending__onchain_description">De uitkomst van de transactie is onbekend. Controleer de status voordat u het opnieuw probeert. Andere betalingen blijven geblokkeerd. Gebruik indien beschikbaar ‘Oorspronkelijke betaling opnieuw proberen’ om een vergoeding voor dezelfde betaling te autoriseren.</string>
     <string name="wallet__send_pending__refusal">Verzending geweigerd: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Nieuwe poging autoriseren</string>

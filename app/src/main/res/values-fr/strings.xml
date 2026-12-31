@@ -1883,6 +1883,10 @@
     <string name="wallet__send_from">De</string>
     <string name="wallet__send_held_request_note">Vous avez envoyé {amount} le {date}, peut-être pour la même chose.</string>
     <string name="wallet__send_pending__blocked_new_send">Le nouveau paiement n\'a pas été envoyé. Terminez le paiement précédent avant de réessayer.</string>
+    <string name="wallet__send_pending__cancel_left">Annuler le paiement</string>
+    <string name="wallet__send_pending__cancel_left_note">Des pièces de ce paiement sont manquantes. Bitkit vérifie d\'abord le réseau, puis renvoie les autres vers votre portefeuille. Le premier paiement peut encore aboutir jusqu\'à la confirmation de l\'annulation. Cela coûte des frais de réseau.</string>
+    <string name="wallet__send_pending__cancel_lost">Le premier paiement a abouti, il n\'a donc pas été annulé.</string>
+    <string name="wallet__send_pending__cancel_waiting">L\'annulation a été envoyée. Le premier paiement peut encore aboutir jusqu\'à la confirmation de l\'annulation. D\'ici là, vous ne pouvez pas envoyer depuis l\'épargne.</string>
     <string name="wallet__send_pending__onchain_description">Le résultat de la transaction n\'est pas résolu. Vérifiez son état avant de réessayer. Les autres paiements restent bloqués. Si disponible, utilisez Réessayer le paiement d\'origine pour autoriser des frais pour ce même paiement.</string>
     <string name="wallet__send_pending__refusal">Diffusion refusée : %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autoriser la nouvelle tentative</string>

@@ -352,13 +352,17 @@ internal class OnchainCoreSend(
      *
      * It must share a coin with every version, those of the journal and those bitkit-core made of them. When it does
      * not, or when nothing tells what a version spends, the cancel is refused: that version could confirm beside it.
+     * With [onlyRemaining] it spends those of the original coins that can be spent now ([missingCoins]).
      */
     suspend fun prepareCancel(
         open: OnchainOpenWallet,
         attempt: OnchainSendAttempt,
+        onlyRemaining: Boolean = false,
         newAddress: suspend () -> String,
     ): PreparedOnchainSend {
-        val original = requireNotNull(attempt.originalInputs).toSet()
+        val all = requireNotNull(attempt.originalInputs).toSet()
+        val original = if (onlyRemaining) all intersect spendable(open.wallet) else all
+        if (original.isEmpty()) throw OnchainWalletException.UtxoNotSpendable()
         val view = WalletView.read(open.wallet)
         val versions = view.withReplacements(attempt.candidateTxids)
         val spentByVersions = versions.map { inputsOf(attempt, it) ?: throw OnchainSendAbandonRefusedError(false) }
@@ -467,8 +471,11 @@ internal class OnchainCoreSend(
             row?.state == OnchainBroadcastState.ACCEPTED || (row == null && it in view.listed)
         }
         return when {
-            winner != null ->
-                OnchainBroadcastStatus.Accepted(winner, view.rows[winner]?.feeSats ?: view.listed[winner]?.feeSats)
+            winner != null -> OnchainBroadcastStatus.Accepted(
+                winner,
+                view.rows[winner]?.feeSats ?: view.listed[winner]?.feeSats,
+                isConfirmed = confirmed != null,
+            )
 
             candidates.any { view.rows[it]?.state == OnchainBroadcastState.UNKNOWN } -> OnchainBroadcastStatus.Unknown
             only == null && candidates.any { view.isLive(it) } -> OnchainBroadcastStatus.Unknown
@@ -525,6 +532,23 @@ internal class OnchainCoreSend(
         }
         unrelated = wanted to (known + read)
         return spender
+    }
+
+    /** See [OnchainSendWallet.missingCoins]. A coin that a transaction of this wallet spends is not missing. */
+    suspend fun missingCoins(wallet: OnchainWalletInterface, attempt: OnchainSendAttempt): Set<OnchainOutpoint>? {
+        val original = attempt.originalInputs.orEmpty().toSet()
+        if (!attempt.canCancelWithRemainingCoins) return null
+        val view = WalletView.read(wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        // One the wallet dropped can be sent again as it is, which is the way out then
+        if (versions.any { view.isTracked(it) }) return null
+        val spent = versions.map { inputsOf(attempt, it) ?: return null }
+        val left = original intersect spendable(wallet)
+        val missing = original - left
+        if (left.isEmpty() || missing.isEmpty() || spent.any { (it intersect left).isEmpty() }) return null
+        // What cannot be read may be what spends the coin, so it is waited for too
+        val isHeld = view.live().any { txid -> storedInputs(txid)?.any { it in missing } ?: true }
+        return missing.takeUnless { isHeld }
     }
 
     /**
@@ -595,6 +619,10 @@ internal class OnchainCoreSend(
         fun isLive(txid: String) = txid.lowercase().let {
             it in listed || rows[it]?.state?.let { state -> state != OnchainBroadcastState.DROPPED } == true
         }
+
+        /** Every transaction that has an outcome to wait for: not confirmed and not dropped. */
+        fun live(): List<String> =
+            (rows.keys + listed.keys).filter { isLive(it) && listed[it]?.isConfirmed != true }
 
         fun isDropped(txid: String) = rows[txid.lowercase()]?.state == OnchainBroadcastState.DROPPED
 

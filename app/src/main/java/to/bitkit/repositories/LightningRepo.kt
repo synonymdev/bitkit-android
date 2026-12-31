@@ -3308,6 +3308,11 @@ class LightningRepo @Inject constructor(
             requireWalletRestoreComplete()
             return guardPreparedBroadcast(onchainBackend.prepareCancel(attempt))
         }
+
+        override suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt): PreparedOnchainSend {
+            requireWalletRestoreComplete()
+            return guardPreparedBroadcast(onchainBackend.prepareCancelWithRemainingCoins(attempt))
+        }
     }
 
     private val recoveryCoordinator by lazy {
@@ -3343,6 +3348,24 @@ class LightningRepo @Inject constructor(
     suspend fun isOnchainCoinGone(attempt: OnchainSendAttempt): Boolean =
         onchainReadiness.state.value.isViewFresh &&
             runSuspendCatching { onchainSendWallet.isCoinGone(attempt) }.getOrDefault(false)
+
+    /**
+     * Whether the coins that are left can cancel [attempt] while others are missing, for every kind of send and while
+     * its request is still open. Only with a complete view of a sync of this run that knows none of its transactions,
+     * when the address type of each missing coin is on, and when nothing else ends the attempt.
+     */
+    suspend fun canCancelWithRemainingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean = false): Boolean {
+        if (!onchainReadiness.state.value.isViewComplete) return false
+        val missing = onchainSendWallet.missingCoins(attempt, syncsFirst) ?: return false
+        return areTypesOn(missing) && onchainReadiness.state.value.isViewComplete &&
+            confirmedOnchainSpender(attempt) == null && !isOnchainCoinGone(attempt)
+    }
+
+    private suspend fun areTypesOn(coins: Collection<OnchainOutpoint>): Boolean {
+        val settings = settingsStore.data.first()
+        val typesOn = settings.addressTypesToMonitor + settings.selectedAddressType
+        return addressTypesOf(coins.toList()).all { it != null && it.toSettingsString() in typesOn }
+    }
 
     suspend fun closeOnchainSendSpentElsewhere(
         expected: OnchainSendAttempt,
@@ -3603,8 +3626,11 @@ class LightningRepo @Inject constructor(
             }
         }
 
-    suspend fun recordOnchainRelease(expected: OnchainSendAttempt, txid: String): OnchainSendAttempt? =
-        onchainSendAttemptStore.recordRelease(expected, txid)
+    suspend fun recordOnchainRelease(
+        expected: OnchainSendAttempt,
+        txid: String,
+        waitsForBlock: Boolean = false,
+    ): OnchainSendAttempt? = onchainSendAttemptStore.recordRelease(expected, txid, waitsForBlock)
 
     suspend fun approveOnchainRelease(expected: OnchainSendAttempt): OnchainSendAttempt? =
         onchainSendAttemptStore.approveRelease(expected)

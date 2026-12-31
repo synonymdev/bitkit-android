@@ -104,6 +104,7 @@ class OnchainEffectsRouter @Inject constructor(
             _notices.trySend(OnchainEventNotice.AddressTypeOn(txid, type))
         }
     }
+    private val cancels = Work(scope) { paykitPaymentProofRepo.get().endConfirmedCancel() }
     private val usedReservations = Work(scope) { privatePaykitRepo.get().handleOnchainActivity().getOrThrow() }
     private val contacts = Work(scope) { activityRepo.get().backfillPaykitContacts() }
     private val reconcile = Work(scope) {
@@ -178,6 +179,7 @@ class OnchainEffectsRouter @Inject constructor(
                 due.works += settle
                 due.works += balances
                 due.works += returnedCoins
+                due.works += cancels
             }
         }
     }

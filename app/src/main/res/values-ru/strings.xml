@@ -1896,6 +1896,10 @@
     <string name="wallet__send_from">Откуда</string>
     <string name="wallet__send_held_request_note">{date} вы отправили {amount}, возможно, за то же самое.</string>
     <string name="wallet__send_pending__blocked_new_send">Новый платёж не отправлен. Завершите предыдущий платёж, прежде чем пробовать снова.</string>
+    <string name="wallet__send_pending__cancel_left">Отменить платёж</string>
+    <string name="wallet__send_pending__cancel_left_note">Некоторые монеты этого платежа отсутствуют. Bitkit сначала проверяет сеть, затем возвращает остальные в ваш кошелёк. Первый платёж ещё может пройти, пока отмена не подтверждена. За это взимается комиссия сети.</string>
+    <string name="wallet__send_pending__cancel_lost">Первый платёж прошёл, поэтому он не был отменён.</string>
+    <string name="wallet__send_pending__cancel_waiting">Отмена отправлена. Первый платёж ещё может пройти, пока отмена не подтверждена. До этого вы не можете отправлять из сбережений.</string>
     <string name="wallet__send_pending__onchain_description">Результат транзакции не определён. Проверьте её статус, прежде чем пробовать снова. Другие платежи остаются заблокированными. Если доступно, используйте «Повторить исходный платёж», чтобы разрешить комиссию для того же платежа.</string>
     <string name="wallet__send_pending__refusal">Отправка отклонена: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Разрешить повтор</string>

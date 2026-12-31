@@ -104,8 +104,12 @@ class OnchainSendCoordinator(
         val status = runSuspendCatching { wallet.broadcastStatus(txids) }
             .getOrElse { return@withContext attempt }
         when (status) {
-            is OnchainBroadcastStatus.Accepted ->
+            // A cancel is out too, and either can win until one is in a block
+            is OnchainBroadcastStatus.Accepted -> if (attempt.releaseWaitsForBlock && !status.isConfirmed) {
+                attempt
+            } else {
                 store.settleAccepted(attempt, status.txid, status.feeSats) ?: store.current()
+            }
 
             OnchainBroadcastStatus.Unknown,
             OnchainBroadcastStatus.Dropped -> settleSpender(store.settleUnknown(attempt) ?: attempt)
@@ -122,13 +126,15 @@ class OnchainSendCoordinator(
 
     /**
      * The confirmed transaction, none of the attempt's own and not its cancel, that spent one of its coins. Null
-     * when none can be named: a coin that is only missing from the spendable coins proves nothing.
+     * when none can be named: a coin that is only missing from the spendable coins proves nothing. A cancel that
+     * waits for its block is named: that block is what it waits for.
      */
     suspend fun confirmedSpender(attempt: OnchainSendAttempt): OnchainSpender? {
         val coins = attempt.originalInputs.orEmpty()
         if (coins.isEmpty()) return null
         return runSuspendCatching {
-            wallet.confirmedSpender(coins, attempt.candidateTxids + listOfNotNull(attempt.releaseTxid))
+            val release = attempt.releaseTxid.takeUnless { attempt.releaseWaitsForBlock }
+            wallet.confirmedSpender(coins, attempt.candidateTxids + listOfNotNull(release))
         }.getOrNull()
     }
 

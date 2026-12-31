@@ -1876,6 +1876,10 @@
     <string name="wallet__send_from">Από</string>
     <string name="wallet__send_held_request_note">Στείλατε {amount} στις {date}, ίσως για το ίδιο πράγμα.</string>
     <string name="wallet__send_pending__blocked_new_send">Η νέα πληρωμή δεν στάλθηκε. Ολοκλήρωσε την προηγούμενη πληρωμή πριν δοκιμάσεις ξανά.</string>
+    <string name="wallet__send_pending__cancel_left">Ακύρωση πληρωμής</string>
+    <string name="wallet__send_pending__cancel_left_note">Ορισμένα νομίσματα αυτής της πληρωμής λείπουν. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά στέλνει τα υπόλοιπα πίσω στο πορτοφόλι σας. Η πρώτη πληρωμή μπορεί ακόμη να ολοκληρωθεί μέχρι να επιβεβαιωθεί η ακύρωση. Αυτό κοστίζει μια χρέωση δικτύου.</string>
+    <string name="wallet__send_pending__cancel_lost">Η πρώτη πληρωμή ολοκληρώθηκε, οπότε δεν ακυρώθηκε.</string>
+    <string name="wallet__send_pending__cancel_waiting">Η ακύρωση στάλθηκε. Η πρώτη πληρωμή μπορεί ακόμη να ολοκληρωθεί μέχρι να επιβεβαιωθεί η ακύρωση. Μέχρι τότε δεν μπορείτε να στείλετε από τις Αποταμιεύσεις.</string>
     <string name="wallet__send_pending__description">Αυτή η πληρωμή διαρκεί λίγο περισσότερο από το αναμενόμενο. Μπορείς να συνεχίσεις να χρησιμοποιείς το Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Πληρωμή σε εκκρεμότητα</string>
     <string name="wallet__send_pending__onchain_description">Το αποτέλεσμα της συναλλαγής δεν έχει επιλυθεί. Έλεγξε την κατάστασή της πριν δοκιμάσεις ξανά. Οι άλλες πληρωμές παραμένουν μπλοκαρισμένες. Αν είναι διαθέσιμο, χρησιμοποίησε την Επανάληψη αρχικής πληρωμής για να εγκρίνεις τέλος για την ίδια πληρωμή.</string>

@@ -1883,6 +1883,10 @@
     <string name="wallet__send_from">Da</string>
     <string name="wallet__send_held_request_note">Hai inviato {amount} il {date}, forse per la stessa cosa.</string>
     <string name="wallet__send_pending__blocked_new_send">Il nuovo pagamento non è stato inviato. Completa il pagamento precedente prima di riprovare.</string>
+    <string name="wallet__send_pending__cancel_left">Annulla pagamento</string>
+    <string name="wallet__send_pending__cancel_left_note">Mancano alcune monete di questo pagamento. Bitkit controlla prima la rete, poi rimanda le altre al tuo portafoglio. Il primo pagamento può ancora andare a buon fine finché l\'annullamento non è confermato. Questo costa una commissione di rete.</string>
+    <string name="wallet__send_pending__cancel_lost">Il primo pagamento è andato a buon fine, quindi non è stato annullato.</string>
+    <string name="wallet__send_pending__cancel_waiting">L\'annullamento è stato inviato. Il primo pagamento può ancora andare a buon fine finché l\'annullamento non è confermato. Fino ad allora non puoi inviare dai Risparmi.</string>
     <string name="wallet__send_pending__onchain_description">L\'esito della transazione non è risolto. Controlla il suo stato prima di riprovare. Gli altri pagamenti restano bloccati. Se disponibile, usa Riprova pagamento originale per autorizzare una commissione per lo stesso pagamento.</string>
     <string name="wallet__send_pending__refusal">Trasmissione rifiutata: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizza nuovo tentativo</string>
