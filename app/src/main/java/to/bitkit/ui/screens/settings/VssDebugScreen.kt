@@ -57,6 +57,7 @@ import to.bitkit.ui.theme.Shapes
 import to.bitkit.viewmodels.VssDebugUiState
 import to.bitkit.viewmodels.VssDebugViewModel
 import to.bitkit.viewmodels.VssLdkKeyItem
+import to.bitkit.viewmodels.isDeletable
 import java.io.File
 
 private val vssTabs = VssTab.entries.toImmutableList()
@@ -141,20 +142,22 @@ private fun VssDebugContent(
                                     title = keyVersion.key,
                                     subtitle = "v${keyVersion.version}",
                                     trailingContent = {
-                                        SecondaryButton(
-                                            text = null,
-                                            onClick = { onDeleteVssKey(keyVersion.key) },
-                                            enabled = !uiState.isLoading,
-                                            size = ButtonSize.Small,
-                                            fullWidth = false,
-                                            icon = {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_trash),
-                                                    contentDescription = "Delete key",
-                                                    tint = Colors.Red,
-                                                )
-                                            },
-                                        )
+                                        if (keyVersion.isDeletable) {
+                                            SecondaryButton(
+                                                text = null,
+                                                onClick = { onDeleteVssKey(keyVersion.key) },
+                                                enabled = !uiState.isLoading,
+                                                size = ButtonSize.Small,
+                                                fullWidth = false,
+                                                icon = {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_trash),
+                                                        contentDescription = "Delete key",
+                                                        tint = Colors.Red,
+                                                    )
+                                                },
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -162,7 +165,7 @@ private fun VssDebugContent(
                     }
                     ListButton(
                         text = "Delete All",
-                        visible = uiState.vssKeys.isNotEmpty(),
+                        visible = uiState.vssKeys.any { it.isDeletable },
                         enabled = !uiState.isLoading,
                         onClick = { showDeleteAllConfirmation = true },
                     )
@@ -223,7 +226,8 @@ private fun VssDebugContent(
     if (showDeleteAllConfirmation) {
         AppAlertDialog(
             title = "Delete All VSS Keys?",
-            text = "This will permanently delete all ${uiState.vssKeys.size} VSS key(s). This action cannot be undone.",
+            text = "This will permanently delete Bitkit's backups. Lightning node data and recovery copies are kept. " +
+                "This action cannot be undone.",
             confirmText = "Delete All",
             onConfirm = {
                 showDeleteAllConfirmation = false
