@@ -127,6 +127,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     private var amountAt: (ULong) -> ULong = { testValue }
     private var refusal: (ULong) -> Throwable? = { null }
     private var beforePrepared: suspend () -> Unit = {}
+    private var whenFreed: suspend () -> Unit = {}
 
     private val fastFeeTime = "±10 minutes"
     private val normalFeeTime = "±20 minutes"
@@ -168,6 +169,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         val send = PreparedOnchainSend(
             OnchainPreparedReceipt(newTxId, emptyList(), "", amountSats = amountAt(rate), miningFeeSats = feeAt(rate)),
             discard = { isReleased = true },
+            awaitFreed = { whenFreed() },
         ) { beforeDispatch ->
             beforeDispatch()
             broadcasts++
@@ -1293,6 +1295,40 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         assertFalse(sheet.boosting)
         assertEquals(0, made.sumOf { it.broadcasts })
         verify(followers, never()).handOn(any())
+    }
+
+    @Test
+    fun `the sheet prepares again only once the coins of the stopped replacement are free`() = runTest {
+        openRaise(payment = null)
+        whenever(raiseFee.find(any())).thenReturn(dropped)
+        whenever(raiseFee.authorize(any(), eq(false))).doSuspendableAnswer { throw OnchainPaymentStateChanged() }
+        val freed = CompletableDeferred<Unit>()
+        whenFreed = { freed.await() }
+
+        sut.onConfirmBoost()
+        runCurrent()
+        assertTrue(made.single().isReleased)
+        assertTrue(sheet.boosting)
+
+        freed.complete(Unit)
+        runCurrent()
+        assertEquals(2, made.size)
+        assertTrue(sheet.isRaise)
+        assertTrue(sheet.isFeeReady)
+    }
+
+    @Test
+    fun `the mark of a transfer stays when a server refused it, as another node can have it`() = runTest {
+        openRaise(Activity.Onchain(onchainActivity.copy(isTransfer = true, doesExist = false)))
+        whenever(lightningRepo.sendBoost(any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<suspend (String) -> OnchainHandedOn>(2)(newTxId).onRefused()
+            Result.success(OnchainSendOutcome.Rejected(newTxId, "fee"))
+        }
+
+        sut.onConfirmBoost()
+
+        verify(preActivityMetadataRepo).addPreActivityMetadata(any())
+        verify(preActivityMetadataRepo, never()).deletePreActivityMetadata(any())
     }
 
     @Test

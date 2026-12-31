@@ -195,6 +195,8 @@ class RbfBoostRepo @Inject constructor(
         } catch (error: Exception) {
             Logger.warn("RBF attempt failed", error, context = TAG)
             attempt.failure = error
+            // Whoever sees the failure may prepare again at once, and needs the coins free for that
+            withContext(NonCancellable) { attempt.prepared?.releaseAndWait() }
             val originalConfirmed = error.cause is RbfOriginalConfirmed
             finishFailure(key, attempt, expectedGeneration, cancelled = false, originalConfirmed = originalConfirmed)
         } finally {
@@ -248,6 +250,7 @@ class RbfBoostRepo @Inject constructor(
                 handedOn.onNotSent()
             }
 
+            // Another node can still have it, and its activity is a transfer then: the mark stays
             override suspend fun onRefused() = handedOn.onRefused()
         }
     }
