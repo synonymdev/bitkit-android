@@ -10943,7 +10943,11 @@ class AppViewModel @Inject constructor(
         isSubmittingPaymentRequest = false
     }
 
-    fun beginHardwarePaymentSubmission(): () -> Unit = beginPaymentSubmission()
+    fun beginHardwarePaymentSubmission(): () -> Unit {
+        // A try that ends before its last check must not take back the note of an earlier one
+        notedPaidAnyway = null
+        return beginPaymentSubmission()
+    }
 
     fun beginPaymentReview(): () -> Unit = paykitPaymentRequestRepo.beginPaymentReview()
 

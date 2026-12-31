@@ -22734,7 +22734,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onHardwarePaymentNotSent()
         verify(earlierPayment).takeBackPayAnyway(question)
 
-        // The note of a payment that went out stays when a later one did not
+        // The note of a try that may have gone out stays when the next one ends before its last check
+        sut.beginHardwarePaymentSubmission()()
+        assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
+        sut.beginHardwarePaymentSubmission()()
+        sut.onHardwarePaymentNotSent()
+        verify(earlierPayment, times(1)).takeBackPayAnyway(question)
+
+        // Also when nothing was noted anew
         assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
         whenever(earlierPayment.onPayAnyway(any(), any())).thenReturn(false)
         assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
