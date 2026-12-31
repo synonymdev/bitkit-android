@@ -39,7 +39,10 @@ import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransferType
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainHandedOn
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.services.CoreService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
@@ -50,6 +53,7 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -85,6 +89,10 @@ class SparkExitRepo @Inject constructor(
 
         /** How long a background run waits for Spark to connect before it gives up on the SDK steps. */
         private val BACKGROUND_CONNECT_TIMEOUT = 2.minutes
+
+        /** How long a payment waits for a tick to end before its replacement is saved, else it is not sent. */
+        private val HAND_ON_LOCK_TIMEOUT = 20.seconds
+        private val HAND_ON_LOCK_RETRY = 100.milliseconds
     }
 
     private val scope = appScope(bgDispatcher, TAG)
@@ -230,6 +238,7 @@ class SparkExitRepo @Inject constructor(
         foregroundJob = scope.launch {
             load().onFailure { Logger.error("Failed to load the Spark exit", it, context = TAG) }
             refreshEarlierAddresses()
+            lookAtEndedAddress()
             while (isActive && _state.value.record?.needsDriving == true) {
                 tick()
                 delay(FOREGROUND_TICK_INTERVAL)
@@ -246,13 +255,46 @@ class SparkExitRepo @Inject constructor(
         runSuspendCatching { recoverFunding(chain) }
             .onFailure { Logger.warn("Failed to look for earlier exits' funding after a restore", it, context = TAG) }
         val now = clock.nowMs()
-        val watched = runCatching { earlierAddressStore.load() }.getOrDefault(emptyList()).filter { it.isWatched(now) }
+        val watched = runCatching { earlierAddressStore.load() }.getOrDefault(emptyList()).filter { it.isWatched }
         for (entry in watched) {
             val utxos = runSuspendCatching { chain.utxos(entry.address) }.getOrNull() ?: continue
             val sats = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
-            runCatching { earlierAddressStore.updateSats(entry.address, sats) }
+            runCatching { earlierAddressStore.updateRead(entry.address, sats, now) }
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
         }
+    }
+
+    /**
+     * Reads the funding address of an ended exit for coins that arrived since, whatever transaction paid them: they
+     * join its leftover, which the loop then sweeps to savings. It reads for about four weeks and ends with the first
+     * read that works at or after them, but not while a sweep is out or the leftover waits. The look alone neither
+     * shows the exit as running nor keeps background runs going.
+     */
+    suspend fun lookAtEndedAddress() = withContext(bgDispatcher) {
+        runSuspendCatching {
+            tickMutex.withLock {
+                val record = _state.value.record?.takeIf { !it.isActive && !it.isAddressWatchOver } ?: return@withLock
+                val now = clock.nowMs()
+                val watched = record.withAddressWatch(now)
+                val address = record.funding.firstOrNull()?.address
+                val utxos = address?.let { runSuspendCatching { chain?.utxos(it) }.getOrNull() }
+                val looked = if (utxos == null) watched else watched.withAddressLooked(utxos, now)
+                if (looked == record) return@withLock
+                saveRecord(looked)
+                _state.update { it.copy(record = looked) }
+                if (looked.needsDriving && !record.needsDriving) {
+                    Logger.info("Adding coins that reached an ended Spark exit to its leftover", context = TAG)
+                    work.schedulePeriodic()
+                }
+            }
+        }.onFailure { Logger.warn("Failed to look at an ended Spark exit's address", it, context = TAG) }
+        Unit
+    }
+
+    private fun SparkExitRecord.withAddressLooked(utxos: List<EsploraUtxo>, now: Long): SparkExitRecord {
+        val updated = SparkExitMath.withArrivedAfterEnd(this, utxos)
+        val isOver = now >= (updated.addressWatchedUntil ?: Long.MAX_VALUE) && !updated.isLeftoverSweepPending
+        return if (isOver) updated.copy(isAddressWatchOver = true) else updated
     }
 
     fun onAppBackgrounded() {
@@ -333,7 +375,9 @@ class SparkExitRepo @Inject constructor(
         val driver = driver(chain, recovering, current, tip)
         // Read before this tick's losses are kept, so a leaf lost now is still reported once.
         val reportedLost = reportedLostLeafIds()
-        val updated = driver.tick(current)
+        val ticked = driver.tick(current)
+        val updated = ticked.withAddressWatch(clock.nowMs())
+        if (updated != ticked) saveRecord(updated)
         rememberLostLeaves(updated)
         _state.update { it.copy(record = updated, lastError = null) }
         // Funding the tick adopted, or an exit it ended, leaves no refused savings payment to pay again.
@@ -729,8 +773,7 @@ class SparkExitRepo @Inject constructor(
     }
 
     private fun watchPayment(record: SparkExitRecord, txid: String) {
-        val watched = record.copy(
-            fundingPaymentTxid = txid,
+        val watched = record.withFundingPayment(txid).copy(
             fundingPaymentSeenAtHeight = null,
             fundingPaymentMissingSince = null,
         )
@@ -826,8 +869,8 @@ class SparkExitRepo @Inject constructor(
         val network = requireNotNull(sparkService.networkName) { "Spark is not available on this network" }
         val key = fundingKey(pending.fundingIndex)
         var quote = pending.quote
-        // A savings send to the ended exit this one replaces may still land: its address stays listed, so Payment
-        // Pending releases that send instead of retrying it to an address nothing reads. A record or journal that
+        // A payment to the ended exit this one replaces may still land: its address stays listed and read, and Payment
+        // Pending releases a savings send to it instead of retrying it. A record or journal that
         // can't be read, or a failed write, refuses the start before anything is held.
         store.load()?.takeIf { !it.isActive }?.let { ended ->
             val attempt = lightningRepo.currentOnchainSendAttempt()
@@ -1026,11 +1069,103 @@ class SparkExitRepo @Inject constructor(
      */
     private fun keepFundingPayment(txid: String) {
         val record = _state.value.record ?: return
-        val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
+        val paid = record.withFundingPayment(txid).copy(savingsRefusal = null, savingsSendStarted = null)
         runCatching { saveRecord(paid) }
             .onFailure { Logger.error("Failed to save the Spark exit funding payment", it, context = TAG) }
         _state.update {
             it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null))
+        }
+    }
+
+    /**
+     * Saves the replacement of a payment from savings to the exit beside its earlier transactions, before it goes out.
+     * Null when the payment is not the exit's funding, which is read without the tick lock first, so no other payment
+     * waits for a tick. Throws when the exit cannot be read, the tick does not end in time or the save fails.
+     */
+    suspend fun handOnFunding(replacement: OnchainReplacement): OnchainHandedOn? =
+        withContext(bgDispatcher + NonCancellable) {
+            val stored = checkNotNull(SparkExitFundingRelease.storedExit(replacement.walletIndex)) {
+                "The Spark exit could not be read"
+            }
+            if (stored.record?.isFundedBy(replacement) != true) return@withContext null
+            load(replacement.walletIndex).getOrThrow()
+            val previous = withTickLockInTime { saveReplacement(replacement) } ?: return@withContext null
+            object : OnchainHandedOn {
+                override suspend fun onNotSent() = settle(isKept = false)
+
+                override suspend fun onRefused() = settle(isKept = true)
+
+                private suspend fun settle(isKept: Boolean) {
+                    withContext(bgDispatcher + NonCancellable) {
+                        // Left in place it is one more transaction to look for, and the next ticks show a known one
+                        runSuspendCatching {
+                            withTickLockInTime { undoReplacement(replacement, previous, isKept) }
+                        }.onFailure { Logger.warn("Failed to take back a Spark exit payment", it, context = TAG) }
+                    }
+                }
+            }
+        }
+
+    /** The save of the exit's own retry, which already holds the tick lock. Nothing else may use it. */
+    private inner class HeldLockFollower : OnchainTxidFollower {
+        override suspend fun handOn(replacement: OnchainReplacement): OnchainHandedOn {
+            val previous = checkNotNull(saveReplacement(replacement)) { "The Spark exit is not paid by this payment" }
+            return object : OnchainHandedOn {
+                override suspend fun onNotSent() = undoReplacement(replacement, previous, isKept = false)
+
+                override suspend fun onRefused() = undoReplacement(replacement, previous, isKept = true)
+            }
+        }
+    }
+
+    private fun SparkExitRecord.isFundedBy(replacement: OnchainReplacement): Boolean =
+        replacement.earlierTxids.any(::isFundingPayment) || funding.firstOrNull()?.address == replacement.address
+
+    /** Under the tick lock, in one write. Gives the record from before, or null when it is not the exit's payment. */
+    private fun saveReplacement(replacement: OnchainReplacement): SparkExitRecord? {
+        val record = _state.value.record?.takeIf { it.isFundedBy(replacement) } ?: return null
+        val replaced = record.withFundingReplacement(replacement.earlierTxids, replacement.txid)
+        saveRecord(replaced)
+        _state.update { it.copy(record = replaced) }
+        return record
+    }
+
+    /** Under the tick lock. The exit shows the payment as before; [isKept] still looks for the replacement too. */
+    private fun undoReplacement(replacement: OnchainReplacement, previous: SparkExitRecord, isKept: Boolean) {
+        val record = _state.value.record?.takeIf { it.createdAt == previous.createdAt } ?: return
+        val isShown = record.fundingPaymentTxid == replacement.txid
+        val versions = record.fundingPaymentTxids
+        val undone = record.copy(
+            fundingPaymentTxid = if (isShown) previous.fundingPaymentTxid else record.fundingPaymentTxid,
+            fundingPaymentTxids = if (isKept) {
+                versions
+            } else {
+                (versions - replacement.txid).takeIf { it.size > 1 }.orEmpty()
+            },
+        )
+        // Kept in memory even when the save fails; a later tick saves it.
+        runCatching { saveRecord(undone) }
+            .onFailure { Logger.warn("Failed to save a Spark exit payment taken back", it, context = TAG) }
+        _state.update { it.copy(record = undone) }
+    }
+
+    /**
+     * Runs [block] under the tick lock, or throws when it is not free in time. The exit's own payments wait for the
+     * send journal while they hold it, so a payment that holds the journal must not wait for it without an end.
+     */
+    private suspend fun <T> withTickLockInTime(block: () -> T): T {
+        var isLocked = false
+        withTimeoutOrNull(HAND_ON_LOCK_TIMEOUT) {
+            while (!isLocked) {
+                isLocked = tickMutex.tryLock()
+                if (!isLocked) delay(HAND_ON_LOCK_RETRY)
+            }
+        }
+        if (!isLocked) throw SparkExitError("The Spark exit is busy")
+        return try {
+            block()
+        } finally {
+            tickMutex.unlock()
         }
     }
 
@@ -1234,7 +1369,14 @@ class SparkExitRepo @Inject constructor(
             return record
         }
         Logger.warn("Keeping a Spark exit funding the record lost", context = TAG)
-        val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
+        // Any of its transactions can be the one that lands
+        val versions = own.candidateTxids.takeIf { it.size > 1 }.orEmpty()
+        val paid = record.copy(
+            fundingPaymentTxid = txid,
+            fundingPaymentTxids = versions,
+            savingsRefusal = null,
+            savingsSendStarted = null,
+        )
         // Kept as paid even when the save fails, as after the payment; a later tick saves it.
         runCatching { saveRecord(paid) }
             .onFailure { Logger.error("Failed to save the Spark exit funding payment", it, context = TAG) }
@@ -1304,6 +1446,7 @@ class SparkExitRepo @Inject constructor(
                             attemptId = refused.attemptId,
                             walletId = refused.walletId,
                             feeRateSatsPerVByte = refused.feeRateSatsPerVByte,
+                            follower = HeldLockFollower(),
                         ) {
                             check(it.attemptId == refused.attemptId && it.address == refused.address)
                             authorizePayAgain(it, SparkExitFundingRelease.Exit(record, _state.value.earlierAddresses))
@@ -1439,7 +1582,7 @@ class SparkExitRepo @Inject constructor(
                             leftover = leftover,
                             isResultSeen = true,
                             isCancelled = true,
-                        )
+                        ).withAddressWatch(clock.nowMs())
                         saveRecord(ended)
                         _state.update { it.copy(record = ended) }
                         work.schedulePeriodic()

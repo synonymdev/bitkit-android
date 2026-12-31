@@ -2686,7 +2686,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             { sut.prepareSendAll("addr", 2uL, null, 0, null) },
             { sut.prepareRetry(attempt, 2uL, null) },
             { sut.prepareCancel(attempt) },
-            { sut.bumpFeeByRbf("txid", 2uL) },
+            { sut.bumpFeeByRbf("txid", 2uL) { OnchainHandedOn.Nothing } },
             { sut.accelerateByCpfp("txid", 2uL, "addr") },
             { sut.candidatesNeverReachedNetwork(attempt) },
         )
@@ -2713,7 +2713,37 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<OnchainWalletNotOpen> { sut.prepareSend("addr", 1_000uL, 2uL, null, 1, null) }
         assertFailsWith<OnchainWalletNotOpen> { sut.prepareRetry(sendAttempt().copy(walletIndex = 1), 2uL, null) }
-        assertEquals(OnchainSendOutcome.Unknown(txid, 300uL), sut.bumpFeeByRbf("txid", 2uL))
+        assertEquals(OnchainSendOutcome.Unknown(txid, 300uL), sut.bumpFeeByRbf("txid", 2uL) { OnchainHandedOn.Nothing })
+    }
+
+    @Test
+    fun `a raised fee is handed on before its broadcast, and sends nothing when that fails`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        syncAndScan()
+        val txid = "cd".repeat(32)
+        var broadcasts = 0
+        val bump = mock<CorePrepared>().also {
+            whenever(it.txid()).thenReturn(txid)
+            whenever { it.broadcast() }.thenAnswer {
+                broadcasts++
+                OnchainSendResult.Unknown(txid, 300uL)
+            }
+        }
+        whenever(wallet.prepareBumpFeeByRbf("txid", OnchainFeeRate(500uL))).thenReturn(bump)
+
+        assertFailsWith<IllegalStateException> { sut.bumpFeeByRbf("txid", 2uL) { error("not saved") } }
+        assertEquals(0, broadcasts)
+
+        val handedOn = mutableListOf<String>()
+        sut.bumpFeeByRbf("txid", 2uL) {
+            assertEquals(0, broadcasts)
+            handedOn += it
+            OnchainHandedOn.Nothing
+        }
+        assertEquals(listOf(txid), handedOn)
+        assertEquals(1, broadcasts)
     }
 
     @Test
@@ -2805,7 +2835,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFailsWith<OnchainScanRunning> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
         sut.prepareSend("addr", 1_000uL, 2uL, null, 0, null)
         sut.prepareRetry(sendAttempt(), 2uL, null)
-        sut.bumpFeeByRbf("txid", 2uL)
+        sut.bumpFeeByRbf("txid", 2uL) { OnchainHandedOn.Nothing }
         // Without a destination bitkit-core pays the child to a change address
         sut.accelerateByCpfp("parent", 2uL, null)
 

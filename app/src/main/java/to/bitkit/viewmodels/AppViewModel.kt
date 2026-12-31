@@ -230,6 +230,7 @@ import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
 import to.bitkit.repositories.OnchainPaymentEvidence
+import to.bitkit.repositories.OnchainPaymentFollowers
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -431,6 +432,7 @@ class AppViewModel @Inject constructor(
     private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
     private val authorizeSendAgain: AuthorizeSendAgainUseCase,
+    private val onchainPaymentFollowers: OnchainPaymentFollowers,
     private val earlierPayment: EarlierPaymentUseCase,
     private val onchainReadiness: OnchainReadiness,
     private val onchainEffects: OnchainEffectsRouter,
@@ -8746,6 +8748,7 @@ class AppViewModel @Inject constructor(
             original.attemptId,
             original.walletId,
             feeRateSatsPerVByte,
+            follower = onchainPaymentFollowers,
             paymentDeadlineAt = paymentDeadline,
             mayPayLess = !isExitFunding,
             approvePrepared = { receipt ->

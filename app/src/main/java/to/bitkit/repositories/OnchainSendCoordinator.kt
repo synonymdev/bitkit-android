@@ -1,17 +1,21 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
+import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.PreparedOnchainSendRefused
 import kotlin.time.Instant
@@ -179,6 +183,7 @@ class OnchainSendCoordinator(
         paymentDeadlineAt: Instant? = null,
         mayPayLess: Boolean = false,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
+        follower: OnchainTxidFollower? = null,
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
         val result = runSuspendCatching {
@@ -194,6 +199,7 @@ class OnchainSendCoordinator(
                         paymentDeadlineAt,
                         mayPayLess,
                         approvePrepared,
+                        follower,
                         authorizeOriginal,
                     )
                 }
@@ -225,6 +231,7 @@ class OnchainSendCoordinator(
         paymentDeadlineAt: Instant?,
         mayPayLess: Boolean,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit,
+        follower: OnchainTxidFollower?,
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): OnchainSendOutcome {
         val attempt = store.current()
@@ -257,17 +264,43 @@ class OnchainSendCoordinator(
                 prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte),
                 isRecovery = true,
             )
-            try {
-                authorizeOriginal(retained)
+            suspend fun <T> orDiscard(block: suspend () -> T): T = try {
+                block()
             } catch (error: Throwable) {
                 store.discardUnsubmittedRetryCandidate(attempt, prepared.receipt.txid)
                 throw error
             }
-            return submit(retained, prepared, recoveryOriginal = attempt)
+            orDiscard { authorizeOriginal(retained) }
+            // Also when the user leaves meanwhile, what follows the payment is told how its replacement ended, and the
+            // journal keeps the outcome. The hand-on and the wallet's broadcast each end by a time limit of their own.
+            return withContext(NonCancellable) {
+                val handedOn = orDiscard { handOn(attempt, prepared.receipt.txid, follower) }
+                submit(retained, prepared, recoveryOriginal = attempt, handedOn = handedOn)
+            }
         } finally {
             // Frees the coins on every exit that sent nothing. It does nothing once the transaction was handed over.
             prepared.release()
         }
+    }
+
+    /** Last before the broadcast. The same transaction sent again is followed already. */
+    private suspend fun handOn(
+        attempt: OnchainSendAttempt,
+        txid: String,
+        follower: OnchainTxidFollower?,
+    ): OnchainHandedOn {
+        if (follower == null || attempt.candidateTxids.any { it.equals(txid, ignoreCase = true) }) {
+            return OnchainHandedOn.Nothing
+        }
+        return follower.handOn(
+            OnchainReplacement(
+                txid = txid.lowercase(),
+                earlierTxids = attempt.candidateTxids,
+                address = attempt.address,
+                walletIndex = attempt.walletIndex,
+                mayFundSpending = attempt.isSparkFunding,
+            )
+        )
     }
 
     /** What [settle] would accept, read without a write: this runs inside the retry's own work on the attempt. */
@@ -281,6 +314,7 @@ class OnchainSendCoordinator(
         attempt: OnchainSendAttempt,
         prepared: PreparedOnchainSend,
         recoveryOriginal: OnchainSendAttempt? = null,
+        handedOn: OnchainHandedOn = OnchainHandedOn.Nothing,
     ): OnchainSendOutcome {
         var nativeDispatchEntered = false
         val outcome = runSuspendCatching {
@@ -299,6 +333,7 @@ class OnchainSendCoordinator(
             // the candidate this retry added goes; the attempt and every earlier candidate stay.
             val nothingSent = !nativeDispatchEntered || error is PreparedOnchainSendRefused
             if (nothingSent && recoveryOriginal != null) {
+                handedOn.onNotSent()
                 store.discardUnsubmittedRetryCandidate(recoveryOriginal, prepared.receipt.txid)
             }
             val winner = runSuspendCatching { store.current() }.getOrNull()
@@ -312,6 +347,7 @@ class OnchainSendCoordinator(
             }
             throw OnchainSendPendingError(error, prepared.receipt.txid)
         }
+        if (outcome is OnchainSendOutcome.Rejected) handedOn.onRefused()
         val recorded = runSuspendCatching {
             store.recordOutcome(attempt.attemptId, outcome, attempt.walletIndex)
         }.getOrElse { error ->

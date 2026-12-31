@@ -1123,10 +1123,14 @@ class OnchainWalletService @Inject constructor(
     override suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome =
         send.rebroadcast(readyToSend(walletIndex = null).wallet, txid)
 
-    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome {
+    override suspend fun bumpFeeByRbf(
+        txid: String,
+        satsPerVByte: ULong,
+        handOn: suspend (txid: String) -> OnchainHandedOn,
+    ): OnchainSendOutcome {
         val open = readyToSend(walletIndex = null)
         val bump = open.wallet.prepareBumpFeeByRbf(txid, satsPerVByte.toFeeRate())
-        return send.broadcastNow(send.wrap(open, bump, address = "", deadline = null))
+        return send.broadcastReplacement(send.wrap(open, bump, address = "", deadline = null), handOn)
     }
 
     override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome {

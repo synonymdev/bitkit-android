@@ -312,7 +312,11 @@ interface OnchainBackend : OnchainSendWallet {
     suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome
 
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
-    suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome
+    suspend fun bumpFeeByRbf(
+        txid: String,
+        satsPerVByte: ULong,
+        handOn: suspend (txid: String) -> OnchainHandedOn,
+    ): OnchainSendOutcome
 
     /**
      * Spends an output of [txid] at a fee that pays for both, to [destination], or to a change address of the wallet

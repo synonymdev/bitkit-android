@@ -4008,8 +4008,11 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val attempt = exitFundingAttempt()
         val ended = exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32))
         val at = 0L
-        assertNull(SparkExitEarlierAddress.endedExit(ended, null, Network.REGTEST, at))
-        assertNull(SparkExitEarlierAddress.endedExit(ended, "bcrt1qordinary", Network.REGTEST, at))
+        // Listed while its address is still read for a late payment, whoever sent one
+        assertNotNull(SparkExitEarlierAddress.endedExit(ended, null, Network.REGTEST, at))
+        val unread = ended.copy(isAddressWatchOver = true)
+        assertNull(SparkExitEarlierAddress.endedExit(unread, null, Network.REGTEST, at))
+        assertNull(SparkExitEarlierAddress.endedExit(unread, "bcrt1qordinary", Network.REGTEST, at))
         assertNull(
             SparkExitEarlierAddress.endedExit(
                 exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)),
@@ -4018,7 +4021,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 at,
             ),
         )
-        val kept = assertNotNull(SparkExitEarlierAddress.endedExit(ended, EXIT_FUNDING_ADDRESS, Network.REGTEST, at))
+        val kept = assertNotNull(SparkExitEarlierAddress.endedExit(unread, EXIT_FUNDING_ADDRESS, Network.REGTEST, at))
         val next = exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(
             funding = listOf(SparkExitRecord.Funding(index = 1u, address = "bcrt1qnextexit", pubkey = "02")),
         )

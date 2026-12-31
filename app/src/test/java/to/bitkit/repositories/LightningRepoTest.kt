@@ -111,6 +111,7 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
@@ -318,7 +319,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.followRecoveredSparkFunding(funding)
         sut.followRecoveredSparkFunding(funding.copy(evidence = OnchainSendEvidence.Observed, orderId = "order"))
-        verify(sparkRepo, never()).handOverDeposit(any(), any())
+        verify(sparkRepo, never()).handOverDeposit(any(), any(), any())
 
         // Another transaction than the ones built here can have paid less
         sut.followRecoveredSparkFunding(funding.copy(evidence = OnchainSendEvidence.Observed, paidAmountSats = 900uL))
@@ -339,7 +340,7 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(onchainSendAttemptStore.current()).thenReturn(funding)
             whenever(onchainBackend.broadcastStatus(any())).thenReturn(walletFee(141uL))
             val steps = mutableListOf<String>()
-            whenever(sparkRepo.handOverDeposit(any(), any())).doSuspendableAnswer {
+            whenever(sparkRepo.handOverDeposit(any(), any(), any())).doSuspendableAnswer {
                 delay(1.seconds)
                 steps += "saved ${it.arguments[1]}"
                 Unit
@@ -361,7 +362,7 @@ class LightningRepoTest : BaseUnitTest() {
             assertEquals(listOf("saved 1000", "marked"), steps)
 
             steps.clear()
-            whenever(sparkRepo.handOverDeposit(any(), any())).doSuspendableAnswer { error("no spark") }
+            whenever(sparkRepo.handOverDeposit(any(), any(), any())).doSuspendableAnswer { error("no spark") }
             sut.completeAcceptedOrdinaryFollowup(txid)
             assertEquals(listOf("marked"), steps)
         }
@@ -3935,6 +3936,7 @@ class LightningRepoTest : BaseUnitTest() {
             pendingPaymentRepo = PendingPaymentRepo(),
             clock = Clock.System,
             coreService = { coreService },
+            onchainBackend = { onchainBackend },
             settingsStore = settingsStore,
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
@@ -4043,9 +4045,9 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         val results = listOf(
-            sut.retryOriginalOnchainSend("attempt", "wallet", 1uL, authorizeOriginal = { error("Must not authorize") }),
+            sut.retryOriginalOnchainSend("attempt", "wallet", 1uL, mock()) { error("Must not authorize") },
             sut.closeChannel(createChannelDetails()),
-            sut.bumpFeeByRbf("txid", 1uL),
+            sut.bumpFeeByRbf("txid", 1uL) { OnchainHandedOn.Nothing },
             sut.accelerateByCpfp("txid", 1uL, "address"),
         )
         results.forEach { assertIs<WalletBackupRestorePendingError>(it.exceptionOrNull()) }
@@ -4065,17 +4067,19 @@ class LightningRepoTest : BaseUnitTest() {
             candidateTxids = listOf(open),
         )
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(onchainBackend.bumpFeeByRbf(any(), any()))
+        whenever(onchainBackend.bumpFeeByRbf(any(), any(), any()))
             .thenReturn(OnchainSendOutcome.Accepted("replacement"))
         whenever(onchainBackend.accelerateByCpfp(any(), any(), anyOrNull()))
             .thenReturn(OnchainSendOutcome.Accepted("child"))
 
-        assertIs<OnchainSendBlockedError>(sut.bumpFeeByRbf(open.uppercase(), 5uL).exceptionOrNull())
+        val blocked = sut.bumpFeeByRbf(open.uppercase(), 5uL) { OnchainHandedOn.Nothing }
+        assertIs<OnchainSendBlockedError>(blocked.exceptionOrNull())
         assertIs<OnchainSendBlockedError>(sut.accelerateByCpfp(open, 5uL, "address").exceptionOrNull())
-        verify(onchainBackend, never()).bumpFeeByRbf(any(), any())
+        verify(onchainBackend, never()).bumpFeeByRbf(any(), any(), any())
         verify(onchainBackend, never()).accelerateByCpfp(any(), any(), anyOrNull())
 
-        assertEquals(OnchainSendOutcome.Accepted("replacement"), sut.bumpFeeByRbf("other", 5uL).getOrThrow())
+        val bumped = sut.bumpFeeByRbf("other", 5uL) { OnchainHandedOn.Nothing }
+        assertEquals(OnchainSendOutcome.Accepted("replacement"), bumped.getOrThrow())
         // Once the send is accepted its transaction is boosted like any other.
         whenever(onchainSendAttemptStore.current())
             .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted))
@@ -6008,7 +6012,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sendPreparer.prepareRetry(any(), any(), anyOrNull()))
             .thenThrow(IllegalStateException("fixture stops after exact preparation request"))
         var authorizations = 0
-        val result = sut.retryOriginalOnchainSend(original.attemptId, original.walletId, 4uL) {
+        val result = sut.retryOriginalOnchainSend(original.attemptId, original.walletId, 4uL, mock()) {
             authorizations++
         }
         assertTrue(result.isFailure)
@@ -6479,7 +6483,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<OnchainSendPendingError>(repo.sendOnChain("address", 1_000uL).exceptionOrNull())
         val retained = requireNotNull(store.current())
         assertIs<OnchainSendPendingError>(
-            repo.retryOriginalOnchainSend(retained.attemptId, retained.walletId, 2uL) {
+            repo.retryOriginalOnchainSend(retained.attemptId, retained.walletId, 2uL, mock()) {
                 error("A retained accepted result must not authorize another payment")
             }.exceptionOrNull()
         )
@@ -6567,7 +6571,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<OnchainSendPendingError>(repo.sendOnChain("address", 1_000uL).exceptionOrNull())
         val retained = requireNotNull(store.current())
         assertIs<OnchainSendPendingError>(
-            repo.retryOriginalOnchainSend(retained.attemptId, retained.walletId, 2uL) {
+            repo.retryOriginalOnchainSend(retained.attemptId, retained.walletId, 2uL, mock()) {
                 error("A retained accepted result must not authorize another payment")
             }.exceptionOrNull()
         )
