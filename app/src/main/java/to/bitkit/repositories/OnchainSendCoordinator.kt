@@ -179,8 +179,11 @@ class OnchainSendCoordinator(
                 val refusal = runSuspendCatching {
                     sender.prepareRecovery(current, feeRateSatsPerVByte, paymentDeadlineAt = null).releaseAndWait()
                 }.exceptionOrNull()
-                val error = refusal?.let { OnchainError.of(it) }
-                (error as? OnchainError.ReplacementFeeTooLow)?.minSatsPerVByte
+                when (val error = refusal?.let { OnchainError.of(it) }) {
+                    is OnchainError.ReplacementFeeTooLow -> error.minSatsPerVByte
+                    is OnchainError.FeeRateTooLow -> error.minSatsPerVByte
+                    else -> null
+                }
             } finally {
                 mutex.unlock()
             }

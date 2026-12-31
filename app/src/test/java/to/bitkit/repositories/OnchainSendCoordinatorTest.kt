@@ -137,6 +137,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 2uL -> throw OnchainWalletException.ReplacementFeeTooLow(501uL)
                 4uL -> throw OnchainWalletException.ReplacementFeeTooLow(1_001uL)
                 6uL -> throw OnchainWalletException.InsufficientFunds()
+                7uL -> throw OnchainWalletException.FeeRateTooLow(2_001uL)
                 else -> PreparedOnchainSend(f.receipt(nextTxid), discard = { freed++ }) {
                     broadcasts++
                     OnchainSendOutcome.Unknown(nextTxid)
@@ -150,6 +151,8 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertNull(coordinator.namedRetryFeeRate(original, 5uL))
         assertEquals(1, freed)
         assertNull(coordinator.namedRetryFeeRate(original, 6uL))
+        // The lowest rate a node takes counts as well
+        assertEquals(9uL, coordinator.namedRetryFeeRate(original, 7uL))
         assertNull(coordinator.namedRetryFeeRate(original.copy(attemptId = "another"), 2uL))
 
         coordinator.retryOriginal(
