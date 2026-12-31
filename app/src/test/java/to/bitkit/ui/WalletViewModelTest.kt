@@ -1341,6 +1341,95 @@ class WalletViewModelTest : BaseUnitTest() {
         startAny()
     }
 
+    /**
+     * A view model whose main thread runs its coroutines only once the test lets it, like a frame that shows the new
+     * screen before the view model collected the state that screen is shown for.
+     */
+    private fun TestScope.viewModelBehindTheScreen(walletExists: Boolean): WalletViewModel {
+        walletState.value = walletState.value.copy(walletExists = walletExists)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        return createViewModel().also { advanceUntilIdle() }
+    }
+
+    @Test
+    fun `a start asked for before the view model collected the new wallet runs`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = false)
+        stubSuccessfulNodeStart(lightningRepo)
+
+        walletState.value = walletState.value.copy(walletExists = true)
+        viewModel.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `a stop asked for before the view model collected the new wallet runs`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = false)
+
+        walletState.value = walletState.value.copy(walletExists = true)
+        viewModel.stop()
+
+        verify(lightningRepo).stopDebounced()
+    }
+
+    @Test
+    fun `a start and a stop without a wallet are refused`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = false)
+        stubSuccessfulNodeStart(lightningRepo)
+
+        viewModel.start()
+        viewModel.stop()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+        verify(lightningRepo, never()).stopDebounced()
+    }
+
+    @Test
+    fun `a start asked for before the view model collected that the wallet is gone is refused`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = true)
+        stubSuccessfulNodeStart(lightningRepo)
+
+        walletState.value = walletState.value.copy(walletExists = false)
+        viewModel.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+    }
+
+    @Test
+    fun `a start asked for while a wipe runs is refused`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = true)
+        stubSuccessfulNodeStart(lightningRepo)
+        val finishWipe = CompletableDeferred<Unit>()
+        val wipe = launch { connectionRecovery.withIdentityChange { finishWipe.await() } }
+        runCurrent()
+
+        viewModel.start()
+        advanceUntilIdle()
+        verifyNodeStarts(0)
+
+        walletState.value = walletState.value.copy(walletExists = false)
+        finishWipe.complete(Unit)
+        wipe.join()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+    }
+
+    @Test
+    fun `a start asked for while a wallet reset is pending is refused`() = test {
+        val viewModel = viewModelBehindTheScreen(walletExists = true)
+        stubSuccessfulNodeStart(lightningRepo)
+        whenever(walletRepo.checkWalletAvailable()).thenReturn(Result.failure(AppError("reset pending")))
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+    }
+
     // Regression #2220: a start still running when the user returns must not swallow that foreground's start
     @Test
     fun `a foreground start asked for during a start that yields to a stop runs after it`() = test {
