@@ -2281,6 +2281,24 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a manual lightning payment handed over without an active identity stays open`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.activate(null)
+        assertFalse(sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH))
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), recordedOutcomes)
+    }
+
+    @Test
     fun `a manual lightning payment settled as failed is not sent`() = test {
         sut.activate(identity)
         val attemptId = checkNotNull(
