@@ -3899,11 +3899,12 @@ class PaykitWalletService @Inject constructor(
                     besideFeed(wallet, "send what waits for contacts") { flush(wallet) }
                 }
             }
-            // A request's proof can have been read before its payment was recorded, and the next read can be a
-            // while off. Payments that come during a read share the next one.
+            // A request's proof can have been read before its payment was recorded or confirmed, and the next read can
+            // be a while off. Payments that come during a read share the next one.
             launch {
                 besideFeed(wallet, "follow received payments") {
-                    lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentReceived>()
+                    lightningRepo.get().nodeEvents
+                        .filter { it is Event.PaymentReceived || it is Event.OnchainTransactionConfirmed }
                         .collect { feedReads.trySend(Unit) }
                 }
             }
