@@ -386,11 +386,11 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `fresh callers wait for a sync that began after theirs was asked for`() = test {
         setupSyncActivitiesMocks(AppCacheData())
         val transfers = CompletableDeferred<Result<Unit>>()
-        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { transfers.await() }
+        val nextTransfers = CompletableDeferred<Result<Unit>>()
+        val responses = ArrayDeque(listOf(transfers, nextTransfers))
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { responses.removeFirst().await() }
         val owner = async { sut.syncActivities() }
         runCurrent()
-        val nextTransfers = CompletableDeferred<Result<Unit>>()
-        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { nextTransfers.await() }
         val fresh = List(16) { async { sut.syncActivities(requireFresh = true) } }
         runCurrent()
         assertTrue(fresh.none { it.isCompleted })

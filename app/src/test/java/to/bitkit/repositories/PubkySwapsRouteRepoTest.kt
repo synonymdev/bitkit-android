@@ -690,7 +690,9 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             runCurrent()
             assertTrue(asked.isEmpty())
 
-            advanceUntilIdle()
+            // Its next try
+            advanceTimeBy(1.minutes)
+            runCurrent()
         }
 
         assertEquals(listOf(listOf("provider-a")), asked)

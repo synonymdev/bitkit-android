@@ -1827,7 +1827,8 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         accountingState = fixtures.accountingState(
             occurrences = listOf(occurrence("restored", PaymentExecutionStatus.SUBMITTED)),
         )
-        seedJournal(journalEntry("restored", request, Stage.SUBMITTED, paymentHash = PAYMENT_HASH))
+        val entry = journalEntry("restored", request, Stage.SUBMITTED, paymentHash = PAYMENT_HASH)
+        seedJournal(entry)
         whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(false)
 
         sut.recover(identity)
@@ -1835,6 +1836,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertFalse(recordedOutcomes.any { it.outcome == PaymentOutcome.FAILED })
         verify(payer, never()).discardLightningProof(any(), any())
 
+        seedJournal(entry)
         whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(true)
         sut.recover(identity)
 

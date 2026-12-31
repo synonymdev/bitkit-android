@@ -216,6 +216,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenReturn(Result.success(PaykitPaymentRequestTargetCheck(null, isComplete = true)))
         whenever { sparkRepo.receivedLightningPaymentHashes() }.thenReturn(emptySet())
         whenever { lightningRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever { lightningRepo.isLightningPaymentReceived(any()) }.thenReturn(false)
         whenever(coreService.getAddressUsage(any())).doSuspendableAnswer {
             it.getArgument<Collection<String>>(0).associateWith { address ->
                 Result.success(coreService.isAddressUsed(address))
