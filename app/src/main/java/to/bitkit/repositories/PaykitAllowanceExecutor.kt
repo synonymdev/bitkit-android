@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import com.synonym.paykit.AccountingAmount
+import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
 import com.synonym.paykit.AllowanceAccountingHistory
 import com.synonym.paykit.AllowanceAccountingReconciliation
@@ -928,7 +929,8 @@ class PaykitAllowanceExecutor @Inject constructor(
     }
 
     /**
-     * Leaves [request] to the user for good, on every device: no allowance pays it afterwards. Fails with
+     * Leaves [request] to the user for good, on every device: no allowance pays it afterwards. Of a subscription only
+     * the period of [request] is left to the user: the SDK reads a mark without a period as one for all. Fails with
      * [PaykitAllowanceError.PaymentAlreadyRecorded] when a payment of it runs or is done, and otherwise when the mark
      * could not be stored. It needs no allowance for [request]. The SDK marks only in a ledger: one that is missing is
      * made first, and with allowances off, where no allowance can pay, nothing is marked.
@@ -952,12 +954,19 @@ class PaykitAllowanceExecutor @Inject constructor(
             throw PaykitAllowanceError.PaymentAlreadyRecorded
         }
         if (known?.disposition == PaymentDisposition.ManualOnly) return@runSuspendCatching
-        paykitSdkService.markPaymentManualOnly(PaymentOccurrence(request.scope(), billingPeriod = null))
+        paykitSdkService.markPaymentManualOnly(PaymentOccurrence(request.scope(), request.billingPeriod?.sdkValue))
     }
 
     private fun AllowanceAccountingState.occurrenceOf(request: PaykitPaymentRequest) = history.occurrences.find {
-        it.key.billingPeriod == null && it.key.request.paymentRequestId == request.paymentRequestId &&
+        it.key.billingPeriod.isSameAs(request.billingPeriod) &&
+            it.key.request.paymentRequestId == request.paymentRequestId &&
             PubkyPublicKeyFormat.matches(it.key.request.counterparty, request.counterparty)
+    }
+
+    // The SDK writes the times of a period in its own way, so they are compared as times
+    private fun AccountingBillingPeriod?.isSameAs(period: PaykitBillingPeriod?): Boolean {
+        if (this == null || period == null) return this == null && period == null
+        return PaykitAllowanceTime.parse(startsAt) == period.startsAt && PaykitAllowanceTime.parse(endsAt) == period.endsAt
     }
 
     private suspend fun reserveAndPay(

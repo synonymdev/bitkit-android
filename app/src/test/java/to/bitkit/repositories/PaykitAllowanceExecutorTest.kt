@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
 import com.synonym.paykit.AllowanceAccountingReconciliation
 import com.synonym.paykit.AllowanceAccountingState
@@ -365,6 +366,30 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertTrue(sut.markManualOnly(request).isSuccess)
         verify(sdk).markPaymentManualOnly(any())
         assertEquals(1, reconciliations.size)
+    }
+
+    @Test
+    fun `only the due period of a subscription is left to the user`() = test {
+        val period = PaykitBillingPeriod(Instant.parse("2026-09-01T00:00:00Z"), Instant.parse("2026-10-01T00:00:00Z"))
+        val next = PaykitBillingPeriod(Instant.parse("2026-10-01T00:00:00Z"), Instant.parse("2026-11-01T00:00:00Z"))
+        val request = fixtures.paymentRequest().copy(billingPeriod = period)
+        val scope = PaymentRequestScope(request.counterparty, request.paymentRequestId)
+        val marked = fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null).let {
+            // The SDK's own spelling of the same times
+            val key = AccountingBillingPeriod("2026-09-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00")
+            it.copy(key = it.key.copy(billingPeriod = key), disposition = PaymentDisposition.ManualOnly)
+        }
+        whenever(sdk.markPaymentManualOnly(any())).thenReturn(marked)
+
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, period.sdkValue))
+
+        // Marked once, and the next period on its own
+        accountingState = fixtures.accountingState(occurrences = listOf(marked))
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertTrue(sut.markManualOnly(request.copy(billingPeriod = next)).isSuccess)
+        verify(sdk, times(1)).markPaymentManualOnly(PaymentOccurrence(scope, period.sdkValue))
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, next.sdkValue))
     }
 
     @Test
