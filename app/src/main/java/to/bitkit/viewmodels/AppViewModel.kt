@@ -8063,7 +8063,6 @@ class AppViewModel @Inject constructor(
         val reviewedOnchainFeeSats = reviewedFee?.toULong() ?: 0uL
         val session = swipedOnchainFee?.first ?: sendSession
         val generation = sendStateGeneration
-        delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
         if (session != sendSession) return
 
         if (showCommittedSwap()) return
