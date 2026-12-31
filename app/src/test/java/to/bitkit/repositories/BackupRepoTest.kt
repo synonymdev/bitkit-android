@@ -3420,24 +3420,8 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `uploads held back by an owed restore never warn and go up once it is settled`() = test {
-        val startedAt = currentTime
-        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
-        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
-        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
-        stubPublicAddressRestore("bcrt1qpublic")
-        whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
-        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
         val held = listOf(BackupCategory.SETTINGS, BackupCategory.WIDGETS, BackupCategory.SPARK_EXIT)
-        val statuses = MutableStateFlow(held.associateWith { BackupItemStatus(synced = 1_000, required = 2_000) })
-        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
-        whenever { cacheStore.updateBackupStatus(any(), any()) }.thenAnswer {
-            val category = it.getArgument<BackupCategory>(0)
-            val transform = it.getArgument<(BackupItemStatus) -> BackupItemStatus>(1)
-            statuses.update { all -> all + (category to transform(all[category] ?: BackupItemStatus())) }
-        }
-        stubBackupObservers()
-        whenever(sparkRepo.exitBackup())
-            .thenReturn(Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "state")))
+        val statuses = stubHeldBackups(held)
 
         try {
             sut.startObservingBackups()
@@ -3455,6 +3439,45 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
 
             held.forEach { verify(vssBackupClient).putObject(eq(it.name), any()) }
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a restore that fails after its wallet part lets the held uploads go up, and one before it does not`() = test {
+        val held = listOf(BackupCategory.SETTINGS, BackupCategory.WIDGETS)
+        val statuses = stubHeldBackups(held)
+        val timeout = Result.failure<VssItem?>(VssReadTimedOut(1.seconds))
+
+        try {
+            sut.startObservingBackups()
+            whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.thenReturn(timeout)
+            assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+            advanceTimeBy(40.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            assertTrue(sut.hasPendingWalletRestore())
+            verify(vssBackupClient, never()).putObject(any(), any())
+            held.forEach { assertTrue(statuses.value.getValue(it).isRequired, "$it") }
+
+            whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.thenReturn(Result.success(null))
+            whenever { vssBackupClient.getObject(BackupCategory.ACTIVITY.name) }.thenReturn(timeout)
+            sut.setRestorePending(true)
+            assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+            assertFalse(sut.hasPendingWalletRestore())
+            runCurrent()
+            verify(vssBackupClient, never()).putObject(any(), any())
+
+            // The screen ends the announced restore, and the user goes on without the rest
+            sut.setRestorePending(false)
+            advanceTimeBy(10.seconds.inWholeMilliseconds)
+            runCurrent()
+            held.forEach { verify(vssBackupClient).putObject(eq(it.name), any()) }
+
+            advanceTimeBy(31.minutes.inWholeMilliseconds)
+            runCurrent()
             verify(context, never()).getString(R.string.settings__backup__failed_title)
         } finally {
             sut.stopObservingBackups()
@@ -8342,6 +8365,30 @@ class BackupRepoTest : BaseUnitTest() {
             }
             backupStatuses.update { statuses -> transform(AppCacheData(backupStatuses = statuses)).backupStatuses }
         }
+    }
+
+    /** A restore is owed, the server has no backup, and [held] waits for its upload since long. */
+    private suspend fun TestScope.stubHeldBackups(
+        held: List<BackupCategory>,
+    ): MutableStateFlow<Map<BackupCategory, BackupItemStatus>> {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        stubPublicAddressRestore("bcrt1qpublic")
+        whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
+        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
+        val statuses = MutableStateFlow(held.associateWith { BackupItemStatus(synced = 1_000, required = 2_000) })
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        whenever { cacheStore.updateBackupStatus(any(), any()) }.thenAnswer {
+            val category = it.getArgument<BackupCategory>(0)
+            val transform = it.getArgument<(BackupItemStatus) -> BackupItemStatus>(1)
+            statuses.update { all -> all + (category to transform(all[category] ?: BackupItemStatus())) }
+        }
+        stubBackupObservers()
+        whenever(sparkRepo.exitBackup())
+            .thenReturn(Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "state")))
+        return statuses
     }
 
     private fun stubBackupObservers() {

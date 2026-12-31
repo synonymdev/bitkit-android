@@ -2084,7 +2084,11 @@ class BackupRepo @Inject constructor(
         connectionSession: WalletConnectionRecovery.Session,
     ): Result<Set<BackupCategory>> = withContext(ioDispatcher) {
         if (isUsdtRestorePending() && !keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
-            return@withContext resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
+            return@withContext try {
+                resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
+            } finally {
+                scope.launch { requireHeldBackups() }
+            }
         }
         Logger.debug("Full restore starting", context = TAG)
 
@@ -2096,6 +2100,7 @@ class BackupRepo @Inject constructor(
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
         val failedCategories = mutableSetOf<BackupCategory>()
         var restoredAttempt: OnchainSendAttempt? = null
+        var heldBackups: Job? = null
 
         val result = try {
             runSuspendCatching {
@@ -2215,6 +2220,7 @@ class BackupRepo @Inject constructor(
         } finally {
             _isRestoring.update { false }
             followRestoreOnchain()
+            heldBackups = scope.launch { requireHeldBackups() }
         }
         restoredAttempt?.let { attempt ->
             scope.launch {
@@ -2228,7 +2234,7 @@ class BackupRepo @Inject constructor(
             markMigratedBackups(categoriesNeedingRewrite)
             // After the restore and beside the start of the wallet, which must not wait for an upload
             scope.launch {
-                requireHeldBackups()
+                heldBackups.join()
                 rewriteMigratedBackups(categoriesNeedingRewrite)
             }
         }
@@ -2242,7 +2248,6 @@ class BackupRepo @Inject constructor(
             connectionSession.replay()
             prepareUsdtRecoveryRestore()
             restoreUsdtRecovery(retainWallet = false)
-            scope.launch { requireHeldBackups() }
             followRestoreOnchain()
         }
 
@@ -2556,11 +2561,13 @@ class BackupRepo @Inject constructor(
 
     /**
      * Asks again for the uploads an owed restore held back, once uploads run again. Their age starts here, as the time
-     * before was no failure.
+     * before was no failure. Runs after every restore: one that failed or was closed after its wallet part is owed no
+     * longer either.
      */
     private suspend fun requireHeldBackups() {
         restoreInProgress.first { !it }
         runSuspendCatching {
+            if (hasPendingWalletRestore()) return@runSuspendCatching
             cacheStore.update { data ->
                 val statuses = data.backupStatuses.mapValues { (category, status) ->
                     if (!category.isUploaded || !status.isRequired) return@mapValues status
