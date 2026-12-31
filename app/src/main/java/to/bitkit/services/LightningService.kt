@@ -30,7 +30,6 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Bolt11InvoiceDescription
 import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Builder
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ElectrumSyncConfig
@@ -64,7 +63,6 @@ import to.bitkit.env.Env
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
-import to.bitkit.ext.uri
 import to.bitkit.models.Network
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
@@ -268,20 +266,13 @@ class LightningService internal constructor(
     suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
-        channelMigration: ChannelDataMigration? = null,
     ) {
         awaitNodeRelease()
         Logger.debug("Building node…", context = TAG)
 
         val config = config(walletIndex)
         val monitor = NodeRuntimeMonitor()
-        val builtNode = build(
-            walletIndex,
-            customServerUrl,
-            config,
-            monitor,
-            channelMigration,
-        )
+        val builtNode = build(walletIndex, customServerUrl, config, monitor)
         currentWalletIndex = walletIndex
         runtimeMonitor = monitor
         isStartTried = false
@@ -302,10 +293,9 @@ class LightningService internal constructor(
         customServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
-        channelMigration: ChannelDataMigration? = null,
     ): Node = ServiceQueue.LDK.background(ldkQueue) {
         try {
-            buildNode(walletIndex, customServerUrl, config, runtimeMonitor, channelMigration)
+            buildNode(walletIndex, customServerUrl, config, runtimeMonitor)
         } catch (e: BuildException) {
             throw LdkError(e)
         }
@@ -317,7 +307,6 @@ class LightningService internal constructor(
         customServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
-        channelMigration: ChannelDataMigration?,
     ): Node {
         val storedSettings = settingsStore.data.first()
         val settings = storedSettings.withRequiredNativeSegwitMonitoring()
@@ -339,14 +328,6 @@ class LightningService internal constructor(
             setScoringFeeParams(scorerFeeParameters())
             setAddressType(selectedType)
             setAddressTypesToMonitor(monitoredTypes)
-
-            if (channelMigration != null) {
-                setChannelDataMigration(channelMigration)
-                Logger.info(
-                    "Applied channel migration: ${channelMigration.channelMonitors.size} monitors",
-                    context = "Migration"
-                )
-            }
         }
         val vssStoreId = applyWalletSecrets(builder, walletIndex)
         try {
@@ -734,24 +715,6 @@ class LightningService internal constructor(
                 runCatching { node.disconnect(nodeId) }
                     .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
                     .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
-            }
-        }
-    }
-
-    suspend fun connectPeer(peer: PeerDetails): Result<Unit> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        val uri = peer.uri
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            try {
-                Logger.debug("Connecting peer: $uri", context = TAG)
-                node.connect(peer.nodeId, peer.address, persist = true)
-                Logger.info("Peer connected: $uri", context = TAG)
-                Result.success(Unit)
-            } catch (e: NodeException) {
-                val error = LdkError(e)
-                Logger.error("Peer connect error: $uri", error, context = TAG)
-                Result.failure(error)
             }
         }
     }

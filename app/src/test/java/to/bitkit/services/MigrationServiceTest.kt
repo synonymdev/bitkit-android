@@ -6,16 +6,15 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.synonym.bitkitcore.Activity
-import com.synonym.bitkitcore.OnchainActivity
-import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
@@ -23,16 +22,22 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
-import to.bitkit.ext.create
-import to.bitkit.repositories.ActivityRepo
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
+import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.services.core.Bip39Service
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
@@ -50,10 +55,14 @@ class MigrationServiceTest : BaseUnitTest() {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
+    /** An earlier version set it once a node start took the channels of the files. */
+    private val channelsTakenKey = stringPreferencesKey("rnLocalChannelDataConsumed")
+
+    private val completedKey = stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)
+
     @Test
-    fun `reset still warns after restart until a node takes the local channels`() = test {
+    fun `reset still warns after restart unless an earlier version took the local channels`() = test {
         withLegacyAppData { service, store, keyStore ->
-            service.migrateLdkData().getOrThrow()
             store.edit {
                 it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
                 it[stringPreferencesKey(MigrationService.RN_MIGRATION_CHECKED_KEY)] = "true"
@@ -62,12 +71,9 @@ class MigrationServiceTest : BaseUnitTest() {
 
             val restarted = legacyService(store, keyStore)
             assertTrue(restarted.isMigrationChecked())
-            assertNull(restarted.peekPendingChannelMigration())
             assertTrue(restarted.shouldWarnAboutChannelsOnReset())
-            assertNull(restarted.peekPendingChannelMigration())
 
-            restarted.migrateLdkData().getOrThrow()
-            restarted.consumePendingChannelMigration()
+            store.edit { it[channelsTakenKey] = "true" }
             assertTrue(restarted.hasRNLdkData())
             val afterStart = legacyService(store, keyStore)
             assertFalse(withContext(Dispatchers.IO) { afterStart.shouldWarnAboutChannelsOnReset() })
@@ -95,11 +101,12 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wipe removes the legacy seed, app state and the channel files a node start took`() = test {
+    fun `wipe removes the legacy seed, app state and the channel files an earlier version took`() = test {
         withLegacyAppData { service, store, keyStore ->
-            store.edit { it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true" }
-            service.migrateLdkData().getOrThrow()
-            service.consumePendingChannelMigration()
+            store.edit {
+                it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
+                it[channelsTakenKey] = "true"
+            }
 
             assertTrue(service.removeLegacyAppData().isSuccess)
 
@@ -107,7 +114,7 @@ class MigrationServiceTest : BaseUnitTest() {
             assertFalse(rnKeychainFile.exists())
             assertFalse(rnMmkvDir.exists())
             assertFalse(rnLdkDir.exists())
-            assertNull(store.data.first()[stringPreferencesKey("rnLocalChannelDataConsumed")])
+            assertNull(store.data.first()[channelsTakenKey])
         }
     }
 
@@ -142,9 +149,9 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wipe keeps the legacy channel files that no node start took`() = test {
+    fun `wipe keeps the legacy channel files that no earlier version took`() = test {
         withLegacyAppData { service, store, keyStore ->
-            // The migration completed in an earlier process, or failed to load its channel files, and left no evidence
+            // This version leaves the channel files unread, and an earlier one can have failed to load them
             store.edit { it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true" }
 
             service.removeLegacyAppData()
@@ -153,104 +160,7 @@ class MigrationServiceTest : BaseUnitTest() {
             assertFalse(rnKeychainFile.exists())
             assertFalse(rnMmkvDir.exists())
             assertTrue(rnLdkDir.exists())
-
-            // Loaded, but the node start that takes them has not run
-            service.migrateLdkData().getOrThrow()
-            service.removeLegacyAppData()
-            assertTrue(rnLdkDir.exists())
         }
-    }
-
-    @Test
-    fun `missing transfer markers remain pending until their activity exists`() = test {
-        val activityRepo = mock<ActivityRepo>()
-        val service = createService(activityRepo)
-        val markers = mapOf("transfer" to "channel")
-
-        val pending = service.applyRemoteTransfers(markers)
-        assertEquals(markers, pending)
-        verify(activityRepo, never()).updateActivity(any(), any(), any())
-
-        val activity = onchain("transfer")
-        whenever(activityRepo.getOnchainActivityByTxId("transfer")).thenReturn(activity)
-        whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.success(Unit))
-        assertTrue(service.applyRemoteTransfers(pending).isEmpty())
-        verify(activityRepo).updateActivity(
-            "transfer",
-            Activity.Onchain(activity.copy(isTransfer = true, channelId = "channel")),
-        )
-    }
-
-    @Test
-    fun `missing boost markers remain pending until their activities exist`() = test {
-        val activityRepo = mock<ActivityRepo>()
-        val service = createService(activityRepo)
-        val markers = mapOf("parent" to "child")
-        val pending = service.applyBoostTransactions(markers)
-        assertEquals(markers, pending)
-
-        whenever(activityRepo.getOnchainActivityByTxId("parent")).thenReturn(onchain("parent"))
-        whenever(activityRepo.getOnchainActivityByTxId("child")).thenReturn(onchain("child"))
-        whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.success(Unit))
-        assertTrue(service.applyBoostTransactions(pending).isEmpty())
-    }
-
-    @Test
-    fun `failed transfer and boost writes remain pending`() = test {
-        val activityRepo = mock<ActivityRepo>()
-        val service = createService(activityRepo)
-        whenever(activityRepo.getOnchainActivityByTxId(any(), any())).thenReturn(onchain("activity"))
-        whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.failure(AppError("write failed")))
-
-        val transfer = mapOf("transfer" to "channel")
-        val boost = mapOf("parent" to "child")
-        assertEquals(transfer, service.applyRemoteTransfers(transfer))
-        assertEquals(boost, service.applyBoostTransactions(boost))
-    }
-
-    private fun createService(activityRepo: ActivityRepo): MigrationService {
-        val context = mock<Context>()
-        whenever(context.applicationContext).thenReturn(context)
-        return MigrationService(context, mock(), mock(), mock(), mock(), activityRepo, mock(), mock(), mock(), mock())
-    }
-
-    private fun onchain(id: String) = OnchainActivity.create(
-        walletId = "wallet0",
-        id = id,
-        txType = PaymentType.SENT,
-        txId = id,
-        value = 1000uL,
-        fee = 100uL,
-        feeRate = 1uL,
-        address = "address",
-        timestamp = 1uL,
-    )
-
-    @Test
-    fun `unapplied metadata keeps only tags whose activity is missing`() {
-        val metadata = RNMetadata(
-            tags = mapOf("known" to listOf("sent"), "missing" to listOf("received")),
-            lastUsedTags = listOf("sent"),
-        )
-
-        val remaining = unappliedRnMetadata(metadata, setOf("missing"))
-
-        assertEquals(mapOf("missing" to listOf("received")), remaining?.tags)
-        assertEquals(null, remaining?.lastUsedTags)
-    }
-
-    @Test
-    fun `unapplied metadata is dropped when every tag was applied`() {
-        val metadata = RNMetadata(tags = mapOf("known" to listOf("sent")), lastUsedTags = listOf("sent"))
-
-        assertEquals(null, unappliedRnMetadata(metadata, emptySet()))
-    }
-
-    @Test
-    fun `unapplied metadata is dropped when there are no tags`() {
-        val metadata = RNMetadata(tags = null, lastUsedTags = listOf("sent"))
-
-        assertEquals(null, unappliedRnMetadata(metadata, setOf("missing")))
     }
 
     @Test
@@ -258,7 +168,7 @@ class MigrationServiceTest : BaseUnitTest() {
         listOf("secret", "", null).forEach { passphrase ->
             clearInvocations(saveWalletSeed)
             givenOldWallet { passphrase }
-            withoutLegacyFiles { it.migrateFromReactNative() }
+            withoutLegacyFiles { service -> service.migrateFromReactNative() }
             verify(saveWalletSeed).saveExisting("old words", passphrase)
         }
     }
@@ -270,7 +180,6 @@ class MigrationServiceTest : BaseUnitTest() {
         withoutLegacyFiles { service ->
             assertFailsWith<LegacyPassphraseUnreadable> { service.migrateFromReactNative() }
             assertTrue(service.isMigrationChecked())
-            assertFalse(service.isShowingMigrationLoading.value)
         }
 
         verifyNoInteractions(saveWalletSeed)
@@ -289,23 +198,260 @@ class MigrationServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `the import looks at every address type, noted before the seed`() = test {
+        givenOldWallet { null }
+        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
+            assertEquals(ALL_ADDRESS_TYPE_STRINGS, settings.value.addressTypesToMonitor)
+            assertEquals(DEFAULT_ADDRESS_TYPE_STRING, settings.value.selectedAddressType)
+            assertTrue(settings.value.pendingRestoreAddressTypePrune)
+            Unit
+        }
+
+        withoutLegacyFiles { service -> service.migrateFromReactNative() }
+
+        verify(saveWalletSeed).saveExisting("old words", null)
+    }
+
+    @Test
+    fun `the old PIN is imported and turned on`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+
+        withoutLegacyFiles { service ->
+            service.migrateFromReactNative()
+            assertTrue(service.isPinImported.value)
+        }
+
+        verify(keychain).upsertString(Keychain.Key.PIN.name, "1234")
+        assertTrue(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an import that died between the words and the PIN gets its PIN at the next start, once`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        // As a death there: nothing after it runs
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        pinWriteError = CancellationException("died")
+
+        withoutLegacyFiles { service, store ->
+            assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+            assertFalse(service.isMigrationChecked())
+            assertFalse(settings.value.isPinEnabled)
+
+            pinWriteError = null
+            service.finishInterruptedImport()
+            assertEquals("true", store.data.first()[completedKey])
+            assertTrue(settings.value.isPinEnabled)
+            assertTrue(service.isPinImported.value)
+
+            service.markMigrationChecked()
+            settings.value = SettingsData()
+            service.finishInterruptedImport()
+            assertFalse(settings.value.isPinEnabled)
+        }
+    }
+
+    @Test
+    fun `a wallet that was not imported gets no PIN of the old app`() = test {
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+
+        withoutLegacyFiles { service -> service.finishInterruptedImport() }
+
+        verifyNoInteractions(keychain)
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an old PIN that cannot be stored does not hold the wallet up`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        pinWriteError = CancellationException("died")
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+            pinWriteError = IOException("disk full")
+
+            service.finishInterruptedImport()
+        }
+
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an old PIN that cannot be read is a failed import and not an old app without a PIN`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenAnswer { throw IOException("no key") }
+
+        withoutLegacyFiles { service, store ->
+            assertFailsWith<IOException> { service.migrateFromReactNative() }
+
+            // The words are stored, and the wallet opens without its PIN
+            verify(saveWalletSeed).saveExisting("old words", null)
+            assertTrue(service.isMigrationChecked())
+            assertNull(store.data.first()[completedKey])
+            assertFalse(service.isPinImported.value)
+        }
+
+        verifyNoInteractions(keychain)
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `a keychain that cannot be read is no answer, and the PIN is still imported once it can be`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        var readError: Throwable? = null
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer {
+            readError?.let { error -> throw error }
+            true
+        }
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            pinWriteError?.let { error -> throw error }
+            Unit
+        }
+        listOf(false, true).forEach { hasDied ->
+            withoutLegacyFiles { service ->
+                if (hasDied) {
+                    pinWriteError = CancellationException("died")
+                    assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+                    pinWriteError = null
+                }
+                readError = IOException("locked")
+                assertFailsWith<IOException> { service.hasNativeWalletData() }
+                assertFalse(service.isMigrationChecked())
+
+                readError = null
+                assertTrue(service.hasNativeWalletData())
+                service.finishInterruptedImport()
+                assertEquals(hasDied, service.isPinImported.value)
+                assertEquals(hasDied, settings.value.isPinEnabled)
+            }
+        }
+    }
+
+    @Test
+    fun `an import that finds a wallet changes none of its settings`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever(saveWalletSeed.requireNoSeed()).thenAnswer { throw WalletAlreadyExists() }
+
+        withoutLegacyFiles { service -> assertFailsWith<AppError> { service.migrateFromReactNative() } }
+
+        assertEquals(SettingsData(), settings.value)
+        verifyNoInteractions(keychain)
+    }
+
+    @Test
+    fun `an import that stores no words leaves no clean-up of address types and no PIN behind`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
+            throw IOException("disk full")
+        }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<AppError> { service.migrateFromReactNative() }
+            // The next start finds the wallet the user restored by hand
+            service.finishInterruptedImport()
+        }
+
+        assertFalse(settings.value.pendingRestoreAddressTypePrune)
+        assertFalse(settings.value.isPinEnabled)
+        verifyNoInteractions(keychain)
+    }
+
+    @Test
+    fun `no PIN is turned on without a valid old one`() = test {
+        givenOldWallet { null }
+        listOf(null, "", "12", "12a4").forEach { pin ->
+            whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn(pin)
+
+            withoutLegacyFiles { service ->
+                service.migrateFromReactNative()
+                assertFalse(service.isPinImported.value)
+            }
+        }
+
+        verify(keychain, never()).upsertString(any(), any())
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `the import leaves the files of the old app as they are`() = test {
+        givenOldWallet { null }
+
+        withLegacyAppData { service, _, keyStore ->
+            service.migrateFromReactNative()
+
+            verify(keyStore, never()).deleteEntry(any())
+            assertEquals("ciphertext", rnKeychainFile.readText())
+            assertEquals("state", File(rnMmkvDir, "mmkv.default").readText())
+            assertTrue(service.hasRNLdkData())
+            assertTrue(service.shouldWarnAboutChannelsOnReset())
+        }
+    }
+
+    @Test
+    fun `what an earlier version left to do after its import holds nothing up and goes with a wipe`() = test {
+        withLegacyAppData { service, store, _ ->
+            val obsolete = listOf(
+                "rnNeedsPostMigrationSync", "rnPendingBlocktankOrderIds", "rnPendingPaidOrders", "rnPendingMetadata",
+                "rnMigrationRetrySchedule", "rnPendingTransfers", "rnPendingBoosts", "rnChannelRecoveryChecked",
+                "rnDidAttemptMigrationPeerRecovery",
+            ).map(::stringPreferencesKey)
+            store.edit { preferences ->
+                obsolete.forEach { preferences[it] = "true" }
+                preferences[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
+                preferences[stringPreferencesKey(MigrationService.RN_MIGRATION_CHECKED_KEY)] = "true"
+            }
+            assertTrue(service.isMigrationChecked())
+            assertFalse(service.isPinImported.value)
+
+            service.clearObsoleteMigrationData()
+
+            assertEquals(emptyList(), obsolete.filter { it in store.data.first() })
+            assertTrue(service.isMigrationChecked())
+        }
+    }
+
     private fun givenOldWallet(passphrase: () -> String?) {
         whenever { rnKeychain.load(RNKeychainKey.MNEMONIC) }.thenReturn("old words")
         whenever { rnKeychain.load(RNKeychainKey.PASSPHRASE) }.thenAnswer { passphrase() }
         whenever { bip39Service.validateMnemonic(any()) }.thenReturn(Result.success(Unit))
     }
 
-    private suspend fun withoutLegacyFiles(block: suspend (MigrationService) -> Unit) {
+    private suspend fun withoutLegacyFiles(block: suspend (MigrationService) -> Unit) =
+        withoutLegacyFiles { service, _ -> block(service) }
+
+    private suspend fun withoutLegacyFiles(block: suspend (MigrationService, DataStore<Preferences>) -> Unit) {
         val job = SupervisorJob()
         val file = File(temporaryFolder.root, "rn_migration_${UUID.randomUUID()}.preferences_pb")
         val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
         try {
-            block(legacyService(store, mock()))
+            block(legacyService(store, mock()), store)
         } finally {
             job.cancelAndJoin()
         }
     }
 
+    private val keychain = mock<Keychain>()
+    private var pinWriteError: Throwable? = null
+    private val settings = MutableStateFlow(SettingsData())
+    private val settingsStore = mock<SettingsStore> {
+        on { data } doReturn settings
+        onBlocking { update(any()) } doAnswer {
+            settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+    }
     private val bip39Service = mock<Bip39Service>()
     private val saveWalletSeed = mock<SaveWalletSeedUseCase>()
     private val rnKeychain = mock<RNKeychain>()
@@ -333,37 +479,17 @@ class MigrationServiceTest : BaseUnitTest() {
         }
     }
 
-    @Test
-    fun `a remote restore that fails or is cancelled takes its flag back`() = test {
-        withLegacyAppData { _, store, keyStore ->
-            listOf(IOException("offline"), CancellationException("left")).forEach { error ->
-                var wasSet = false
-                val client = mock<RNBackupClient>()
-                val service = legacyService(store, keyStore, client)
-                whenever { client.listFiles(anyOrNull()) }.thenAnswer {
-                    wasSet = service.isRestoringFromRNRemoteBackup.value
-                    throw error
-                }
-
-                assertTrue(runCatching { service.restoreFromRNRemoteBackup() }.isFailure)
-
-                assertTrue(wasSet)
-                assertFalse(service.isRestoringFromRNRemoteBackup.value)
-            }
-        }
-    }
-
     private fun legacyService(
         store: DataStore<Preferences>,
         keyStore: KeyStore,
-        rnBackupClient: RNBackupClient = mock(),
     ): MigrationService {
         val context = mock<Context>()
         whenever(context.applicationContext).thenReturn(context)
         whenever(context.filesDir).thenReturn(temporaryFolder.root)
         return MigrationService(
-            context, mock(), mock(), mock(), mock(), mock(), mock(),
-            rnBackupClient = rnBackupClient,
+            context = context,
+            keychain = keychain,
+            settingsStore = settingsStore,
             bip39Service = bip39Service,
             saveWalletSeed = saveWalletSeed,
             rnMigrationStore = store,

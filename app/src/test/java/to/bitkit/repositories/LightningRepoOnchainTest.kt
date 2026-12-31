@@ -868,7 +868,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     fun `a change made while the node is built is told to it before it counts as running`() = test {
         var node: Node? = null
         whenever(lightningService.node).thenAnswer { node }
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).doSuspendableAnswer { node = mock() }
+        whenever(lightningService.setup(any(), anyOrNull())).doSuspendableAnswer { node = mock() }
         whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
             // The node was built with the types of before
             assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)

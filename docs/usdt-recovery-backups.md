@@ -8,7 +8,7 @@ The full `WALLET` backup remains a separate, complete snapshot with fresh Paykit
 
 Restoration first persists a USDT recovery gate, waits for in-flight operations, and reads the complete selected journal before applying it. Existing `WALLET` USDT data is merged before the journal. The downloaded legacy payload is retained locally before journal import, and full `WALLET` replacement stays blocked while the USDT restore gate is pending. A restart repeats the merge while network recovery stays gated. Conflicting payment bindings fail closed. Restored proof evidence retains the started-payment guard but is rechecked against canonical chain state before being used as payment completion. The USDT gate clears only after core state and associations are restored. The full wallet’s separate pending restore continues to protect its unrelated state.
 
-When a React Native backup is selected for wallet migration, its wallet metadata is retained and the USDT VSS recovery phase still runs. A failure in that phase resumes only USDT recovery on restart; it must not replace the already restored metadata with an older VSS wallet snapshot.
+Earlier app versions could restore the metadata from a React Native backup and run the USDT VSS recovery phase after it. When that phase was interrupted, only the USDT gate is stored: the next restore resumes only USDT recovery and does not replace the restored metadata with an older VSS wallet snapshot.
 
 ## Compatibility and limits
 

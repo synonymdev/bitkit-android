@@ -43,7 +43,6 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
-import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -95,7 +94,6 @@ class OnchainWalletStarter @Inject constructor(
     private val walletRepo: Provider<WalletRepo>,
     private val lightningRepo: Provider<LightningRepo>,
     private val backupRepo: Provider<BackupRepo>,
-    private val migrationService: Provider<MigrationService>,
     private val connectivityRepo: ConnectivityRepo,
     private val appForeground: AppForeground,
     private val nodeServiceFgState: NodeServiceFgState,
@@ -337,14 +335,7 @@ class OnchainWalletStarter @Inject constructor(
     private suspend fun awaitRestore() {
         val isRestoring = backupRepo.get().restoreInProgress
         val ended = withTimeoutOrNull(RESTORE_WAIT) { isRestoring.first { !it } }
-        if (ended != null) return
-        if (migrationService.get().isRestoringFromRNRemoteBackup.value) {
-            // This one has the channel state, and the node's start waits for it without a limit too. Its flag is no end
-            // to wait for: only a running node clears it, and the node starts after this open.
-            isRestoring.first { !it }
-            return
-        }
-        Logger.warn("Opened the on-chain wallet before the restore ended", context = TAG)
+        if (ended == null) Logger.warn("Opened the on-chain wallet before the restore ended", context = TAG)
     }
 
     private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists

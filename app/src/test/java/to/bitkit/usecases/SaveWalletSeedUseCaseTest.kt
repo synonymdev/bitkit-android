@@ -125,12 +125,12 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
 
         assertEquals(listOf("wipe", "cache", "delete $PASSPHRASE", "save $PASSPHRASE", "save $SEED"), steps)
         assertEquals(FRESH, cache)
-        // Only words the user entered make a restored wallet
+        // Waits for its turn without a limit
         verify(onchainWallet).wipeForSeed(0, isRestored = false)
     }
 
     @Test
-    fun `words the user entered are noted as restored`() = test {
+    fun `words the user entered are told from imported ones`() = test {
         sut.saveExisting("words", null, isRestored = true)
         verify(onchainWallet).wipeForSeed(0, isRestored = true)
     }

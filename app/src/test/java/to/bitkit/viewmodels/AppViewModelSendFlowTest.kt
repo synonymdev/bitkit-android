@@ -298,7 +298,6 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
-import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PublicEndpointSync
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
@@ -385,6 +384,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val onchainReadiness = readyOnchainReadiness()
     private val migrationService = mock<MigrationService>()
+    private val isPinImported = MutableStateFlow(false)
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
     private val activityService = mock<ActivityService>()
@@ -1039,10 +1039,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
         whenever(timedSheetManager.currentSheet).thenReturn(timedSheetType)
-        whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
-        whenever { migrationService.needsPostMigrationSync() }.thenReturn(false)
-        whenever { migrationService.isMigrationChecked() }.thenReturn(true)
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever(migrationService.isPinImported).thenReturn(isPinImported)
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.sessionRestorationNeedsUpdate).thenReturn(MutableStateFlow(false))
@@ -11082,8 +11079,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `onchain events rotate acknowledged public reservations without changing ordinary Receive`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
-        whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(false)
         val ordinaryAddress = "bcrt1qordinary"
         val addresses = listOf(
             ordinaryAddress,
@@ -11402,32 +11397,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a received payment of the savings opens its sheet, but not while an import runs`() = test {
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        onchainNotices.send(OnchainEventNotice.Received("imported", 1_000uL))
-        advanceUntilIdle()
-        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
-
-        // It is kept for later, and neither a return to the app nor a running import shows it
-        val kept = argumentCaptor<NewTransactionSheetDetails>()
-        verify(cacheStore).setBackgroundReceive(kept.capture())
-        assertEquals("imported", kept.firstValue.paymentHashOrTxId)
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(backgroundReceive = kept.firstValue)))
-        sut.consumePaymentReceivedInBackground()
-        advanceUntilIdle()
-        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
-        verify(cacheStore, never()).clearBackgroundReceive(any())
-
-        // The end of the import shows it, without a return to the app
-        val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        advanceUntilIdle()
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(false)
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        advanceUntilIdle()
-        assertEquals("imported", sut.transactionSheet.value.paymentHashOrTxId)
-        verify(cacheStore).clearBackgroundReceive(kept.firstValue)
-
+    fun `a received payment of the savings opens its sheet`() = test {
         onchainNotices.send(OnchainEventNotice.Received("new", 2_000uL))
         advanceUntilIdle()
 
@@ -11495,48 +11465,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an import ends once savings synced and the node runs, whichever comes last`() = test {
-        val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(activityRepo.syncLdkNodePayments()).thenReturn(Result.success(Unit))
-        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
-        onchainReadiness.update { it.copy(syncedOnce = false) }
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        advanceUntilIdle()
-        verify(activityRepo, never()).syncLdkNodePayments()
-
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        onchainReadiness.update { it.copy(syncedOnce = true) }
-        advanceUntilIdle()
-        verify(activityRepo, never()).syncLdkNodePayments()
-
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        advanceUntilIdle()
-        verify(activityRepo, atLeastOnce()).syncLdkNodePayments()
-    }
-
-    @Test
-    fun `only the import screen ends when the first sync of savings fails`() = test {
-        val isLoading = MutableStateFlow(true)
-        whenever(migrationService.isShowingMigrationLoading).thenReturn(isLoading)
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        onchainReadiness.update { it.copy(syncedOnce = false) }
-        sut = createViewModel()
-        // Not until idle, which runs into the time limit of the import screen
-        runCurrent()
-        verify(migrationService, never()).setShowingMigrationLoading(false)
-
-        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
-        runCurrent()
-
-        verify(migrationService, atLeastOnce()).setShowingMigrationLoading(false)
-        verify(activityRepo, never()).syncLdkNodePayments()
-        verify(migrationService, never()).setNeedsPostMigrationSync(false)
-    }
-
-    @Test
     fun `address types are pruned once nothing is owed, again until it is done, and then never`() = test {
         whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(false, true)
         onchainReadiness.update { it.copy(scanOwed = true) }
@@ -11594,100 +11522,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `background tag retry does not sweep new activities or restart the node`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(false)
-        whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(true)
-        whenever(migrationService.canCleanupAfterMigration).thenReturn(false)
-
+    fun `onchain sync without a pending restore leaves the settings untouched`() = test {
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
 
-        verify(migrationService).reapplyMetadataAfterSync()
-        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(anyOrNull())
-        verify(lightningRepo, never()).stop()
-        verify(migrationService, never()).cleanupAfterMigration()
-    }
-
-    @Test
-    fun `sync events during migration backoff do not reapply metadata or rebuild payment history`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(false)
-        whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(false)
-
-        repeat(6) {
-            emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-            advanceUntilIdle()
-        }
-
-        verify(migrationService, never()).reapplyMetadataAfterSync()
-        verify(lightningRepo, never()).getPayments()
-        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(anyOrNull())
-        verify(migrationService, never()).cleanupAfterMigration()
-    }
-
-    @Test
-    fun `migration completion rechecks pending channels after startup releases the lock`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
-        (lightningRepo.lightningState as MutableStateFlow<LightningState>).value =
-            LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        val startup = CompletableDeferred<Unit>()
-        whenever(migrationService.lockChannelMigration()).doSuspendableAnswer { startup.await() }
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(
-            PendingChannelMigration(byteArrayOf(1), listOf(byteArrayOf(2))),
-        )
-
-        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-        runCurrent()
-        verify(lightningRepo, never()).stop()
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(null)
-        whenever(walletRepo.syncNodeAndWallet()).thenReturn(Result.success(Unit))
-        startup.complete(Unit)
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).stop()
-        verify(migrationService).unlockChannelMigration()
-        verify(migrationService).setNeedsPostMigrationSync(false)
-    }
-
-    @Test
-    fun `pending channel migration is kept when the node stays running after stop`() = test {
-        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
-        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(
-            PendingChannelMigration(byteArrayOf(1), listOf(byteArrayOf(2))),
-        )
-
-        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
-        verify(migrationService, never()).consumePendingChannelMigration()
-    }
-
-    @Test
-    fun `onchain sync without a pending restore leaves unseen activities untouched`() = test {
-        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-        advanceUntilIdle()
-
-        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(anyOrNull())
         verify(settingsStore, never()).update(any())
     }
 
@@ -15474,6 +15312,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `an import of the old app's PIN locks the open app`() = test {
+        advanceUntilIdle()
+        assertTrue(sut.isAuthenticated.value)
+
+        settingsData.value = SettingsData(isPinEnabled = true)
+        isPinImported.value = true
+        advanceUntilIdle()
+
+        assertFalse(sut.isAuthenticated.value)
     }
 
     @Test

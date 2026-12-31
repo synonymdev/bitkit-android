@@ -1264,19 +1264,8 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the latest backup time skips the spark exit data`() {
-        assertFalse(BackupCategory.SPARK_EXIT in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
-        assertTrue(BackupCategory.WALLET in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
-    }
-
-    @Test
-    fun `the latest backup time still reads the old blocktank orders`() {
-        assertFalse(BackupCategory.BLOCKTANK.isUploaded)
-        assertTrue(BackupCategory.BLOCKTANK in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
-    }
-
-    @Test
     fun `blocktank orders are never uploaded`() = test {
+        assertFalse(BackupCategory.BLOCKTANK.isUploaded)
         assertTrue(sut.triggerBackup(BackupCategory.BLOCKTANK).isFailure)
 
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
@@ -3143,7 +3132,8 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `failed journal import retains legacy recovery and blocks replacement across restart`() = test {
         val key = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
-        var retained: String? = null
+        // An earlier app version left only this gate
+        var retained: String? = ""
         whenever(keychain.exists(key)).thenAnswer { retained != null }
         whenever(keychain.loadString(key)).thenAnswer { retained }
         whenever(keychain.upsertString(eq(key), any())).thenAnswer {
@@ -3157,7 +3147,7 @@ class BackupRepoTest : BaseUnitTest() {
         stubWalletBackup(usdtWallet = "legacy-signed-operation")
         whenever(vssBackupClient.listKeys()).thenReturn(Result.failure(BackupRepoTestError("offline")))
 
-        assertTrue(sut.restoreUsdtRecoveryAfterLegacyMigration().isFailure)
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
         assertEquals(
             "legacy-signed-operation",
             json.decodeFromString<WalletBackupV1>(requireNotNull(retained)).usdtWallet,
@@ -8543,9 +8533,10 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `legacy USDT restore gate precedes malformed connection correction`() = test {
+        whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn("malformed")
-        assertTrue(sut.restoreUsdtRecoveryAfterLegacyMigration().isFailure)
-        verify(keychain).upsertString(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name, "")
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+        verify(keychain, never()).delete(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)
         verify(vssBackupClient, never()).getObject(any())
     }
 

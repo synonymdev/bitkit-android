@@ -472,7 +472,7 @@ class OnchainGapRuleTest : BaseUnitTest() {
 
         verify(old.mock).stop()
         assertFalse(hasStore)
-        assertEquals(OnchainWalletFloors(), record())
+        assertEquals(OnchainWalletFloors(restored = true), record())
         assertNull(passphrase)
         restartApp()
         assertOpensAsUsed()

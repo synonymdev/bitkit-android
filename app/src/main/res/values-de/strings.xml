@@ -312,11 +312,9 @@
     <string name="lightning__conn_onboarding_button">Loslegen</string>
     <string name="lightning__conn_onboarding_text">Richte dein Ausgabenguthaben ein, um sofortige und günstige Transaktionen mit Freunden, Familie und Händlern zu genießen.</string>
     <string name="lightning__conn_onboarding_title">Lightning\n&lt;accent&gt;Zahlungen&lt;/accent&gt;\naktivieren</string>
-    <string name="migration__description">Bitte warte, während deine alten Wallet-Daten auf diese neue Bitkit-Version migriert werden. Das dauert normalerweise weniger als eine Minute.</string>
     <string name="migration__nav_title">Wallet-Migration</string>
     <string name="migration__passphrase_unreadable">Deine Bitcoin sind sicher, aber Bitkit konnte das Passwort deiner alten Wallet nicht lesen. Stelle deine Wallet mit deiner Wiederherstellungsphrase und deinem Passwort wieder her.</string>
     <string name="migration__status_error">Der Status der Wallet-Migration ist nicht verfügbar. Versuche es erneut, bevor du fortfährst.</string>
-    <string name="migration__title">WALLET\n&lt;accent&gt;MIGRATION&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Benachrichtigungskanal für den Lightning-Node-Vordergrunddienst</string>
     <string name="notification__channel_node__name">Lightning-Node-Benachrichtigung</string>
     <string name="notification__received__body_amount">%s empfangen</string>
@@ -1468,8 +1466,6 @@
     <string name="lightning__transfer_unavailable__nav_title">Übertragung nicht verfügbar</string>
     <string name="lightning__transfer_unavailable__text">Übertragungen auf dein Ausgabenkonto sind derzeit nicht verfügbar. Bitte versuche es später erneut.</string>
     <string name="lightning__transfer_unavailable__title">Übertragung\n&lt;accent&gt;nicht verfügbar&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">Bitte stelle sicher, dass du eine stabile Internetverbindung hast. Während des Verbindungsversuchs werden Daten möglicherweise falsch angezeigt.</string>
-    <string name="migration__network_required_title">Netzwerkprobleme erkannt</string>
     <string name="onboarding__restore_seedqr_error">Dieser QR-Code enthält keinen gültigen 12-Wörter-SeedQR.</string>
     <string name="other__connection_issues_explain">Anscheinend bist du nicht verbunden. Bitte überprüfe deine Verbindung. Bitkit versucht alle paar Sekunden, sich erneut zu verbinden.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Verbindungs-&lt;/accent&gt;\nprobleme</string>

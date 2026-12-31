@@ -48,7 +48,6 @@ import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
-import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -109,11 +108,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
     private var isSeedThere = true
     private val restoring = MutableStateFlow(false)
-    private val restoringRemote = MutableStateFlow(false)
     private val backupRepo = mock<BackupRepo> { on { restoreInProgress } doReturn restoring }
-    private val migrationService = mock<MigrationService> {
-        on { isRestoringFromRNRemoteBackup } doReturn restoringRemote
-    }
     private val network = MutableStateFlow(ConnectivityState.CONNECTED)
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn network }
     private val foreground = AppForeground()
@@ -149,7 +144,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             walletRepo = { walletRepo },
             lightningRepo = { lightningRepo },
             backupRepo = { backupRepo },
-            migrationService = { migrationService },
             connectivityRepo = connectivityRepo,
             appForeground = foreground,
             nodeServiceFgState = nodeService,
@@ -571,23 +565,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(open.isCompleted)
         assertEquals(2, count("open"))
     }
-
-    @Test
-    fun `an open waits for a remote React Native restore to its end, and not for the node that comes after it`() =
-        starterTest {
-            restoring.value = true
-            restoringRemote.value = true
-            givenStarted()
-            advance(5.minutes)
-            assertEquals(0, count("open"))
-
-            // The flag of this restore stays until the node runs, and the node starts after the open
-            restoring.value = false
-            settle()
-
-            assertTrue(restoringRemote.value)
-            assertEquals(1, count("open"))
-        }
 
     @Test
     fun `an open loads the types and accounts the settings name and removes none`() = starterTest {

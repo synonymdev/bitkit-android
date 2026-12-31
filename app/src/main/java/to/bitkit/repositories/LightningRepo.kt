@@ -51,7 +51,6 @@ import org.lightningdevkit.ldknode.Address
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
@@ -469,10 +468,9 @@ class LightningRepo @Inject constructor(
     private suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
-        channelMigration: ChannelDataMigration? = null,
     ) = withContext(bgDispatcher) {
         runSuspendCatching {
-            lightningService.setup(walletIndex, customServerUrl, channelMigration)
+            lightningService.setup(walletIndex, customServerUrl)
         }.onFailure {
             Logger.error("Node setup error", it, context = TAG)
         }
@@ -484,7 +482,6 @@ class LightningRepo @Inject constructor(
         shouldRetry: Boolean = true,
         customServerUrl: String? = null,
         eventHandler: NodeEventHandler? = null,
-        channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
@@ -497,7 +494,6 @@ class LightningRepo @Inject constructor(
             shouldRetry = shouldRetry,
             customServerUrl = customServerUrl,
             eventHandler = eventHandler,
-            channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
             shouldCancelPendingStop = shouldCancelPendingStop,
             stopRequestsSeen = stopRequests,
@@ -542,7 +538,6 @@ class LightningRepo @Inject constructor(
         shouldRetry: Boolean = true,
         customServerUrl: String? = null,
         eventHandler: NodeEventHandler? = null,
-        channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
@@ -567,7 +562,6 @@ class LightningRepo @Inject constructor(
                 shouldRetry = shouldRetry,
                 customServerUrl = customServerUrl,
                 eventHandler = eventHandler,
-                channelMigration = channelMigration,
                 shouldValidateGraph = shouldValidateGraph,
                 shouldCancelPendingStop = shouldCancelPendingStop,
                 stopRequestsSeen = stopRequestsSeen ?: stopRequestsAtStart.takeIf { hasStopCome },
@@ -615,7 +609,6 @@ class LightningRepo @Inject constructor(
         shouldRetry: Boolean,
         customServerUrl: String?,
         eventHandler: NodeEventHandler?,
-        channelMigration: ChannelDataMigration?,
         shouldValidateGraph: Boolean,
         shouldCancelPendingStop: Boolean,
         stopRequestsSeen: Long?,
@@ -648,11 +641,7 @@ class LightningRepo @Inject constructor(
                     scope.launch { sparkRepo.start(walletIndex) }
                     dropStoppedNode()
                     initialLifecycleState = _lightningState.value.nodeLifecycleState
-                    existingNodeStartResult(
-                        initialLifecycleState,
-                        channelMigration,
-                        customServerUrl,
-                    )?.let { return@withLock it }
+                    existingNodeStartResult(initialLifecycleState, customServerUrl)?.let { return@withLock it }
 
                     // A changed config starts only a node it built itself, never a handle another start left behind.
                     if (isConfigChange && lightningService.node != null) {
@@ -670,8 +659,7 @@ class LightningRepo @Inject constructor(
                             val hasClearedLegacyRoutingData = clearLegacyRoutingDataIfNeeded(walletIndex)
                             isGraphValidated = shouldValidateGraph && !hasClearedLegacyRoutingData
                             nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
-                            val setupResult =
-                                setup(walletIndex, customServerUrl, channelMigration)
+                            val setupResult = setup(walletIndex, customServerUrl)
                             if (setupResult.isFailure) {
                                 _lightningState.update {
                                     it.copy(
@@ -813,7 +801,6 @@ class LightningRepo @Inject constructor(
                     shouldRetry = false,
                     customServerUrl = customServerUrl,
                     eventHandler = null,
-                    channelMigration = channelMigration,
                     shouldValidateGraph = isGraphValidated,
                     shouldCancelPendingStop = false,
                     // A stop that ran during the wait wins too, also one that was not deferred.
@@ -833,7 +820,6 @@ class LightningRepo @Inject constructor(
                     shouldRetry = shouldRetry,
                     customServerUrl = customServerUrl,
                     eventHandler = eventHandler,
-                    channelMigration = channelMigration,
                     shouldValidateGraph = false, // Prevent infinite loop
                     shouldCancelPendingStop = shouldCancelPendingStop,
                     stopRequestsSeen = stopRequestsAtStart,
@@ -958,13 +944,8 @@ class LightningRepo @Inject constructor(
 
     private suspend fun existingNodeStartResult(
         lifecycleState: NodeLifecycleState,
-        channelMigration: ChannelDataMigration?,
         customServerUrl: String?,
     ): Result<Unit>? {
-        // A successful migration start acknowledges receipt of the only local channel files.
-        if (channelMigration != null && (lifecycleState.isRunningOrStarting() || lightningService.node != null)) {
-            return Result.failure(ChannelMigrationNotAppliedError())
-        }
         if (!lifecycleState.isRunningOrStarting()) return null
         if (customServerUrl != null) {
             // A node that is already up was not built with this config, so reporting success would
@@ -2091,12 +2072,6 @@ class LightningRepo @Inject constructor(
 
     suspend fun disconnectIdlePeers(): Result<Unit> = executeWhenNodeRunning("disconnectIdlePeers") {
         runSuspendCatching { lightningService.disconnectIdlePeers() }.also {
-            syncState()
-        }
-    }
-
-    suspend fun connectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("connectPeer") {
-        lightningService.connectPeer(peer).map {
             syncState()
         }
     }
@@ -4445,7 +4420,6 @@ class LightningRepo @Inject constructor(
     // endregion
 
     suspend fun restartNode(
-        channelMigration: ChannelDataMigration? = null,
         walletIndex: Int = 0,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
@@ -4477,7 +4451,6 @@ class LightningRepo @Inject constructor(
                 }
                 startNode(
                     walletIndex = walletIndex,
-                    channelMigration = channelMigration,
                     shouldCancelPendingStop = shouldCancelPendingStop,
                     stopRequestsSeen = stopRequests,
                     yieldsToPendingStop = !shouldCancelPendingStop,
@@ -4632,7 +4605,6 @@ class NodeSetupError : AppError("Unknown node setup error")
 class NodeStopTimeoutError : AppError("Timeout waiting for node to stop")
 class NodeStartYieldedToStopError(cause: Throwable?) :
     AppError("Node start retry skipped because a stop was requested", cause)
-class ChannelMigrationNotAppliedError : AppError("Existing node did not apply the channel migration")
 
 class NodeConfigNotAppliedError : AppError("Node already running, requested config was not applied")
 class NodeRunTimeoutError(opName: String) : AppError("Timeout waiting for node to run and execute: '$opName'")

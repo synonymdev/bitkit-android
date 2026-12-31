@@ -12,7 +12,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -30,8 +29,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDataMigration
-import org.lightningdevkit.ldknode.PeerDetails
 import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
@@ -41,7 +38,6 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
-import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
@@ -124,10 +120,6 @@ class WalletViewModel @Inject constructor(
     /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
     private var isStartQueued = false
 
-    /** Whether the migration's own node start ended, started or not; none may run alongside it before. */
-    @Volatile
-    private var hasMigrationStartEnded = false
-
     /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
     @Volatile
     private var isStopRequested = false
@@ -151,8 +143,6 @@ class WalletViewModel @Inject constructor(
     private val _isRNMigrationUnavailable = MutableStateFlow(false)
     val isRNMigrationUnavailable = _isRNMigrationUnavailable.asStateFlow()
 
-    val isShowingMigrationLoading: StateFlow<Boolean> = migrationService.isShowingMigrationLoading
-    val isRestoringFromRNRemoteBackup: StateFlow<Boolean> = migrationService.isRestoringFromRNRemoteBackup
     val isWiping: StateFlow<Boolean> = backupRepo.isWiping
 
     private val _restoreState = MutableStateFlow<RestoreState>(RestoreState.Initial)
@@ -393,19 +383,12 @@ class WalletViewModel @Inject constructor(
             if (state == ConnectivityState.CONNECTED && _isCheckingRNMigration.value) {
                 checkAndPerformRNMigration()
             } else if (state == ConnectivityState.CONNECTED && pendingWalletStart) {
-                val isChecked = migrationService.isMigrationChecked()
-                if (!isChecked && migrationService.hasRNWalletData()) {
-                    pendingWalletStart = false
-                    Logger.info("Network restored, retrying RN migration...", context = TAG)
-                    checkAndPerformRNMigration()
-                } else {
-                    // A network that drops again cancels the wait and keeps the start pending.
-                    delay(startRetryBackoff())
-                    // In the background the start is left to the next foreground.
-                    if (isStopRequested) return@collectLatest
-                    Logger.info("Network restored, retrying wallet start...", context = TAG)
-                    launchStart()
-                }
+                // A network that drops again cancels the wait and keeps the start pending.
+                delay(startRetryBackoff())
+                // In the background the start is left to the next foreground.
+                if (isStopRequested) return@collectLatest
+                Logger.info("Network restored, retrying wallet start...", context = TAG)
+                launchStart()
             }
         }
     }
@@ -423,46 +406,34 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun checkAndPerformRNMigration() = viewModelScope.launch(bgDispatcher) {
-        val startMigratedWallet = rnMigrationMutex.withLock {
+        rnMigrationMutex.withLock {
             wipeCoordinator.state.first { !it.isGateUp }
             _isRNMigrationUnavailable.update { false }
             runSuspendCatching { checkAndMigrateRNWallet() }.onFailure {
                 _isRNMigrationUnavailable.update { _isCheckingRNMigration.value }
                 Logger.warn("Failed to check RN migration admission", it, context = TAG)
-            }.getOrDefault(false)
-        }
-        if (!startMigratedWallet) return@launch
-        runSuspendCatching {
-            if (!isNetworkConnected()) {
-                Logger.warn("Network offline, dismissing loader and skipping wallet start", context = TAG)
-                migrationService.setShowingMigrationLoading(false)
-                pendingWalletStart = true
-                return@runSuspendCatching
             }
-            startNode(0)
-            hasMigrationStartEnded = true
-            // The loader's foreground may have come before this start ended and done nothing. On screen this
-            // runs a start that yielded and cancels a stop the loader's background deferred meanwhile, which
-            // would stop the node this started; a running node's start is skipped.
-            if (isAppOnScreen()) start()
-        }.onFailure { handleRNMigrationFailure(it) }
+        }
     }
 
-    private suspend fun checkAndMigrateRNWallet(): Boolean {
-        if (!_isCheckingRNMigration.value || walletRepo.checkWalletAvailable().isFailure) return false
+    // The import starts no node: the wallet screen, which shows next, does it as on every launch
+    private suspend fun checkAndMigrateRNWallet() {
+        if (!_isCheckingRNMigration.value || walletRepo.checkWalletAvailable().isFailure) return
         if (migrationService.isMigrationChecked()) {
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            return false
+            return
         }
-        if (migrationService.hasNativeWalletData() || !migrationService.hasRNWalletData()) {
+        val hasWallet = migrationService.hasNativeWalletData()
+        if (hasWallet || !migrationService.hasRNWalletData()) {
+            if (hasWallet) migrationService.finishInterruptedImport()
             migrationService.markMigrationChecked()
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            return false
+            return
         }
         var migrationStarted = false
-        return runSuspendCatching {
+        runSuspendCatching {
             connectionRecovery.withIdentityChange(
                 isStillNeeded = {
                     walletRepo.checkWalletAvailable().getOrThrow()
@@ -472,37 +443,24 @@ class WalletViewModel @Inject constructor(
             ) {
                 walletRepo.checkWalletAvailable().getOrThrow()
                 migrationStarted = true
-                migrationService.setShowingMigrationLoading(true)
                 Logger.info("RN wallet data found, starting migration...", context = TAG)
-                try {
-                    migrationService.migrateFromReactNative()
-                } catch (error: CancellationException) {
-                    // A wipe ended the import, so its screen ends too
-                    migrationService.setShowingMigrationLoading(false)
-                    throw error
-                }
+                migrationService.migrateFromReactNative()
             }
-            walletRepo.setWalletExistsState()
-            walletExists = walletRepo.walletExists()
-            loadCacheIfWalletExists()
+            refreshWalletExists()
             _isCheckingRNMigration.update { false }
-            if (!walletExists) migrationService.setShowingMigrationLoading(false)
-            walletExists
         }.onFailure {
-            if (migrationStarted) {
-                handleRNMigrationFailure(it)
-            } else {
-                throw it
-            }
-        }.getOrDefault(false)
+            if (migrationStarted) handleRNMigrationFailure(it) else throw it
+        }
     }
 
     private suspend fun handleRNMigrationFailure(error: Throwable) {
         if (walletRepo.checkWalletAvailable().isFailure) return
         Logger.error("RN migration failed", error, context = TAG)
         migrationService.markMigrationChecked()
-        migrationService.setShowingMigrationLoading(false)
+        val hasImportedWallet = refreshWalletExists()
         _isCheckingRNMigration.update { false }
+        // What failed came after the words were stored: the wallet opens, and there is nothing to restore
+        if (hasImportedWallet) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = "Migration Failed",
@@ -512,6 +470,15 @@ class WalletViewModel @Inject constructor(
                 "Please restore your wallet manually using your recovery phrase"
             },
         )
+    }
+
+    /** Returns what it read: the main thread can collect an older state into [walletExists] at any time. */
+    private fun refreshWalletExists(): Boolean {
+        walletRepo.setWalletExistsState()
+        val exists = walletRepo.walletExists()
+        walletExists = exists
+        if (exists) walletRepo.loadFromCache()
+        return exists
     }
 
     private fun loadCacheIfWalletExists() {
@@ -554,14 +521,11 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    private suspend fun restoreFromBackup(
-        resumePendingWalletBackup: Boolean = false,
-        connectionSession: WalletConnectionRecovery.Session? = null,
-    ) {
+    private suspend fun restoreFromBackup(connectionSession: WalletConnectionRecovery.Session? = null) {
         if (connectionSession == null) {
             runSuspendCatching {
                 connectionRecovery.withCurrentWallet {
-                    restoreFromBackup(resumePendingWalletBackup, it)
+                    restoreFromBackup(it)
                 }
             }.onFailure {
                 Logger.error("Connection recovery restore admission failed", it, context = TAG)
@@ -574,20 +538,14 @@ class WalletViewModel @Inject constructor(
         if (!backupRestoreMutex.tryLock()) return
         val retryCount = _restoreState.value.backupRetryCount()
         _restoreState.update { RestoreState.InProgress.Metadata }
-        // An earlier try can have left it, and this one can be from VSS. A remote restore sets it again.
-        migrationService.setRestoringFromRNRemoteBackup(false)
         try {
             runSuspendCatching {
-                if (resumePendingWalletBackup) {
-                    backupRepo.performFullRestoreFromLatestBackup(
-                        onCacheRestored = walletRepo::loadFromCache,
-                        connectionSession = connectionSession,
-                    )
-                        .getOrThrow()
-                        .also { pubkyRepo.scheduleInitializationAfterRestore() }
-                } else {
-                    restoreFromMostRecentBackup(connectionSession)
-                }
+                backupRepo.performFullRestoreFromLatestBackup(
+                    onCacheRestored = walletRepo::loadFromCache,
+                    connectionSession = connectionSession,
+                )
+                    .getOrThrow()
+                    .also { pubkyRepo.scheduleInitializationAfterRestore() }
             }.onSuccess { failedCategories ->
                 _restoreState.update { RestoreState.Completed(failedCategories) }
                 restorePubkySwaps()
@@ -601,58 +559,6 @@ class WalletViewModel @Inject constructor(
             backupRepo.setRestorePending(false)
             backupRestoreMutex.unlock()
         }
-    }
-
-    private suspend fun restoreFromMostRecentBackup(
-        connectionSession: WalletConnectionRecovery.Session,
-    ): Set<BackupCategory> {
-        val (rnTimestamp, vssTimestamp) = coroutineScope {
-            val rn = async { migrationService.getRNRemoteBackupTimestamp() }
-            val vss = async { backupRepo.getLatestBackupTime() }
-            rn.await() to vss.await()
-        }
-
-        val shouldRestoreRN = when {
-            rnTimestamp == null -> false
-            vssTimestamp == null || vssTimestamp == 0uL -> true
-            else -> rnTimestamp >= vssTimestamp
-        }
-
-        val failedCategories = if (shouldRestoreRN) {
-            restoreFromRNRemoteBackup(connectionSession)
-        } else {
-            backupRepo.performFullRestoreFromLatestBackup(
-                onCacheRestored = walletRepo::loadFromCache,
-                connectionSession = connectionSession,
-            )
-                .getOrThrow()
-        }
-
-        pubkyRepo.scheduleInitializationAfterRestore()
-        return failedCategories
-    }
-
-    private suspend fun restoreFromRNRemoteBackup(
-        connectionSession: WalletConnectionRecovery.Session,
-    ): Set<BackupCategory> {
-        val legacyRestore = runSuspendCatching {
-            migrationService.restoreFromRNRemoteBackup()
-            walletRepo.loadFromCache()
-        }
-        if (legacyRestore.isSuccess) {
-            backupRepo.restoreUsdtRecoveryAfterLegacyMigration(connectionSession).getOrThrow()
-            return emptySet()
-        }
-        Logger.warn(
-            "RN remote backup restore failed, falling back to VSS",
-            legacyRestore.exceptionOrNull(),
-            context = TAG,
-        )
-        return backupRepo.performFullRestoreFromLatestBackup(
-            onCacheRestored = walletRepo::loadFromCache,
-            connectionSession = connectionSession,
-        )
-            .getOrThrow()
     }
 
     fun onRestoreContinue() {
@@ -715,20 +621,14 @@ class WalletViewModel @Inject constructor(
                 if (!backupOnly || (revision != null && appliedConnection != connection)) {
                     if (!backupOnly && !backupRepo.hasPendingWalletRestore()) _restoreState.update { it.countRetry() }
                     setInitNodeLifecycleState()
-                    migrationService.lockChannelMigration()
-                    try {
-                        val channelMigration = buildChannelMigrationIfAvailable()
-                        startNodeOwned(owner.walletIndex, channelMigration, isRestoreRetry = true) {
-                            startupSession.commitCurrentState { appliedConnection = connection }
-                        }.getOrThrow()
-                    } finally {
-                        migrationService.unlockChannelMigration()
-                    }
+                    startNodeOwned(owner.walletIndex, isRestoreRetry = true) {
+                        startupSession.commitCurrentState { appliedConnection = connection }
+                    }.getOrThrow()
                 }
             }
             if (backupOnly || backupRepo.hasPendingWalletRestore()) {
                 backupRepo.setRestorePending(true)
-                restoreFromBackup(resumePendingWalletBackup = true, connectionSession = session)
+                restoreFromBackup(session)
                 if (_restoreState.value !is RestoreState.Completed) {
                     session.complete(revision)
                     // Restore failures carry their own required-state gate; optional profile work is not a node error.
@@ -821,19 +721,12 @@ class WalletViewModel @Inject constructor(
         launchStart(walletIndex)
     }
 
-    /**
-     * Starts the node a migration left unstarted, as its start does when the app is off screen. The migration loader
-     * hides the wallet screen whose foreground starts the node, so the loader calls this on each of its own.
-     */
-    fun startAfterMigration() {
-        if (!hasMigrationStartEnded) return
-        // Also with the node running: this cancels the stop the loader's background deferred, and a running
-        // node's start is skipped.
-        start()
-    }
-
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
-        if (!walletExists) return
+        // Not the collected copy: the wallet screen that asks for this start can show before it is updated
+        if (!walletState.value.walletExists) {
+            Logger.warn("Refused wallet start because there is no wallet", context = TAG)
+            return
+        }
         synchronized(startLock) {
             if (isStarting) {
                 isStartQueued = true
@@ -855,10 +748,6 @@ class WalletViewModel @Inject constructor(
                 if (!isNetworkConnected()) {
                     Logger.warn("Network offline, skipping wallet start", context = TAG)
                     pendingWalletStart = true
-
-                    if (migrationService.isShowingMigrationLoading.value) {
-                        migrationService.setShowingMigrationLoading(false)
-                    }
                     return@launch
                 }
 
@@ -910,22 +799,8 @@ class WalletViewModel @Inject constructor(
         val finished = withTimeoutOrNull(TIMEOUT_RESTORE_WAIT) {
             _restoreState.first { !it.isOngoing() }
         }
-        if (finished != null) return
-        if (migrationService.isRestoringFromRNRemoteBackup.value) {
-            Logger.warn("RN remote restore still running, waiting for channel state", context = TAG)
-            _restoreState.first { !it.isOngoing() }
-            return
-        }
-        Logger.warn("waitForRestoreIfNeeded timeout, proceeding anyway", context = TAG)
+        if (finished == null) Logger.warn("waitForRestoreIfNeeded timeout, proceeding anyway", context = TAG)
     }
-
-    private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? =
-        migrationService.peekPendingChannelMigration()?.let { migration ->
-            ChannelDataMigration(
-                channelManager = migration.channelManager.map { it.toUByte() },
-                channelMonitors = migration.channelMonitors.map { monitor -> monitor.map { it.toUByte() } },
-            )
-        }
 
     private suspend fun startNode(walletIndex: Int = 0): Result<Unit> {
         val attempt = startupAttempt.incrementAndGet()
@@ -940,19 +815,13 @@ class WalletViewModel @Inject constructor(
                 val revision = session.replay()
                 onchainStarter.compareServer()
                 val connection = appliedConnection(admittedOwner, revision)
-                migrationService.lockChannelMigration()
-                try {
-                    // A skipped start of a running node cannot acknowledge a newly saved configuration.
-                    startNodeOwned(
-                        walletIndex,
-                        buildChannelMigrationIfAvailable(),
-                        isRestoreRetry = revision != null && appliedConnection != connection,
-                    ) {
-                        session.commitCurrentState { appliedConnection = connection }
-                    }.getOrThrow()
-                } finally {
-                    migrationService.unlockChannelMigration()
-                }
+                // A skipped start of a running node cannot acknowledge a newly saved configuration.
+                startNodeOwned(
+                    walletIndex,
+                    isRestoreRetry = revision != null && appliedConnection != connection,
+                ) {
+                    session.commitCurrentState { appliedConnection = connection }
+                }.getOrThrow()
                 revision
             }
             connectionRecovery.withOperation(admittedOwner) { session ->
@@ -966,7 +835,6 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun startNodeOwned(
         walletIndex: Int,
-        channelMigration: ChannelDataMigration?,
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
@@ -985,7 +853,6 @@ class WalletViewModel @Inject constructor(
         }
         val result = if (isRestoreRetry) {
             lightningRepo.restartNode(
-                channelMigration,
                 walletIndex,
                 shouldCancelPendingStop = false,
                 stopRequestsSeen = stopRequests,
@@ -993,7 +860,6 @@ class WalletViewModel @Inject constructor(
         } else {
             lightningRepo.start(
                 walletIndex,
-                channelMigration = channelMigration,
                 shouldCancelPendingStop = false,
                 stopRequestsSeen = stopRequests,
             )
@@ -1001,11 +867,7 @@ class WalletViewModel @Inject constructor(
         return result
             .onSuccess {
                 onStarted()
-                if (channelMigration != null) {
-                    migrationService.consumePendingChannelMigration()
-                }
                 walletRepo.setWalletExistsState()
-                connectMigrationPeers()
                 walletRepo.syncBalances()
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
@@ -1028,20 +890,8 @@ class WalletViewModel @Inject constructor(
 
     private var openedReceivePresentationId: String? = null
 
-    private suspend fun connectMigrationPeers() {
-        val peerUris = migrationService.tryFetchMigrationPeersFromBackup()
-        for (uri in peerUris) {
-            runCatching {
-                val peer = PeerDetails.of(uri)
-                lightningRepo.connectPeer(peer)
-            }.onFailure {
-                Logger.error("Failed to connect migration peer: $uri", it, context = TAG)
-            }
-        }
-    }
-
     fun stop() {
-        if (!walletExists) return
+        if (!walletState.value.walletExists) return
 
         isStopRequested = true
         lightningRepo.stopDebounced()

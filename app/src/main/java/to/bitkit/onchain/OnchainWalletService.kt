@@ -222,7 +222,7 @@ data class OnchainWalletOpenResult(
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
  * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
- * @property isRestored The user restored the wallet on this phone.
+ * @property isRestored The wallet was restored on this phone or imported from the React Native app.
  */
 data class OnchainWalletFacts(
     val syncedOnce: Boolean,
@@ -412,13 +412,13 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * [wipe] before the seed of a wallet the user had elsewhere is stored. The empty record it leaves keeps that wallet
-     * from passing for one of this app that was only updated. [isRestored] says that the user entered its words, see
-     * [OnchainWalletFloors.restored]. Without it they come from the React Native app, and the turns are waited for
-     * without a limit: that import is not tried again after an error.
+     * from passing for one of this app that was only updated, and notes it as [OnchainWalletFloors.restored].
+     * [isRestored] says that the user entered its words. Without it they come from the React Native app, and the turns
+     * are waited for without a limit: that import is not tried again after an error.
      */
     suspend fun wipeForSeed(walletIndex: Int, isRestored: Boolean) = wipe(
         walletIndex = walletIndex,
-        recordAfter = OnchainWalletFloors(restored = isRestored),
+        recordAfter = OnchainWalletFloors(restored = true),
         limit = TURN_LIMIT.takeIf { isRestored },
     )
 

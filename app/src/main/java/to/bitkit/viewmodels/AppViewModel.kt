@@ -57,7 +57,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -93,9 +92,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import to.bitkit.App
@@ -924,7 +921,6 @@ class AppViewModel @Inject constructor(
         registerSheet(watchPairSheet)
         registerSheet(watchInstallSheet)
     }
-    private var isCompletingMigration = false
     private var addressValidationJob: Job? = null
 
     /**
@@ -1251,28 +1247,7 @@ class AppViewModel @Inject constructor(
             checkCriticalAppUpdate()
         }
         viewModelScope.launch {
-            migrationService.isShowingMigrationLoading.collect { isShowing ->
-                if (isShowing) {
-                    @Suppress("SwallowedException")
-                    try {
-                        withTimeout(MIGRATION_LOADING_TIMEOUT_MS) {
-                            migrationService.isShowingMigrationLoading.first { !it }
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        val timeoutSecs = MIGRATION_LOADING_TIMEOUT_MS / 1000
-                        Logger.warn("Migration loading timeout (${timeoutSecs}s), dismissing", context = TAG)
-                        migrationService.setShowingMigrationLoading(false)
-                    }
-                } else {
-                    if (migrationService.needsPostMigrationSync()) {
-                        ToastEventBus.send(
-                            type = Toast.ToastType.WARNING,
-                            title = context.getString(R.string.migration__network_required_title),
-                            description = context.getString(R.string.migration__network_required_msg),
-                        )
-                    }
-                }
-            }
+            migrationService.isPinImported.filter { it }.collect { resetIsAuthenticatedStateInternal() }
         }
     }
 
@@ -1304,17 +1279,9 @@ class AppViewModel @Inject constructor(
             combine(
                 onchainReadiness.state,
                 lightningRepo.lightningState,
-                migrationService.isShowingMigrationLoading,
-                migrationService.isRestoringFromRNRemoteBackup,
-            ) { state, lightning, isShowingLoading, isRestoringRemote ->
-                listOf(
-                    state.isFirstSyncOver,
-                    state.syncedOnce,
-                    lightning.nodeLifecycleState.isRunning(),
-                    isShowingLoading,
-                    isRestoringRemote,
-                )
-            }.distinctUntilChanged().collect { completeMigrationAfterFirstSync() }
+            ) { state, lightning ->
+                listOf(state.isFirstSyncOver, state.syncedOnce, lightning.nodeLifecycleState.isRunning())
+            }.distinctUntilChanged().collect { consumePaymentReceivedInBackground() }
         }
         viewModelScope.launch {
             combine(onchainReadiness.state, settingsStore.data) { state, settings ->
@@ -3205,16 +3172,8 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handleSyncCompleted(canPublish: () -> Boolean) {
-        val isMigrating = isMigrationPending()
-        when {
-            isMigrating -> completeMigrationAfterFirstSync()
-            isCompletingMigration -> Unit
-            else -> {
-                retryPendingMigrationData()
-                walletRepo.debounceSyncByEvent {
-                    viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
-                }
-            }
+        walletRepo.debounceSyncByEvent {
+            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
         }
 
         privatePaykitRepo.reconcileReceivedPayments()
@@ -3227,213 +3186,32 @@ class AppViewModel @Inject constructor(
             }
     }
 
-    private suspend fun isMigrationPending(): Boolean = migrationService.isShowingMigrationLoading.value ||
-        migrationService.isRestoringFromRNRemoteBackup.value || migrationService.needsPostMigrationSync()
-
-    /**
-     * What an import still has to do once the savings synced and the node, which takes the channel data, runs. When the
-     * first sync failed only the import screen ends: the rest stays noted and follows the first sync that succeeds.
-     */
-    private suspend fun completeMigrationAfterFirstSync() {
-        val needsPostMigrationSync = migrationService.needsPostMigrationSync()
-        val isShowingLoading = migrationService.isShowingMigrationLoading.value
-        val state = onchainReadiness.state.value
-        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-        when {
-            isCompletingMigration -> Unit
-            state.syncedOnce && isNodeRunning -> when {
-                isShowingLoading || needsPostMigrationSync -> completeMigration()
-                migrationService.isRestoringFromRNRemoteBackup.value -> completeRNRemoteBackupRestore()
-            }
-            isShowingLoading && state.isFirstSyncOver && !state.syncedOnce -> {
-                Logger.warn("Ended the import screen after the first sync failed", context = TAG)
-                migrationService.setShowingMigrationLoading(false)
-            }
-        }
-        consumePaymentReceivedInBackground()
-    }
-
     /** Runs until the address types without a balance were looked at once with the whole history known. */
     private suspend fun pruneAddressTypesAfterRestore() {
         do {
             delay(POST_RESTORE_PRUNE_DELAY_MS)
-            val canPrune = !isMigrationPending() && !isCompletingMigration
-        } while (!canPrune || !lightningRepo.pruneEmptyAddressTypesAfterRestore())
+        } while (!lightningRepo.pruneEmptyAddressTypesAfterRestore())
         withContext(NonCancellable) {
             settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
             walletRepo.debounceSyncByEvent {}
         }
     }
 
-    private suspend fun retryPendingMigrationData() {
-        isCompletingMigration = true
-        try {
-            if (!migrationService.shouldRetryPendingMigrationData()) return
-            migrationService.reapplyMetadataAfterSync()
-            if (migrationService.canCleanupAfterMigration) migrationService.cleanupAfterMigration()
-        } finally {
-            isCompletingMigration = false
-        }
-    }
-
-    private suspend fun completeRNRemoteBackupRestore() {
-        isCompletingMigration = true
-        try {
-            if (!applyPendingChannelMigration()) {
-                finishMigrationWithError()
-                return
-            }
-
-            activityRepo.syncLdkNodePayments()
-            migrationService.reapplyMetadataAfterSync()
-            activityRepo.syncActivities()
-            walletRepo.syncBalances()
-
-            migrationService.setNeedsPostMigrationSync(false)
-            migrationService.setRestoringFromRNRemoteBackup(false)
-            if (migrationService.canCleanupAfterMigration) {
-                migrationService.cleanupAfterMigration()
-                migrationService.setShowingMigrationLoading(false)
-            } else {
-                Logger.info("Post-migration sync incomplete (remote restore), will retry on next sync", context = TAG)
-                migrationService.setShowingMigrationLoading(false)
-            }
-        } finally {
-            isCompletingMigration = false
-        }
-    }
-
-    /** Whether channels from the RN app wait for a node start to take them, so a wipe keeps their only copy. */
+    /** Whether the RN app's channel files can be the only copy of its channels, which a wipe then keeps. */
     suspend fun isChannelMigrationPending(): Boolean = withContext(bgDispatcher) {
         migrationService.shouldWarnAboutChannelsOnReset()
     }
 
-    private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? {
-        val migration = migrationService.peekPendingChannelMigration() ?: return null
-        return ChannelDataMigration(
-            channelManager = migration.channelManager.map { it.toUByte() },
-            channelMonitors = migration.channelMonitors.map { monitor -> monitor.map { it.toUByte() } },
-        )
-    }
-
-    private suspend fun applyPendingChannelMigration(): Boolean {
-        migrationService.lockChannelMigration()
-        try {
-            val channelMigration = buildChannelMigrationIfAvailable() ?: return true
-            lightningRepo.stop().onFailure {
-                Logger.error("Failed to stop node during remote restore restart", it, context = TAG)
-            }
-            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunningOrStarting()) {
-                Logger.error("Node still running, pending channel migration was not applied", context = TAG)
-                return false
-            }
-            delay(REMOTE_RESTORE_NODE_RESTART_DELAY_MS)
-            var applied = false
-            lightningRepo.start(channelMigration = channelMigration, shouldRetry = false)
-                .onSuccess {
-                    migrationService.consumePendingChannelMigration()
-                    walletRepo.syncNodeAndWallet()
-                    walletRepo.syncBalances()
-                    applied = true
-                }
-                .onFailure { e ->
-                    Logger.error("Failed to restart node after remote restore", e, context = TAG)
-                }
-            return applied
-        } finally {
-            migrationService.unlockChannelMigration()
-        }
-    }
-
-    private suspend fun completeMigration() {
-        if (isCompletingMigration) return
-        isCompletingMigration = true
-
-        runCatching {
-            activityRepo.syncLdkNodePayments().onFailure { e ->
-                Logger.warn("Failed to get payments during migration: $e", e, context = TAG)
-            }
-            activityRepo.markAllUnseenActivitiesAsSeen()
-
-            if (!applyPendingChannelMigration()) {
-                finishMigrationWithError()
-                return@runCatching
-            }
-
-            walletRepo.syncNodeAndWallet()
-                .onSuccess { finishMigrationSuccessfully() }
-                .onFailure { e ->
-                    Logger.warn("Sync failed during migration: $e", e, context = TAG)
-                    finishMigrationWithFallbackSync()
-                }
-        }.onFailure { e ->
-            Logger.error("Migration completion error: $e", e, context = TAG)
-            finishMigrationWithError()
-        }.also {
-            isCompletingMigration = false
-        }
-    }
-
-    private suspend fun finishMigrationSuccessfully() {
-        activityRepo.syncLdkNodePayments()
-        transferRepo.syncTransferStates()
-        migrationService.reapplyMetadataAfterSync()
-
-        migrationService.setNeedsPostMigrationSync(false)
-        migrationService.setRestoringFromRNRemoteBackup(false)
-        if (migrationService.canCleanupAfterMigration) {
-            migrationService.cleanupAfterMigration()
-            migrationService.setShowingMigrationLoading(false)
-            delay(MIGRATION_AUTH_RESET_DELAY_MS)
-            resetIsAuthenticatedStateInternal()
-        } else {
-            Logger.info("Post-migration sync incomplete, will retry on next sync", context = TAG)
-            migrationService.setShowingMigrationLoading(false)
-        }
-    }
-
-    private suspend fun finishMigrationWithFallbackSync() {
-        walletRepo.syncBalances()
-        activityRepo.syncLdkNodePayments()
-        transferRepo.syncTransferStates()
-        migrationService.reapplyMetadataAfterSync()
-
-        migrationService.setNeedsPostMigrationSync(false)
-        migrationService.setRestoringFromRNRemoteBackup(false)
-        if (migrationService.canCleanupAfterMigration) {
-            migrationService.cleanupAfterMigration()
-            migrationService.setShowingMigrationLoading(false)
-            delay(MIGRATION_AUTH_RESET_DELAY_MS)
-            resetIsAuthenticatedStateInternal()
-        } else {
-            Logger.info("Post-migration sync incomplete (fallback), will retry on next sync", context = TAG)
-            migrationService.setShowingMigrationLoading(false)
-        }
-    }
-
-    private suspend fun finishMigrationWithError() {
-        migrationService.setShowingMigrationLoading(false)
-        delay(MIGRATION_AUTH_RESET_DELAY_MS)
-        resetIsAuthenticatedStateInternal()
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = "Migration Warning",
-            description = "Migration completed but node restart failed. Please restart the app."
-        )
-    }
-
-    private suspend fun showOnchainNotice(notice: OnchainEventNotice) {
+    private fun showOnchainNotice(notice: OnchainEventNotice) {
         when (notice) {
-            is OnchainEventNotice.Received -> {
-                val details = NewTransactionSheetDetails(
+            is OnchainEventNotice.Received -> showTransactionSheet(
+                NewTransactionSheetDetails(
                     type = NewTransactionSheetType.ONCHAIN,
                     direction = NewTransactionSheetDirection.RECEIVED,
                     paymentHashOrTxId = notice.txid,
                     sats = notice.sats.toLong(),
-                )
-                // The wallet marked it as told, so it is kept until the import ended
-                if (isMigrationPending()) cacheStore.setBackgroundReceive(details) else showTransactionSheet(details)
-            }
+                ),
+            )
             is OnchainEventNotice.ReceivedReplaced -> notifyReceivedTransactionReplaced()
             is OnchainEventNotice.SentReplaced -> notifySentTransactionReplaced()
             is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
@@ -3696,7 +3474,6 @@ class AppViewModel @Inject constructor(
         canPresent: () -> Boolean,
     ): NewTransactionSheetDetails? {
         if (!canPresent()) return null
-        if (migrationService.isShowingMigrationLoading.value || migrationService.needsPostMigrationSync()) return null
         return (notifyPaymentReceivedHandler(command).getOrNull() as? NotifyPaymentReceived.Result.ShowSheet)?.sheet
     }
 
@@ -10356,7 +10133,6 @@ class AppViewModel @Inject constructor(
         backgroundReceiveMutex.withLock {
             val generation = connectionRecovery.currentGeneration() ?: return@withLock
             val details = cacheStore.data.first().backgroundReceive ?: return@withLock
-            if (isMigrationPending()) return@withLock
             val isShown = withContext(Dispatchers.Main.immediate) {
                 val canShow = canShowTransactionSheet() && connectionRecovery.isCurrentGeneration(generation)
                 canShow.also { if (it) updateTransactionSheet(details) }
@@ -12008,10 +11784,7 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
         private val SAVINGS_UNAVAILABLE_DELAY = 5.seconds
-        private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
-        private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L
-        private const val REMOTE_RESTORE_NODE_RESTART_DELAY_MS = 500L
         private const val AUTH_CHECK_INITIAL_DELAY_MS = 1000L
         private const val AUTH_CHECK_SPLASH_DELAY_MS = 500L
         private const val ADDRESS_VALIDATION_DEBOUNCE_MS = 1000L

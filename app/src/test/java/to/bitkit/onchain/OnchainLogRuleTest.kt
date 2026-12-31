@@ -11,9 +11,9 @@ class OnchainLogRuleTest {
     private val calls = Regex("Logger\\.(info|warn|error)\\(")
     private val identifying = Regex("tx_?id(?!s\\.size)|address|xpub|outpoint", RegexOption.IGNORE_CASE)
 
-    // A flag, and in the migration the host of a Lightning peer
+    // A flag
     private val peerLog = "Collected peer support summary"
-    private val allowed = setOf("MigrationService.kt \${it.address}", "PreActivityMetadataRepo.kt \$searchByAddress")
+    private val allowed = setOf("PreActivityMetadataRepo.kt \$searchByAddress")
 
     private val files = listOf(
         "data/SparkPayoutChain.kt",

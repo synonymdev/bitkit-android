@@ -28,7 +28,7 @@ automatic Clear or a reconnect must resume the same migration check without a se
 Keep a local migration suspended while retrying and verify no new-wallet or restore action can
 run. A still-unavailable cleanup read must retain recovery. These storage and migration holds
 require a controlled fixture; ViewModel and installed root-routing tests cover the admission
-boundaries but do not establish a complete RN data migration or authenticated app journey.
+boundaries but do not establish a complete RN wallet import or authenticated app journey.
 
 An unreadable migration-status store must show Wallet Migration with Retry, including for an
 existing native wallet. Hold either the migration-status read or its completion write; Retry

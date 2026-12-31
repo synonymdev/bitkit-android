@@ -3122,6 +3122,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         draining.await()
 
         assertFalse(STORE_PATH in stores)
+        assertEquals(OnchainWalletFloors(restored = true), floors())
     }
 
     @Test

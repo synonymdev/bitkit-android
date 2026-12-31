@@ -273,11 +273,9 @@ internal fun shouldPresentWalletRecovery(
 internal fun shouldFinishWalletInitialization(
     nodeLifecycleState: NodeLifecycleState,
     restoreState: RestoreState,
-    isRestoringFromRNRemoteBackup: Boolean,
 ): Boolean = nodeLifecycleState == NodeLifecycleState.Running &&
     restoreState !is RestoreState.InProgress &&
-    restoreState !is RestoreState.BackupFailed &&
-    !isRestoringFromRNRemoteBackup
+    restoreState !is RestoreState.BackupFailed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -434,12 +432,7 @@ fun ContentView(
 
     var walletIsInitializing by remember { mutableStateOf(lightningState.isSettingUpWallet) }
     val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
-    val isRestoringFromRNRemoteBackup by walletViewModel.isRestoringFromRNRemoteBackup.collectAsStateWithLifecycle()
-    val walletInitShouldFinish = shouldFinishWalletInitialization(
-        nodeLifecycleState,
-        restoreState,
-        isRestoringFromRNRemoteBackup,
-    )
+    val walletInitShouldFinish = shouldFinishWalletInitialization(nodeLifecycleState, restoreState)
 
     LaunchedEffect(lightningState.isSettingUpWallet) {
         if (lightningState.isSettingUpWallet) {

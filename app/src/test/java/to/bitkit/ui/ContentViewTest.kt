@@ -143,7 +143,7 @@ class ContentViewTest {
             NodeLifecycleState.Running,
         )
         val completion = states.map {
-            shouldFinishWalletInitialization(it, RestoreState.Retry(1), false)
+            shouldFinishWalletInitialization(it, RestoreState.Retry(1))
         }
 
         assertEquals(listOf(false, false, false, false, true, false, false, true), completion)
@@ -169,10 +169,9 @@ class ContentViewTest {
         )
         for (restore in pendingRestores) {
             assertTrue(shouldPresentWalletRecovery(false, restore, null))
-            assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, restore, false))
+            assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, restore))
         }
-        assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed(), true))
-        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed(), false))
+        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed()))
     }
 
     @Test

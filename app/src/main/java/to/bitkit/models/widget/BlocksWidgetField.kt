@@ -55,21 +55,3 @@ fun BlocksPreferences.toggleField(field: BlocksWidgetField): BlocksPreferences {
         BlocksWidgetField.FEES -> copy(showFees = !showFees)
     }
 }
-
-/**
- * Caps enabled fields at [MAX_BLOCKS_FIELDS], keeping the first ones in declared order. Used when
- * importing legacy preferences (e.g. RN migration) that predate the limit and may exceed it; live
- * editing is already capped by [toggleField].
- */
-fun BlocksPreferences.limitedToMax(): BlocksPreferences {
-    var count = 0
-    fun keep(enabled: Boolean): Boolean = (enabled && count < MAX_BLOCKS_FIELDS).also { if (it) count++ }
-    return BlocksPreferences(
-        showBlock = keep(showBlock),
-        showTime = keep(showTime),
-        showDate = keep(showDate),
-        showTransactions = keep(showTransactions),
-        showSize = keep(showSize),
-        showFees = keep(showFees),
-    )
-}

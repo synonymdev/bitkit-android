@@ -26,7 +26,6 @@ class RootDestinationTest {
     private fun setContent(
         wipeState: WipeState = WipeState.Idle,
         isCriticalUpdateRequired: Boolean = false,
-        isShowingMigrationLoading: Boolean = false,
         isCheckingRNMigration: Boolean = false,
         isRNMigrationUnavailable: Boolean = false,
         walletExists: Boolean = true,
@@ -39,7 +38,6 @@ class RootDestinationTest {
                     wipeState = wipeState,
                     wipeGate = { Text(text = "wipe gate", modifier = Modifier.testTag(TAG_WIPE_GATE)) },
                     isCriticalUpdateRequired = isCriticalUpdateRequired,
-                    isShowingMigrationLoading = isShowingMigrationLoading,
                     isCheckingRNMigration = isCheckingRNMigration,
                     isRNMigrationUnavailable = isRNMigrationUnavailable,
                     walletExists = walletExists,
@@ -48,7 +46,6 @@ class RootDestinationTest {
                     resetRecovery = { Text(text = "reset", modifier = Modifier.testTag(TAG_RESET)) },
                     criticalUpdate = { Text(text = "critical", modifier = Modifier.testTag(TAG_CRITICAL)) },
                     migrationCheck = { Text(text = "check", modifier = Modifier.testTag(TAG_MIGRATION_CHECK)) },
-                    migrationLoading = { Text(text = "migration", modifier = Modifier.testTag(TAG_MIGRATION)) },
                     migrationRecovery = { MigrationRecoveryScreen(onRetry = {}) },
                     onboarding = { Text(text = "onboarding", modifier = Modifier.testTag(TAG_ONBOARDING)) },
                     wallet = { Text(text = "wallet", modifier = Modifier.testTag(TAG_WALLET)) },
@@ -60,7 +57,7 @@ class RootDestinationTest {
     private fun assertOnly(tag: String) {
         composeTestRule.onNodeWithTag(tag).assertExists()
         listOf(
-            TAG_WIPE_GATE, TAG_CRITICAL, TAG_MIGRATION_CHECK, TAG_MIGRATION, TAG_MIGRATION_ERROR,
+            TAG_WIPE_GATE, TAG_CRITICAL, TAG_MIGRATION_CHECK, TAG_MIGRATION_ERROR,
             TAG_ONBOARDING, TAG_WALLET, TAG_RESET,
         )
             .filterNot { it == tag }
@@ -73,7 +70,6 @@ class RootDestinationTest {
             wipeState = WipeState.Running,
             walletResetRecovery = WalletResetRecovery.Pending("pending"),
             isCriticalUpdateRequired = true,
-            isShowingMigrationLoading = true,
             isRecoveryMode = true,
         )
 
@@ -106,12 +102,6 @@ class RootDestinationTest {
     }
 
     @Test
-    fun runningMigrationShowsMigrationScreenDuringAdmission() {
-        setContent(walletExists = false, isCheckingRNMigration = true, isShowingMigrationLoading = true)
-        assertOnly(TAG_MIGRATION)
-    }
-
-    @Test
     fun recoveryModeCannotBypassMigrationAdmission() {
         setContent(walletExists = false, isRecoveryMode = true, isCheckingRNMigration = true)
         assertOnly(TAG_MIGRATION_CHECK)
@@ -138,7 +128,6 @@ class RootDestinationTest {
                     wipeState = WipeState.Idle,
                     wipeGate = { Text(text = "wipe gate", modifier = Modifier.testTag(TAG_WIPE_GATE)) },
                     isCriticalUpdateRequired = false,
-                    isShowingMigrationLoading = false,
                     isCheckingRNMigration = checking.value,
                     isRNMigrationUnavailable = unavailable.value,
                     walletExists = true,
@@ -147,7 +136,6 @@ class RootDestinationTest {
                     resetRecovery = { Text("reset", Modifier.testTag(TAG_RESET)) },
                     criticalUpdate = { Text("critical", Modifier.testTag(TAG_CRITICAL)) },
                     migrationCheck = { Text("check", Modifier.testTag(TAG_MIGRATION_CHECK)) },
-                    migrationLoading = { Text("migration", Modifier.testTag(TAG_MIGRATION)) },
                     migrationRecovery = {
                         MigrationRecoveryScreen(onRetry = {
                             retries++
@@ -201,7 +189,7 @@ class RootDestinationTest {
 
     @Test
     fun whenCriticalUpdateRequiredDuringMigration_shouldShowCriticalUpdateOnly() {
-        setContent(isCriticalUpdateRequired = true, isShowingMigrationLoading = true)
+        setContent(isCriticalUpdateRequired = true, isCheckingRNMigration = true)
 
         assertOnly(TAG_CRITICAL)
     }
@@ -225,20 +213,6 @@ class RootDestinationTest {
         setContent(isCriticalUpdateRequired = true)
 
         assertOnly(TAG_CRITICAL)
-    }
-
-    @Test
-    fun whenMigrationLoadingWithoutCriticalUpdate_shouldShowMigrationOnly() {
-        setContent(isShowingMigrationLoading = true, walletExists = false)
-
-        assertOnly(TAG_MIGRATION)
-    }
-
-    @Test
-    fun whenMigrationLoadingInRecoveryMode_shouldShowWallet() {
-        setContent(isShowingMigrationLoading = true, isRecoveryMode = true)
-
-        assertOnly(TAG_WALLET)
     }
 
     @Test
@@ -266,7 +240,6 @@ class RootDestinationTest {
 private const val TAG_WIPE_GATE = "TestWipeGate"
 private const val TAG_CRITICAL = "TestCriticalUpdate"
 private const val TAG_MIGRATION_CHECK = "TestMigrationCheck"
-private const val TAG_MIGRATION = "TestMigrationLoading"
 private const val TAG_MIGRATION_ERROR = "MigrationRecovery"
 private const val TAG_ONBOARDING = "TestOnboarding"
 private const val TAG_WALLET = "TestWallet"

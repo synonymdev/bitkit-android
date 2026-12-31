@@ -313,11 +313,9 @@
     <string name="lightning__conn_onboarding_button">Rozpocznij</string>
     <string name="lightning__conn_onboarding_text">Skonfiguruj saldo wydatków, aby cieszyć się natychmiastowymi i tanimi transakcjami ze znajomymi, rodziną i sprzedawcami.</string>
     <string name="lightning__conn_onboarding_title">Włącz\nLightning\n&lt;accent&gt;płatności&lt;/accent&gt;</string>
-    <string name="migration__description">Proszę czekać, trwa migracja danych starego portfela do nowej wersji Bitkit. Zwykle trwa to mniej niż minutę.</string>
     <string name="migration__nav_title">Migracja portfela</string>
     <string name="migration__passphrase_unreadable">Twoje bitcoiny są bezpieczne, ale Bitkit nie mógł odczytać dodatkowego hasła (passphrase) starego portfela. Przywróć portfel za pomocą frazy odzyskiwania i dodatkowego hasła (passphrase).</string>
     <string name="migration__status_error">Status migracji portfela jest niedostępny. Spróbuj ponownie przed kontynuowaniem.</string>
-    <string name="migration__title">MIGRACJA\n&lt;accent&gt;PORTFELA&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Kanał powiadomień dla usługi Lightning w tle</string>
     <string name="notification__channel_node__name">Powiadomienie węzła Lightning</string>
     <string name="notification__received__body_amount">Otrzymano %s</string>
@@ -1472,8 +1470,6 @@
     <string name="lightning__transfer_unavailable__nav_title">Przesłanie niedostępne</string>
     <string name="lightning__transfer_unavailable__text">Przesyłanie środków na saldo wydatków jest obecnie niedostępne. Spróbuj ponownie później.</string>
     <string name="lightning__transfer_unavailable__title">Przesłanie\n&lt;accent&gt;niedostępne&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">Upewnij się, że masz stabilne połączenie z internetem. Podczas łączenia dane mogą być wyświetlane nieprawidłowo.</string>
-    <string name="migration__network_required_title">Wykryto problemy z siecią</string>
     <string name="onboarding__restore_seedqr_error">Ten kod QR nie zawiera prawidłowego 12-wyrazowego SeedQR.</string>
     <string name="other__connection_issues_explain">Wygląda na to, że nie masz połączenia. Sprawdź połączenie. Bitkit będzie próbował połączyć się ponownie co kilka sekund.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problemy&lt;/accent&gt;\nz połączeniem</string>

@@ -312,11 +312,9 @@
     <string name="lightning__conn_onboarding_button">Začít</string>
     <string name="lightning__conn_onboarding_text">Nastavte si zůstatek pro výdaje a užívejte si okamžité a levné transakce s přáteli, rodinou a obchodníky.</string>
     <string name="lightning__conn_onboarding_title">Povolit\nLightning\n&lt;accent&gt;platby&lt;/accent&gt;</string>
-    <string name="migration__description">Počkejte prosím, než budou vaše stará data peněženky migrována do této nové verze Bitkit. Obvykle to trvá méně než minutu.</string>
     <string name="migration__nav_title">Migrace peněženky</string>
     <string name="migration__passphrase_unreadable">Vaše bitcoiny jsou v bezpečí, ale Bitkit nedokázal přečíst přístupovou frázi (passphrase) vaší staré peněženky. Obnovte peněženku pomocí obnovovací fráze a přístupové fráze (passphrase).</string>
     <string name="migration__status_error">Stav migrace peněženky není dostupný. Před pokračováním to zkuste znovu.</string>
-    <string name="migration__title">MIGRACE\n<accent>PENĚŽENKY</accent></string>
     <string name="notification__channel_node__body">Notifikační kanál pro službu Lightning uzlu na pozadí</string>
     <string name="notification__channel_node__name">Notifikace Lightning uzlu</string>
     <string name="notification__received__body_amount">Přijato %s</string>
@@ -1473,8 +1471,6 @@
     <string name="lightning__transfer_unavailable__nav_title">Převod není dostupný</string>
     <string name="lightning__transfer_unavailable__text">Převody na zůstatek útrat nejsou momentálně k dispozici. Zkuste to prosím později.</string>
     <string name="lightning__transfer_unavailable__title">Převod\n&lt;accent&gt;není dostupný&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">Zajistěte prosím stabilní připojení k internetu. Během pokusu o připojení se data mohou zobrazovat nesprávně.</string>
-    <string name="migration__network_required_title">Zjištěny problémy se sítí</string>
     <string name="onboarding__restore_seedqr_error">Tento QR kód neobsahuje platný 12slovný SeedQR.</string>
     <string name="other__connection_issues_explain">Zdá se, že jste odpojeni. Zkontrolujte prosím připojení. Bitkit se bude každých několik sekund pokoušet znovu připojit.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Problémy&lt;/accent&gt;\ns připojením</string>

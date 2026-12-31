@@ -287,12 +287,6 @@ internal object Env {
             }
         }
 
-    val rnBackupServerHost: String
-        get() = when (network) {
-            Network.BITCOIN -> "https://blocktank.synonym.to/backups-ldk"
-            else -> "https://bitkit.stag0.blocktank.to/backups-ldk"
-        }
-
     /**
      * The wake gateway this build registers with for background pushes, or null to leave wakes off. A debug build with
      * `WAKE_GATEWAY_URL` set uses that one instead, for local testing.

@@ -28,7 +28,7 @@ class InitializingWalletViewTest {
             AppThemeSurface {
                 if (nodeState !is NodeLifecycleState.ErrorStarting) {
                     InitializingWalletView(
-                        shouldFinish = shouldFinishWalletInitialization(nodeState, RestoreState.Retry(1), false),
+                        shouldFinish = shouldFinishWalletInitialization(nodeState, RestoreState.Retry(1)),
                         onComplete = { completionCount++ },
                     )
                 }

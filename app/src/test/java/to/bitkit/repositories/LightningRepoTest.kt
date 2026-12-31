@@ -50,7 +50,6 @@ import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BuildException
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Node
@@ -228,7 +227,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Before
     fun setUp() = runBlocking {
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull()))
+        whenever(lightningService.setup(any(), anyOrNull()))
             .thenReturn(Unit)
         whenever(lightningService.start(anyOrNull(), any())).thenReturn(Unit)
         whenever { electrumProbeService.probe(any(), any()) }.thenReturn(Result.success(Unit))
@@ -601,7 +600,7 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.start()
         testScheduler.runCurrent()
         assertIs<ProfileRemovalPending>(result.exceptionOrNull())
-        verify(lightningService, never()).setup(any(), anyOrNull(), anyOrNull())
+        verify(lightningService, never()).setup(any(), anyOrNull())
         verify(lightningService, never()).start(anyOrNull(), any())
         verify(sparkRepo, never()).start(any())
         assertEquals(attempt, profileRemovalStore.pendingAttempt())
@@ -866,7 +865,7 @@ class LightningRepoTest : BaseUnitTest() {
             hasStoppedNode = false
         }
         var setups = 0
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+        whenever { lightningService.setup(any(), anyOrNull()) }.doSuspendableAnswer {
             if (setups++ == 0) throw AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
             hasNode = true
         }
@@ -887,7 +886,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.hasStoppedNode).thenAnswer { hasNode }
         whenever(lightningService.stop()).doSuspendableAnswer { hasNode = false }
         var setups = 0
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+        whenever { lightningService.setup(any(), anyOrNull()) }.doSuspendableAnswer {
             setups++
             sut.stopDebounced()
             throw AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
@@ -1000,7 +999,7 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `start restores the initial state when cancelled during node setup`() = test {
         stubNodeStatus { false }
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull()))
+        whenever(lightningService.setup(any(), anyOrNull()))
             .doSuspendableAnswer { awaitCancellation() }
         var result: Result<Unit>? = null
 
@@ -1296,7 +1295,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `a start told to keep pending stops does not start the node when a stop is deferred during its build`() = test {
         stubNodeForRestart()
         whenever(lightningService.node).thenReturn(null)
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).thenAnswer {
+        whenever(lightningService.setup(any(), anyOrNull())).thenAnswer {
             sut.stopDebounced()
             Unit
         }
@@ -1307,7 +1306,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         testScheduler.advanceUntilIdle()
 
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull()) }
         verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
     }
@@ -1389,7 +1388,7 @@ class LightningRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull()) }
         verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
     }
@@ -1405,7 +1404,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
         whenever { lightningService.stop() }.thenAnswer { isAdopted = false }
         val duringSetup = mutableListOf<Boolean>()
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).thenAnswer {
+        whenever(lightningService.setup(any(), anyOrNull())).thenAnswer {
             duringSetup += sut.lightningState.value.hasChainSourceConnected
             Unit
         }
@@ -1468,7 +1467,7 @@ class LightningRepoTest : BaseUnitTest() {
         stubNodeForRestart()
         whenever(lightningService.node).thenReturn(null)
         val duringSetup = mutableListOf<Boolean>()
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).thenAnswer {
+        whenever(lightningService.setup(any(), anyOrNull())).thenAnswer {
             duringSetup += sut.lightningState.value.hasChainSourceConnected
             Unit
         }
@@ -1558,7 +1557,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         testScheduler.advanceUntilIdle()
 
-        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull()) }
         verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
 
@@ -1623,7 +1622,7 @@ class LightningRepoTest : BaseUnitTest() {
         val builtNode = mock<Node>()
         whenever(lightningService.node).thenAnswer { builtNode.takeIf { builds == 2 } }
         whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).thenAnswer {
+        whenever(lightningService.setup(any(), anyOrNull())).thenAnswer {
             builds++
             if (builds == 2) sut.stopDebounced()
             Unit
@@ -1650,7 +1649,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         var duringSetup: Boolean? = null
         var duringStart: Boolean? = null
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).thenAnswer {
+        whenever(lightningService.setup(any(), anyOrNull())).thenAnswer {
             duringSetup = sut.lightningState.value.isConnectingChainSource
             Unit
         }
@@ -1748,47 +1747,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `channel migration restart skips the start retry when a stop is requested during the failed attempt`() = test {
-        stubNodeForRestart()
-        var node: Node? = mock()
-        whenever(lightningService.node).thenAnswer { node }
-        whenever(lightningService.stop()).doSuspendableAnswer { node = null }
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            node = mock<Node>()
-        }
-        val error = AppError("Feerate estimation update timeout")
-        var attempts = 0
-        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
-            attempts++
-            if (attempts == 1) {
-                sut.stopDebounced()
-                throw error
-            }
-            Unit
-        }
-
-        val result = sut.restartNode(ChannelDataMigration(listOf(1.toUByte()), listOf(listOf(2.toUByte()))))
-
-        val yieldError = assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
-        assertEquals(error, yieldError.cause)
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
-        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
-        verify(lightningService, times(1)).stop()
-
-        testScheduler.advanceUntilIdle()
-
-        verify(lightningService, times(2)).stop()
-        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
-
-        val foregroundResult = sut.start()
-
-        assertTrue(foregroundResult.isSuccess)
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
-    }
-
-    @Test
     fun `restartNode retries when a foreground cancels the stop requested during the failed attempt`() = test {
         stubNodeForRestart()
         var attempts = 0
@@ -1841,52 +1799,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
     }
 
-    @Test
-    fun `channel migration restart keeps the backup across bounded start attempts`() = test {
-        stubNodeForRestart()
-        whenever(lightningService.node).thenReturn(null)
-        val migration = ChannelDataMigration(listOf(1.toUByte()), listOf(listOf(2.toUByte())))
-        var attempts = 0
-        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
-            attempts++
-            if (attempts == 1) throw AppError("transient start failure")
-            Unit
-        }
-
-        val result = sut.restartNode(migration)
-
-        assertTrue(result.isSuccess)
-        verifyBlocking(lightningService, times(2)) {
-            setup(any(), anyOrNull(), eq(migration))
-        }
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-    }
-
-    @Test
-    fun `channel migration restart retry does not cancel a stop requested during the retry`() = test {
-        stubNodeForRestart()
-        var node: Node? = mock()
-        whenever(lightningService.node).thenAnswer { node }
-        whenever(lightningService.stop()).doSuspendableAnswer { node = null }
-        var attempts = 0
-        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
-            attempts++
-            if (attempts == 1) throw AppError("Feerate estimation update timeout")
-            sut.stopDebounced()
-            Unit
-        }
-
-        val result = sut.restartNode(ChannelDataMigration(listOf(1.toUByte()), listOf(listOf(2.toUByte()))))
-
-        assertTrue(result.isSuccess)
-        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
-
-        testScheduler.advanceUntilIdle()
-
-        verify(lightningService, times(2)).stop()
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
-    }
-
     // Regression: node teardown must complete before the next start rebuilds, never overlap it
     @Test
     fun `stop tears down the node before a subsequent start rebuilds it`() = test {
@@ -1898,7 +1810,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         val inOrder = inOrder(lightningService)
         inOrder.verify(lightningService).stop()
-        inOrder.verify(lightningService).setup(any(), anyOrNull(), anyOrNull())
+        inOrder.verify(lightningService).setup(any(), anyOrNull())
         inOrder.verify(lightningService).start(anyOrNull(), any())
     }
 
@@ -1941,7 +1853,7 @@ class LightningRepoTest : BaseUnitTest() {
         inOrder.verify(vssBackupClientLdk).deleteObject(eq("scorer"), any())
         inOrder.verify(lightningService).resetNetworkGraph(0)
         inOrder.verify(lightningService).markLegacyRoutingDataCleared(0)
-        inOrder.verify(lightningService).setup(any(), anyOrNull(), anyOrNull())
+        inOrder.verify(lightningService).setup(any(), anyOrNull())
         verifyBlocking(vssBackupClientLdk, times(2)) { deleteObject(any(), any()) }
     }
 
@@ -1968,7 +1880,7 @@ class LightningRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
         verifyLegacyRoutingDataKept()
         verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
-        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService) { setup(any(), anyOrNull()) }
     }
 
     @Test
@@ -2221,7 +2133,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.start().isSuccess)
 
         verifyLegacyRoutingDataKept()
-        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService) { setup(any(), anyOrNull()) }
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -4766,7 +4678,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut.stop()
         whenever(lightningService.nodeId).thenReturn(null)
         whenever(lightningService.node).thenReturn(null)
-        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull()))
+        whenever(lightningService.setup(any(), anyOrNull()))
             .thenThrow(IllegalStateException("electrum server unreachable"))
 
         assertTrue(sut.start(shouldRetry = false).isFailure)
@@ -5251,7 +5163,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<WipeInProgressError>(workerStart.exceptionOrNull())
         assertIs<WipeInProgressError>(serviceStart.exceptionOrNull())
         verify(sparkRepo, never()).start(any())
-        verifyBlocking(lightningService, never()) { setup(any(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { setup(any(), anyOrNull()) }
         verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
     }
 
@@ -5276,7 +5188,6 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
 
         verifyBlocking(lightningService) { disconnectIdlePeers() }
-        verifyBlocking(lightningService, never()) { connectPeer(any()) }
     }
 
     @Test
@@ -6844,7 +6755,7 @@ class LightningRepoTest : BaseUnitTest() {
         val inOrder = inOrder(lightningService)
         inOrder.verify(lightningService).stop()
         inOrder.verify(lightningService)
-            .setup(any(), eq(customServerUrl), anyOrNull())
+            .setup(any(), eq(customServerUrl))
         inOrder.verify(lightningService).start(anyOrNull(), any())
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
@@ -6867,8 +6778,8 @@ class LightningRepoTest : BaseUnitTest() {
         // The node goes back to the server the settings name, as the on-chain wallet does
         testScheduler.advanceUntilIdle()
         inOrder(lightningService) {
-            verify(lightningService).setup(any(), eq(customServerUrl), anyOrNull())
-            verify(lightningService).setup(any(), isNull(), anyOrNull())
+            verify(lightningService).setup(any(), eq(customServerUrl))
+            verify(lightningService).setup(any(), isNull())
         }
     }
 
@@ -6892,12 +6803,12 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         // The switch to the new server fails.
-        whenever(lightningService.setup(any(), eq(badUrl), anyOrNull()))
+        whenever(lightningService.setup(any(), eq(badUrl)))
             .thenThrow(RuntimeException("start failed"))
         // The background recovery (previous config) blocks until released.
         val recoveryStarted = CompletableDeferred<Unit>()
         val releaseRecovery = CompletableDeferred<Unit>()
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryStarted.complete(Unit)
                 releaseRecovery.await()
@@ -6923,7 +6834,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
         var changeAttempts = 0
-        whenever { lightningService.setup(any(), eq(newUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(newUrl)) }
             .doSuspendableAnswer {
                 changeAttempts++
                 if (changeAttempts < 3) throw busy
@@ -6933,7 +6844,7 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         assertEquals(3, changeAttempts)
-        verify(lightningService, never()).setup(any(), isNull(), anyOrNull())
+        verify(lightningService, never()).setup(any(), isNull())
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -6947,7 +6858,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(newUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(newUrl)) }
             .doSuspendableAnswer {
                 testScope.launch { sut.stop() }
                 delay(1)
@@ -6957,8 +6868,8 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.restartWithElectrumServer(newUrl).isFailure)
         testScheduler.advanceUntilIdle()
 
-        verify(lightningService, times(1)).setup(any(), eq(newUrl), anyOrNull())
-        verify(lightningService, never()).setup(any(), isNull(), anyOrNull())
+        verify(lightningService, times(1)).setup(any(), eq(newUrl))
+        verify(lightningService, never()).setup(any(), isNull())
         assertNotEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -6972,7 +6883,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
         whenever(lightningService.stop()).thenAnswer { hasNode = false }
         clearInvocations(lightningService, settingsStore)
-        whenever { lightningService.setup(any(), eq(newUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(newUrl)) }
             .doSuspendableAnswer {
                 testScope.launch { sut.stop() }
                 delay(1)
@@ -6982,9 +6893,9 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.restartWithElectrumServer(newUrl).isFailure)
         testScheduler.advanceUntilIdle()
 
-        verify(lightningService, times(1)).setup(any(), eq(newUrl), anyOrNull())
+        verify(lightningService, times(1)).setup(any(), eq(newUrl))
         verify(lightningService, never()).start(anyOrNull(), any())
-        verify(lightningService, never()).setup(any(), isNull(), anyOrNull())
+        verify(lightningService, never()).setup(any(), isNull())
         verify(settingsStore, never()).update(any())
         assertFalse(hasNode)
         assertNotEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
@@ -7002,7 +6913,7 @@ class LightningRepoTest : BaseUnitTest() {
             var hasNode = false
             whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
             whenever(lightningService.stop()).thenAnswer { hasNode = false }
-            whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+            whenever { lightningService.setup(any(), anyOrNull()) }
                 .doSuspendableAnswer {
                     builtWith = it.getArgument(1)
                     hasNode = true
@@ -7041,7 +6952,7 @@ class LightningRepoTest : BaseUnitTest() {
             var hasNode = false
             whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
             whenever(lightningService.stop()).thenAnswer { hasNode = false }
-            whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+            whenever { lightningService.setup(any(), anyOrNull()) }
                 .doSuspendableAnswer {
                     if (it.getArgument<String?>(1) == newUrl) delay(10.seconds)
                     builtWith = it.getArgument(1)
@@ -7072,7 +6983,7 @@ class LightningRepoTest : BaseUnitTest() {
         var hasNode = false
         whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
         whenever(lightningService.stop()).thenAnswer { hasNode = false }
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), anyOrNull()) }
             .doSuspendableAnswer {
                 builtWith = it.getArgument(1)
                 hasNode = true
@@ -7115,7 +7026,7 @@ class LightningRepoTest : BaseUnitTest() {
             finishStop.await()
         }
         val builtWith = mutableListOf<String?>()
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), anyOrNull()) }
             .doSuspendableAnswer {
                 builtWith += it.getArgument<String?>(1)
                 hasNode = true
@@ -7152,7 +7063,7 @@ class LightningRepoTest : BaseUnitTest() {
             }
         }
         val builtWith = mutableListOf<String?>()
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), anyOrNull()) }
             .doSuspendableAnswer {
                 builtWith += it.getArgument<String?>(1)
                 hasNode = true
@@ -7185,7 +7096,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.stop()).thenAnswer { hasNode = false }
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
         var changeAttempts = 0
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), anyOrNull()) }
             .doSuspendableAnswer {
                 if (it.getArgument<String?>(1) == newUrl && ++changeAttempts == 1) {
                     // A foreground start built from the saved server and left its handle before the retry.
@@ -7215,7 +7126,7 @@ class LightningRepoTest : BaseUnitTest() {
             if (hasNode) statesAtRelease += sut.lightningState.value.nodeLifecycleState
             hasNode = false
         }
-        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), anyOrNull()) }
             .doSuspendableAnswer { hasNode = true }
         val refreshReached = CompletableDeferred<Unit>()
         whenever(lightningService.disconnectIdlePeers()).doSuspendableAnswer {
@@ -7239,9 +7150,9 @@ class LightningRepoTest : BaseUnitTest() {
         var hasNode = false
         whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
         whenever(lightningService.stop()).thenAnswer { hasNode = false }
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw AppError("Electrum unreachable") }
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 testScope.launch { sut.stop() }
                 delay(1)
@@ -7252,7 +7163,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.restartWithElectrumServer(badUrl).isFailure)
         testScheduler.advanceUntilIdle()
 
-        verify(lightningService).setup(any(), isNull(), anyOrNull())
+        verify(lightningService).setup(any(), isNull())
         verify(lightningService, never()).start(anyOrNull(), any())
         assertFalse(hasNode)
     }
@@ -7264,7 +7175,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val buildStarted = CompletableDeferred<Unit>()
-        whenever { lightningService.setup(any(), eq(newUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(newUrl)) }
             .doSuspendableAnswer {
                 buildStarted.complete(Unit)
                 awaitCancellation()
@@ -7279,7 +7190,7 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         assertTrue(change.isCancelled)
-        verify(lightningService, never()).setup(any(), isNull(), anyOrNull())
+        verify(lightningService, never()).setup(any(), isNull())
         assertNotEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -7292,10 +7203,10 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 if (recoveryAttempts < 3) throw busy
@@ -7317,10 +7228,10 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 sut.stopDebounced()
@@ -7343,7 +7254,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer {
                 sut.stopDebounced()
                 throw busy
@@ -7352,7 +7263,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.restartWithElectrumServer(badUrl).isFailure)
         testScheduler.advanceUntilIdle()
 
-        verify(lightningService, never()).setup(any(), isNull(), anyOrNull())
+        verify(lightningService, never()).setup(any(), isNull())
         assertNotEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
@@ -7363,11 +7274,11 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
         val testScope = this
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 if (recoveryAttempts == 1) {
@@ -7394,10 +7305,10 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
         whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 if (recoveryAttempts == 1) {
@@ -7422,10 +7333,10 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
         whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 if (recoveryAttempts == 1) {
@@ -7451,11 +7362,11 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
         whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
         val busy = AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
-        whenever { lightningService.setup(any(), eq(badUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(badUrl)) }
             .doSuspendableAnswer { throw busy }
         var recoveryAttempts = 0
         val testScope = this
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryAttempts++
                 if (recoveryAttempts == 1) {
@@ -7488,7 +7399,7 @@ class LightningRepoTest : BaseUnitTest() {
             var builds = 0
             whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
             whenever(lightningService.stop()).thenAnswer { hasNode = false }
-            whenever { lightningService.setup(any(), anyOrNull(), anyOrNull()) }
+            whenever { lightningService.setup(any(), anyOrNull()) }
                 .doSuspendableAnswer {
                     builds++
                     if (builds == 2) delay(10.seconds)
@@ -7527,24 +7438,13 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(probeError, result.exceptionOrNull())
         verify(lightningService, never()).stop()
         verify(lightningService, never())
-            .setup(any(), eq(badUrl), anyOrNull())
+            .setup(any(), eq(badUrl))
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
     // Regression: a start carrying an explicit config must never be satisfied by an already-running
     // node, which was not built with it. Returning success here let the caller persist a server that
     // never started, e.g. when a detached recovery restarted the previous config mid-change.
-    @Test
-    fun `start cannot acknowledge channel migration on an already running node`() = test {
-        startNodeForTesting()
-        val migration = ChannelDataMigration(listOf(1.toUByte()), listOf(listOf(2.toUByte())))
-
-        val result = sut.start(channelMigration = migration)
-
-        assertIs<ChannelMigrationNotAppliedError>(result.exceptionOrNull())
-        verify(lightningService, never()).setup(any(), anyOrNull(), eq(migration))
-    }
-
     @Test
     fun `start with a custom server url fails when the node is already running`() = test {
         startNodeForTesting()
@@ -7555,7 +7455,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is NodeConfigNotAppliedError)
         verify(lightningService, never())
-            .setup(any(), eq(newServerUrl), anyOrNull())
+            .setup(any(), eq(newServerUrl))
     }
 
     // Two-request barrier: a change issued while the background recovery of a previous failed
@@ -7570,12 +7470,12 @@ class LightningRepoTest : BaseUnitTest() {
         val nextUrl = "ssl://next.example.com:50002"
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
-        whenever(lightningService.setup(any(), eq(badUrl), anyOrNull()))
+        whenever(lightningService.setup(any(), eq(badUrl)))
             .thenThrow(RuntimeException("start failed"))
         // Hold the background recovery mid-flight so the second change is issued while it runs.
         val recoveryStarted = CompletableDeferred<Unit>()
         val releaseRecovery = CompletableDeferred<Unit>()
-        whenever { lightningService.setup(any(), isNull(), anyOrNull()) }
+        whenever { lightningService.setup(any(), isNull()) }
             .doSuspendableAnswer {
                 recoveryStarted.complete(Unit)
                 releaseRecovery.await()
@@ -7593,7 +7493,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         // Success must mean the node was actually rebuilt with the requested server.
         assertTrue(result.isSuccess)
-        verify(lightningService).setup(any(), eq(nextUrl), anyOrNull())
+        verify(lightningService).setup(any(), eq(nextUrl))
     }
 
     // Regression: the caller is a route-scoped ViewModel, so leaving the screen mid-change cancels
@@ -7607,7 +7507,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.stop()).thenReturn(Unit)
         // Hold the rebuild open so the caller can be cancelled while it is in flight.
         val rebuildStarted = CompletableDeferred<Unit>()
-        whenever { lightningService.setup(any(), eq(newUrl), anyOrNull()) }
+        whenever { lightningService.setup(any(), eq(newUrl)) }
             .doSuspendableAnswer {
                 rebuildStarted.complete(Unit)
                 awaitCancellation()
@@ -7628,7 +7528,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertTrue(rethrown) // structured concurrency preserved
         // The detached recovery rebuilt with the previous config and the node is back up.
-        verify(lightningService).setup(any(), isNull(), anyOrNull())
+        verify(lightningService).setup(any(), isNull())
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
         // A cancelled change must never persist the server it failed to apply.
         verifyBlocking(settingsStore, never()) { update(any()) }

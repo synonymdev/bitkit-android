@@ -43,7 +43,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
@@ -2064,9 +2063,7 @@ class BackupRepo @Inject constructor(
             }
         }
         if (isUsdtRestorePending() && !keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
-            return@withContext restoreUsdtRecoveryAfterLegacyMigration(
-                connectionSession,
-            ).map { emptySet<BackupCategory>() }
+            return@withContext resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
         }
         Logger.debug("Full restore starting", context = TAG)
 
@@ -2212,25 +2209,14 @@ class BackupRepo @Inject constructor(
         return@withContext result
     }
 
-    suspend fun restoreUsdtRecoveryAfterLegacyMigration(
-        connectionSession: WalletConnectionRecovery.Session? = null,
-    ): Result<Unit> = withContext(ioDispatcher) {
+    // An earlier app version restored the rest from the React Native backup, which a restore from VSS would replace
+    private suspend fun resumeUsdtRecovery(connectionSession: WalletConnectionRecovery.Session): Result<Unit> =
         runSuspendCatching {
-            if (connectionSession == null) {
-                connectionRecovery.withCurrentWallet {
-                    restoreUsdtRecoveryAfterLegacyMigration(it).getOrThrow()
-                }
-            } else {
-                if (!isUsdtRestorePending()) {
-                    keychain.upsertString(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name, "")
-                }
-                connectionSession.replay()
-                prepareUsdtRecoveryRestore()
-                restoreUsdtRecovery(retainWallet = false)
-            }
+            connectionSession.replay()
+            prepareUsdtRecoveryRestore()
+            restoreUsdtRecovery(retainWallet = false)
             followRestoreOnchain()
         }
-    }
 
     /**
      * The on-chain wallet can be open since before the restore read an account, an address type or the server. Also
@@ -2466,41 +2452,6 @@ class BackupRepo @Inject constructor(
         wire.validateProofs(proofs, WalletScope.default)
     }
 
-    suspend fun getLatestBackupTime(): ULong? {
-        val original = vssClients.captureOwner()
-        return withContext(ioDispatcher) {
-            vssClients.withWallet(original) {
-                runCatching {
-                    withTimeout(VSS_TIMESTAMP_TIMEOUT) {
-                        vssBackupClient.setup().getOrThrow()
-                        coroutineScope {
-                            LATEST_BACKUP_TIME_CATEGORIES
-                                .map { category -> async { getRemoteBackupTimestamp(category) } }
-                                .mapNotNull { it.await() }
-                                .filter { it > 0uL }
-                                .maxOrNull()
-                        }
-                    }
-                }.onFailure { e ->
-                    Logger.warn("Failed to get VSS backup timestamp: $e", context = TAG)
-                }.getOrNull()
-            }
-        }
-    }
-
-    private suspend fun getRemoteBackupTimestamp(category: BackupCategory): ULong? {
-        val item = vssBackupClient.getObject(category.name).getOrNull() ?: return null
-        val data = item.value
-
-        @Serializable
-        data class BackupWithCreatedAt(val createdAt: Long? = null)
-
-        return runCatching {
-            val millis = json.decodeFromString<BackupWithCreatedAt>(String(data)).createdAt ?: return@runCatching null
-            (millis / 1000).toULong()
-        }.getOrNull()
-    }
-
     fun scheduleFullBackup() {
         Logger.debug("Scheduling backups for all categories", context = TAG)
         val native = try {
@@ -2618,17 +2569,6 @@ class BackupRepo @Inject constructor(
     companion object {
         private const val TAG = "BackupRepo"
 
-        /**
-         * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
-         * out: reading its timestamp downloads data that can reach several MB. [BackupCategory.BLOCKTANK] stays in, no
-         * longer uploaded: a wallet whose newest backup holds its old orders still restores from VSS.
-         */
-        internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
-            it != BackupCategory.LIGHTNING_CONNECTIONS &&
-                it != BackupCategory.USDT_RECOVERY &&
-                it != BackupCategory.SPARK_EXIT
-        }
-
         private const val MINUTE_IN_MS = 60_000
         private const val BACKUP_DEBOUNCE = 5000L // 5 seconds
 
@@ -2673,7 +2613,6 @@ class BackupRepo @Inject constructor(
         private const val FAILED_BACKUP_CHECK_TIME = 30 * 60 * 1000L // 30 minutes
         private const val FAILED_BACKUP_NOTIFICATION_INTERVAL = 10 * 60 * 1000L // 10 minutes
         private const val SYNC_STATUS_DEBOUNCE = 500L // 500ms debounce for sync status updates
-        private val VSS_TIMESTAMP_TIMEOUT = 60.seconds
 
         /** First wait before retrying a backup that failed on a temporary storage error, doubled per retry. */
         private val TEMPORARY_FAILURE_RETRY_DELAY = 10.seconds

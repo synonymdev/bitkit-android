@@ -69,7 +69,6 @@ import to.bitkit.ui.onboarding.RestoreWalletScreen
 import to.bitkit.ui.onboarding.TermsOfUseScreen
 import to.bitkit.ui.onboarding.WarningMultipleDevicesScreen
 import to.bitkit.ui.screens.CriticalUpdateScreen
-import to.bitkit.ui.screens.MigrationLoadingScreen
 import to.bitkit.ui.screens.MigrationRecoveryScreen
 import to.bitkit.ui.screens.SplashScreen
 import to.bitkit.ui.screens.recovery.WalletResetRecoveryScreen
@@ -150,7 +149,6 @@ class MainActivity : FragmentActivity() {
                 val walletResetRecovery = walletState.walletResetRecovery
                 val isCheckingRNMigration by walletViewModel.isCheckingRNMigration.collectAsStateWithLifecycle()
                 val isRNMigrationUnavailable by walletViewModel.isRNMigrationUnavailable.collectAsStateWithLifecycle()
-                val isShowingMigrationLoading by walletViewModel.isShowingMigrationLoading.collectAsStateWithLifecycle()
                 val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
                 val isCriticalUpdateRequired by appViewModel.isCriticalUpdateRequired.collectAsStateWithLifecycle()
                 val wipeState by appViewModel.wipeState.collectAsStateWithLifecycle()
@@ -183,7 +181,6 @@ class MainActivity : FragmentActivity() {
                 RootDestination(
                     wipeState = wipeState,
                     isCriticalUpdateRequired = isCriticalUpdateRequired,
-                    isShowingMigrationLoading = isShowingMigrationLoading,
                     isCheckingRNMigration = isCheckingRNMigration,
                     isRNMigrationUnavailable = isRNMigrationUnavailable,
                     walletExists = walletExists,
@@ -209,31 +206,6 @@ class MainActivity : FragmentActivity() {
                         CriticalUpdateScreen()
                     },
                     migrationCheck = { SplashScreen() },
-                    migrationLoading = {
-                        // The loader hides the wallet screen, whose foreground starts the node.
-                        val lifecycle = LocalLifecycleOwner.current.lifecycle
-                        DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                when (event) {
-                                    Lifecycle.Event.ON_START -> walletViewModel.startAfterMigration()
-                                    // The wallet screen's background stop is hidden too.
-                                    Lifecycle.Event.ON_STOP -> {
-                                        val keptAliveByService = notificationsGranted &&
-                                            keepActive &&
-                                            appViewModel.isForegroundServiceRunning()
-                                        if (walletExists && !isRecoveryMode && !keptAliveByService) {
-                                            walletViewModel.stop()
-                                        }
-                                    }
-
-                                    else -> Unit
-                                }
-                            }
-                            lifecycle.addObserver(observer)
-                            onDispose { lifecycle.removeObserver(observer) }
-                        }
-                        MigrationLoadingScreen(isVisible = true)
-                    },
                     migrationRecovery = {
                         MigrationRecoveryScreen(onRetry = walletViewModel::refreshWalletResetRecovery)
                     },
@@ -471,7 +443,6 @@ class MainActivity : FragmentActivity() {
 fun RootDestination(
     wipeState: WipeState,
     isCriticalUpdateRequired: Boolean,
-    isShowingMigrationLoading: Boolean,
     isCheckingRNMigration: Boolean,
     isRNMigrationUnavailable: Boolean,
     walletExists: Boolean,
@@ -479,7 +450,6 @@ fun RootDestination(
     wipeGate: @Composable () -> Unit,
     criticalUpdate: @Composable () -> Unit,
     migrationCheck: @Composable () -> Unit,
-    migrationLoading: @Composable () -> Unit,
     migrationRecovery: @Composable () -> Unit,
     onboarding: @Composable () -> Unit,
     wallet: @Composable () -> Unit,
@@ -491,7 +461,6 @@ fun RootDestination(
         isCriticalUpdateRequired -> criticalUpdate()
         walletResetRecovery != WalletResetRecovery.Clear -> resetRecovery()
         isRNMigrationUnavailable -> migrationRecovery()
-        isShowingMigrationLoading && !isRecoveryMode -> migrationLoading()
         isCheckingRNMigration -> migrationCheck()
         !walletExists && !isRecoveryMode -> onboarding()
         else -> wallet()
