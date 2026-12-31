@@ -5,6 +5,7 @@ import breez_sdk_spark.SdkException
 import to.bitkit.R
 import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.services.SparkError
 import to.bitkit.utils.LdkError
 
@@ -54,6 +55,8 @@ fun Throwable.toSendFailureMessage(context: Context): String {
     if (generateSequence(this) { it.cause }.any { it is SparkError.RestoredInvoiceUnverified }) {
         return context.getString(R.string.wallet__payment_restored_invoice)
     }
+
+    if (isUnsentWithoutServer) return context.getString(R.string.wallet__send_server_unreachable)
 
     // Spark and its SDK speak in English developer messages; they go to the log, the user gets the existing copy.
     if (this is LdkError || this is SparkError || this is SdkException || rawMessage.isBlank() ||

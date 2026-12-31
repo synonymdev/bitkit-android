@@ -20,6 +20,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -232,6 +233,10 @@ object OnchainSendWork {
 class OnchainSendAttemptUnreadableError(cause: Throwable) : AppError("Failed to read on-chain send attempt", cause)
 
 class OnchainSendNotDispatchedError(cause: Throwable) : AppError("On-chain send did not reach the backend", cause)
+
+/** Nothing was sent, because the server could not be reached. */
+val Throwable.isUnsentWithoutServer: Boolean
+    get() = this is OnchainSendNotDispatchedError && OnchainError.of(this) == OnchainError.Connection
 
 /**
  * A send refused before broadcast because it would send another amount, or pay more mining fee, than approved, a
