@@ -1178,6 +1178,7 @@
     <string name="wallet__send_fee_and_speed">Скорость и комиссия</string>
     <string name="wallet__send_fee_changed_not_sent">Комиссия сети выше подтверждённой вами, поэтому платёж не был отправлен. Пожалуйста, попробуйте снова.</string>
     <string name="wallet__send_amount_changed">Из сбережений теперь можно отправить {amount}, а не сумму, показанную сначала. Ничего не отправлено. Проведите ещё раз для подтверждения.</string>
+    <string name="wallet__send_server_unreachable">Bitkit не удалось связаться с сервером. Ничего не отправлено. Пожалуйста, попробуйте снова.</string>
     <string name="wallet__send_amount_changed_title">Сумма изменилась</string>
     <string name="wallet__send_fee_custom">Установить Пользовательскую Комиссию</string>
     <string name="wallet__send_fee_error">Неверная комиссия</string>

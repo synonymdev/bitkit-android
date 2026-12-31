@@ -932,6 +932,7 @@
     <string name="wallet__send_fee_error_min">Não é possível reduzir ainda mais a taxa.</string>
     <string name="wallet__send_fee_changed_not_sent">A taxa de rede é superior à que confirmou, pelo que o pagamento não foi enviado. Por favor, tente novamente.</string>
     <string name="wallet__send_amount_changed">As poupanças podem agora enviar {amount}, e não o montante apresentado inicialmente. Nada foi enviado. Deslize novamente para confirmar.</string>
+    <string name="wallet__send_server_unreachable">O Bitkit não conseguiu ligar-se ao servidor. Nada foi enviado. Por favor, tente novamente.</string>
     <string name="wallet__send_amount_changed_title">O montante mudou</string>
     <string name="wallet__send_fee_custom">Definir Taxa Personalizada</string>
     <string name="wallet__send_fee_total">₿ {feeSats} para esta transação</string>

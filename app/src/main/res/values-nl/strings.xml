@@ -1157,6 +1157,7 @@
     <string name="wallet__send_fee_and_speed">Snelheid en vergoeding</string>
     <string name="wallet__send_fee_changed_not_sent">De netwerkvergoeding is hoger dan de vergoeding die je hebt bevestigd, dus de betaling is niet verzonden. Probeer het opnieuw.</string>
     <string name="wallet__send_amount_changed">Vanuit spaargeld kan nu {amount} worden verzonden, niet het bedrag dat eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.</string>
+    <string name="wallet__send_server_unreachable">Bitkit kon de server niet bereiken. Er is niets verzonden. Probeer het opnieuw.</string>
     <string name="wallet__send_amount_changed_title">Bedrag gewijzigd</string>
     <string name="wallet__send_fee_custom">Aangepaste vergoeding instellen</string>
     <string name="wallet__send_fee_error">Vergoeding ongeldig</string>

@@ -1745,6 +1745,7 @@
     <string name="wallet__send_fee_and_speed">Speed and fee</string>
     <string name="wallet__send_fee_changed_not_sent">The network fee is higher than the one you confirmed, so the payment was not sent. Please try again.</string>
     <string name="wallet__send_amount_changed">Savings can now send {amount}, not what was first shown. Nothing was sent. Swipe again to confirm.</string>
+    <string name="wallet__send_server_unreachable">Bitkit could not reach the server. Nothing was sent. Please try again.</string>
     <string name="wallet__send_amount_changed_title">Amount changed</string>
     <string name="wallet__send_fee_custom">Set Custom Fee</string>
     <string name="wallet__send_fee_error">Fee Invalid</string>

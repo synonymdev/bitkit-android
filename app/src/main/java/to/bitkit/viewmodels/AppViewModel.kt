@@ -189,10 +189,12 @@ import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.addressWait
@@ -276,6 +278,7 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.incomingPaymentRequestFailureReason
+import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
@@ -482,6 +485,11 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    private val _savingsWait = MutableStateFlow(SavingsWait.NONE)
+
+    /** The wait of a payment for savings that catch up. The user can close it. */
+    val savingsWait = _savingsWait.asStateFlow()
+
     /**
      * Runs [wait] counted in [isSendWaitingForNode], since the recipient steps have no overlay of their own. Outside
      * the Send sheet nothing reads the count, so a deeplink or home-scanner payment that waits past
@@ -492,7 +500,7 @@ class AppViewModel @Inject constructor(
         // Shown and dismissed in one coroutine, so a wait ending as the toast appears cannot leave it behind
         val toastJob = viewModelScope.launch {
             delay(NODE_WAIT_TOAST_DELAY)
-            if (_currentSheet.value is Sheet.Send) return@launch
+            if (_currentSheet.value is Sheet.Send || _currentSheet.value is Sheet.SavingsWait) return@launch
             val waitToast = Toast(
                 type = Toast.ToastType.INFO,
                 title = context.getString(R.string.lightning__sync_connecting).removeAccentTags().replace('\n', ' '),
@@ -515,6 +523,46 @@ class AppViewModel @Inject constructor(
             withContext(NonCancellable) { toastJob.cancelAndJoin() }
             _isSendWaitingForNode.update { it - 1 }
         }
+    }
+
+    /** As [showingNodeWait], for a wait without a limit: outside the Send sheet it has a sheet that can be closed. */
+    private suspend fun showingSavingsWait(wait: suspend () -> Unit) {
+        _savingsWait.update { SavingsWait.STARTED }
+        val showing = viewModelScope.launch {
+            delay(NODE_WAIT_TOAST_DELAY)
+            if (!isSendSheetShownOrPending() && _currentSheet.value !is Sheet.SavingsWait) {
+                showSheet(Sheet.SavingsWait) { _savingsWait.value != SavingsWait.NONE }
+            }
+            delay(SAVINGS_SYNC_WAIT - NODE_WAIT_TOAST_DELAY)
+            _savingsWait.update { SavingsWait.LONG }
+        }
+        try {
+            wait()
+        } finally {
+            withContext(NonCancellable) { showing.cancelAndJoin() }
+            _savingsWait.update { SavingsWait.NONE }
+        }
+    }
+
+    /** Drops the payment that waits for savings, unless its own scan asks. It opens nothing later. */
+    private fun cancelSavingsWait() {
+        if (!isSavingsWaiting() || isRunningScan.get() == true) return
+        Logger.info("Dropping the payment that waits for savings", context = TAG)
+        scheduledScan?.job?.cancel()
+    }
+
+    /** The sheet can outlast the wait until the payment opens Send. */
+    private fun isSavingsWaiting() = _savingsWait.value != SavingsWait.NONE || _currentSheet.value is Sheet.SavingsWait
+
+    /** Send takes the place of the sheet itself. */
+    private fun endSavingsWaitSheet() {
+        if (isSendSheetShownOrPending()) return
+        closeSavingsWaitSheet()
+        if (_currentSheet.value == null && sheetTransitionJob?.isActive != true) showQueuedSheet()
+    }
+
+    private fun closeSavingsWaitSheet() {
+        if (_savingsWait.value == SavingsWait.NONE) _currentSheet.update { if (it is Sheet.SavingsWait) null else it }
     }
 
     /**
@@ -684,6 +732,7 @@ class AppViewModel @Inject constructor(
     private var transitionSheet: Sheet? = null
     private var paymentRequestSheetTransitionJob: Job? = null
     private var queuedPairingCodeRequestId: Long? = null
+    private var isConnectionClosedQueued = false
     private var receiveSheetContext: ReceiveSheetContext? = null
 
     private data class ReceiveSheetContext(
@@ -914,6 +963,9 @@ class AppViewModel @Inject constructor(
 
     fun setIsAuthenticated(value: Boolean) {
         if (value && wipeState.value.isGateUp) return
+        // Before the unlock, which lets the payment that waits go on
+        val replacesWait = value && hasDeferredScan() && isSavingsWaiting()
+        if (replacesWait) cancelSavingsWait()
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
@@ -924,7 +976,7 @@ class AppViewModel @Inject constructor(
         markDeferredScanUnlocked()
 
         val sheet = _currentSheet.value
-        if (sheet != null && hasDeferredScan() && canCloseSheetForDeferredScan(sheet)) {
+        if (sheet != null && hasDeferredScan() && (replacesWait || canCloseSheetForDeferredScan(sheet))) {
             Logger.info("Closing '${sheet::class.simpleName}' to flush scan deferred while locked", context = TAG)
             hideSheet()
             return
@@ -1048,7 +1100,11 @@ class AppViewModel @Inject constructor(
             wipeState.collect {
                 if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
                 when {
-                    it.isGateUp -> setIsAuthenticated(false)
+                    it.isGateUp -> {
+                        isConnectionClosedQueued = false
+                        cancelSavingsWait()
+                        setIsAuthenticated(false)
+                    }
                     // A gate that drops without a wipe, e.g. once an unreadable intent reads as none, leaves the
                     // launch auth state stale
                     wasGateUp -> resetIsAuthenticatedStateInternal()
@@ -3061,7 +3117,7 @@ class AppViewModel @Inject constructor(
             val (isCounterpartyClose, isForceClose) = classifyClosureReason(reason)
             if (isCounterpartyClose) {
                 createTransferForCounterpartyClose(event.channelId, isForceClose)
-                showSheet(Sheet.ConnectionClosed)
+                if (isSavingsWaiting()) isConnectionClosedQueued = true else showSheet(Sheet.ConnectionClosed)
             }
         }
         transferRepo.syncTransferStates()
@@ -3871,8 +3927,10 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        // Savings not synced in this run can predate a deposit: Continue checks them after the sync.
-        val isCachedSavings = hardwareWalletId == null && walletRepo.savingsSyncedAt.value == null
+        // Savings not synced in this run can predate a deposit, and ones that catch up can spend nothing yet: Continue
+        // checks them after the sync.
+        val isCachedSavings = hardwareWalletId == null &&
+            (walletRepo.savingsSyncedAt.value == null || onchainReadiness.state.value.isCatchingUp)
         if (maxSendOnchain == 0uL) {
             if (hardwareWalletId == null && hasOwnLightningInvoice(invoice.params)) {
                 showAddressValidationError(
@@ -4048,7 +4106,7 @@ class AppViewModel @Inject constructor(
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(
-                if (wait?.isReason == true) R.string.wallet__error_sending_title else titleRes
+                if (wait?.isReason == true) sendErrorTitle(wait) else titleRes
             ),
             description = context.refusalText(description, wait),
             testTag = testTag,
@@ -4059,6 +4117,10 @@ class AppViewModel @Inject constructor(
     private fun savingsWait(hardwareWalletId: String?, error: Throwable? = null): OnchainWait? =
         if (hardwareWalletId == null) onchainReadiness.waitForUser(error) else null
 
+    /** Savings that catch up are no error. */
+    private fun sendErrorTitle(wait: OnchainWait?) =
+        if (wait == OnchainWait.CATCHING_UP) R.string.wallet__savings__title else R.string.wallet__error_sending_title
+
     /** [text] for a refused boost, with what the user has to know of savings that are not ready. */
     fun savingsRefusalText(text: String): String = context.refusalText(text, savingsWait(hardwareWalletId = null))
 
@@ -4067,7 +4129,7 @@ class AppViewModel @Inject constructor(
         val wait = savingsWait(hardwareWalletId = null)?.takeIf { it.isReason } ?: return false
         toast(
             type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__error_sending_title),
+            title = context.getString(sendErrorTitle(wait)),
             description = context.refusalText("", wait),
             testTag = "SavingsWaitToast",
         )
@@ -4086,7 +4148,7 @@ class AppViewModel @Inject constructor(
             type = Toast.ToastType.ERROR,
             title = context.getString(
                 if (wait?.isReason == true) {
-                    R.string.wallet__error_sending_title
+                    sendErrorTitle(wait)
                 } else {
                     R.string.other__pay_insufficient_savings
                 }
@@ -4179,7 +4241,7 @@ class AppViewModel @Inject constructor(
             return null
         }
 
-        if (scheduled?.job?.isActive == true && scheduled.mustComplete) {
+        if (scheduled?.job?.isActive == true && scheduled.mustComplete && _savingsWait.value == SavingsWait.NONE) {
             enqueueDeferredScan(deferrable)
             admission.start()
             return null
@@ -4230,7 +4292,11 @@ class AppViewModel @Inject constructor(
         scheduledScan = nextScheduledScan
         nextJob.invokeOnCompletion {
             admission.cancel()
-            if (scheduledScan === nextScheduledScan) scheduledScan = null
+            if (scheduledScan === nextScheduledScan) {
+                scheduledScan = null
+                // The sheet stays for a scan that replaced this one
+                endSavingsWaitSheet()
+            }
             if (nextJob.isCancelled) return@invokeOnCompletion clearCancelledContactContext(contactPaymentContext)
             viewModelScope.launch {
                 flushDeferredScan()
@@ -6817,9 +6883,9 @@ class AppViewModel @Inject constructor(
 
     /**
      * Savings from the last run can predate a deposit, so until they synced in this run a refusal waits for a sync, for
-     * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. It also waits while the wallet catches up:
-     * after an update the first sync can end before the coins count as complete, and the starter runs the next one.
-     * A hardware wallet reads its own balance.
+     * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. While the wallet opens or catches up it can
+     * spend nothing yet, so then it waits until that ended or failed, or the user closed the wait. A hardware wallet
+     * reads its own balance.
      */
     private suspend fun liveMaxSendOnchain(
         cachedMax: ULong,
@@ -6829,20 +6895,51 @@ class AppViewModel @Inject constructor(
     ): ULong {
         if (hardwareWalletId != null) return cachedMax
         // Re-read: a Lightning check before this one can have waited while the savings were published
-        val currentMax = maximumAvailableOnchainSats(walletRepo.balanceState.value.onchainAmountCapSats, null)
-        val refuses = currentMax == 0uL || amountSats > currentMax
-        val isSynced = walletRepo.savingsSyncedAt.value != null && !onchainReadiness.state.value.isCatchingUp
-        if (!refuses || isSynced) return currentMax
+        fun currentMax() = maximumAvailableOnchainSats(walletRepo.balanceState.value.onchainAmountCapSats, null)
+        fun refuses() = currentMax().let { it == 0uL || amountSats > it }
+        if (refuses() && onchainReadiness.state.value.let { it.isOpening || it.isCatchingUp }) {
+            showingSavingsWait {
+                awaitSavingsCaughtUp()
+                // Nothing opens over the lock screen
+                _isAuthenticated.first { it }
+                walletRepo.syncBalances()
+            }
+            requireCurrentPaymentPreparation(walletGeneration)
+        }
+        val canBeOld = walletRepo.savingsSyncedAt.value == null && !onchainReadiness.state.value.isCatchingUp
+        if (!refuses() || !canBeOld) return currentMax()
         showingNodeWait {
             withTimeoutOrNull(SAVINGS_SYNC_WAIT) {
-                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess {
-                    onchainReadiness.state.first { !it.isCatchingUp }
-                    walletRepo.syncBalances()
-                }
+                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess { walletRepo.syncBalances() }
             }
         }
         requireCurrentPaymentPreparation(walletGeneration)
-        return maximumAvailableOnchainSats(walletRepo.balanceState.value.onchainAmountCapSats, null)
+        return currentMax()
+    }
+
+    /**
+     * Waits while the wallet opens and catches up. Returns also when it cannot be opened, a sync failed or the network
+     * went away. The savings then still refuse the payment.
+     */
+    private suspend fun awaitSavingsCaughtUp() = coroutineScope {
+        val waiting = launch {
+            var error: Throwable?
+            do {
+                val state = onchainReadiness.state.first { !it.isOpening && !it.isScanRunning }
+                if (!state.isCatchingUp) return@launch
+                error = onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).exceptionOrNull()
+                // No sync runs beside a scan, nor in a wallet that takes long to open
+                val isTooEarly = error is OnchainScanRunning || error is OnchainWalletNotOpen
+                if (isTooEarly) delay(SAVINGS_SYNC_POLL)
+            } while (isTooEarly)
+            if (error == null) onchainReadiness.state.first { !it.isCatchingUp || it.isLastSyncFailed }
+        }
+        val watching = launch {
+            onchainReadiness.state.first { it.isOffline && !it.isOpening }
+            waiting.cancel()
+        }
+        waiting.join()
+        watching.cancel()
     }
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
@@ -7903,10 +8000,11 @@ class AppViewModel @Inject constructor(
 
                 is OnchainSendOutcome.Rejected -> {
                     finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
+                    val wait = savingsWait(hardwareWalletId = null)
                     toast(
                         type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.wallet__error_sending_title),
-                        description = context.refusalText(outcome.reason, savingsWait(hardwareWalletId = null)),
+                        title = context.getString(sendErrorTitle(wait)),
+                        description = context.refusalText(outcome.reason, wait),
                     )
                     showUnresolvedOnchainSend(
                         outcome.txid,
@@ -8073,13 +8171,16 @@ class AppViewModel @Inject constructor(
         if (isSendCurrent && contactPaymentContext?.isInitialSubscriptionPayment == true) {
             setSendEffect(SendEffect.NavigateToError(error.toSendFailureDetails(context, _sendUiState.value.address)))
         } else {
+            val wait = savingsWait(hardwareWalletId = null, error)
+            val text = if (error.isUnsentWithoutServer) {
+                context.getString(R.string.wallet__send_server_unreachable)
+            } else {
+                error.message ?: context.getString(R.string.common__error_body)
+            }
             toast(
                 type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.wallet__error_sending_title),
-                description = context.refusalText(
-                    error.message ?: context.getString(R.string.common__error_body),
-                    savingsWait(hardwareWalletId = null, error),
-                ),
+                title = context.getString(sendErrorTitle(wait)),
+                description = context.refusalText(text, wait),
             )
             if (isSendShown(session)) hideSheet()
         }
@@ -10137,6 +10238,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun showSheet(sheetType: Sheet, canPresent: suspend () -> Boolean = { true }) {
+        if (sheetType !is Sheet.SavingsWait) cancelSavingsWait()
         val previousJob = sheetTransitionJob
         transitionSheet = sheetType
         val nextJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -10168,6 +10270,7 @@ class AppViewModel @Inject constructor(
             if (sheetTransitionJob === nextJob) {
                 sheetTransitionJob = null
                 transitionSheet = null
+                closeSavingsWaitSheet()
             }
         }
         previousJob?.cancel()
@@ -10203,6 +10306,7 @@ class AppViewModel @Inject constructor(
             if (requestedPaymentRequestId.value == it.request.id) clearRequestedPaymentRequest()
             clearPaymentRequestPresentationRetry(it.request.id)
         }
+        if (_currentSheet.value is Sheet.Send || _currentSheet.value is Sheet.SavingsWait) cancelSavingsWait()
         if (_currentSheet.value is Sheet.Send) {
             // A read still preparing belongs to this Send visit: it must not reopen a sheet or reach QuickPay.
             // A scan that closes Send itself keeps running, and no later visit may cancel it.
@@ -10239,7 +10343,7 @@ class AppViewModel @Inject constructor(
             else -> _currentSheet.update { null }
         }
         restoreDeferredSubscriptionNotification()
-        showQueuedPairingCodeSheet()
+        showQueuedSheet()
         if (shouldFlushDeferredScan) flushDeferredScan()
     }
 
@@ -11341,7 +11445,7 @@ class AppViewModel @Inject constructor(
 
         viewModelScope.launch {
             if (hwWalletRepo.hasKnownDevice(deviceId, vendor)) return@launch
-            if (isHighPrioritySheet(_currentSheet.value)) return@launch
+            if (isHighPrioritySheet(_currentSheet.value) || isSavingsWaiting()) return@launch
             if (_currentSheet.value is Sheet.Hardware) return@launch
 
             showSheet(
@@ -11366,7 +11470,7 @@ class AppViewModel @Inject constructor(
      * sheets are not interrupted: the pairing sheet waits until the active sheet closes.
      */
     private fun showPairingCodeSheet(requestId: Long) {
-        if (isHighPrioritySheet(_currentSheet.value)) {
+        if (isHighPrioritySheet(_currentSheet.value) || isSavingsWaiting()) {
             queuedPairingCodeRequestId = requestId
             return
         }
@@ -11384,6 +11488,12 @@ class AppViewModel @Inject constructor(
 
         queuedPairingCodeRequestId = null
         showSheet(Sheet.Hardware(route = HardwareRoute.PairCode(requestId)))
+    }
+
+    private fun showQueuedSheet() {
+        if (!isConnectionClosedQueued) return showQueuedPairingCodeSheet()
+        isConnectionClosedQueued = false
+        showSheet(Sheet.ConnectionClosed)
     }
 
     private fun showQueuedPairingCodeSheet() {
@@ -11700,6 +11810,7 @@ class AppViewModel @Inject constructor(
 
         /** How long a refusal waits for the first sync of the savings in this run. */
         private val SAVINGS_SYNC_WAIT = 10.seconds
+        private val SAVINGS_SYNC_POLL = 1.seconds
 
         private const val BITKIT_SCHEME = "bitkit"
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
@@ -11937,6 +12048,9 @@ data class RetainedSendCheck(
     val amountSats: ULong,
     val isBlocking: Boolean,
 )
+
+/** [LONG] is one that needs an explanation. */
+enum class SavingsWait { NONE, STARTED, LONG }
 
 /**
  * Whether this Savings send waits for the wallet's first on-chain sync ever: before it the wallet has no coins, so the
