@@ -1444,6 +1444,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable to null
     isProposalVisible(now) || !isRecurrenceSupported -> null
+    isCancelUnrecorded -> R.string.subscriptions__pending to null
     wasNeverSent -> R.string.settings__support__title_unsuccess to null
     runsUntilPaidThrough(now) -> when {
         isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
@@ -1479,7 +1480,7 @@ private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
 }
 
 internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
-    if (isUnavailable) endsAt != null else isActive(now) || expiryDate() != null
+    if (isUnavailable) endsAt != null else isActive(now) || expiryDate() != null && !isCancelUnrecorded
 
 internal fun PaykitSubscription.expiryDate(): Instant? =
     canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
@@ -1502,7 +1503,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable
-    isProposalVisible(now) -> R.string.subscriptions__pending
+    isProposalVisible(now) || isCancelUnrecorded -> R.string.subscriptions__pending
     wasNeverSent -> R.string.settings__support__title_unsuccess
     isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active

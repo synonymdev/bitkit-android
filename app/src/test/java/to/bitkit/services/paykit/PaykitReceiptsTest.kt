@@ -153,21 +153,37 @@ class PaykitReceiptsTest {
     }
 
     @Test
-    fun `a backup holds the payments whose receipt was sent, and a restore only adds`() = runTest {
-        sut.add("sent", listOf("hash", "TXID"))
-        whenever(wallet.messageDelivery("sent")).thenReturn(MessageDelivery.Accepted(1uL))
-        sut.refresh(wallet)
-        sut.add("sending", listOf("newer"))
-        assertEquals(listOf("hash", "txid"), sut.sent().flatMap { it.payments }.sorted())
+    fun `a backup holds the payments whose receipt was sent, and a restore keeps sent over local sending or failed`() =
+        runTest {
+            sut.add("sent", listOf("hash", "TXID"))
+            sut.add("failed", listOf("here"))
+            sut.add("partial-failed", listOf("sent-part", "stopped"))
+            val failed = mock<MessageDelivery.Failed>()
+            whenever(wallet.messageDelivery("sent")).thenReturn(MessageDelivery.Accepted(1uL))
+            whenever(wallet.messageDelivery("failed")).thenReturn(failed)
+            whenever(wallet.messageDelivery("partial-failed")).thenReturn(failed)
+            sut.refresh(wallet)
+            sut.add("sending", listOf("newer"))
+            sut.add("still-sending", listOf("pending"))
+            sut.add("partial-sending", listOf("sent-part", "later"))
+            assertEquals(listOf("hash", "txid"), sut.sent().flatMap { it.payments }.sorted())
 
-        sut.restore(listOf("NEWER", "Restored", "hash"))
-        sut.restore(emptyList())
+            sut.restore(listOf("NEWER", "HERE", "SENT-PART", "Restored", "hash"))
+            val afterFirstRestore = sut.sent()
+            sut.restore(listOf("here", "newer"))
+            sut.restore(emptyList())
+            assertEquals(afterFirstRestore, sut.sent())
 
-        assertEquals(PaykitReceiptStatus.SENDING, sut.status("newer"))
-        assertEquals(PaykitReceiptStatus.SENT, sut.status("restored"))
-        val sent = createSut().sent().flatMap { it.payments }.sorted()
-        assertEquals(listOf("hash", "restored", "txid"), sent)
-    }
+            assertEquals(PaykitReceiptStatus.SENT, sut.status("newer"))
+            assertEquals(PaykitReceiptStatus.SENT, sut.status("here"))
+            assertEquals(PaykitReceiptStatus.SENT, sut.status("sent-part"))
+            assertEquals(PaykitReceiptStatus.SENT, sut.status("restored"))
+            assertEquals(PaykitReceiptStatus.SENDING, sut.status("pending"))
+            assertEquals(PaykitReceiptStatus.FAILED, sut.status("stopped"))
+            assertEquals(PaykitReceiptStatus.SENDING, sut.status("later"))
+            val sent = createSut().sent().flatMap { it.payments }.sorted()
+            assertEquals(listOf("hash", "here", "newer", "restored", "sent-part", "txid"), sent)
+        }
 
     @Test
     fun `a receipt a backup says was sent stays so once Paykit names its message`() = runTest {

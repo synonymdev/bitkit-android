@@ -2076,7 +2076,7 @@ class AppViewModel @Inject constructor(
             if (!isTold) notifyPaymentSentOnLightning(event, quickPay.requestId)
             return
         }
-        val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.wasQuickPay, event.feePaidMsat)
+        val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.isShownByQuickPay, event.feePaidMsat)
         val contact = pendingPaymentRepo.resolve(
             PendingPaymentResolution.Success(
                 paymentHash = paymentHash,
@@ -2107,10 +2107,10 @@ class AppViewModel @Inject constructor(
 
     private suspend fun quickPaySettledAmountSats(
         paymentHash: String,
-        isQuickPay: Boolean,
+        isShownByQuickPay: Boolean,
         feePaidMsat: ULong?,
     ): Long? {
-        if (!isQuickPay) return null
+        if (!isShownByQuickPay) return null
         val principal = (
             activityRepo.findActivityByPaymentId(
                 paymentHashOrTxId = paymentHash,
