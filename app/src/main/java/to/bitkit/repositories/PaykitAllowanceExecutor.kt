@@ -966,7 +966,8 @@ class PaykitAllowanceExecutor @Inject constructor(
     // The SDK writes the times of a period in its own way, so they are compared as times
     private fun AccountingBillingPeriod?.isSameAs(period: PaykitBillingPeriod?): Boolean {
         if (this == null || period == null) return this == null && period == null
-        return PaykitAllowanceTime.parse(startsAt) == period.startsAt && PaykitAllowanceTime.parse(endsAt) == period.endsAt
+        return PaykitAllowanceTime.parse(startsAt) == period.startsAt &&
+            PaykitAllowanceTime.parse(endsAt) == period.endsAt
     }
 
     private suspend fun reserveAndPay(
