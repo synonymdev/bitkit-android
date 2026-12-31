@@ -9,7 +9,10 @@ import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -22,6 +25,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_DELETE
 import to.bitkit.viewmodels.OnchainFeeUi
+import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -110,6 +114,54 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertEquals("", sut.uiState.value.input)
         assertFalse(sut.uiState.value.isPresetSelected)
+    }
+
+    @Test
+    fun `the fees are for what the address asks for and not for the invoice's amount`() = test {
+        // Max fee = min(50k, 20k) = 20k, and with the invoice's amount it would be 50k
+        val state = createSendUiState(amount = 10_000uL, fees = mapOf(FeeRate.FAST to 25_000L))
+        sut.init(state.copy(payMethod = SendMethod.LIGHTNING, fixedOnchainAmount = 80_000uL))
+
+        sut.onKeyPress("5")
+
+        assertTrue(FeeRate.FAST in sut.uiState.value.disabledRates)
+        verifyBlocking(lightningRepo, never()) { calculateTotalFee(eq(10_000uL), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `no rate can be picked when the balance is short of what the address asks for`() = test {
+        val fees = mapOf(FeeRate.FAST to 4_000L, FeeRate.SLOW to 2_000L)
+
+        sut.init(createSendUiState(amount = 10_000uL, fees = fees).copy(fixedOnchainAmount = 120_000uL))
+
+        assertEquals(fees.keys, sut.uiState.value.disabledRates)
+    }
+
+    @Test
+    fun `the balance of the hardware wallet that pays limits its fees`() = test {
+        whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = 2_000uL)))
+        val fees = mapOf(FeeRate.FAST to 500L, FeeRate.NORMAL to 250L, FeeRate.SLOW to 100L)
+
+        // It can send 50,000 at the current speed
+        fun state(amount: ULong) = createSendUiState(amount = amount, fees = fees).let {
+            it.copy(
+                hardwareWalletId = "hardware",
+                hardwareAvailableSats = 50_000uL,
+                onchainFeeUi = it.onchainFeeUi.copy(sats = 250L),
+            )
+        }
+
+        sut.init(state(amount = 3_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+
+        sut.init(state(amount = 49_900uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "350 left")
+
+        sut.init(state(amount = 50_000uL).copy(fixedOnchainAmount = 50_000uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "250 left")
+
+        sut.init(state(amount = 50_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates, "All it can send, which follows the speed")
     }
 
     @Test

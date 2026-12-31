@@ -389,6 +389,16 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun `an unrecorded cancel reads pending also for an unsupported frequency`() {
+        val canceled = canceledWithPaidThrough().copy(
+            recurrence = subscription(RecurrenceUnit.HOUR).recurrence,
+            isCancelUnrecorded = true,
+        )
+
+        assertEquals(R.string.subscriptions__pending to null, canceled.rowSubtitleSpec(now))
+    }
+
+    @Test
     fun `active and ended subscriptions keep their status and timing`() {
         val active = subscription(RecurrenceUnit.MONTH)
         val fixedEnd = active.copy(
