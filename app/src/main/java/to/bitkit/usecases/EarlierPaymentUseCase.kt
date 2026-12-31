@@ -50,7 +50,6 @@ data class NewPayment(
  * @property recipient A name, or a shortened address or key; null when nothing is known.
  * @property canPayAnyway False where bitkit-core refuses the new payment.
  * @property isReplaced The new payment spends the coins of the earlier one, so only one of the two can go through.
- * @property isRefusal bitkit-core refused the new payment because of the earlier one, so nothing was sent.
  */
 @Immutable
 data class EarlierPaymentQuestion(
@@ -62,7 +61,6 @@ data class EarlierPaymentQuestion(
     val wayOut: WayOut,
     val canPayAnyway: Boolean,
     val activityId: String? = null,
-    val isRefusal: Boolean = false,
     val isReplaced: Boolean = false,
 ) {
     /** What the user can do about the earlier payment itself. */
@@ -225,7 +223,7 @@ class EarlierPaymentUseCase @Inject constructor(
             .find { payment -> payment.txids.any { it.equals(txid, ignoreCase = true) } } ?: return null
         val isDropped = earlier.state == OnchainOpenPayment.State.DROPPED
         if (isDropped && earlier.attempt == null && lightningRepo.hasLostCoin(earlier.txid)) return null
-        return question(earlier, new, canPayAnyway = false).copy(isRefusal = true)
+        return question(earlier, new, canPayAnyway = false)
     }
 
     /** The earlier transfer to ask about before another one. An open send stops one from Savings by itself. */

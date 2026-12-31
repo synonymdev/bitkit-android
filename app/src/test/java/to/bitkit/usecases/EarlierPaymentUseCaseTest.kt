@@ -208,7 +208,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         activity()
         open()
         val question = requireNotNull(sut.questionAfterRefusal("AA", new()))
-        assertTrue(question.isRefusal && !question.canPayAnyway)
+        assertFalse(question.canPayAnyway)
         assertEquals(WayOut.SendAgain, question.wayOut)
 
         whenever(lightningRepo.hasLostCoin("bb")).thenReturn(true)
