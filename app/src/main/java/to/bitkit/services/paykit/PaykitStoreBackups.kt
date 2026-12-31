@@ -130,6 +130,9 @@ class PaykitStoreBackups internal constructor(
     @Volatile
     private var lastRead: Read? = null
 
+    /** Whether a wallet is open whose feed was read to its end, so there is a state of the store to back up. */
+    val isReady: Boolean get() = lastRead != null
+
     // Where the last backup asked for stood, so a read that brought nothing asks for none.
     @Volatile
     private var asked: Cursor? = null
@@ -256,8 +259,9 @@ class PaykitStoreBackups internal constructor(
 
     /**
      * Uploads the store as it is now. Fails when Paykit can't back it up now, as while the wallet closes, or the server
-     * didn't take it: the change then still waits for its backup, and the next open of the wallet asks again. Of a
-     * closed wallet there is nothing to upload until then. What is stored stays once its app left or stopped.
+     * didn't take it: the change then still waits for its backup, and the next open of the wallet asks again. Until
+     * it [isReady] it throws [PaykitStoreBackupDeferred], and the first read to the end of the feed asks again. What is
+     * stored stays once its app left or stopped.
      */
     suspend fun upload() {
         awaitPayScreenClosed()
@@ -282,7 +286,7 @@ class PaykitStoreBackups internal constructor(
     }
 
     private suspend fun uploadStore() {
-        val read = lastRead ?: return
+        val read = lastRead ?: throw PaykitStoreBackupDeferred()
         val movesBefore = synchronized(readLock) { historyMoves }
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)
@@ -295,7 +299,7 @@ class PaykitStoreBackups internal constructor(
         val hash = hash(copy.data)
         synchronized(readLock) {
             // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
-            val last = lastRead ?: return
+            val last = lastRead ?: throw PaykitStoreBackupDeferred()
             // This wallet closed, and the one that was read since is backed up itself.
             if (last.wallet !== read.wallet) return onChanged()
             changeSent {
@@ -328,3 +332,6 @@ class PaykitStoreBackups internal constructor(
 
 /** Paykit can't back its store up now. A later try may pass. */
 class PaykitStoreNotBackedUp : AppError("Paykit can't back up its store now")
+
+/** No open Paykit wallet has read its feed to the end, so there is no state of its store to back up yet. */
+class PaykitStoreBackupDeferred : AppError("Paykit has not read its feed to the end yet")
