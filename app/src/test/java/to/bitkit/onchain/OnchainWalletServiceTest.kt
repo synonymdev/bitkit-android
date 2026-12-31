@@ -77,11 +77,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import com.synonym.bitkitcore.OnchainSendAllQuote as CoreSendAllQuote
 import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
@@ -90,6 +92,7 @@ import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
 @Suppress("LargeClass")
 class OnchainWalletServiceTest : BaseUnitTest() {
     private companion object {
+        val LOOK_TIMEOUT = 20.seconds
         const val MNEMONIC =
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
         const val ELECTRUM_URL = "ssl://electrum.example:50002"
@@ -1612,7 +1615,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u))
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
-            // The sync and the scan try again before they start, and that fails too
+            // The sync, the look at the types that are off and the scan try again before they start, and fail too
+            .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenReturn(Unit)
@@ -1627,7 +1631,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertNull(owedGap(SEGWIT))
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
-        verify(wallet, times(3)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
+        verify(wallet, times(4)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         verify(wallet, never()).newAddressInfoForAccount(OnchainAddressType.TAPROOT, 0u)
         syncAndScan()
@@ -1973,6 +1977,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             }
             stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
             sut.open(0)
+            // The types that are off were looked at, so the scan does not load Taproot itself
+            floorStore.update(0) { it?.copy(offTypesLooked = true) }
 
             val sync = async { syncAndScan() }
             scanning.await()
@@ -3540,7 +3546,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `the look waits for the scan and not for an import whose server never answers`() = test {
-        val wallet = wallet()
+        val wallet = changingWallet()
         stubOpen(wallet)
         whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer { throw IOException("server") }
         createdMark.delete(0)
@@ -3552,6 +3558,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sut.runOwedScan()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
+        // Without an answer each type that is off may have been used, and a payment of one is not listed before
+        verify(pump, never()).hideUnlisted(any())
+        assertTrue(sut.endTypeLook(assertNotNull(sut.typeLook()).types))
         verify(pump).hideUnlisted(wallet)
         // It is tried again all the same
         assertTrue(sut.facts().importOwed)
@@ -3582,27 +3591,364 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         verify(pump).hideUnlisted(wallet)
     }
 
+    /** A wallet whose loaded types change with the calls, and whose scans cover them. */
+    private suspend fun changingWallet(): OnchainWalletInterface = wallet().also { wallet ->
+        val types = mutableListOf(OnchainAddressType.NATIVE_SEGWIT)
+        whenever(wallet.listMonitoredAddressTypes()).thenAnswer { types.toList() }
+        whenever(wallet.addAddressTypeToMonitor(any())).thenAnswer { types += it.getArgument<OnchainAddressType>(0) }
+        whenever(wallet.removeAddressTypeFromMonitor(any())).thenAnswer {
+            types -= it.getArgument<OnchainAddressType>(0)
+        }
+        whenever(wallet.fullScan(anyOrNull())).thenAnswer {
+            fullScanResult(types.map { type -> OnchainWalletAccount(type, 0u) })
+        }
+        whenever(wallet.listTransactions()).thenReturn(emptyList())
+        whenever(wallet.getBalanceForOnchainWalletAccount(any(), any())).thenReturn(OnchainAddressTypeBalance(0u, 0u))
+    }
+
+    /** An updated wallet: ldk-node handed out the first address of Taproot, which is off now. */
+    private suspend fun openWithUsedTaproot() {
+        openImported()
+        floorStore.update(0) { it?.raise(TAPROOT, 0u) }
+    }
+
     @Test
-    fun `the look waits while an address type that was used is switched off`() = test {
-        val wallet = wallet()
+    fun `the first scan covers a used type that is off, and the type goes after the look`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openWithUsedTaproot()
+        sut.sync()
+        verify(wallet, never()).addAddressTypeToMonitor(any())
+        assertTrue(sut.facts().scanOwed)
+        assertNull(sut.typeLook())
+
+        assertTrue(sut.runOwedScan())
+
+        inOrder(wallet) {
+            verify(wallet).addAddressTypeToMonitor(OnchainAddressType.TAPROOT)
+            verify(wallet).fullScan(WIDEST_STOP_GAP)
+        }
+        verify(wallet, never()).addAddressTypeToMonitor(OnchainAddressType.LEGACY)
+        assertEquals(setOf(AddressType.P2TR), sut.typeLook()?.types)
+        // For everybody else the type is still off
+        assertEquals(listOf(AddressType.P2WPKH), sut.monitoredAddressTypes())
+        assertFalse(sut.facts().scanOwed)
+        verify(pump, never()).hideUnlisted(any())
+
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2TR)))
+
+        inOrder(pump, wallet) {
+            verify(pump).hideUnlisted(wallet)
+            verify(wallet).removeAddressTypeFromMonitor(OnchainAddressType.TAPROOT)
+        }
+        assertEquals(true, floorStore.load(0)?.offTypesLooked)
+        assertNull(sut.typeLook())
+        syncAndScan()
+        verify(wallet, times(1)).fullScan(anyOrNull())
+    }
+
+    @Test
+    fun `a type the look keeps stays loaded and is told after a restart too`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet, changingWallet())
+        openWithUsedTaproot()
+        syncAndScan()
+
+        sut.addTypesToTell(setOf(AddressType.P2TR))
+        assertEquals(emptySet(), sut.typesToTell())
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        verify(wallet, times(1)).addAddressTypeToMonitor(any())
+        assertTrue(sut.endTypeLook(emptySet()))
+
+        verify(wallet, never()).removeAddressTypeFromMonitor(any())
+        assertEquals(listOf(AddressType.P2WPKH, AddressType.P2TR), sut.monitoredAddressTypes())
+        assertEquals(setOf(AddressType.P2TR), sut.typesToTell())
+
+        sut = service()
+        sut.open(0)
+        assertEquals(setOf(AddressType.P2TR), sut.typesToTell())
+        sut.toldTypes(setOf(AddressType.P2TR))
+        assertEquals(emptySet(), sut.typesToTell())
+    }
+
+    @Test
+    fun `a type the user turns on during the look is not taken away by it`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openWithUsedTaproot()
+        syncAndScan()
+
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        sut.removeMonitoredAddressType(AddressType.P2TR)
+        assertEquals(listOf(AddressType.P2WPKH), sut.monitoredAddressTypes())
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2TR)))
+
+        verify(wallet, never()).removeAddressTypeFromMonitor(any())
+    }
+
+    @Test
+    fun `a look does not end while a type it would take away has coins`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openWithUsedTaproot()
+        syncAndScan()
+        whenever(wallet.getBalanceForOnchainWalletAccount(OnchainAddressType.TAPROOT, 0u))
+            .thenReturn(OnchainAddressTypeBalance(5_000u, 5_000u))
+
+        assertFalse(sut.endTypeLook(setOf(AddressType.P2TR)))
+
+        verify(wallet, never()).removeAddressTypeFromMonitor(any())
+        assertEquals(false, floorStore.load(0)?.offTypesLooked)
+        assertNotNull(sut.typeLook())
+    }
+
+    @Test
+    fun `no type is looked at that ldk-node never handed out an address of`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openImported()
+
+        syncAndScan()
+
+        verify(wallet, never()).addAddressTypeToMonitor(any())
+        assertEquals(true, floorStore.load(0)?.offTypesLooked)
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
+    fun `a type with an address reserved for a contact is looked at`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
         stubOpen(wallet)
         openImported()
         reserved = mapOf(AddressType.P2TR to 3u)
-        syncAndScan()
-        verify(pump, never()).hideUnlisted(any())
 
-        // Its floor is in the record, with or without a reservation
-        reserved = emptyMap()
-        floorStore.update(0) { it?.raise(TAPROOT, 3u) }
         syncAndScan()
-        verify(pump, never()).hideUnlisted(any())
 
-        sut.addMonitoredAddressType(AddressType.P2TR)
+        assertEquals(setOf(AddressType.P2TR), sut.typeLook()?.types)
+    }
+
+    @Test
+    fun `every type that is off is looked at when the import has no answer`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        whenever(reader.read(any(), any(), any(), anyOrNull())).thenThrow(IllegalStateException("no server"))
+        createdMark.delete(0)
+        sut.open(0)
+
+        syncAndScan()
+
+        val all = setOf(AddressType.P2TR, AddressType.P2SH, AddressType.P2PKH)
+        assertEquals(all, sut.typeLook()?.types)
+    }
+
+    @Test
+    fun `a look the app died in is taken again with a sync and no second scan`() = test(LOOK_TIMEOUT) {
+        val next = changingWallet()
+        stubOpen(changingWallet(), next)
+        openWithUsedTaproot()
+        syncAndScan()
+        assertNotNull(sut.typeLook())
+
+        sut = service()
+        sut.open(0)
+        assertTrue(sut.facts().scanOwed)
+        assertNull(sut.typeLook())
+        syncAndScan()
+        // Loaded, and a sync has to ask for what came since the scan
+        assertFalse(sut.facts().scanOwed)
+        assertTrue(sut.facts().syncOwed)
+        assertNull(sut.typeLook())
+
+        sut.sync()
+
+        inOrder(next) {
+            verify(next).addAddressTypeToMonitor(OnchainAddressType.TAPROOT)
+            verify(next).sync()
+        }
+        verify(next, never()).fullScan(anyOrNull())
+        assertEquals(setOf(AddressType.P2TR), sut.typeLook()?.types)
+    }
+
+    @Test
+    fun `a type that fails at every start costs no scan of the others again`() = test(LOOK_TIMEOUT) {
+        val wallets = List(2) { changingWallet() }
+        stubOpen(wallets[0], wallets[1])
+        openWithUsedTaproot()
+        floorStore.update(0) { it?.raise(OnchainAccount(AddressType.P2PKH), 0u) }
+        for (wallet in wallets) {
+            doSuspendableAnswer { throw IOException("store") }.whenever(wallet)
+                .addAddressTypeToMonitor(OnchainAddressType.TAPROOT)
+        }
+        sut.sync()
+        repeat(3) { runCatching { sut.runOwedScan() } }
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2PKH)))
+        verify(wallets[0], times(1)).fullScan(anyOrNull())
+
+        sut = service()
+        sut.open(0)
+        sut.sync()
+        repeat(3) { runCatching { sut.runOwedScan() } }
+        sut.sync()
+
+        verify(wallets[1], never()).fullScan(anyOrNull())
+        assertEquals(setOf(AddressType.P2PKH), sut.typeLook()?.types)
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2PKH)))
+        assertEquals(listOf(AddressType.P2WPKH), sut.monitoredAddressTypes())
+        assertTrue(sut.isTypeLookOwed())
+        verify(pump, never()).hideUnlisted(any())
+    }
+
+    @Test
+    fun `the look waits for a scan that ends well and for its events`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openWithUsedTaproot()
+        sut.sync()
+        doSuspendableAnswer { throw IOException("server") }.whenever(wallet).fullScan(anyOrNull())
+        assertFailsWith<IOException> { sut.runOwedScan() }
+        assertNull(sut.typeLook())
+        assertTrue(sut.facts().scanOwed)
+
         val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
-        whenever(wallet.listMonitoredAddressTypes()).thenReturn(both)
-        whenever(wallet.fullScan(WIDEST_STOP_GAP)).thenReturn(fullScanResult(both.map { OnchainWalletAccount(it, 0u) }))
+        doSuspendableAnswer { fullScanResult(both.map { OnchainWalletAccount(it, 0u) }) }
+            .whenever(wallet).fullScan(anyOrNull())
+        doSuspendableAnswer { throw IOException("database") }.whenever(pump).drain(any(), any(), any())
+        assertTrue(sut.runOwedScan())
+        assertNull(sut.typeLook())
+        assertNull(sut.listedTransactions())
+
+        doSuspendableAnswer { OnchainEventDrainResult() }.whenever(pump).drain(any(), any(), any())
+        sut.sync()
+        assertNotNull(sut.typeLook())
+        assertEquals(emptyMap(), sut.listedTransactions())
+    }
+
+    @Test
+    fun `a type that never loads leaves the look and the hiding to the next start`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        val next = changingWallet()
+        stubOpen(wallet, next)
+        openWithUsedTaproot()
+        doSuspendableAnswer { throw IOException("store") }.whenever(wallet)
+            .addAddressTypeToMonitor(OnchainAddressType.TAPROOT)
+
+        sut.sync()
+        // The types that are on get their scan all the same
+        assertTrue(sut.runOwedScan())
+        assertTrue(sut.facts().scanOwed)
+        repeat(2) { assertFailsWith<IOException> { sut.runOwedScan() } }
+
+        assertFalse(sut.facts().scanOwed)
+        assertFalse(sut.runOwedScan())
+        sut.sync()
+        assertNull(sut.typeLook())
+        assertTrue(sut.isTypeLookOwed())
+        verify(wallet, times(1)).fullScan(anyOrNull())
+        verify(wallet, times(3)).addAddressTypeToMonitor(any())
+        verify(pump, never()).hideUnlisted(any())
+
+        sut = service()
+        sut.open(0)
         syncAndScan()
-        verify(pump).hideUnlisted(wallet)
+        assertEquals(setOf(AddressType.P2TR), sut.typeLook()?.types)
+        verify(pump, never()).hideUnlisted(any())
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2TR)))
+        verify(pump).hideUnlisted(next)
+        assertFalse(sut.isTypeLookOwed())
+    }
+
+    @Test
+    fun `the types that loaded are decided when another one never loads, and told once`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        val next = changingWallet()
+        stubOpen(wallet, next)
+        openWithUsedTaproot()
+        floorStore.update(0) {
+            it?.raise(OnchainAccount(AddressType.P2SH), 0u)?.raise(OnchainAccount(AddressType.P2PKH), 0u)
+        }
+        doSuspendableAnswer { throw IOException("store") }.whenever(wallet)
+            .addAddressTypeToMonitor(OnchainAddressType.TAPROOT)
+        whenever(wallet.getBalanceForOnchainWalletAccount(OnchainAddressType.NESTED_SEGWIT, 0u))
+            .thenReturn(OnchainAddressTypeBalance(5_000u, 5_000u))
+        sut.sync()
+        repeat(3) { runCatching { sut.runOwedScan() } }
+
+        assertEquals(setOf(AddressType.P2SH, AddressType.P2PKH), sut.typeLook()?.types)
+        verify(wallet, times(1)).addAddressTypeToMonitor(OnchainAddressType.NESTED_SEGWIT)
+        sut.addTypesToTell(setOf(AddressType.P2SH))
+        assertEquals(emptySet(), sut.typesToTell())
+        sut.addMonitoredAddressType(AddressType.P2SH)
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2PKH)))
+
+        // The one with a coin is on and the empty one is off again, while the look at Taproot stays owed
+        assertNull(sut.typeLook())
+        assertTrue(sut.isTypeLookOwed())
+        assertFalse(sut.facts().scanOwed)
+        assertEquals(listOf(AddressType.P2WPKH, AddressType.P2SH), sut.monitoredAddressTypes())
+        verify(wallet).removeAddressTypeFromMonitor(OnchainAddressType.LEGACY)
+        verify(pump, never()).hideUnlisted(any())
+        assertEquals(setOf(AddressType.P2SH), sut.typesToTell())
+        sut.toldTypes(setOf(AddressType.P2SH))
+
+        // The setting has Nested SegWit now. The empty one is loaded again, as only a loaded type is in the wallet's
+        // list, and its payments must not be hidden as unlisted.
+        val typesOn = listOf("nativeSegwit", "nestedSegwit")
+        whenever(settingsStore.data)
+            .thenReturn(flowOf(SettingsData(electrumServer = ELECTRUM_URL, addressTypesToMonitor = typesOn)))
+        next.addAddressTypeToMonitor(OnchainAddressType.NESTED_SEGWIT)
+        sut = service()
+        sut.open(0)
+        syncAndScan()
+        assertEquals(setOf(AddressType.P2TR, AddressType.P2PKH), sut.typeLook()?.types)
+        assertTrue(sut.endTypeLook(setOf(AddressType.P2TR, AddressType.P2PKH)))
+        assertEquals(emptySet(), sut.typesToTell())
+        assertFalse(sut.isTypeLookOwed())
+        verify(pump).hideUnlisted(next)
+    }
+
+    @Test
+    fun `a type that loads and cannot be revealed is unloaded when the look is given up`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openWithUsedTaproot()
+        doSuspendableAnswer { throw IOException("store") }.whenever(wallet)
+            .revealReceiveAddressesToAccount(eq(OnchainAddressType.TAPROOT), any(), any())
+
+        sut.sync()
+        repeat(3) { runCatching { sut.runOwedScan() } }
+
+        verify(wallet).removeAddressTypeFromMonitor(OnchainAddressType.TAPROOT)
+        assertFalse(sut.facts().scanOwed)
+    }
+
+    @Test
+    fun `the wallet's list is not told while a sync runs`() = test(LOOK_TIMEOUT) {
+        val wallet = changingWallet()
+        stubOpen(wallet)
+        openImported()
+        sut.sync()
+        assertNotNull(sut.listedTransactions())
+
+        val syncing = Hold()
+        doSuspendableAnswer {
+            syncing.pass()
+            fullScanResult(kind = OnchainSyncKind.INCREMENTAL)
+        }.whenever(wallet).sync()
+        val sync = async { sut.sync() }
+        syncing.reached.await()
+        assertNull(sut.listedTransactions())
+        syncing.release()
+        sync.await()
+        assertNotNull(sut.listedTransactions())
+    }
+
+    @Test
+    fun `a lost store owes the look at the types again`() {
+        val looked = OnchainWalletFloors(requiredGap = 1_000u, offTypesLooked = true)
+        assertFalse(looked.isTypeLookOwed())
+        assertTrue(looked.withLostStore().isTypeLookOwed())
+        assertFalse(OnchainWalletFloors().isTypeLookOwed())
     }
 
     @Test

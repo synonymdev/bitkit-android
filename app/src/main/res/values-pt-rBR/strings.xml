@@ -1648,6 +1648,7 @@
     <string name="settings__addr_type__disabled_native_required">Pelo menos uma carteira Native SegWit ou Taproot é necessária para canais Lightning.</string>
     <string name="settings__addr_type__disabled_open_payment">Um pagamento não confirmado usa moedas deste tipo. Desative-o depois que o pagamento for confirmado ou depois de gastar as moedas dele.</string>
     <string name="settings__addr_type__disabled_verify_failed">Não é possível desativar o monitoramento: falha ao verificar o saldo</string>
+    <string name="settings__addr_type__found_on">Os endereços {types} estão ativos de novo, porque esta carteira tem moedas ou um pagamento não confirmado lá.</string>
     <string name="settings__addr_type__monitoring">Monitorar tipos de endereço</string>
     <string name="settings__addr_type__now_using">Agora usando endereços {type}.</string>
     <string name="settings__addr_type__on_again">Os endereços {type} estão ativos de novo, porque um pagamento descartado devolveu moedas para lá.</string>

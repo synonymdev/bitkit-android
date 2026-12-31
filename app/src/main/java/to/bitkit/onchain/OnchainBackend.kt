@@ -221,6 +221,28 @@ interface OnchainSendWallet {
     suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender?
 }
 
+/**
+ * A transaction in the wallet's list.
+ *
+ * @property height The height of its block, 0 while unconfirmed.
+ * @property netSats What the loaded accounts received minus what they spent. A transaction this wallet made is below
+ * 0, also one to itself, as it pays the fee. One that was built with other parties and brings the wallet more than it
+ * takes is not: no version of Bitkit makes one.
+ */
+data class OnchainListing(val height: UInt, val netSats: Long)
+
+/** What a main address type is needed for. [UNKNOWN] counts as needed. */
+enum class OnchainTypeUse { NONE, COINS, OPEN_PAYMENT, UNKNOWN }
+
+/**
+ * The look at the address types that are off, once their scan is complete and its events are applied.
+ *
+ * @property types The types that were loaded for it.
+ * @property listed See [OnchainBackend.listedTransactions].
+ * @property startedAtMs When their loading began.
+ */
+data class OnchainTypeLook(val types: Set<AddressType>, val listed: Map<String, OnchainListing>, val startedAtMs: Long)
+
 /** The app's on-chain wallet. Amounts are in sats and fee rates in sat/vB. Failures reach the caller as thrown. */
 @Suppress("TooManyFunctions")
 interface OnchainBackend : OnchainSendWallet {
@@ -256,6 +278,28 @@ interface OnchainBackend : OnchainSendWallet {
     suspend fun addMonitoredAddressType(type: AddressType)
     suspend fun removeMonitoredAddressType(type: AddressType)
     suspend fun accounts(): List<OnchainAccount>
+
+    /**
+     * The transactions the wallet lists, by txid in lower case. Null while the activities do not have all of them, as
+     * during a sync.
+     */
+    suspend fun listedTransactions(): Map<String, OnchainListing>? = null
+
+    /** See [OnchainWalletFloors.isTypeLookOwed]. While it is, the net amounts of the list can miss a type. */
+    suspend fun isTypeLookOwed(): Boolean = false
+
+    /** The look at the address types that are off, when it can be ended. See [OnchainWalletFloors.isTypeLookOwed]. */
+    suspend fun typeLook(): OnchainTypeLook? = null
+
+    /** Takes the types [unused] away and writes that the look was taken. False when one of them has coins by now. */
+    suspend fun endTypeLook(unused: Set<AddressType>): Boolean = false
+
+    /** Remembers that the user has to be told of [types]. To be called before the look turns them on. */
+    suspend fun addTypesToTell(types: Set<AddressType>) = Unit
+
+    /** The types a look that has ended turned on and the user was not told of. */
+    suspend fun typesToTell(): Set<AddressType> = emptySet()
+    suspend fun toldTypes(types: Set<AddressType>) = Unit
 
     suspend fun spendableOutputs(): List<OnchainUtxo>
 

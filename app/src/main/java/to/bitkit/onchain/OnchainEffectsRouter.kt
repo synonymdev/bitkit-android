@@ -1,5 +1,6 @@
 package to.bitkit.onchain
 
+import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
@@ -98,11 +99,22 @@ class OnchainEffectsRouter @Inject constructor(
 
     private val settle = Work(scope) { lightningRepo.get().settleAfterWalletChange() }
     private val balances = Work(scope) { walletRepo.get().syncBalances() }
+
+    /** What waits for the screen or was shown there, until it is written that the user was told. */
+    private var typesSaid = emptySet<AddressType>()
     private val returnedCoins = Work(scope) {
-        lightningRepo.get().monitorTypesOfReturnedCoins().forEach { (type, txid) ->
-            // Said once, so it waits for the screen when the app is not in front
-            _notices.trySend(OnchainEventNotice.AddressTypeOn(txid, type))
-        }
+        runSuspendCatching { lightningRepo.get().monitorTypesOfReturnedCoins() }
+            .onFailure { Logger.warn("Failed to look at the coins of dropped payments", it, context = TAG) }
+            .getOrDefault(emptyMap())
+            .forEach { (type, txid) ->
+                // Said once, so it waits for the screen when the app is not in front
+                _notices.trySend(OnchainEventNotice.AddressTypeOn(txid, type))
+            }
+        // After it: a type that was turned on for a dropped payment is told once
+        lightningRepo.get().endTypeLook()
+        val found = lightningRepo.get().typesToTell()
+        if (found.isNotEmpty() && found != typesSaid) _notices.trySend(OnchainEventNotice.AddressTypesFound(found))
+        typesSaid = found
     }
     private val usedReservations = Work(scope) { privatePaykitRepo.get().handleOnchainActivity().getOrThrow() }
     private val contacts = Work(scope) { activityRepo.get().backfillPaykitContacts() }

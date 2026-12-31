@@ -53,6 +53,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainListing
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
@@ -63,6 +64,7 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainStoredTransaction
 import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainTypeLook
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
@@ -93,6 +95,7 @@ private typealias LdkHandler = suspend (Event) -> Unit
 @OptIn(ExperimentalCoroutinesApi::class)
 class LightningRepoOnchainTest : BaseUnitTest() {
     private companion object {
+        val LOOK_TIMEOUT = 20.seconds
         val TAPROOT = AddressType.P2TR
         val SEGWIT = AddressType.P2WPKH
         val LEGACY = AddressType.P2PKH
@@ -101,6 +104,9 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         val OTHER_COIN = OnchainUtxo(OnchainOutpoint("bb".repeat(32), 1u), 50_000uL)
         const val ADDRESS = "bcrt1qtest"
         const val SERVER = "ssl://test.example.com:50002"
+        val SENT = OnchainListing(height = 0u, netSats = -1_141)
+        val RECEIVED = OnchainListing(height = 0u, netSats = 1_000)
+        val MINED = OnchainListing(height = 5u, netSats = 1_000)
     }
 
     /** What the wallet, the setting and the node were asked, in order. */
@@ -121,10 +127,29 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
     private val entries = mutableListOf<OnchainPendingBroadcastEntry>()
     private val stored = mutableMapOf<String, OnchainStoredTransaction>()
+    private var listed: Map<String, OnchainListing>? = emptyMap()
+    private var isLookOwed = false
+    private var looked: Set<AddressType>? = null
+    private val toTell = mutableSetOf<AddressType>()
     private val backend = mock<OnchainBackend> {
         onBlocking { pendingBroadcasts() } doSuspendableAnswer {
             errors["entries"]?.let { error -> throw error }
             entries.toList()
+        }
+        onBlocking { listedTransactions() } doSuspendableAnswer { listed }
+        onBlocking { isTypeLookOwed() } doSuspendableAnswer { isLookOwed }
+        onBlocking { typeLook() } doSuspendableAnswer {
+            looked?.let { types -> listed?.let { OnchainTypeLook(types, it, startedAtMs = 0) } }
+        }
+        onBlocking { addTypesToTell(any()) } doSuspendableAnswer {
+            step("remember")
+            toTell += it.getArgument<Set<AddressType>>(0)
+        }
+        onBlocking { typesToTell() } doSuspendableAnswer { toTell.toSet() }
+        onBlocking { endTypeLook(any()) } doSuspendableAnswer {
+            step("end look ${it.getArgument<Set<AddressType>>(0)}")
+            looked = null
+            true
         }
         onBlocking { monitoredAddressTypes() } doSuspendableAnswer { loaded.toList() }
         onBlocking { setPrimaryAddressType(any()) } doSuspendableAnswer {
@@ -353,7 +378,8 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         loaded += listOf(TAPROOT, LEGACY)
         payment("tx", TAPROOT)
 
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        // Not done: it looks again after the payment
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
 
         assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
     }
@@ -400,6 +426,239 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
         entries.clear()
         assertEquals(mapOf(LEGACY to "attempt tx"), sut.monitorTypesOfReturnedCoins())
+    }
+
+    /** An unconfirmed payment of a released version: listed, with stored coins and without a record. */
+    private fun oldPayment(txid: String, vararg coins: OnchainOutpoint) {
+        stored[txid] = OnchainStoredTransaction(coins.toList(), emptyList())
+        listed = listed.orEmpty() + (txid to SENT) + coins.filter { it.txid in stored }.associate { it.txid to MINED }
+    }
+
+    @Test
+    fun `a type stays on while a listed payment without a record spends a coin of it`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        oldPayment("old", coin("a", TAPROOT))
+
+        assertIs<AddressTypeInOpenPaymentError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+        assertTrue(sut.setMonitoring(LEGACY, enabled = false).isSuccess)
+
+        listed = listed.orEmpty() + ("old" to MINED)
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `a payment that is stored and not listed keeps no type on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        oldPayment("old", coin("a", TAPROOT))
+        listed = emptyMap()
+
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `a payment from somebody else keeps no other type on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        // What it spends is not read, so it need not be stored
+        listed = mapOf("in" to RECEIVED)
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `who pays twice from their change keeps no empty type on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT)
+        // The change of the first payment is on Taproot too, and its transaction is in the wallet's list
+        oldPayment("second", coin("first", TAPROOT))
+        listed = listed.orEmpty() + ("second" to RECEIVED)
+
+        sut.endTypeLook()
+
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(emptySet(), sut.typesToTell())
+        assertTrue("end look [P2TR]" in steps)
+    }
+
+    @Test
+    fun `a payment to an own address keeps the type it spends from on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT, LEGACY)
+        oldPayment("self", coin("a", TAPROOT))
+        listed = listed.orEmpty() + ("self" to OnchainListing(height = 0u, netSats = -141))
+
+        sut.endTypeLook()
+
+        assertEquals(setOf(TAPROOT), sut.typesToTell())
+    }
+
+    @Test
+    fun `a child that speeds an incoming payment up keeps the type of that payment on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT, LEGACY)
+        oldPayment("child", coin("in", TAPROOT))
+        listed = mapOf("child" to OnchainListing(height = 0u, netSats = -300), "paid in" to RECEIVED)
+
+        sut.endTypeLook()
+
+        assertEquals(setOf(TAPROOT), sut.typesToTell())
+    }
+
+    @Test
+    fun `a payment of the wallet without a listed parent keeps the type on`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT)
+        oldPayment("old", OnchainOutpoint("unlisted", 0u))
+
+        sut.endTypeLook()
+
+        assertEquals(setOf(TAPROOT), sut.typesToTell())
+    }
+
+    @Test
+    fun `no type is turned off before the look at the types that are off is done`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        isLookOwed = true
+
+        assertIs<OnchainHistoryNotCompleteError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        assertTrue("taproot" in settings.value.addressTypesToMonitor)
+
+        isLookOwed = false
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `a type stays on while a listed payment or its parent has no stored coins`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        suspend fun assertRefused() {
+            assertTrue("verify" in sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message.orEmpty())
+        }
+        listed = mapOf("unread" to SENT)
+        assertRefused()
+
+        oldPayment("old", coin("a", TAPROOT))
+        listed = mapOf("old" to SENT, "paid a" to MINED)
+        stored -= "paid a"
+        assertRefused()
+    }
+
+    @Test
+    fun `turning a type off waits for the end of a sync that lists payments`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        listed = null
+        assertTrue("verify" in sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message.orEmpty())
+
+        whenever(starter.sync(OnchainSyncReason.RETRY)).doSuspendableAnswer {
+            listed = emptyMap()
+            Result.success(Unit)
+        }
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `the prune after a restore keeps the type of an open payment and takes it later`() = test(LOOK_TIMEOUT) {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        oldPayment("old", coin("a", TAPROOT))
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
+
+        listed = listed.orEmpty() + ("old" to MINED)
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `the look turns on types with coins or an open payment and takes the empty one away`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT, LEGACY, AddressType.P2SH)
+        balances[LEGACY] = 5_000uL
+        oldPayment("old", coin("a", TAPROOT))
+
+        sut.endTypeLook()
+
+        assertEquals(setOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor.toSet())
+        assertEquals(setOf(TAPROOT, LEGACY), sut.typesToTell())
+        assertTrue("node add P2TR" in steps && "node add P2PKH" in steps && "node add P2SH" !in steps)
+        // The user is told also when the app dies in between, and the mark comes last
+        assertTrue(steps.indexOf("remember") < steps.indexOf("save"))
+        assertEquals("end look [P2SH]", steps.last { it.startsWith("end look") || it == "save" })
+    }
+
+    @Test
+    fun `an empty type stays off without a word`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT)
+
+        sut.endTypeLook()
+
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(emptySet(), sut.typesToTell())
+        assertTrue("end look [P2TR]" in steps && "remember" !in steps)
+    }
+
+    @Test
+    fun `the look turns a type on when what it is needed for cannot be read`() = test(LOOK_TIMEOUT) {
+        startNode()
+        for (failure in listOf("entries", "balance P2TR")) {
+            monitor("nativeSegwit")
+            loaded.clear()
+            loaded += SEGWIT
+            looked = setOf(TAPROOT)
+            errors[failure] = IllegalStateException("store")
+            sut.endTypeLook()
+            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor, failure)
+            errors.clear()
+        }
+    }
+
+    @Test
+    fun `the look goes on later when a setting cannot be saved or a type is being changed`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT)
+        balances[TAPROOT] = 5_000uL
+        errors["save"] = IllegalStateException("disk")
+        assertFailsWith<IllegalStateException> { sut.endTypeLook() }
+        assertEquals(setOf(TAPROOT), looked)
+        errors.clear()
+
+        val told = CompletableDeferred<Unit>()
+        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(LEGACY)
+        val change = async { sut.setMonitoring(LEGACY, enabled = true) }
+        runCurrent()
+        sut.endTypeLook()
+        assertEquals(setOf(TAPROOT), looked)
+        told.complete(Unit)
+        change.await()
+
+        sut.endTypeLook()
+        assertNull(looked)
+        assertTrue("taproot" in settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a type a dropped payment turned on is not told again by the look`() = test(LOOK_TIMEOUT) {
+        startNode()
+        looked = setOf(TAPROOT)
+        payment("tx", TAPROOT)
+
+        assertEquals(mapOf(TAPROOT to "tx"), sut.monitorTypesOfReturnedCoins())
+        sut.endTypeLook()
+
+        assertEquals(emptySet(), sut.typesToTell())
+        assertNull(looked)
     }
 
     @Test

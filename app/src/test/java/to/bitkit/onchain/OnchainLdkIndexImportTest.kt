@@ -435,7 +435,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkIndexes = emptyList()
         sut.importLdkIndexes()
 
-        assertEquals(keys(SEGWIT), record().scanned)
+        // Without an answer each type that is off may have been used, so the scan covered them too
+        assertEquals(MAIN_KEYS, record().scanned)
         sut.newAddress()
         syncAndScan()
         assertEquals(listOf("fullScan(1000)"), wallet.scans())
@@ -605,7 +606,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     fun `an address type that is not loaded gets its floor`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 3u), index("taproot", 12u), index("legacy", 7u))
         val wallet = openUsedSeed()
-        syncAndScan()
+        // The scan would load the types that are off as well
+        sut.sync()
 
         // Only the loaded type is revealed in the wallet; the others have their floor for when they load
         assertEquals(listOf("reveal nativeSegwit:0 to 3"), wallet.reveals())
@@ -818,7 +820,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sut.addressAt(SEGWIT, OnchainKeychain.RECEIVE, 5u)
 
         // The scan covered the account, so the address after the last paid one is handed out
-        assertEquals(keys(SEGWIT), record().scanned)
+        // Without an answer each type that is off may have been used, so the scan covered them too
+        assertEquals(MAIN_KEYS, record().scanned)
         assertEquals(facts(true, true, scanOwed = false, importOwed = true), sut.facts())
         assertEquals(0u, sut.newAddress().index)
         sut.revealReceiveAddresses(SEGWIT, 5u)
@@ -984,7 +987,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sync.await()
 
         assertEquals(listOf("fullScan(1000)"), wallet.scans())
-        assertEquals(keys(SEGWIT), record().scanned)
+        // Without an answer each type that is off may have been used, so the scan covered them too
+        assertEquals(MAIN_KEYS, record().scanned)
         assertScanOwed()
         assertFalse(sut.runOwedScan())
         sut.sync()
@@ -1791,7 +1795,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         syncAndScan()
         val written = record()
 
-        assertEquals(keys(SEGWIT), written.scanned)
+        // Without an answer each type that is off may have been used, so the scan covered them too
+        assertEquals(MAIN_KEYS, written.scanned)
         assertTrue(written.completeOnce)
         sut = service()
         willOpen()

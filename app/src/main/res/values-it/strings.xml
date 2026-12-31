@@ -1648,6 +1648,7 @@
     <string name="settings__addr_type__disabled_native_required">Per i canali Lightning è necessario almeno un wallet Native SegWit o Taproot.</string>
     <string name="settings__addr_type__disabled_open_payment">Un pagamento non confermato usa monete di questo tipo. Disattivalo dopo la conferma del pagamento o dopo aver speso le sue monete.</string>
     <string name="settings__addr_type__disabled_verify_failed">Impossibile disattivare il monitoraggio: verifica del saldo non riuscita</string>
+    <string name="settings__addr_type__found_on">Gli indirizzi {types} sono di nuovo attivi, perché questo portafoglio vi ha delle monete o un pagamento non confermato.</string>
     <string name="settings__addr_type__monitoring">Monitora tipi di indirizzo</string>
     <string name="settings__addr_type__now_using">Ora vengono usati indirizzi {type}.</string>
     <string name="settings__addr_type__on_again">Gli indirizzi {type} sono di nuovo attivi, perché un pagamento scartato vi ha restituito delle monete.</string>

@@ -162,6 +162,11 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property scanEventsUnread A scan that a [restored] wallet owed is recorded, and what it found was not read to its
  * end yet: it is from before the scan, also when the app died in between. Not written while it is false. A lost store
  * ends it.
+ * @property unreadIndex The accounts for which the store of ldk-node had no answer and never will: they may have
+ * handed out addresses. An answer ends it.
+ * @property offTypesLooked The one look at the address types that are off was taken, see [isTypeLookOwed]. Written
+ * last, so that a look the app died in is taken again. A lost store owes it again.
+ * @property typesToTell The address types that look turns on, until the user was told.
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -187,6 +192,12 @@ data class OnchainWalletFloors(
     val refusedIndex: Set<String> = emptySet(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val scanEventsUnread: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val unreadIndex: Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val offTypesLooked: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val typesToTell: Set<String> = emptySet(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -204,6 +215,7 @@ data class OnchainWalletFloors(
         indexed = emptySet(),
         earlyAddresses = emptyMap(),
         scanEventsUnread = false,
+        offTypesLooked = false,
     ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
@@ -256,6 +268,17 @@ data class OnchainWalletFloors(
 
     /** True until the look for unlisted activities was taken, for a store of a seed that was used before. */
     fun isUnlistedOwed(): Boolean = requiredGap != null && !unlistedHidden
+
+    /**
+     * True until the address types that are off were looked at once, for a store of a seed that was used before:
+     * released versions let a type go while a payment that spent its coins was unconfirmed.
+     */
+    fun isTypeLookOwed(): Boolean = requiredGap != null && !offTypesLooked
+
+    /** Whether ldk-node handed out an address of [account], or may have. Index 0 is one address. */
+    fun mayBeUsed(account: OnchainAccount): Boolean = account.floorKey().let {
+        it in floors || it in refusedIndex || it in unreadIndex || isImportOwed(account)
+    }
 
     /** True until a full scan with [requiredGap] has covered [account]. */
     fun isScanOwed(account: OnchainAccount): Boolean = requiredGap != null && account.floorKey() !in scanned
@@ -376,6 +399,11 @@ data class OnchainWalletFloors(
 
     /** What ldk-node revealed of [account] is in the floors, or is left to the scan the record owes. */
     fun imported(account: OnchainAccount): OnchainWalletFloors = copy(imported = imported + account.floorKey())
+
+    /** The store of ldk-node has no answer for [account], or has one now. */
+    fun unread(account: OnchainAccount, isUnread: Boolean): OnchainWalletFloors = copy(
+        unreadIndex = if (isUnread) unreadIndex + account.floorKey() else unreadIndex - account.floorKey(),
+    )
 
     /** Records a full scan of [accounts] that succeeded with [stopGap]. Too small a scan changes nothing. */
     fun scanned(stopGap: UInt, accounts: Collection<OnchainAccount>): OnchainWalletFloors {

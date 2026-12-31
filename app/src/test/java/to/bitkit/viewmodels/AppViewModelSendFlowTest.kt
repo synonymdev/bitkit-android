@@ -11408,12 +11408,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             OnchainEventNotice.Unconfirmed("c") to "TransactionUnconfirmedToast",
             OnchainEventNotice.Removed("d") to "TransactionRemovedToast",
             OnchainEventNotice.AddressTypeOn("e", AddressType.P2TR) to "AddressTypeOnToast",
+            OnchainEventNotice.AddressTypesFound(setOf(AddressType.P2TR)) to "AddressTypesFoundToast",
         )
         for ((notice, tag) in tags) {
             onchainNotices.send(notice)
             advanceUntilIdle()
             verify(toastManager).enqueue(argThat { testTag == tag })
         }
+        verify(lightningRepo).toldTypes(setOf(AddressType.P2TR))
     }
 
     @Test

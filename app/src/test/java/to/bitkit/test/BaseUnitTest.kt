@@ -9,6 +9,8 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import to.bitkit.models.WalletScope
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 abstract class BaseUnitTest(
@@ -32,5 +34,6 @@ abstract class BaseUnitTest(
         walletScopeRestore = null
     }
 
-    protected fun test(block: suspend TestScope.() -> Unit) = runTest(testDispatcher) { block() }
+    protected fun test(timeout: Duration = 60.seconds, block: suspend TestScope.() -> Unit) =
+        runTest(testDispatcher, timeout = timeout) { block() }
 }
