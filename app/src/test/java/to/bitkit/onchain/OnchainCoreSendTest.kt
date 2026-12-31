@@ -14,6 +14,7 @@ import org.junit.Test
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import to.bitkit.repositories.OnchainSendAbandonRefusedError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.test.BaseUnitTest
@@ -39,6 +40,7 @@ class OnchainCoreSendTest : BaseUnitTest() {
         val OTHER_COIN = OnchainOutpoint("22".repeat(32), 1u)
         val FIRST = "ab".repeat(32)
         val SECOND = "cd".repeat(32)
+        val THIRD = "ef".repeat(32)
         val CANCEL = "77".repeat(32)
         val FOREIGN = "99".repeat(32)
         const val ADDRESS = "bcrt1qrecipient"
@@ -724,6 +726,80 @@ class OnchainCoreSendTest : BaseUnitTest() {
 
         verify(core).cancel()
         assertEquals(1, wallet.built.size)
+    }
+
+    /** The first version spends both coins, the second, a smaller one, only the first of them. */
+    private fun attemptOfTwoCoins() = attempt(
+        candidates = listOf(FIRST, SECOND),
+        rates = mapOf(FIRST to 3uL, SECOND to 3uL),
+        fees = mapOf(FIRST to 141uL, SECOND to 100uL),
+    ).copy(
+        originalInputs = listOf(COIN, OTHER_COIN),
+        isAmountFixed = false,
+        candidateAmounts = mapOf(FIRST to 1_000uL, SECOND to 900uL),
+        candidateInputs = mapOf(FIRST to listOf(COIN, OTHER_COIN), SECOND to listOf(COIN)),
+    )
+
+    private suspend fun assertRefused(attempt: OnchainSendAttempt) {
+        val error = assertFailsWith<OnchainSendAbandonRefusedError> { sut.prepareCancel(open, attempt) { OWN } }
+        assertFalse(error.requestOpen)
+    }
+
+    @Test
+    fun `a cancel that leaves out the coin of a smaller version is refused and frees its coins`() = test {
+        // Both original coins are named, and the wallet leaves out the one that is not worth its fee
+        val core = cancelAt(1_250uL, inputs = listOf(OTHER_COIN))
+        wallet.sendAll = { _, _, _ -> core }
+
+        assertRefused(attemptOfTwoCoins())
+
+        verify(core).cancel()
+        assertEquals(listOf("all $OWN 1250 2"), wallet.built)
+        // The coin both versions spend is enough
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(COIN)) }
+        assertEquals(listOf(COIN), sut.prepareCancel(open, attemptOfTwoCoins()) { OWN }.receipt.inputs)
+    }
+
+    @Test
+    fun `a cancel must share a coin with a replacement the journal does not know`() = test {
+        val attempt = attemptOfTwoCoins().copy(
+            candidateTxids = listOf(FIRST),
+            candidateInputs = mapOf(FIRST to listOf(COIN, OTHER_COIN)),
+        )
+        wallet.rows = listOf(coreRow(THIRD, OnchainBroadcastState.DROPPED, replaces = FIRST, feeSats = 700uL))
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(OTHER_COIN)) }
+
+        // Nothing tells what it spends
+        assertRefused(attempt)
+        assertEquals(emptyList(), wallet.built)
+
+        storedDetails[THIRD] = OnchainStoredTransaction(listOf(COIN), emptyList())
+        assertRefused(attempt)
+
+        storedDetails[THIRD] = OnchainStoredTransaction(listOf(OTHER_COIN), emptyList())
+        val cancel = sut.prepareCancel(open, attempt) { OWN }
+        assertTrue(requireNotNull(cancel.receipt.miningFeeSats) > 700uL)
+    }
+
+    @Test
+    fun `after a restore a cancel spends every original coin`() = test {
+        val attempt = attemptOfTwoCoins().copy(restoredFromBackup = true)
+        // Enough for every version this phone knows, not for one another phone made
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(COIN)) }
+        assertRefused(attempt)
+
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(COIN, OTHER_COIN)) }
+        assertEquals(2, sut.prepareCancel(open, attempt) { OWN }.receipt.inputs.size)
+    }
+
+    @Test
+    fun `a version whose journal and stored coins differ refuses the cancel`() = test {
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu, inputs = listOf(COIN, OTHER_COIN)) }
+        storedDetails[SECOND] = OnchainStoredTransaction(listOf(OTHER_COIN), emptyList())
+
+        assertRefused(attemptOfTwoCoins())
+
+        assertEquals(emptyList(), wallet.built)
     }
 
     // endregion

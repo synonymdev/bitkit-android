@@ -4362,6 +4362,17 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(releaseOutbids(receipt(inputs, 301uL), attempt))
         assertFalse(releaseOutbids(receipt(inputs, 300uL), attempt))
         assertFalse(releaseOutbids(receipt(listOf(OnchainOutpoint("99".repeat(32), 7u)), 301uL), attempt))
+
+        val other = OnchainOutpoint("99".repeat(32), 7u)
+        val smaller = attempt.copy(
+            originalInputs = inputs + other,
+            candidateTxids = attempt.candidateTxids + "cd".repeat(32),
+            isAmountFixed = false,
+            candidateInputs = mapOf("ab".repeat(32) to inputs + other, "cd".repeat(32) to inputs),
+        )
+        assertTrue(releaseOutbids(receipt(inputs, 301uL), smaller))
+        assertFalse(releaseOutbids(receipt(listOf(other), 301uL), smaller), "the smaller version could still confirm")
+        assertFalse(releaseOutbids(receipt(inputs, 301uL), smaller.copy(restoredFromBackup = true)))
     }
 
     private class FakeReleaseWallet(

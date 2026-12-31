@@ -17,8 +17,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.repositories.OnchainSendAbandonRefusedError
 import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.releaseOutbids
+import to.bitkit.repositories.releaseConflicts
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -294,6 +295,9 @@ internal class OnchainCoreSend(
      * replaces what a node may still hold, the cancel is built again at that rate; when the coins are not worth the
      * fee, once more at the lowest rate that still pays more. The rounds are bounded, and a rate that was not worth
      * the fee is never asked for again.
+     *
+     * It must share a coin with every version, those of the journal and those bitkit-core made of them. When it does
+     * not, or when nothing tells what a version spends, the cancel is refused: that version could confirm beside it.
      */
     suspend fun prepareCancel(
         open: OnchainOpenWallet,
@@ -301,6 +305,10 @@ internal class OnchainCoreSend(
         newAddress: suspend () -> String,
     ): PreparedOnchainSend {
         val original = requireNotNull(attempt.originalInputs).toSet()
+        val view = WalletView.read(open.wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        val spentByVersions = versions.map { inputsOf(attempt, it) ?: throw OnchainSendAbandonRefusedError(false) }
+        val highestFee = maxOf(attempt.highestCandidateFee, versions.maxOfOrNull { view.feeOf(it) ?: 0uL } ?: 0uL)
         // A wallet has one open attempt: the address of an earlier one is not kept.
         cancelAddresses.keys.retainAll(setOf(attempt.attemptId))
         // Two cancels at once may each take an address; both use the one that was stored first.
@@ -344,20 +352,27 @@ internal class OnchainCoreSend(
             }
             val (candidate, freeNow) = wrapWithFree(open, prepared, address, deadline = null)
             val spendsOnlyOriginals = candidate.receipt.inputs.all { it in original }
-            if (spendsOnlyOriginals && releaseOutbids(candidate.receipt, attempt)) return candidate
+            val conflicts = releaseConflicts(candidate.receipt.inputs, attempt, spentByVersions)
+            if (spendsOnlyOriginals && conflicts && prepared.miningFeeSats() > highestFee) return candidate
             // The next build names the same coins: bitkit-core refuses them until this one is freed.
             freeNow()
             check(spendsOnlyOriginals) { "A cancel may only spend the original coins" }
+            // A higher rate only leaves out more coins
+            if (!conflicts) throw OnchainSendAbandonRefusedError(requestOpen = false)
             lastError = OnchainCancelCannotOutbid()
             // The lowest rate at which this transaction pays one sat more than the highest fee paid so far.
             val weight = prepared.weightUnits().coerceAtLeast(1uL)
-            val next = ((attempt.highestCandidateFee + 1uL) * KWU + weight - 1uL) / weight
+            val next = ((highestFee + 1uL) * KWU + weight - 1uL) / weight
             if (next <= rate) throw lastError
             notWorthFee?.let { (refused, coinsError) -> if (next >= refused) throw coinsError }
             rate = next
         }
         throw lastError
     }
+
+    /** What the version [txid] of [attempt] spends, or null when neither the journal nor the wallet tells it. */
+    private suspend fun inputsOf(attempt: OnchainSendAttempt, txid: String): Set<OnchainOutpoint>? =
+        attempt.inputsOf(txid, runSuspendCatching { stored(txid) }.getOrNull()?.inputs)
 
     /**
      * An address of the wallet that nobody else was given to pay to, as far as there is one: a new one, else the one
@@ -488,6 +503,8 @@ internal class OnchainCoreSend(
         fun isLive(txid: String) = txid.lowercase().let {
             it in listed || rows[it]?.state?.let { state -> state != OnchainBroadcastState.DROPPED } == true
         }
+
+        fun feeOf(txid: String): ULong? = txid.lowercase().let { rows[it]?.feeSats ?: listed[it]?.feeSats }
 
         /** [txids] and every record that replaces one of them, or one of those. */
         fun withReplacements(txids: List<String>): List<String> {

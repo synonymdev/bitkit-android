@@ -266,14 +266,31 @@ class OnchainSendAbandonSyncError : AppError("The on-chain wallet could not sync
 class OnchainSendAbandonPendingError : AppError("The release transaction was sent but is not confirmed yet.")
 
 /**
- * A release must spend at least one of the original's coins and pay more than any candidate, so it replaces a
- * candidate a node may still hold, and no candidate can confirm once it does.
+ * Whether a release that spends [inputs] shares a coin with every version of [attempt], so that no version can confirm
+ * once it does. [inputs] are those of the prepared transaction: a send of everything leaves out a coin that is not
+ * worth its fee. [versions] are the coins of each version. After a restore another phone can have made a version nobody
+ * here knows; it spends at least one original coin, so only a release that spends all of them conflicts with it.
+ */
+fun releaseConflicts(
+    inputs: List<OnchainOutpoint>,
+    attempt: OnchainSendAttempt,
+    versions: List<Set<OnchainOutpoint>>,
+): Boolean {
+    val original = attempt.originalInputs.orEmpty()
+    if (inputs.none { it in original }) return false
+    if (attempt.restoredFromBackup && !inputs.containsAll(original)) return false
+    return versions.all { version -> inputs.any { it in version } }
+}
+
+/**
+ * A release must conflict with every version ([releaseConflicts]) and pay more than any, so it replaces a version a
+ * node may still hold. Only the journal is read here; the wallet that builds the release also checks the versions the
+ * journal cannot tell.
  */
 fun releaseOutbids(receipt: OnchainPreparedReceipt, attempt: OnchainSendAttempt): Boolean {
-    val original = attempt.originalInputs.orEmpty().toSet()
     val fee = receipt.miningFeeSats ?: return false
-    if (receipt.inputs.none { it in original }) return false
-    return fee > attempt.highestCandidateFee
+    val versions = attempt.candidateTxids.mapNotNull { attempt.inputsOf(it, stored = null) }
+    return releaseConflicts(receipt.inputs, attempt, versions) && fee > attempt.highestCandidateFee
 }
 
 /**
