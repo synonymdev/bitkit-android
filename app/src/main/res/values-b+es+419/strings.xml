@@ -1070,8 +1070,14 @@
     <string name="wallet__balance_unit_switched_title">Cambiado a %1$s</string>
     <string name="wallet__boost">Impulsar</string>
     <string name="wallet__boost_decrease_fee">Reducir comisión</string>
+    <string name="wallet__boost_error_descendant">Un pago posterior usa el cambio de este. Sube la comisión de ese pago en su lugar.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Espera a que se confirme.</string>
+    <string name="wallet__boost_error_funds">Tus ahorros no alcanzan para esta comisión. Elige una más baja.</string>
     <string name="wallet__boost_error_msg">Bitkit no pudo impulsar la transacción.</string>
+    <string name="wallet__boost_error_no_change">Este pago envió todas sus monedas, así que su comisión no se puede subir.</string>
     <string name="wallet__boost_error_title">Impulso fallido</string>
+    <string name="wallet__boost_fee_added">{amount} más que ahora</string>
+    <string name="wallet__boost_fee_changed">La comisión cambió, así que no se envió nada. Revisa la nueva comisión y desliza de nuevo.</string>
     <string name="wallet__boost_fee_custom">Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Establece tu comisión personalizada abajo.</string>
     <string name="wallet__boost_fee_recomended">Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Aquí tienes una recomendación:</string>
     <string name="wallet__boost_increase_fee">Aumentar comisión</string>

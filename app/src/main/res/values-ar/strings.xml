@@ -1040,8 +1040,14 @@
     <string name="wallet__activity_tx_id">معرّف المعاملة</string>
     <string name="wallet__boost">تعزيز</string>
     <string name="wallet__boost_decrease_fee">تقليل الرسوم</string>
+    <string name="wallet__boost_error_descendant">تستخدم دفعة لاحقة باقي هذه الدفعة. ارفع رسوم تلك الدفعة بدلًا من ذلك.</string>
+    <string name="wallet__boost_error_fee_fixed">لا يمكن لـ Bitkit تغيير رسوم هذه الدفعة. انتظر حتى تتأكد.</string>
+    <string name="wallet__boost_error_funds">لا تكفي مدخراتك لدفع هذه الرسوم. اختر رسومًا أقل.</string>
     <string name="wallet__boost_error_msg">تعذر على Bitkit تعزيز المعاملة.</string>
+    <string name="wallet__boost_error_no_change">أرسلت هذه الدفعة كل عملاتها، لذلك لا يمكن رفع رسومها.</string>
     <string name="wallet__boost_error_title">فشل التعزيز</string>
+    <string name="wallet__boost_fee_added">{amount} أكثر من الآن</string>
+    <string name="wallet__boost_fee_changed">تغيرت الرسوم، لذلك لم يُرسل شيء. تحقق من الرسوم الجديدة واسحب مرة أخرى.</string>
     <string name="wallet__boost_fee_custom">قد تتم تسوية معاملتك بشكل أسرع إذا أضفت رسوم شبكة إضافية. عيّن رسومك المخصصة أدناه.</string>
     <string name="wallet__boost_fee_recomended">قد تتم تسوية معاملتك بشكل أسرع إذا أضفت رسوم شبكة إضافية. إليك توصية:</string>
     <string name="wallet__boost_increase_fee">زيادة الرسوم</string>

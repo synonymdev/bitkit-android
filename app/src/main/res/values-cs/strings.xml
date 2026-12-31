@@ -1068,8 +1068,14 @@
     <string name="wallet__balance_unit_switched_title">Přepnuto na %1$s</string>
     <string name="wallet__boost">Posílit</string>
     <string name="wallet__boost_decrease_fee">Snížit poplatek</string>
+    <string name="wallet__boost_error_descendant">Pozdější platba používá drobné z této platby. Zvyšte místo toho poplatek té platby.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit nemůže změnit poplatek této platby. Počkejte, až se potvrdí.</string>
+    <string name="wallet__boost_error_funds">Vaše úspory na tento poplatek nestačí. Zvolte nižší poplatek.</string>
     <string name="wallet__boost_error_msg">Bitkit se nepodařilo posílit transakci.</string>
+    <string name="wallet__boost_error_no_change">Tato platba odeslala všechny své mince, takže její poplatek nelze zvýšit.</string>
     <string name="wallet__boost_error_title">Posílení se nezdařilo</string>
+    <string name="wallet__boost_fee_added">o {amount} více než nyní</string>
+    <string name="wallet__boost_fee_changed">Poplatek se změnil, proto nebylo nic odesláno. Zkontrolujte nový poplatek a přejeďte znovu.</string>
     <string name="wallet__boost_fee_custom">Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Níže si nastavte vlastní poplatek.</string>
     <string name="wallet__boost_fee_recomended">Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Zde je doporučení:</string>
     <string name="wallet__boost_increase_fee">Zvýšit poplatek</string>

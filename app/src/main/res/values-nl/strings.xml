@@ -1061,8 +1061,14 @@
     <string name="wallet__balance_unit_switched_title">Overgeschakeld naar %1$s</string>
     <string name="wallet__boost">Boost</string>
     <string name="wallet__boost_decrease_fee">Vergoeding verlagen</string>
+    <string name="wallet__boost_error_descendant">Een latere betaling gebruikt het wisselgeld van deze. Verhoog in plaats daarvan de kosten van die betaling.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit kan de kosten van deze betaling niet wijzigen. Wacht tot de betaling is bevestigd.</string>
+    <string name="wallet__boost_error_funds">Je spaargeld is niet genoeg voor deze kosten. Kies lagere kosten.</string>
     <string name="wallet__boost_error_msg">Bitkit kon de transactie niet boosten.</string>
+    <string name="wallet__boost_error_no_change">Deze betaling heeft al haar munten verzonden, dus de kosten kunnen niet worden verhoogd.</string>
     <string name="wallet__boost_error_title">Boost mislukt</string>
+    <string name="wallet__boost_fee_added">{amount} meer dan nu</string>
+    <string name="wallet__boost_fee_changed">De kosten zijn gewijzigd, dus er is niets verzonden. Controleer de nieuwe kosten en veeg opnieuw.</string>
     <string name="wallet__boost_fee_custom">Je transactie kan sneller afgehandeld worden als je een extra netwerkvergoeding toevoegt. Stel hieronder je aangepaste vergoeding in.</string>
     <string name="wallet__boost_fee_recomended">Je transactie kan sneller afgehandeld worden als je een extra netwerkvergoeding toevoegt. Hier is een aanbeveling:</string>
     <string name="wallet__boost_increase_fee">Vergoeding verhogen</string>

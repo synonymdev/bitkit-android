@@ -1066,8 +1066,14 @@
     <string name="wallet__balance_unit_switched_title">Passato a %1$s</string>
     <string name="wallet__boost">Potenzia</string>
     <string name="wallet__boost_decrease_fee">Riduci commissione</string>
+    <string name="wallet__boost_error_descendant">Un pagamento successivo usa il resto di questo. Aumenta invece la commissione di quel pagamento.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit non può modificare la commissione di questo pagamento. Attendi la conferma.</string>
+    <string name="wallet__boost_error_funds">I tuoi risparmi non bastano per questa commissione. Scegline una più bassa.</string>
     <string name="wallet__boost_error_msg">Bitkit non è stato in grado di potenziare la transazione.</string>
+    <string name="wallet__boost_error_no_change">Questo pagamento ha inviato tutte le sue monete, quindi la sua commissione non può essere aumentata.</string>
     <string name="wallet__boost_error_title">Potenziamento non riuscito</string>
+    <string name="wallet__boost_fee_added">{amount} in più rispetto a ora</string>
+    <string name="wallet__boost_fee_changed">La commissione è cambiata, quindi non è stato inviato nulla. Controlla la nuova commissione e scorri di nuovo.</string>
     <string name="wallet__boost_fee_custom">La transazione può essere regolata più velocemente se include una commissione di rete aggiuntiva. Imposta la tua tariffa personalizzata qui sotto.</string>
     <string name="wallet__boost_fee_recomended">La transazione può essere regolata più velocemente se includi una fee di rete aggiuntiva. Ecco una raccomandazione:</string>
     <string name="wallet__boost_increase_fee">Aumenta commissione</string>

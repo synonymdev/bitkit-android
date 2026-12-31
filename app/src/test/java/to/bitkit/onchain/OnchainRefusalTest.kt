@@ -65,4 +65,36 @@ class OnchainRefusalTest {
             case(OnchainWalletException.ParentTransactionDropped("parent")).refusalOnSendAgain()?.earlierTxid,
         )
     }
+
+    @Test
+    fun `each error of core has its text on a boost`() {
+        val expected = mapOf(
+            OnchainWalletException.ReplacementFeeTooLow(1_001uL) to
+                OnchainRefusal(R.string.wallet__send_fee_minimum, minFeeRate = 5uL),
+            OnchainWalletException.FeeRateTooLow(1_001uL) to
+                OnchainRefusal(R.string.wallet__send_fee_too_low, minFeeRate = 5uL),
+            OnchainWalletException.TransactionMayFundChannel() to
+                OnchainRefusal(R.string.wallet__boost_error_fee_fixed),
+            OnchainWalletException.TransactionNotOwned() to
+                OnchainRefusal(R.string.wallet__boost_error_fee_fixed),
+            OnchainWalletException.TransactionNotReplaceable() to
+                OnchainRefusal(R.string.wallet__boost_error_fee_fixed),
+            OnchainWalletException.NoChangeOutput() to
+                OnchainRefusal(R.string.wallet__boost_error_no_change),
+            OnchainWalletException.InsufficientFunds() to
+                OnchainRefusal(R.string.wallet__boost_error_funds),
+            OnchainWalletException.TransactionHasDescendant("child") to
+                OnchainRefusal(R.string.wallet__boost_error_descendant, earlierTxid = "child"),
+            OnchainWalletException.UneconomicalOutputs() to
+                OnchainRefusal(R.string.wallet__send_error_coins_not_worth_fee),
+            OnchainWalletException.TooManyUnconfirmedAncestors() to
+                OnchainRefusal(R.string.wallet__send_error_unconfirmed_chain),
+            OnchainWalletException.ParentTransactionDropped("parent") to
+                OnchainRefusal(R.string.wallet__send_error_parent_dropped, earlierTxid = "parent"),
+        )
+        for ((error, refusal) in expected) {
+            assertEquals(refusal, case(error).refusalOnBoost(), error::class.simpleName)
+        }
+        assertNull(case(OnchainWalletException.Connection("refused")).refusalOnBoost())
+    }
 }

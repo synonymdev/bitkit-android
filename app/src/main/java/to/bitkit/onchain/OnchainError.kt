@@ -38,6 +38,9 @@ sealed interface OnchainError {
     data class ParentDropped(val txid: String) : OnchainError
     data object UseCpfp : OnchainError
 
+    /** The payment sent all of its coins and there is no other one that could pay a higher fee. */
+    data object NothingForFee : OnchainError
+
     /** Its fee cannot change, as a channel may wait for exactly this transaction. */
     data object MayFundChannel : OnchainError
     data class HasDescendant(val txid: String) : OnchainError
@@ -98,8 +101,9 @@ sealed interface OnchainError {
 
             is OnchainWalletException.TransactionMayFundChannel -> MayFundChannel
             is OnchainWalletException.TransactionNotOwned,
-            is OnchainWalletException.TransactionNotReplaceable,
-            is OnchainWalletException.NoChangeOutput -> UseCpfp
+            is OnchainWalletException.TransactionNotReplaceable -> UseCpfp
+
+            is OnchainWalletException.NoChangeOutput -> NothingForFee
 
             is OnchainWalletException.TransactionHasDescendant -> HasDescendant(error.descendantTxid)
 
