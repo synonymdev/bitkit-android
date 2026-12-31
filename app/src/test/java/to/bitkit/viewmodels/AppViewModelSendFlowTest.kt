@@ -22650,6 +22650,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the approval to send an earlier payment again pays no send that was opened over it`() = test {
+        val question = earlierQuestion()
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        whenever(earlierPayment.checkSendAgain(question)).thenReturn(Result.success(Unit))
+        stubSuccessfulOnchainSend("bcrt1qother", 1_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.setIsAuthenticated(true)
+        // No swipe was made in this process, as the review in USDT has its own
+        setSendState(SendUiState(paykitUsesUsdt = true, paykitAmount = "5"))
+        assertTrue(sut.asksAboutEarlierPayment())
+        sut.setSendEvent(SendEvent.SendEarlierPaymentAgain)
+        advanceUntilIdle()
+
+        sut.resetSendState()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qother",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        sut.sendEffect.test {
+            repeat(2) {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+            }
+        }
+        verify(earlierPayment, never()).sendAgain(any(), any())
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
     fun `an open earlier send leads to Payment Pending`() = test {
         val txid = "ab".repeat(32)
         askedOnReview(earlierQuestion(EarlierPaymentQuestion.WayOut.ViewPending(txid, 700uL, requestId = null)))
@@ -22902,6 +22936,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(other, sut.sendUiState.value.earlierPaymentQuestion)
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
         verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `an answer to pay anyway does not count where that is not offered any more`() = test {
+        val question = earlierQuestion()
+        askedOnReview(question)
+        // As after a change to Savings, which cannot pay the same address again
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question.copy(canPayAnyway = false))
+
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+
+        assertEquals(question.copy(canPayAnyway = false), sut.sendUiState.value.earlierPaymentQuestion)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `paying anyway approves the fee of the swipe, not one that came in while the question was open`() = test {
+        val address = "bcrt1qfee"
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(earlierQuestion())
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubSuccessfulOnchainSend(address, 1_000u)
+        sut.setIsAuthenticated(true)
+        val state = SendUiState(
+            address = address,
+            amount = 1_000u,
+            isAmountInputValid = true,
+            payMethod = SendMethod.ONCHAIN,
+            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        )
+        setSendState(state)
+        swipeToPay()
+        advanceUntilIdle()
+        setSendState(sut.sendUiState.value.copy(onchainFeeUi = OnchainFeeUi(sats = 700L)))
+
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+        acceptWarnings()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        verifyOnchainSendCount(1, approvedMiningFeeSats = 141uL)
     }
 
     @Test
@@ -25337,7 +25413,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
-    private suspend fun verifyOnchainSendCount(count: Int) {
+    private suspend fun verifyOnchainSendCount(count: Int, approvedMiningFeeSats: ULong? = null) {
         verify(lightningRepo, times(count)).sendOnChain(
             address = any(),
             sats = any(),
@@ -25356,7 +25432,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
-            approvedMiningFeeSats = anyOrNull(),
+            approvedMiningFeeSats = if (approvedMiningFeeSats == null) anyOrNull() else eq(approvedMiningFeeSats),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
         )

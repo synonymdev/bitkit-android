@@ -7433,12 +7433,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onSwipeToPay(session: Long = sendSession) {
+    private fun onSwipeToPay(session: Long = sendSession, isResumed: Boolean = false) {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         // A payment link can open another send at any time, and a swipe pays only the one it was made on.
         if (session != sendSession) return
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
-        swipedOnchainFee = session to _sendUiState.value.onchainFeeUi.sats
+        // The answer to a question goes on with the swipe that led to it, and approves no other fee
+        if (!isResumed || swipedOnchainFee?.first != session) {
+            swipedOnchainFee = session to _sendUiState.value.onchainFeeUi.sats
+        }
         isSwipeUnchecked = true
         sendsEarlierAgain = null
         viewModelScope.launch {
@@ -7579,7 +7582,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun onPayAnyway() {
-        if (takePayAnyway()) onSwipeToPay(sendSession)
+        if (takePayAnyway()) onSwipeToPay(sendSession, isResumed = true)
     }
 
     private fun onDismissEarlierPayment() {
@@ -10831,12 +10834,13 @@ class AppViewModel @Inject constructor(
     private fun onConfirmPay() {
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
         val session = swipedOnchainFee?.first ?: sendSession
-        sendsEarlierAgain?.takeIf { it.session == sendSession && !isSwipeUnchecked }?.let {
+        sendsEarlierAgain?.let {
+            val isApproved = it.session == sendSession && !isSwipeUnchecked
             sendsEarlierAgain = null
-            // Another confirmation needs another swipe
+            // Another confirmation needs another swipe, also for a send that was opened over that approval
             isSwipeUnchecked = true
             _sendUiState.update { state -> state.copy(shouldConfirmPay = false) }
-            sendEarlierPaymentAgain(it)
+            if (isApproved) sendEarlierPaymentAgain(it) else setSendEffect(SendEffect.ReviewAgain)
             return
         }
         // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
@@ -12274,7 +12278,7 @@ private data class EarlierPaymentAnswer(
 ) {
     fun isFor(session: Long, new: NewPayment, question: EarlierPaymentQuestion) =
         session == this.session && new.evidence == this.new.evidence && question.txid == this.question.txid &&
-            question.isReplaced == this.question.isReplaced
+            question.isReplaced == this.question.isReplaced && question.canPayAnyway
 }
 
 /** A Paykit payment routed through a Pubky Swaps provider: the endpoint, the route once quoted, and its provider. */
