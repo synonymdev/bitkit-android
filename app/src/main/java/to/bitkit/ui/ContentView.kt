@@ -1070,7 +1070,6 @@ private fun RootNavHost(
         resetAndRestoreSettings(navController)
         spendingSettings(
             navController,
-            walletViewModel,
             transferViewModel,
         )
         activityItem(activityListViewModel, navController, settingsViewModel)
@@ -1931,7 +1930,6 @@ private fun NavGraphBuilder.resetAndRestoreSettings(
 
 private fun NavGraphBuilder.spendingSettings(
     navController: NavHostController,
-    walletViewModel: WalletViewModel,
     transferViewModel: TransferViewModel,
 ) {
     navigationWithDefaultTransitions<Routes.SpendingSettingsNav>(
