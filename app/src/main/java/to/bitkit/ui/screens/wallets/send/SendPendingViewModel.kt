@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
@@ -65,6 +67,9 @@ class SendPendingViewModel @Inject constructor(
     companion object {
         private const val TAG = "SendPendingViewModel"
         private val ABANDON_CHECK_INTERVAL = 30.seconds
+
+        /** How long the retry waits for the wallet's lowest rate before it starts from the rate it knows. */
+        private val RATE_WAIT = 3.seconds
     }
 
     private val _uiState = MutableStateFlow(SendPendingUiState())
@@ -184,6 +189,23 @@ class SendPendingViewModel @Inject constructor(
         val samePurpose = requestId == null && isTransfer == original.isTransfer &&
             orderId == original.orderId && transferContext == original.transferContext
         return sameOperation && sameWallet && sameCandidateFamily && samePurpose
+    }
+
+    /** The rate the retry is offered at: the wallet is asked first whether the one that is known is enough. */
+    suspend fun findRetryFeeRate(): ULong? {
+        val state = _uiState.value
+        val attempt = state.recoveryAttempt ?: return null
+        val rate = state.retryFeeRate ?: return null
+        _uiState.update { it.copy(isFindingRate = true) }
+        try {
+            // Goes on when the screen is left, as the wallet holds coins until it has answered
+            val answer = viewModelScope.async { lightningRepo.namedRetryFeeRate(attempt, rate) }
+            val named = withTimeoutOrNull(RATE_WAIT) { answer.await() }
+            if (named != null) _uiState.update { it.copy(namedFeeRate = maxOf(it.namedFeeRate, named)) }
+        } finally {
+            _uiState.update { it.copy(isFindingRate = false) }
+        }
+        return _uiState.value.retryFeeRate
     }
 
     fun retryOriginal(
@@ -478,8 +500,10 @@ data class SendPendingUiState(
     val isSpentElsewhere: Boolean = false,
     /** The highest rate a retry from this screen went out at, 0 without one. [recoveryAttempt] can be older. */
     val sentFeeRate: ULong = 0uL,
-    /** The lowest rate the wallet named when it refused a retry, 0 when it named none. */
+    /** The lowest rate the wallet named for a retry, 0 when it named none. */
     val namedFeeRate: ULong = 0uL,
+    /** The wallet is asked for the rate a retry starts from. */
+    val isFindingRate: Boolean = false,
 ) {
     /**
      * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every

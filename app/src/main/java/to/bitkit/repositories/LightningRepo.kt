@@ -3288,6 +3288,10 @@ class LightningRepo @Inject constructor(
         return true
     }
 
+    /** See [OnchainSendCoordinator.namedRetryFeeRate]. Null as well when the wallet cannot tell now. */
+    suspend fun namedRetryFeeRate(attempt: OnchainSendAttempt, feeRateSatsPerVByte: ULong): ULong? =
+        runSuspendCatching { recoveryCoordinator.namedRetryFeeRate(attempt, feeRateSatsPerVByte) }.getOrNull()
+
     suspend fun retryOriginalOnchainSend(
         attemptId: String,
         walletId: String,
@@ -3523,6 +3527,7 @@ class LightningRepo @Inject constructor(
             receipt = prepared.receipt,
             isCurrent = { prepared.isUsable },
             discard = prepared::release,
+            awaitFreed = prepared::releaseAndWait,
         ) { beforeDispatch ->
             runCatching { requireWalletRestoreComplete() }.onFailure {
                 prepared.release()

@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
 import to.bitkit.models.Toast
@@ -173,7 +175,7 @@ fun SendPendingScreen(
             onClose = onClose,
             onViewDetails = onViewDetails,
             canRetry = uiState.canRetry,
-            isRecovering = uiState.isRecovering,
+            isRecovering = uiState.isRecovering || uiState.isFindingRate,
             recoveryError = uiState.abandonErrorMessage() ?: uiState.recoveryErrorMessage(),
             onRetry = onRetry,
             canAbandon = uiState.abandonableAttempt != null,
@@ -273,6 +275,7 @@ private fun RecoveryAuthorization(
 ) {
     var showFeeApproval by remember { mutableStateOf(false) }
     var feeInput by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val settings = settingsViewModel ?: return
     val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
     val pinForPayments by settings.isPinForPaymentsEnabled.collectAsStateWithLifecycle()
@@ -353,8 +356,10 @@ private fun RecoveryAuthorization(
         }
     }
     content {
-        feeInput = uiState.retryFeeRate?.toString().orEmpty()
-        showFeeApproval = true
+        scope.launch {
+            feeInput = viewModel.findRetryFeeRate()?.toString().orEmpty()
+            showFeeApproval = true
+        }
     }
 }
 

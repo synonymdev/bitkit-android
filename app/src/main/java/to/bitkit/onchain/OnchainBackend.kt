@@ -107,6 +107,7 @@ class PreparedOnchainSend(
     val receipt: OnchainPreparedReceipt,
     private val isCurrent: () -> Boolean = { true },
     private val discard: () -> Unit = {},
+    private val awaitFreed: suspend () -> Unit = {},
     private val submit: suspend (beforeDispatch: suspend () -> Unit) -> OnchainSendOutcome,
 ) {
     private val mutex = Mutex()
@@ -133,6 +134,12 @@ class PreparedOnchainSend(
         if (isReleased || !neverSent) return
         isReleased = true
         discard()
+    }
+
+    /** [release], and waits until the wallet has freed the coins, so that they can be prepared again. */
+    suspend fun releaseAndWait() {
+        release()
+        if (isReleased) awaitFreed()
     }
 
     suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
