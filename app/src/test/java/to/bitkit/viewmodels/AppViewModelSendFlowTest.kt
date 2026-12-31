@@ -13060,6 +13060,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a link that waited leads to an open earlier send once and sends nothing`() = test {
+        val shown = mutableListOf<Sheet?>()
+        val input = stubCatchingUpScan()
+        lookForOpenSend = { openAttempt() }
+        whenever(lightningRepo.settleOnchainSend()).doSuspendableAnswer { lookForOpenSend() }
+        backgroundScope.launch { sut.currentSheet.collect { shown += it } }
+        openWaitingLink(input)
+        savingsCaughtUp()
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+
+        sut.sendEffect.test {
+            // The review calls it when it opens
+            sut.leaveReviewIfBlocked()
+            advanceUntilIdle()
+
+            val pending = SendEffect.NavigateToPending("ab".repeat(32), 700, false, isOnchain = true)
+            assertEquals(pending, awaitItem())
+            expectNoEvents()
+        }
+        assertEquals("bcrt1qoriginal", sut.sendUiState.value.address)
+        assertEquals(listOf(Sheet.SavingsWait, Sheet.Send(SendRoute.Confirm)), shown.filterNotNull())
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
     fun `an address in the send sheet waits without a limit and keeps the sheet`() = test {
         val input = stubCatchingUpScan()
         sut.showSheet(Sheet.Send())

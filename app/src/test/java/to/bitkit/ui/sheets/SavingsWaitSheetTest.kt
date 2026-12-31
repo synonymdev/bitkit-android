@@ -44,10 +44,10 @@ class SavingsWaitSheetTest {
 
     @Test
     fun `the send sheet shows the wait at once and for a prepared request only when it is long`() {
-        assertTrue(showsSavingsWait(SavingsWait.STARTED, isPreparingRequest = false, isPastSubmission = false))
-        assertFalse(showsSavingsWait(SavingsWait.STARTED, isPreparingRequest = true, isPastSubmission = false))
-        assertTrue(showsSavingsWait(SavingsWait.LONG, isPreparingRequest = true, isPastSubmission = false))
-        assertFalse(showsSavingsWait(SavingsWait.LONG, isPreparingRequest = false, isPastSubmission = true))
-        assertFalse(showsSavingsWait(SavingsWait.NONE, isPreparingRequest = false, isPastSubmission = false))
+        assertTrue(showsSavingsWait(SavingsWait.STARTED, isPreparingRequest = false, isSending = false))
+        assertFalse(showsSavingsWait(SavingsWait.STARTED, isPreparingRequest = true, isSending = false))
+        assertTrue(showsSavingsWait(SavingsWait.LONG, isPreparingRequest = true, isSending = false))
+        assertFalse(showsSavingsWait(SavingsWait.LONG, isPreparingRequest = false, isSending = true))
+        assertFalse(showsSavingsWait(SavingsWait.NONE, isPreparingRequest = false, isSending = false))
     }
 }
