@@ -297,7 +297,7 @@ class SendConfirmScreenTest {
         }
 
         composeTestRule.onNodeWithTag("GRAB").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Swipe To Subscribe & Pay").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Swipe To Pay").assertDoesNotExist()
     }
 
     @Test

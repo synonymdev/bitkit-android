@@ -1518,7 +1518,6 @@
     <string name="subscriptions__swipe_to_cancel">Swipe To Cancel</string>
     <string name="subscriptions__swipe_to_delete">Swipe To Delete</string>
     <string name="subscriptions__swipe_to_subscribe">Swipe To Subscribe</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Swipe To Subscribe &amp; Pay</string>
     <string name="subscriptions__title">Subscriptions</string>
     <string name="subscriptions__unanswered_description">We haven\'t confirmed this yet. It may still go through. Check the list before you try again.</string>
     <string name="subscriptions__unavailable">This subscription is no longer available.</string>
