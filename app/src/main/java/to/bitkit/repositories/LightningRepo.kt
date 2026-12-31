@@ -586,7 +586,11 @@ class LightningRepo @Inject constructor(
         val state = _lightningState.value.nodeLifecycleState
         if (state.isRunningOrStarting() || state is NodeLifecycleState.Stopping) return@synchronized
         if (stateBeforeOpening == null) stateBeforeOpening = state
-        setInitNodeLifecycleState()
+        // A wallet that is being created or restored stays one
+        if (state is NodeLifecycleState.Initializing) return@synchronized
+        _lightningState.update {
+            it.copy(nodeLifecycleState = NodeLifecycleState.Initializing, isOpeningForStart = true)
+        }
     }
 
     // A start that was refused or cancelled before the node's own setup leaves the state it found
@@ -596,7 +600,11 @@ class LightningRepo @Inject constructor(
         val before = stateBeforeOpening ?: return@synchronized
         stateBeforeOpening = null
         _lightningState.update {
-            if (it.nodeLifecycleState is NodeLifecycleState.Initializing) it.copy(nodeLifecycleState = before) else it
+            val state = it.nodeLifecycleState
+            it.copy(
+                nodeLifecycleState = if (state is NodeLifecycleState.Initializing) before else state,
+                isOpeningForStart = false,
+            )
         }
     }
 
@@ -1123,7 +1131,9 @@ class LightningRepo @Inject constructor(
     private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
 
     fun setInitNodeLifecycleState() {
-        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Initializing) }
+        _lightningState.update {
+            it.copy(nodeLifecycleState = NodeLifecycleState.Initializing, isOpeningForStart = false)
+        }
     }
 
     /**
@@ -3278,6 +3288,10 @@ class LightningRepo @Inject constructor(
         return true
     }
 
+    /** See [OnchainSendCoordinator.namedRetryFeeRate]. Null as well when the wallet cannot tell now. */
+    suspend fun namedRetryFeeRate(attempt: OnchainSendAttempt, feeRateSatsPerVByte: ULong): ULong? =
+        runSuspendCatching { recoveryCoordinator.namedRetryFeeRate(attempt, feeRateSatsPerVByte) }.getOrNull()
+
     suspend fun retryOriginalOnchainSend(
         attemptId: String,
         walletId: String,
@@ -3513,6 +3527,7 @@ class LightningRepo @Inject constructor(
             receipt = prepared.receipt,
             isCurrent = { prepared.isUsable },
             discard = prepared::release,
+            awaitFreed = prepared::releaseAndWait,
         ) { beforeDispatch ->
             runCatching { requireWalletRestoreComplete() }.onFailure {
                 prepared.release()
@@ -4676,7 +4691,14 @@ data class LightningState(
     val hasChainSourceConnected: Boolean = false,
     val lastSyncError: Throwable? = null,
     val lastSuccessfulSyncAt: Long? = null,
+
+    /** Whether a start of the node waits for the wallet to open, or to try again. Nothing is created or restored. */
+    val isOpeningForStart: Boolean = false,
 ) {
+    /** Whether a wallet is being created or restored, which has a screen of its own. */
+    val isSettingUpWallet: Boolean
+        get() = nodeLifecycleState is NodeLifecycleState.Initializing && !isOpeningForStart
+
     fun block(): BestBlock? = nodeStatus?.currentBestBlock
 
     /**
