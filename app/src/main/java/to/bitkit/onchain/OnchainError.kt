@@ -18,13 +18,22 @@ sealed interface OnchainError {
 
     /** The lowest rate that replaces what a node may still hold, in sat/vB rounded up and in the wallet's own unit. */
     data class ReplacementFeeTooLow(val minSatsPerVByte: ULong, val minSatPerKwu: ULong) : OnchainError
+
+    /** The lowest rate a node takes, in sat/vB rounded up. */
+    data class FeeRateTooLow(val minSatsPerVByte: ULong) : OnchainError
     data object CoinsNotWorthFee : OnchainError
     data object CoinsChanged : OnchainError
+
+    /** Another payment spent the coins of the one that was to be sent again. */
+    data object CoinsSpent : OnchainError
     data object TooManyUnconfirmed : OnchainError
     data class UnsettledPayment(val txid: String) : OnchainError
     data class DroppedPayment(val txid: String) : OnchainError
     data class ParentDropped(val txid: String) : OnchainError
     data object UseCpfp : OnchainError
+
+    /** Its fee cannot change, as a channel may wait for exactly this transaction. */
+    data object MayFundChannel : OnchainError
     data class HasDescendant(val txid: String) : OnchainError
     data class Refused(val reason: String) : OnchainError
     data object Gone : OnchainError
@@ -63,11 +72,13 @@ sealed interface OnchainError {
 
             is OnchainWalletException.AmountBelowDust -> AmountBelowDust(error.minSats)
             is OnchainWalletException.ReplacementFeeTooLow -> replacementFeeTooLow(error.minSatPerKwu)
-            is OnchainWalletException.FeeRateTooLow -> replacementFeeTooLow(error.minSatPerKwu)
+            is OnchainWalletException.FeeRateTooLow ->
+                FeeRateTooLow(OnchainFeeRate(error.minSatPerKwu).toSatsPerVByteCeil())
+
             is OnchainWalletException.UneconomicalOutputs -> CoinsNotWorthFee
 
+            is OnchainWalletException.InputsAlreadySpent -> CoinsSpent
             is OnchainWalletException.UtxoNotSpendable,
-            is OnchainWalletException.InputsAlreadySpent,
             is OnchainWalletException.PreparedSendExpired,
             is OnchainWalletException.PreparedSendCancelled -> CoinsChanged
 
@@ -77,7 +88,7 @@ sealed interface OnchainError {
             is OnchainWalletException.DroppedBroadcastPaysAddress -> DroppedPayment(error.txid)
             is OnchainWalletException.ParentTransactionDropped -> ParentDropped(error.parentTxid)
 
-            is OnchainWalletException.TransactionMayFundChannel,
+            is OnchainWalletException.TransactionMayFundChannel -> MayFundChannel
             is OnchainWalletException.TransactionNotOwned,
             is OnchainWalletException.TransactionNotReplaceable,
             is OnchainWalletException.NoChangeOutput -> UseCpfp

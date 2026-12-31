@@ -1113,6 +1113,7 @@
     <string name="wallet__onchain_cancel_wait">Vaše bitcoiny jsou v bezpečí. Bitkit kontroluje vaše dřívější platby. Nechte aplikaci otevřenou a zrušte tuto platbu, až kontrola skončí.</string>
     <string name="wallet__onchain_catching_up">Vaše bitcoiny jsou v bezpečí. Vaše úspory se stále synchronizují. Až synchronizace skončí, můžete z úspor odesílat.</string>
     <string name="wallet__onchain_keep_open">Bitkit kontroluje vaše dřívější platby. Nechte aplikaci otevřenou, dokud kontrola neskončí.</string>
+    <string name="wallet__onchain_rejected">Síť tuto transakci odmítla, takže nic nebylo odesláno. Zkontrolujte poplatek a zkuste to znovu.</string>
     <string name="wallet__onchain_unavailable">Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Restartujte Bitkit a zkuste to znovu.</string>
     <string name="wallet__onchain_unavailable_storage">Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Uvolněte místo v úložišti a restartujte Bitkit.</string>
     <string name="wallet__payment_received">bitcoin přijatý</string>
@@ -1144,6 +1145,10 @@
     <string name="wallet__selection_total_selected">Celkem vybráno</string>
     <string name="wallet__send">Odeslat</string>
     <string name="wallet__send_address_placeholder">Zadejte fakturu, adresu nebo profilový klíč.</string>
+    <string name="wallet__send_again_coins_spent">Tyto mince použila jiná platba, proto tuto nelze odeslat znovu. Počkejte, až bude ta druhá potvrzena.</string>
+    <string name="wallet__send_again_later">Mince této platby se právě používají. Zkuste to za chvíli znovu.</string>
+    <string name="wallet__send_again_not_dropped">Stav této platby se změnil, proto nebyla odeslána znovu.</string>
+    <string name="wallet__send_again_refused">Síť tuto transakci odmítla. Její poplatek je možná příliš nízký.</string>
     <string name="wallet__send_amount">Množství bitcoinu</string>
     <string name="wallet__send_available">K dispozici</string>
     <string name="wallet__send_available_spending">Dostupné (k útratě)</string>
@@ -1158,9 +1163,14 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Zdá se, že posíláte více než 50 % svého zůstatku USDT. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog3">Zdá se, že transakční poplatek přesahuje 50 % částky, kterou odesíláte. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog4">Transakční poplatek se zdá být vyšší než $10. Přejete si pokračovat?</string>
+    <string name="wallet__send_dropped_prompt_view">Zobrazit předchozí platbu</string>
+    <string name="wallet__send_error_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Požádejte o novou adresu nebo to zkuste znovu asi za hodinu.</string>
+    <string name="wallet__send_error_coins_not_worth_fee">Při tomto poplatku stojí odeslání mincí víc, než kolik mají hodnotu. Zvolte nižší poplatek.</string>
     <string name="wallet__send_error_create_tx">Transakci se nepodařilo provést. Zkuste to prosím znovu.</string>
+    <string name="wallet__send_error_parent_dropped">Nejdříve odešlete znovu předchozí platbu, na které tato závisí.</string>
     <string name="wallet__send_error_support">Kontaktovat podporu</string>
     <string name="wallet__send_error_tx_failed">Transakce selhala</string>
+    <string name="wallet__send_error_unconfirmed_chain">Těmto mincím předchází příliš mnoho nepotvrzených transakcí. Počkejte na potvrzení a zkuste to znovu.</string>
     <string name="wallet__send_fee_and_speed">Rychlost a poplatek</string>
     <string name="wallet__send_fee_changed_not_sent">Síťový poplatek je vyšší než ten, který jste potvrdili, takže platba nebyla odeslána. Zkuste to prosím znovu.</string>
     <string name="wallet__send_amount_changed">Z úspor lze nyní odeslat {amount}, ne částku, která byla původně zobrazena. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.</string>
@@ -1169,7 +1179,9 @@
     <string name="wallet__send_fee_error">Neplatný poplatek</string>
     <string name="wallet__send_fee_error_max">Poplatek nelze dále zvýšit. Jinak by přesáhl polovinu aktuálního vstupního zůstatku.</string>
     <string name="wallet__send_fee_error_min">Není možné poplatek dále snížit.</string>
+    <string name="wallet__send_fee_minimum">Tato platba nahrazuje předchozí a potřebuje alespoň {rate} sat/vB. Nic nebylo odesláno.</string>
     <string name="wallet__send_fee_speed">Rychlost</string>
+    <string name="wallet__send_fee_too_low">Tento poplatek je příliš nízký. Použijte alespoň {rate} sat/vB.</string>
     <string name="wallet__send_fee_total">₿ {feeSats} za tuto transakci</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} za tuto transakci ({fiatSymbol}{fiatFormatted} ).</string>
     <string name="wallet__send_instant_failed">Platba se nezdařila</string>
@@ -1197,6 +1209,10 @@
     <string name="wallet__send_pending__nav_title">Platba čeká na vyřízení</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Placení\n&lt;accent&gt;faktury...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_address_dropped">Předchozí platbu na tuto adresu síť zahodila. Nejdříve odešlete znovu tu.</string>
+    <string name="wallet__send_retry_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Zkuste to znovu za několik minut.</string>
+    <string name="wallet__send_retry_fee_fixed">Bitkit nemůže změnit poplatek této platby. Odešlete ji znovu se stejným poplatkem nebo počkejte na potvrzení.</string>
+    <string name="wallet__send_retry_fee_minimum">Tento nový pokus potřebuje alespoň {rate} sat/vB. První platba stále může projít.</string>
     <string name="wallet__send_retry_not_sent">Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jiným způsobem, zkontrolujte to znovu.</string>
     <string name="wallet__send_review">Potvrdit</string>
     <string name="wallet__send_sent">bitcoin odeslán</string>
@@ -1852,7 +1868,8 @@
     <string name="wallet__send_pending__onchain_description">Výsledek transakce není vyřešen. Před dalším pokusem zkontrolujte její stav. Ostatní platby zůstávají zablokované. Je-li k dispozici, použijte Zopakovat původní platbu a autorizujte poplatek pro stejnou platbu.</string>
     <string name="wallet__send_pending__refusal">Odeslání do sítě odmítnuto: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizovat opakování</string>
-    <string name="wallet__send_pending__retry_description">Zopakujte původní platbu se stejnou částkou a vstupy. Zadejte sazbu poplatku, kterou autorizujete, v sat/vB. Vyšší poplatek nemusí být možný; Bitkit nikdy nesníží platbu ani nepřidá další vstupy.</string>
+    <string name="wallet__send_pending__retry_description">Zadejte sazbu poplatku v sat/vB, kterou schvalujete. Částka pro příjemce se nezmění. Tím nemůže vzniknout samostatná platba.</string>
+    <string name="wallet__send_pending__retry_description_max">Zadejte sazbu poplatku v sat/vB, kterou schvalujete. Při jiném poplatku může příjemce dostat jinou částku. Bitkit ji nejdříve zobrazí.</string>
     <string name="wallet__send_pending__retry_error">Původní platbu se nepodařilo zopakovat. Její prostředky zůstávají chráněny. Na zvolený poplatek nemusí být dostatek prostředků. Zkuste jiný poplatek nebo zkontrolujte stav transakce.</string>
     <string name="wallet__send_pending__retry_invalid_fee">Zadejte platnou kladnou sazbu poplatku v sat/vB.</string>
     <string name="wallet__send_pending__retry_title">Zopakovat původní platbu</string>

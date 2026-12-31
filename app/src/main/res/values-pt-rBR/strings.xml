@@ -1115,6 +1115,7 @@
     <string name="wallet__onchain_cancel_wait">Seus bitcoins estão seguros. O Bitkit está verificando seus pagamentos anteriores. Mantenha o aplicativo aberto e cancele este pagamento quando terminar.</string>
     <string name="wallet__onchain_catching_up">Seus bitcoins estão seguros. Sua poupança ainda está sincronizando. Você poderá enviar da poupança quando terminar.</string>
     <string name="wallet__onchain_keep_open">O Bitkit está verificando seus pagamentos anteriores. Mantenha o aplicativo aberto até terminar.</string>
+    <string name="wallet__onchain_rejected">A rede recusou esta transação, então nada foi enviado. Verifique a taxa e tente novamente.</string>
     <string name="wallet__onchain_unavailable">Não é possível abrir sua poupança no momento. Seus bitcoins estão seguros. Reinicie o Bitkit para tentar novamente.</string>
     <string name="wallet__onchain_unavailable_storage">Não é possível abrir sua poupança no momento. Seus bitcoins estão seguros. Libere espaço de armazenamento e reinicie o Bitkit.</string>
     <string name="wallet__payment_received">Bitcoin Recebido</string>
@@ -1146,6 +1147,10 @@
     <string name="wallet__selection_total_selected">Total selecionado</string>
     <string name="wallet__send">Enviar</string>
     <string name="wallet__send_address_placeholder">Inserir um invoice, endereço ou código de perfil</string>
+    <string name="wallet__send_again_coins_spent">Outro pagamento usou essas moedas, então este não pode ser enviado novamente. Aguarde até que o outro seja confirmado.</string>
+    <string name="wallet__send_again_later">As moedas deste pagamento estão em uso. Tente novamente daqui a pouco.</string>
+    <string name="wallet__send_again_not_dropped">O status deste pagamento mudou, então não foi enviado novamente.</string>
+    <string name="wallet__send_again_refused">A rede recusou esta transação. A taxa pode ser baixa demais.</string>
     <string name="wallet__send_amount">Quantidade de Bitcoin</string>
     <string name="wallet__send_available">Disponível</string>
     <string name="wallet__send_available_spending">Disponível (gastos)</string>
@@ -1160,9 +1165,14 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Parece que você está enviando mais de 50% do seu saldo de USDT. Deseja continuar?</string>
     <string name="wallet__send_dialog3">A taxa de transação parece ser superior a 50% do valor que você está enviando. Deseja continuar?</string>
     <string name="wallet__send_dialog4">A taxa de transação parece ser superior a US$ 10. Deseja continuar?</string>
+    <string name="wallet__send_dropped_prompt_view">Ver o pagamento anterior</string>
+    <string name="wallet__send_error_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Peça um novo endereço ou tente novamente em cerca de uma hora.</string>
+    <string name="wallet__send_error_coins_not_worth_fee">Com esta taxa, enviar as moedas custa mais do que elas valem. Escolha uma taxa mais baixa.</string>
     <string name="wallet__send_error_create_tx">Não foi possível transmitir a transação. Por favor, tente novamente.</string>
+    <string name="wallet__send_error_parent_dropped">Envie primeiro novamente o pagamento anterior de que este depende.</string>
     <string name="wallet__send_error_support">Suporte</string>
     <string name="wallet__send_error_tx_failed">Falha na Transação</string>
+    <string name="wallet__send_error_unconfirmed_chain">Há transações não confirmadas demais antes destas moedas. Aguarde uma confirmação e tente novamente.</string>
     <string name="wallet__send_fee_and_speed">Taxa e velocidade</string>
     <string name="wallet__send_fee_changed_not_sent">A taxa de rede é maior do que a que você confirmou, então o pagamento não foi enviado. Por favor, tente novamente.</string>
     <string name="wallet__send_amount_changed">A poupança agora pode enviar {amount}, e não o valor exibido inicialmente. Nada foi enviado. Deslize novamente para confirmar.</string>
@@ -1171,7 +1181,9 @@
     <string name="wallet__send_fee_error">Taxa Inválida</string>
     <string name="wallet__send_fee_error_max">Não é possível aumentar mais a taxa. Caso contrário, excederá metade do saldo de entrada atual.</string>
     <string name="wallet__send_fee_error_min">Não é possível reduzir ainda mais a taxa.</string>
+    <string name="wallet__send_fee_minimum">Este pagamento substitui um anterior e precisa de pelo menos {rate} sat/vB. Nada foi enviado.</string>
     <string name="wallet__send_fee_speed">Velocidade</string>
+    <string name="wallet__send_fee_too_low">Esta taxa é baixa demais. Use pelo menos {rate} sat/vB.</string>
     <string name="wallet__send_fee_total">₿ {feeSats} para esta transação</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} para esta transação ({fiatSymbol}{fiatFormatted} )</string>
     <string name="wallet__send_instant_failed">Pagamento Falhou</string>
@@ -1199,6 +1211,10 @@
     <string name="wallet__send_pending__nav_title">Pagamento Pendente</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagando \n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_address_dropped">Um pagamento anterior para este endereço foi descartado pela rede. Envie primeiro esse novamente.</string>
+    <string name="wallet__send_retry_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Tente novamente em alguns minutos.</string>
+    <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o de novo com a mesma taxa ou aguarde a confirmação.</string>
+    <string name="wallet__send_retry_fee_minimum">Esta nova tentativa precisa de pelo menos {rate} sat/vB. O primeiro pagamento ainda pode ser concluído.</string>
     <string name="wallet__send_retry_not_sent">Esta tentativa não foi enviada. Seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.</string>
     <string name="wallet__send_review">Confirmar</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
@@ -1850,7 +1866,8 @@
     <string name="wallet__send_pending__onchain_description">O resultado da transação não foi resolvido. Verifique o status dela antes de tentar novamente. Outros pagamentos continuam bloqueados. Se disponível, use Tentar novamente o pagamento original para autorizar uma taxa para o mesmo pagamento.</string>
     <string name="wallet__send_pending__refusal">Transmissão recusada: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizar nova tentativa</string>
-    <string name="wallet__send_pending__retry_description">Tente novamente o pagamento original usando o mesmo valor e as mesmas entradas. Digite a taxa que você autoriza em sat/vB. Uma taxa maior pode não estar disponível; a Bitkit nunca reduzirá o pagamento nem adicionará outras entradas.</string>
+    <string name="wallet__send_pending__retry_description">Insira a taxa que autoriza em sat/vB. O valor do destinatário não muda. Isto não pode criar um pagamento separado.</string>
+    <string name="wallet__send_pending__retry_description_max">Insira a taxa que autoriza em sat/vB. Com outra taxa, o destinatário pode receber um valor diferente. O Bitkit mostra esse valor primeiro.</string>
     <string name="wallet__send_pending__retry_error">Não foi possível tentar novamente o pagamento original. Os fundos dele continuam protegidos. Pode não haver fundos suficientes para a taxa escolhida. Tente outra taxa ou verifique o status da transação.</string>
     <string name="wallet__send_pending__retry_invalid_fee">Digite uma taxa positiva válida em sat/vB.</string>
     <string name="wallet__send_pending__retry_title">Tentar novamente o pagamento original</string>

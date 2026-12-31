@@ -49,6 +49,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.textOf
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.PendingPaymentResolution
@@ -176,6 +177,8 @@ fun SendPendingScreen(
             isRecovering = uiState.isRecovering,
             recoveryError = uiState.abandonErrorMessage() ?: uiState.recoveryErrorMessage(),
             onRetry = onRetry,
+            onViewEarlier = uiState.refusingActivityId?.takeIf { uiState.coreRefusal?.earlierTxid != null }
+                ?.let { activityId -> { onViewDetails(activityId) } },
             canAbandon = uiState.abandonableAttempt != null,
             isAbandoning = uiState.isAbandoning,
             onAbandon = { showAbandonConfirmation = true },
@@ -255,6 +258,7 @@ private fun SendPendingUiState.recoveryErrorMessage(): String? = when {
     retryRefusal != null ->
         LocalContext.current.refusalText(stringResource(R.string.wallet__send_retry_not_sent), retryRefusal.wait)
 
+    coreRefusal != null -> LocalContext.current.textOf(coreRefusal)
     recoveryError == null -> null
     invalidFeeRate -> stringResource(R.string.wallet__send_pending__retry_invalid_fee)
     else -> stringResource(R.string.wallet__send_pending__retry_error)
@@ -378,7 +382,16 @@ private fun RecoveryFeeDialog(
         properties = DialogProperties(),
     ) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            BodyM(stringResource(R.string.wallet__send_pending__retry_description), color = Colors.White64)
+            BodyM(
+                stringResource(
+                    if (original.isMaxAmount) {
+                        R.string.wallet__send_pending__retry_description_max
+                    } else {
+                        R.string.wallet__send_pending__retry_description
+                    }
+                ),
+                color = Colors.White64,
+            )
             VerticalSpacer(16.dp)
             RecoveryRecipient(original.address, original.amountSats.toLong())
             VerticalSpacer(16.dp)
@@ -423,6 +436,7 @@ internal fun SendPendingContent(
     isRecovering: Boolean = false,
     recoveryError: String? = null,
     onRetry: () -> Unit = {},
+    onViewEarlier: (() -> Unit)? = null,
     canAbandon: Boolean = false,
     isAbandoning: Boolean = false,
     onAbandon: () -> Unit = {},
@@ -483,6 +497,16 @@ internal fun SendPendingContent(
                 VerticalSpacer(16.dp)
             }
             VerticalSpacer(16.dp)
+            onViewEarlier?.let {
+                SecondaryButton(
+                    text = stringResource(R.string.wallet__send_dropped_prompt_view),
+                    onClick = it,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ViewEarlierPayment")
+                )
+                VerticalSpacer(16.dp)
+            }
             if (canRetry) {
                 SecondaryButton(
                     text = stringResource(R.string.wallet__send_pending__retry_title),

@@ -29,6 +29,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadinessState
@@ -40,6 +41,7 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.refusalOnRetry
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainOpenPayment
@@ -749,6 +751,47 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.uiState.value.retryRefusal)
         assertEquals("no fee rate", sut.uiState.value.recoveryError)
+    }
+
+    @Test
+    fun `each refusal of a retry is told by its text, its rate and the payment it names`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val earlier = mock<OnchainActivity> { on { id } doReturn "earlier" }
+        whenever(activityRepo.getOnchainActivityByTxId(eq("tx"), any())).thenReturn(earlier)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        val errors = listOf(
+            OnchainWalletException.ReplacementFeeTooLow(5_001uL),
+            OnchainWalletException.FeeRateTooLow(6_001uL),
+            OnchainWalletException.TooManyUnconfirmedAncestors(),
+            OnchainWalletException.UneconomicalOutputs(),
+            OnchainWalletException.TransactionMayFundChannel(),
+        )
+        for (error in errors) {
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(OnchainSendNotDispatchedError(error)) }
+            advanceUntilIdle()
+            val refusal = requireNotNull(OnchainError.of(error)?.refusalOnRetry())
+            assertEquals(refusal, sut.uiState.value.coreRefusal)
+            assertTrue(sut.uiState.value.canRetry)
+        }
+        assertEquals(25uL, sut.uiState.value.namedFeeRate)
+
+        val blocking = listOf(
+            OnchainWalletException.UnsettledBroadcastPaysAddress("tx"),
+            OnchainWalletException.DroppedBroadcastPaysAddress("tx"),
+            OnchainWalletException.ParentTransactionDropped("tx"),
+        )
+        for (error in blocking) {
+            sut.initOnchain(original.txid, amount)
+            advanceUntilIdle()
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(OnchainSendNotDispatchedError(error)) }
+            advanceUntilIdle()
+            assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+            assertEquals("earlier", sut.uiState.value.refusingActivityId)
+            // The same retry would fail again
+            assertFalse(sut.uiState.value.canRetry)
+        }
     }
 
     @Test

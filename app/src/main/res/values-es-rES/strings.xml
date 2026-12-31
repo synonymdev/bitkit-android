@@ -1111,6 +1111,7 @@
     <string name="wallet__onchain_cancel_wait">Tus bitcoins están seguros. Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta y cancela este pago cuando termine.</string>
     <string name="wallet__onchain_catching_up">Tus bitcoins están seguros. Tus ahorros aún se están sincronizando. Podrás enviar desde tus ahorros cuando termine.</string>
     <string name="wallet__onchain_keep_open">Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta hasta que termine.</string>
+    <string name="wallet__onchain_rejected">La red rechazó esta transacción, así que no se envió nada. Comprueba la comisión e inténtalo de nuevo.</string>
     <string name="wallet__onchain_unavailable">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Reinicia Bitkit para volver a intentarlo.</string>
     <string name="wallet__onchain_unavailable_storage">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Libera espacio de almacenamiento y reinicia Bitkit.</string>
     <string name="wallet__payment_received">Bitcoin recibido</string>
@@ -1142,6 +1143,10 @@
     <string name="wallet__selection_total_selected">Total seleccionado</string>
     <string name="wallet__send">Enviar</string>
     <string name="wallet__send_address_placeholder">Introduce una factura, dirección o clave de perfil</string>
+    <string name="wallet__send_again_coins_spent">Otro pago usó estas monedas, así que este no se puede enviar de nuevo. Espera a que el otro se confirme.</string>
+    <string name="wallet__send_again_later">Las monedas de este pago están en uso. Inténtalo de nuevo en un momento.</string>
+    <string name="wallet__send_again_not_dropped">El estado de este pago cambió, así que no se envió de nuevo.</string>
+    <string name="wallet__send_again_refused">La red rechazó esta transacción. Es posible que su comisión sea demasiado baja.</string>
     <string name="wallet__send_amount">Cantidad de Bitcoin</string>
     <string name="wallet__send_amount_changed">Los ahorros ahora pueden enviar {amount}, no lo que se mostró al principio. No se ha enviado nada. Desliza de nuevo para confirmar.</string>
     <string name="wallet__send_amount_changed_title">El importe ha cambiado</string>
@@ -1158,16 +1163,23 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Parece que está enviando más del 50% de su saldo de USDT. ¿Desea continuar?</string>
     <string name="wallet__send_dialog3">La comisión de transacción parece ser superior al 50% del importe que está enviando. ¿Desea continuar?</string>
     <string name="wallet__send_dialog4">La comisión de transacción parece ser superior a 10 dólares. ¿Desea continuar?</string>
+    <string name="wallet__send_dropped_prompt_view">Ver el pago anterior</string>
+    <string name="wallet__send_error_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Pide una dirección nueva o inténtalo de nuevo en una hora aproximadamente.</string>
+    <string name="wallet__send_error_coins_not_worth_fee">Con esta comisión, enviar las monedas cuesta más de lo que valen. Elige una comisión más baja.</string>
     <string name="wallet__send_error_create_tx">No se pudo emitir la transacción. Por favor, inténtalo de nuevo.</string>
+    <string name="wallet__send_error_parent_dropped">Primero envía de nuevo el pago anterior del que depende este.</string>
     <string name="wallet__send_error_support">Contactar con el servicio de asistencia</string>
     <string name="wallet__send_error_tx_failed">Transacción ha fallado</string>
+    <string name="wallet__send_error_unconfirmed_chain">Hay demasiadas transacciones sin confirmar antes de estas monedas. Espera una confirmación e inténtalo de nuevo.</string>
     <string name="wallet__send_fee_and_speed">Velocidad y tarifa</string>
     <string name="wallet__send_fee_changed_not_sent">La comisión de red es más alta que la que confirmaste, por lo que el pago no se envió. Por favor, inténtalo de nuevo.</string>
     <string name="wallet__send_fee_custom">Fijar tarifa personalizada</string>
     <string name="wallet__send_fee_error">Comisión inválida</string>
     <string name="wallet__send_fee_error_max">No se puede aumentar más la comisión. De lo contrario, excederá la mitad del saldo de entrada actual.</string>
     <string name="wallet__send_fee_error_min">No se puede reducir más la comisión.</string>
+    <string name="wallet__send_fee_minimum">Este pago reemplaza a uno anterior y necesita al menos {rate} sat/vB. No se envió nada.</string>
     <string name="wallet__send_fee_speed">Velocidad</string>
+    <string name="wallet__send_fee_too_low">Esta comisión es demasiado baja. Usa al menos {rate} sat/vB.</string>
     <string name="wallet__send_fee_total">₿ {feeSats} para esta transacción</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} para esta transacción ({fiatSymbol}{fiatFormatted})</string>
     <string name="wallet__send_instant_failed">Pago fallido</string>
@@ -1193,6 +1205,10 @@
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagando\n&lt;accent&gt;factura...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_address_dropped">La red descartó un pago anterior a esta dirección. Envía primero ese de nuevo.</string>
+    <string name="wallet__send_retry_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Inténtalo de nuevo en unos minutos.</string>
+    <string name="wallet__send_retry_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.</string>
+    <string name="wallet__send_retry_fee_minimum">Este reintento necesita al menos {rate} sat/vB. El primer pago todavía puede completarse.</string>
     <string name="wallet__send_retry_not_sent">Este intento no se envió. Tu primer pago todavía puede completarse. Compruébalo de nuevo antes de pagar de otra forma.</string>
     <string name="wallet__send_review">Confirmar</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
@@ -1848,7 +1864,8 @@
     <string name="wallet__send_pending__onchain_description">El resultado de la transacción está sin resolver. Comprueba su estado antes de volver a intentarlo. Los demás pagos siguen bloqueados. Si está disponible, usa Reintentar el pago original para autorizar una comisión para el mismo pago.</string>
     <string name="wallet__send_pending__refusal">Difusión rechazada: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizar reintento</string>
-    <string name="wallet__send_pending__retry_description">Reintenta el pago original con la misma cantidad y las mismas entradas. Introduce la tasa de comisión que autorizas en sat/vB. Puede que no haya una comisión más alta disponible; Bitkit nunca reducirá el pago ni añadirá otras entradas.</string>
+    <string name="wallet__send_pending__retry_description">Introduce la tasa de comisión que autorizas en sat/vB. El importe del destinatario no cambia. Esto no puede crear un pago separado.</string>
+    <string name="wallet__send_pending__retry_description_max">Introduce la tasa de comisión que autorizas en sat/vB. Con otra comisión, el destinatario puede recibir un importe distinto. Bitkit lo muestra primero.</string>
     <string name="wallet__send_pending__retry_error">No se pudo reintentar el pago original. Tus fondos siguen protegidos. Puede que no haya fondos suficientes para la comisión elegida. Prueba otra comisión o comprueba el estado de la transacción.</string>
     <string name="wallet__send_pending__retry_invalid_fee">Introduce una tasa de comisión positiva válida en sat/vB.</string>
     <string name="wallet__send_pending__retry_title">Reintentar el pago original</string>

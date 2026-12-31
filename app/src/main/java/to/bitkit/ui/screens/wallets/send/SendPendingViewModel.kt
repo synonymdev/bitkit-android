@@ -29,6 +29,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainRefusal
 import to.bitkit.onchain.OnchainScanHold
 import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
@@ -36,6 +37,7 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.refusalOnRetry
 import to.bitkit.onchain.waitAfter
 import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
@@ -204,7 +206,14 @@ class SendPendingViewModel @Inject constructor(
         val original = _uiState.value.recoveryAttempt ?: return
         if (_uiState.value.isRecovering) return
         if (!OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte)) {
-            _uiState.update { it.copy(invalidFeeRate = true, recoveryError = "invalid fee rate", retryRefusal = null) }
+            _uiState.update {
+                it.copy(
+                    invalidFeeRate = true,
+                    recoveryError = "invalid fee rate",
+                    retryRefusal = null,
+                    coreRefusal = null,
+                )
+            }
             return
         }
         val wait = onchainReadiness.waitForUser()
@@ -213,7 +222,13 @@ class SendPendingViewModel @Inject constructor(
             return
         }
         _uiState.update {
-            it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false, retryRefusal = null)
+            it.copy(
+                isRecovering = true,
+                recoveryError = null,
+                invalidFeeRate = false,
+                retryRefusal = null,
+                coreRefusal = null,
+            )
         }
         isNextApprovalDeclined = false
         viewModelScope.launch {
@@ -224,29 +239,36 @@ class SendPendingViewModel @Inject constructor(
                         ?.takeIf {
                             it.hasPositiveEvidence && it.localFollowupComplete && it.matchesOriginalRoute(original)
                         }
+                    val refusedFor = when (outcome) {
+                        is OnchainSendOutcome.Rejected -> outcome.reason
+                        is OnchainSendOutcome.Unknown -> outcome.refusal
+                        is OnchainSendOutcome.Accepted -> null
+                    }
                     _uiState.update {
                         if (it.recoveredTxid != null || it.recoveredTransfer != null) return@update it
                         it.copy(
                             recoveredTxid = completed?.txid.takeUnless { original.isTransfer },
                             recoveredTransfer = completed?.takeIf { original.isTransfer },
                             recoveryAttempt = if (completed != null) null else it.recoveryAttempt,
-                            recoveryError = when (outcome) {
-                                is OnchainSendOutcome.Rejected -> outcome.reason
-                                is OnchainSendOutcome.Unknown -> outcome.refusal
-                                is OnchainSendOutcome.Accepted -> null
-                            },
+                            recoveryError = refusedFor,
+                            coreRefusal = refusedFor?.let { reason -> OnchainError.Refused(reason).refusalOnRetry() },
                             currentTxid = completed?.txid ?: outcome.txid,
                             sentFeeRate = maxOf(it.sentFeeRate, feeRateSatsPerVByte),
                         )
                     }
                 }.onFailure { error ->
-                    val namedRate = (OnchainError.of(error) as? OnchainError.ReplacementFeeTooLow)?.minSatsPerVByte
+                    val refusal = OnchainError.of(error)?.refusalOnRetry()
+                    val earlierActivity = refusal?.earlierTxid?.let { txid ->
+                        runSuspendCatching { activityRepo.getOnchainActivityByTxId(txid) }.getOrNull()
+                    }
                     _uiState.update {
                         if (it.recoveredTxid == null && it.recoveredTransfer == null) {
                             it.copy(
                                 recoveryError = error.message,
                                 retryRefusal = refusalOf(error),
-                                namedFeeRate = namedRate ?: it.namedFeeRate,
+                                coreRefusal = refusal,
+                                refusingActivityId = earlierActivity?.id,
+                                namedFeeRate = refusal?.minFeeRate ?: it.namedFeeRate,
                             )
                         } else {
                             it
@@ -264,7 +286,7 @@ class SendPendingViewModel @Inject constructor(
         val wait = onchainReadiness.waitForUser(error)
         return when {
             wait?.isReason == true -> RetryRefusal(wait)
-            OnchainError.of(error) == OnchainError.CoinsChanged -> RetryRefusal(wait)
+            OnchainError.of(error) in setOf(OnchainError.CoinsChanged, OnchainError.CoinsSpent) -> RetryRefusal(wait)
             else -> null
         }
     }
@@ -480,6 +502,10 @@ data class SendPendingUiState(
     val invalidFeeRate: Boolean = false,
     val recoveryError: String? = null,
     val retryRefusal: RetryRefusal? = null,
+    /** Why bitkit-core or a server refused the last retry, where that has a text of its own. */
+    val coreRefusal: OnchainRefusal? = null,
+    /** The activity of the payment [coreRefusal] names. */
+    val refusingActivityId: String? = null,
     val currentTxid: String? = null,
     val recoveredTxid: String? = null,
     val recoveredTransfer: OnchainSendAttempt? = null,
@@ -515,6 +541,8 @@ data class SendPendingUiState(
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
+            // It fails again until the other payment is dealt with
+            if (coreRefusal?.earlierTxid != null) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }
