@@ -377,7 +377,13 @@ private fun RecoveryAuthorization(
     }
     if (showFeeApproval) {
         uiState.recoveryAttempt?.let { original ->
-            RecoveryFeeDialog(original, feeInput, { feeInput = it }, { showFeeApproval = false }) { rate ->
+            RecoveryFeeDialog(
+                original = original,
+                raisedFeeRate = uiState.raisedFeeRate,
+                feeInput = feeInput,
+                onFeeChange = { feeInput = it },
+                onClose = { showFeeApproval = false },
+            ) { rate ->
                 showFeeApproval = false
                 retryOriginal(rate) { receipt, warnings ->
                     viewModel.approveRecoveryFee(
@@ -399,6 +405,7 @@ private fun RecoveryAuthorization(
 @Composable
 private fun RecoveryFeeDialog(
     original: OnchainSendAttempt,
+    raisedFeeRate: ULong?,
     feeInput: String,
     onFeeChange: (String) -> Unit,
     onClose: () -> Unit,
@@ -426,6 +433,13 @@ private fun RecoveryFeeDialog(
                 ),
                 color = Colors.White64,
             )
+            raisedFeeRate?.let {
+                VerticalSpacer(8.dp)
+                BodyM(
+                    stringResource(R.string.wallet__send_retry_higher_fee).replace("{rate}", it.toString()),
+                    color = Colors.White64,
+                )
+            }
             VerticalSpacer(16.dp)
             RecoveryRecipient(original.address, original.paidSats.toLong())
             VerticalSpacer(16.dp)

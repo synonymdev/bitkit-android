@@ -1224,6 +1224,7 @@
     <string name="wallet__send_retry_checking">Bitkit encara està comprovant aquest pagament. Prova una altra comissió d\'aquí a uns minuts.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no pot canviar la comissió d\'aquest pagament. Torna\'l a enviar amb la mateixa comissió o espera que es confirmi.</string>
     <string name="wallet__send_retry_fee_minimum">Aquest reintent necessita com a mínim {rate} sat/vB. El primer pagament encara es pot completar.</string>
+    <string name="wallet__send_retry_higher_fee">El primer intent va pagar {rate} sat/vB. Un reintent necessita una comissió més alta per substituir-lo.</string>
     <string name="wallet__send_retry_not_sent">Aquest intent no s’ha enviat. El teu primer pagament encara es pot completar. Torna-ho a comprovar abans de pagar d’una altra manera.</string>
     <string name="wallet__send_retry_smaller_amount">Amb aquesta comissió, el destinatari rep {amount} en lloc de {previous}.</string>
     <string name="wallet__send_review">Confirmar</string>

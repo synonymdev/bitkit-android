@@ -1093,6 +1093,7 @@
     <string name="wallet__send_retry_checking">Bitkit vérifie encore ce paiement. Essayez d\'autres frais dans quelques minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit ne peut pas modifier les frais de ce paiement. Renvoyez-le avec les mêmes frais ou attendez sa confirmation.</string>
     <string name="wallet__send_retry_fee_minimum">Cette nouvelle tentative nécessite au moins {rate} sat/vB. Le premier paiement peut encore aboutir.</string>
+    <string name="wallet__send_retry_higher_fee">La première tentative a payé {rate} sat/vB. Une nouvelle tentative nécessite des frais plus élevés pour la remplacer.</string>
     <string name="wallet__send_error_tx_failed">Échec de la transaction</string>
     <string name="wallet__send_error_unconfirmed_chain">Trop de transactions non confirmées précèdent ces pièces. Attendez une confirmation et réessayez.</string>
     <string name="wallet__send_error_create_tx">Impossible de diffuser la transaction. Veuillez réessayer.</string>

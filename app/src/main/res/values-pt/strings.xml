@@ -949,6 +949,7 @@
     <string name="wallet__send_retry_checking">O Bitkit ainda está a verificar este pagamento. Tente outra taxa dentro de alguns minutos.</string>
     <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o novamente com a mesma taxa ou aguarde a confirmação.</string>
     <string name="wallet__send_retry_fee_minimum">Esta nova tentativa precisa de pelo menos {rate} sat/vB. O primeiro pagamento ainda pode ser concluído.</string>
+    <string name="wallet__send_retry_higher_fee">A primeira tentativa pagou {rate} sat/vB. Uma nova tentativa precisa de uma taxa mais alta para a substituir.</string>
     <string name="wallet__send_error_tx_failed">Falha na Transação</string>
     <string name="wallet__send_error_unconfirmed_chain">Há demasiadas transações não confirmadas antes destas moedas. Aguarde uma confirmação e tente novamente.</string>
     <string name="wallet__send_error_create_tx">Não foi possível transmitir a transação. Por favor, tente novamente.</string>

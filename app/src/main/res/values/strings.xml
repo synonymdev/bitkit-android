@@ -1830,6 +1830,7 @@
     <string name="wallet__send_retry_checking">Bitkit is still checking this payment. Try another fee in a few minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit cannot change the fee of this payment. Send it again at the same fee, or wait until it confirms.</string>
     <string name="wallet__send_retry_fee_minimum">This retry needs at least {rate} sat/vB. The first payment can still go through.</string>
+    <string name="wallet__send_retry_higher_fee">The first try paid {rate} sat/vB. A retry needs a higher fee to replace it.</string>
     <string name="wallet__send_retry_not_sent">This try was not sent. Your first payment may still go through. Check again before you pay in another way.</string>
     <string name="wallet__send_retry_smaller_amount">At this fee the recipient gets {amount} instead of {previous}.</string>
     <string name="wallet__send_review">Confirm</string>

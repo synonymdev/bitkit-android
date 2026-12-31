@@ -929,6 +929,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
         assertEquals(5uL, sut.uiState.value.retryFeeRate)
+        assertEquals(original.feeRateSatsPerVByte, sut.uiState.value.raisedFeeRate)
 
         // 2,001 sat per 1,000 weight units is a little more than 8 sat/vB
         val tooLow = OnchainSendNotDispatchedError(OnchainWalletException.ReplacementFeeTooLow(2_001uL))
@@ -959,6 +960,8 @@ class SendPendingViewModelTest : BaseUnitTest() {
             sut.initOnchain(original.txid, amount)
             advanceUntilIdle()
             assertEquals(6uL, sut.uiState.value.retryFeeRate)
+            // Sent again unchanged
+            assertNull(sut.uiState.value.raisedFeeRate)
 
             // 2,001 sat per 1,000 weight units is a little more than 8 sat/vB
             val tooLow = OnchainSendNotDispatchedError(OnchainWalletException.ReplacementFeeTooLow(2_001uL))
@@ -985,7 +988,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
         val original = pendingOriginal()
         val state = SendPendingUiState(recoveryAttempt = original.copy(isMaxAmount = true))
         assertEquals(original.feeRateSatsPerVByte, state.retryFeeRate)
+        assertNull(state.raisedFeeRate)
         assertEquals(7uL, state.copy(namedFeeRate = 7uL).retryFeeRate)
+        assertEquals(original.feeRateSatsPerVByte, state.copy(namedFeeRate = 7uL).raisedFeeRate)
         // A later, smaller version went out at a higher rate
         val smaller = original.copy(isMaxAmount = true, candidateFeeRates = mapOf("ef".repeat(32) to 9uL))
         assertEquals(10uL, SendPendingUiState(recoveryAttempt = smaller).retryFeeRate)
