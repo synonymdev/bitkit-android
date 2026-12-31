@@ -694,6 +694,11 @@ class PaykitPaymentProofRepo @Inject constructor(
             val delivered = record.paymentProofs.filter { it.billingPeriod.matches(request.billingPeriod) }
             val isOfPayment = stored.all { it.isOf(payment, identity) } && delivered.all { it.names(payment.txids) }
             if (!isOfPayment) throw PaykitPaymentRequestError.RequestUnavailable
+            // Another payment of the request is saved before its proof is started. Read last, to miss none
+            val open = lightningRepo.currentOnchainSendAttempt()?.takeIf { it.requestId == request.id }
+            if (open != null && payment.txids.none { it.equals(open.txid, ignoreCase = true) }) {
+                throw PaykitPaymentRequestError.OperationInProgress
+            }
             val terms = stored.map { it.paymentEndpointIdentifier to it.conversionQuoteId } +
                 delivered.map { it.paymentEndpointIdentifier to it.conversionQuoteId }
             val (endpoint, quoteId) = terms.firstOrNull() ?: throw PaykitPaymentRequestError.RequestUnavailable
