@@ -5655,7 +5655,11 @@ class AppViewModel @Inject constructor(
 
     fun switchToLightning() {
         viewModelScope.launch {
-            if (dropExpiredInvoice()) return@launch updateCanSwitchWallet()
+            // It can have been dropped before the tap, too, which leaves nothing to pay over Lightning.
+            val isDropped = dropExpiredInvoice()
+            if (isDropped || SendFundingSource.Spending !in availableFundingSources(_sendUiState.value)) {
+                return@launch updateCanSwitchWallet()
+            }
             sendStateGeneration++
             val previous = _sendUiState.value
             val amount = lightningAmount(previous)

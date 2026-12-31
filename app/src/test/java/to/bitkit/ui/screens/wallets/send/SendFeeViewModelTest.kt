@@ -299,6 +299,19 @@ class SendFeeViewModelTest : BaseUnitTest() {
         assertNotEquals(true, sut.uiState.value.shouldContinue)
     }
 
+    @Test
+    fun `a rate typed after another one was accepted has to be checked itself`() = test {
+        sut.init(createSendUiState(amount = 10_000uL))
+        sut.onKeyPress("3")
+        sut.validateCustomFee()
+        assertEquals(true, sut.uiState.value.shouldContinue)
+
+        sut.onKeyPress("0")
+
+        assertEquals("30", sut.uiState.value.input)
+        assertEquals(false, sut.uiState.value.shouldContinue)
+    }
+
     private fun assertCustomRate(state: SendUiState, rate: String, fee: String, isAccepted: Boolean) {
         sut.init(state)
         rate.forEach { sut.onKeyPress("$it") }

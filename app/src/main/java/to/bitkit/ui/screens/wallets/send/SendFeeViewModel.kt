@@ -117,6 +117,8 @@ class SendFeeViewModel @Inject constructor(
                 input = newInput,
                 isPresetSelected = false,
                 custom = TransactionSpeed.Custom(satsPerVByte),
+                // The check was for the rate before
+                shouldContinue = false,
             )
         }
         updateTotalFeeText()

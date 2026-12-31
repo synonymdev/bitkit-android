@@ -10421,6 +10421,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `spending isn't taken for a code whose expired invoice was dropped before the tap`() = test {
+        val returns = mapOf(
+            "balances" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+        )
+        for ((name, returnToSpending) in returns) {
+            showUnifiedReview("lnbcrt1droppedbefore")
+            var isExpired = false
+            val invoice = spy(lightningInvoice("lnbcrt1droppedbefore", 2_000u))
+            whenever(invoice.isExpired).thenAnswer { isExpired }
+            setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice, fixedOnchainAmount = 3_000uL))
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            advanceUntilIdle()
+            assertTrue(isSpendingOffered(), name)
+
+            isExpired = true
+            hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL, id = name))
+            advanceUntilIdle()
+            assertNull(sut.sendUiState.value.decodedInvoice, name)
+            returnToSpending()
+            advanceUntilIdle()
+
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, name)
+            assertEquals(3_000uL, sut.sendUiState.value.amount, name)
+            assertFalse(isSpendingOffered(), name)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
     private fun isSpendingOffered() =
         sut.sendUiState.value.fundingOptions.single { it.source == SendFundingSource.Spending }.enabled
 
@@ -13251,6 +13282,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         setSendState(
             SendUiState(
                 address = address,
+                decodedInvoice = lightningInvoice("lnbcrt1switched", amountSats = 0u),
                 amount = amount,
                 payMethod = SendMethod.ONCHAIN,
                 speed = TransactionSpeed.Medium,
