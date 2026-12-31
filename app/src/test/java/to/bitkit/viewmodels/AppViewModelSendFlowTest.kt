@@ -22886,7 +22886,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         askedOnReview(earlierQuestion(EarlierPaymentQuestion.WayOut.ViewPending(txid, 700uL, earlier.id)))
         setActiveContactPaymentContext(testPublicKey, null, new, isInitialSubscriptionPayment = true)
         setSendState(
-            sut.sendUiState.value.copy(incomingPaymentRequestId = new.id, isInitialSubscriptionPayment = true),
+            sut.sendUiState.value.copy(
+                incomingPaymentRequestId = new.id,
+                isInitialSubscriptionPayment = true,
+                selectedTags = persistentListOf("new"),
+            ),
         )
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.ViewEarlierPayment)
@@ -22900,6 +22904,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         assertEquals(txid, sut.successSendUiState.value.paymentHashOrTxId)
         assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertEquals(emptyList(), sut.sendUiState.value.selectedTags)
+        assertEquals("", sut.sendUiState.value.address)
         verify(paykitPaymentRequestRepo, never()).accept(new)
         verifyOnchainSendCount(0)
     }
@@ -22910,11 +22916,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val way = EarlierPaymentQuestion.WayOut.ViewPending("ab".repeat(32), 700uL, request.id)
         askedOnReview(earlierQuestion(way))
         setSendState(
-            sut.sendUiState.value.copy(incomingPaymentRequestId = request.id, isInitialSubscriptionPayment = true),
+            sut.sendUiState.value.copy(
+                incomingPaymentRequestId = request.id,
+                isInitialSubscriptionPayment = true,
+                selectedTags = persistentListOf("own"),
+            ),
         )
         sut.setSendEvent(SendEvent.ViewEarlierPayment)
         advanceUntilIdle()
         assertTrue(sut.sendUiState.value.isInitialSubscriptionPayment)
+        assertEquals(listOf("own"), sut.sendUiState.value.selectedTags)
     }
 
     @Test

@@ -8679,6 +8679,8 @@ class AppViewModel @Inject constructor(
             incomingPaymentRequestId = requestId,
             isPaymentRequest = requestId != null,
             isInitialSubscriptionPayment = it.isInitialSubscriptionPayment && isSameRequest,
+            selectedTags = if (isSameRequest) it.selectedTags else persistentListOf(),
+            address = if (isSameRequest) it.address else "",
             amount = amountSats,
         )
     }
