@@ -6303,6 +6303,11 @@ class AppViewModel @Inject constructor(
         } else {
             null
         }
+        if (lnInvoice != null && !hasOpenQuickPay && wasSentBefore == false) {
+            // Only one that can't be paid now was asked about above
+            wasSentBefore = lnInvoice.wasSentBefore()
+            requireCurrentPaymentPreparation(walletGeneration)
+        }
         if (wasSentBefore == true && lnInvoice != null) {
             // Its swipe shows the earlier payment. Savings is not offered: it could pay the code a second time.
             reviewLightningInvoice(lnInvoice, scanResult, fromMainScanner, walletGeneration)
@@ -6360,7 +6365,7 @@ class AppViewModel @Inject constructor(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
                 fromMainScanner = fromMainScanner,
-                // An invoice kept only because nobody can tell of an earlier send can't be paid now
+                // QuickPay pays without a review, so not while nobody can tell of an earlier send
                 suppressQuickPay = suppressQuickPay || wasSentBefore == null,
                 walletGeneration = walletGeneration,
             )

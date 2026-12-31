@@ -8940,6 +8940,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
         verify(lightningRepo, never()).awaitNodeId()
+        verify(lightningRepo, never()).hasEarlierSend(any(), any())
     }
 
     @Test
@@ -9561,6 +9562,45 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a unified code Lightning can pay again goes to QuickPay only if it wasn't sent before`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (earlier in EarlierLightningSend.entries + null) {
+            val bolt11 = "lnbcrt1payableagain$earlier"
+            val uri = stubCodeWithTwoAmounts(bolt11)
+            earlier.stub(bolt11)
+
+            sut.onScannerSheetResult(uri)
+            advanceUntilIdle()
+
+            if (earlier != null) {
+                assertOffersOnlyLightning(bolt11, "$earlier")
+            } else {
+                assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a unified code Lightning can pay is reviewed with savings while nobody can tell of an earlier send`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(stubCodeWithTwoAmounts("lnbcrt1payableunknown"))
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertTrue(sut.sendUiState.value.canSwitchFundingSource)
     }
 
     @Test
