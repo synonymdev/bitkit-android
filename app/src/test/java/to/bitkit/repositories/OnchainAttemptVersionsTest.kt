@@ -55,6 +55,10 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
     private suspend fun sent(): OnchainSendAttempt {
         val attempt = admit()
         store.retainPreparedReceipt(attempt.attemptId, 0, receipt(first, coinA, coinB), isRecovery = false)
+        store.broadcastPreparedCandidate(attempt.attemptId, 0, first) {
+            it()
+            OnchainSendOutcome.Unknown(first)
+        }
         return store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(first), 0)
     }
 

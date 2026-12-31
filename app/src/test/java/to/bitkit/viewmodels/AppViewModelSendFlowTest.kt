@@ -22908,7 +22908,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "ab".repeat(32)
         // Its newest version pays less than was asked
         val open = openAttempt().copy(
-            isMaxAmount = true, candidateTxids = listOf(txid), candidateAmounts = mapOf(txid to 600uL),
+            isMaxAmount = true,
+            candidateTxids = listOf(txid),
+            candidateAmounts = mapOf(txid to 600uL),
         )
         reviewFromSavings(open)
         setActiveContactPaymentContext(testPublicKey)
