@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -57,6 +58,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.SendFailureDetails
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.SparkState
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSubscription
@@ -65,6 +67,7 @@ import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.SyncNodeVariant
 import to.bitkit.ui.components.SyncNodeView
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.scanner.QrScanningScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionFirstPaymentProgress
@@ -318,6 +321,17 @@ internal fun NavController.returnToSendConfirm(isOpening: Boolean = false) {
         ?.resetSendConfirm(isOpening)
 }
 
+/** Goes back to where the last code was entered: Address when it was typed there, else the first screen. */
+internal fun NavController.returnToCodeEntry() {
+    val entry = listOf(SendRoute.Address, SendRoute.Recipient)
+        .firstOrNull { runCatching { getBackStackEntry(it) }.isSuccess }
+    if (entry != null) {
+        popBackStack(entry, inclusive = false)
+    } else {
+        navigateTo(SendRoute.Recipient) { popUpTo(graph.id) { inclusive = true } }
+    }
+}
+
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
 internal fun NavController.replaceSendConfirmation(route: SendRoute) {
     val replaced = listOf(SendRoute.Confirm, SendRoute.UsdtReview, SendRoute.QuickPay, SendRoute.WithdrawConfirm)
@@ -560,6 +574,7 @@ fun SendSheet(
             routingCacheResetAttempted = false
         }
     }
+    sendUiState.refusedByEarlierSend?.let { EarlierSendDialog(it, onRead = appViewModel::onEarlierSendRead) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -624,6 +639,7 @@ fun SendSheet(
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
                         is SendEffect.ShowPaykitConfirmation -> navController.replaceSendConfirmation(it.route)
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
+                        is SendEffect.ReturnToCodeEntry -> navController.returnToCodeEntry()
                         is SendEffect.NavigateToHardwareSign -> {
                             // The last step before signing: every warning and PIN check has passed by now.
                             val state = appViewModel.sendUiState.value
@@ -898,6 +914,7 @@ fun SendSheet(
                         viewModel = hwSendViewModel,
                         payRequest = appViewModel::payRequestWithHardware,
                         beginPaymentSubmission = appViewModel::beginHardwarePaymentSubmission,
+                        maySign = appViewModel::maySignHardwareSend,
                         onBack = {
                             navController.previousBackStackEntry?.savedStateHandle?.resetSendConfirm()
                             // The review reads the record as soon as it recomposes, before this screen is disposed.
@@ -1418,6 +1435,27 @@ private fun SendMethod.supportLabel(): String {
 private fun SendUiState.failurePaymentRequest(): String? {
     if (payMethod != SendMethod.LIGHTNING) return null
     return decodedInvoice?.bolt11 ?: (lnurl as? LnurlParams.LnurlPay)?.data?.supportPaymentRequest()
+}
+
+/** Tells that the invoice of a code was paid or is pending over Lightning, so a hardware wallet doesn't pay it. */
+@Composable
+private fun EarlierSendDialog(earlier: EarlierSend, onRead: () -> Unit) {
+    val (title, text) = when (earlier) {
+        is EarlierSend.Paid ->
+            R.string.hardware__send_already_paid_title to R.string.hardware__send_already_paid_text
+
+        is EarlierSend.Pending ->
+            R.string.hardware__send_payment_pending_title to R.string.hardware__send_payment_pending_text
+    }
+    AppAlertDialog(
+        title = stringResource(title),
+        text = stringResource(text),
+        onConfirm = onRead,
+        onDismiss = onRead,
+        dismissText = null,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        modifier = Modifier.testTag("HardwareSendRefusedDialog")
+    )
 }
 
 /** A contact whose payment is still being looked up is dropped once the screen it was picked on is left. */

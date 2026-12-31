@@ -151,8 +151,10 @@ fun SendAmountScreen(
     }
 
     LaunchedEffect(uiState.paykitUsesUsdt, uiState.payMethod, uiState.amount.takeIf { uiState.isPaymentRequest }) {
-        if (!uiState.paykitUsesUsdt && uiState.amount > 0u) {
-            amountInputViewModel.setSats(uiState.amount.toLong(), currencies)
+        val amount = uiState.amount.toLong()
+        // A balance picked again can come back without an amount, which clears the one typed for another.
+        if (!uiState.paykitUsesUsdt && (amount > 0 || amountInputUiState.sats > 0)) {
+            amountInputViewModel.setSats(amount, currencies)
         }
     }
 

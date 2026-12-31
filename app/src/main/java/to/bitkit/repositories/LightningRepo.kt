@@ -2663,18 +2663,61 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether [bolt11] has a payment on either rail that went through or still can, as a send of it asks first. Fails
-     * when that can't be told. It doesn't wait for a node that isn't running, but asks the kept sends then.
+     * The payment of [bolt11] on either rail that went through or still can, as a send of it asks first. Fails when
+     * that can't be told: neither rail knows of one, and one of them can't tell. It doesn't wait for a node that isn't
+     * running, but asks the kept sends then.
      */
-    suspend fun hasEarlierSend(bolt11: String, paymentHash: String): Result<Boolean> = runSuspendCatching {
+    suspend fun earlierSend(bolt11: String, paymentHash: String): Result<EarlierSend?> = runSuspendCatching {
         // Spark tells a send as paid before its list does.
-        sparkRepo.isToldPaid(paymentHash) ||
-            earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash)) != null ||
-            // The address of its code, which is paid instead, doesn't expire with it.
-            earlierSparkSend(bolt11, paymentHash, holdsExpired = true) != null
+        if (sparkRepo.isToldPaid(paymentHash)) return@runSuspendCatching EarlierSend.Paid(paymentHash)
+        val recheck = NodeRecheck(bolt11, paymentHash)
+        val node = scope.async { earlierNodeSend(bolt11, paymentHash, waitsForNode = false, recheck) }
+        val spark = scope.async { knownSparkSend(bolt11, paymentHash) }
+        try {
+            // One that knows of a send is enough, as the other can fail or take long, and can't be stopped then.
+            val (first, second) = select {
+                node.onJoin { node to spark }
+                spark.onJoin { spark to node }
+            }
+            runSuspendCatching { first.await() }.getOrNull() ?: second.await() ?: first.await()
+        } finally {
+            node.cancel()
+            spark.cancel()
+        }
+    }.let {
+        // Spark can report it as paid after its own answer, while the node was still asked.
+        val isPaidMeanwhile = it.getOrNull() == null && sparkRepo.isToldPaid(paymentHash)
+        if (isPaidMeanwhile) Result.success(EarlierSend.Paid(paymentHash)) else it
     }.onFailure {
         Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
     }
+
+    /** Whether Spark told the send of [paymentHash] as paid in this launch, which it does before its event. */
+    fun isToldPaidBySpark(paymentHash: String): Boolean = sparkRepo.isToldPaid(paymentHash)
+
+    /**
+     * Whether the node was given a send of [paymentHash] that can still go through, or did, by its kept sends. Those
+     * hold a failed one until the node lists it, so one known to have failed, [wasFailed], counts only while in flight.
+     */
+    suspend fun isNodeSendOpen(paymentHash: String, wasFailed: Boolean): Boolean {
+        val key = paymentHash.lowercase()
+        if (ldkSendsInFlight.containsKey(key)) return true
+        if (wasFailed) return false
+        return runSuspendCatching { key in cacheStore.data.first().ldkSendHashes }
+            .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
+    /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
+    private suspend fun knownSparkSend(bolt11: String, paymentHash: String): EarlierSend? =
+        // The address of its code, which is paid instead, doesn't expire with it.
+        runSuspendCatching { earlierSparkSend(bolt11, paymentHash, holdsExpired = true) }.getOrElse {
+            when ((it as? SparkError.RestoredInvoiceUnverified)?.operatorStatus) {
+                SparkPaymentStatus.PENDING -> EarlierSend.Pending(paymentHash)
+                SparkPaymentStatus.COMPLETED -> EarlierSend.Paid(paymentHash)
+                SparkPaymentStatus.FAILED, null -> throw it
+            }
+        }
 
     private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
         is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))

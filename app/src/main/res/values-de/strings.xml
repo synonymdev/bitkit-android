@@ -1784,6 +1784,8 @@
     <string name="hardware__remove_keep_error">Die Tags dieses Wallets konnten nicht in deinem Backup behalten werden. Versuche es erneut oder entferne es, ohne sie zu behalten.</string>
     <string name="hardware__rename_error">Das Hardware-Wallet konnte nicht umbenannt werden. Bitte versuche es erneut.</string>
     <string name="hardware__search_error">Die Suche nach Hardware-Wallets ist fehlgeschlagen. Überprüfe deine Verbindung und versuche es erneut.</string>
+    <string name="hardware__send_already_paid_text">Diese Rechnung wurde bereits über Lightning bezahlt.</string>
+    <string name="hardware__send_already_paid_title">Bereits bezahlt</string>
     <string name="hardware__send_broadcast_failed_text">Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="hardware__send_broadcast_failed_title">Zahlung nicht bestätigt</string>
     <string name="hardware__send_broadcast_uncertain_text">Deine Transaktion wurde möglicherweise übertragen. Bitte prüfe deine Aktivität, bevor du es erneut versuchst.</string>
@@ -1794,6 +1796,8 @@
     <string name="hardware__send_onchain_only_title">Bitcoin-Adresse erforderlich</string>
     <string name="hardware__send_open_connect">Trezor Connect öffnen</string>
     <string name="hardware__send_open_connect_jade">Mit Jade signieren</string>
+    <string name="hardware__send_payment_pending_text">Eine Lightning-Zahlung für diese Rechnung steht noch aus. Erneutes Bezahlen könnte zu einer doppelten Zahlung führen.</string>
+    <string name="hardware__send_payment_pending_title">Zahlung ausstehend</string>
     <string name="hardware__send_sign_title">Mit Gerät signieren</string>
     <string name="hardware__verify_address">Am Gerät überprüfen</string>
     <string name="hardware__verify_address_error">Adressüberprüfung fehlgeschlagen. Überprüfe die Adresse auf deinem Gerät und versuche es erneut.</string>

@@ -4048,14 +4048,13 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * The earlier failures the node still has on record of invoices that open payments pay again: when it recorded
-     * each, in epoch milliseconds, by lowercase payment hash. It replaces a record only after sending the invoice.
+     * The open payments that pay an invoice again whose earlier failure the node may still have on record, by lowercase
+     * payment hash. It replaces a record only after sending the invoice.
      */
-    suspend fun failuresPaidAgain(): Map<String, Long> = withContext(ioDispatcher) {
-        openNodePayments().mapNotNull {
-            val paymentHash = it.paymentHash?.lowercase() ?: return@mapNotNull null
-            it.earlierNodeRecordMs?.let { recordedMs -> paymentHash to recordedMs }
-        }.toMap()
+    suspend fun paymentsMadeAgain(): Map<String, PaykitMethodAttempt> = withContext(ioDispatcher) {
+        openNodePayments().filter { it.earlierNodeRecordMs != null }
+            .mapNotNull { attempt -> attempt.paymentHash?.let { it.lowercase() to attempt } }
+            .toMap()
     }
 
     private fun openNodePayments(): List<PaykitMethodAttempt> {

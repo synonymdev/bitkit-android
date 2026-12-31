@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitContactLists
+import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitWalletRequests
 import javax.inject.Inject
 import javax.inject.Provider
@@ -30,8 +31,8 @@ class PrivatePaykitContactResolver @Inject constructor(
         return receivedPaymentContacts().contactsForPaymentHash(paymentHash).singleOrNull()
     }
 
-    /** See [PaykitWalletRequests.failuresPaidAgain]. */
-    suspend fun failuresPaidAgain(): Map<String, Long> = requests.get().failuresPaidAgain()
+    /** See [PaykitWalletRequests.paymentsMadeAgain]. */
+    suspend fun paymentsMadeAgain(): Map<String, PaykitMethodAttempt> = requests.get().paymentsMadeAgain()
 
     /** Whether this wallet gave [address] to a contact, with a request or otherwise, so it is one of its own. */
     suspend fun isGivenAddress(address: String): Boolean = withContext(ioDispatcher) {

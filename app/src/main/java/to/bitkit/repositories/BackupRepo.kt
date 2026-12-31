@@ -125,6 +125,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitStoreBackupDeferred
 import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitWalletService
@@ -992,6 +993,8 @@ class BackupRepo @Inject constructor(
         owner.scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
             val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
+                // It waits for the first read of its feed, which never comes without a Paykit app.
+                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@any false
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
@@ -1244,7 +1247,8 @@ class BackupRepo @Inject constructor(
     /**
      * Uploads Paykit's store once more when a change of it still waits for that, before a reset deletes it. The reset
      * has begun by then, which refuses every other backup and covers a Send sheet left open. An upload under way ends
-     * first. One that outlasts the reset's wait for it stays with this wallet, and ends with it.
+     * first. One that outlasts the reset's wait for it stays with this wallet, and ends with it. Fails while there is
+     * no state of the store to back up, as before the first read of its feed.
      */
     suspend fun finishPaykitStoreBackup(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -1599,6 +1603,8 @@ class BackupRepo @Inject constructor(
                 Logger.debug("Deferred changing backup snapshot for: '$category'", context = TAG)
             e is SparkExitBackupDeferred ->
                 Logger.debug("Deferred backup until Spark syncs for: '$category'", context = TAG)
+            e is PaykitStoreBackupDeferred ->
+                Logger.debug("Deferred backup until Paykit has read its feed for: '$category'", context = TAG)
             // The wallet backup marks the metadata required again once it is stored.
             e is MetadataBackupDeferred ->
                 Logger.debug("Deferred backup until the wallet backup for: '$category'", context = TAG)

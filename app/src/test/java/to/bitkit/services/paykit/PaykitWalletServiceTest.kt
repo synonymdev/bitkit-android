@@ -125,6 +125,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.TransactionDetails
 import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
@@ -922,6 +923,88 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { receive() }
     }
+
+    @Test
+    fun `a confirmed payment has the feed read and followed at once`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet, requests)
+
+        nodeEvents.emit(confirmedOnchain("txid"))
+        runCurrent()
+
+        verifyBlocking(wallet) { receive() }
+        verifyBlocking(requests) { afterReceive(wallet) }
+    }
+
+    @Test
+    fun `payments that confirm together share a read`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet)
+
+        repeat(5) { nodeEvents.emit(confirmedOnchain("txid$it")) }
+        runCurrent()
+
+        verifyBlocking(wallet) { receive() }
+    }
+
+    @Test
+    fun `payments that confirm during a read share the next one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        val reading = CompletableDeferred<Unit>()
+        stubReads(wallet) { report.also { reading.await() } }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        repeat(5) { nodeEvents.emit(confirmedOnchain("txid$it")) }
+        runCurrent()
+        verifyBlocking(wallet) { receive() }
+
+        reading.complete(Unit)
+        runCurrent()
+        verifyBlocking(wallet, times(2)) { receive() }
+    }
+
+    @Test
+    fun `a payment seen before its confirmation has no feed read`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet)
+
+        nodeEvents.emit(Event.OnchainTransactionReceived("txid", onchainDetails))
+        runCurrent()
+
+        verifyBlocking(wallet, never()) { receive() }
+    }
+
+    private val onchainDetails = TransactionDetails(amountSats = 1_000L, inputs = emptyList(), outputs = emptyList())
+
+    private fun confirmedOnchain(txid: String) = Event.OnchainTransactionConfirmed(
+        txid = txid,
+        blockHash = "block",
+        blockHeight = 100u,
+        confirmationTime = 0uL,
+        details = onchainDetails,
+    )
 
     /** An Allowance is about to pay while this is true. */
     private suspend fun stubAutomaticPayment() = MutableStateFlow(true).also { isFirst ->
@@ -2580,7 +2663,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         runningWallet()
         sut.close()
-        verify(storeBackups).forgetReads()
+        verify(storeBackups, atLeastOnce()).forgetReads()
+    }
+
+    @Test
+    fun `a read that ends after the close leaves no store to back up`() = feedTest {
+        val backups = PaykitStoreBackups(
+            storeBackupStore,
+            PaykitStoreBackups.sentFile(File(folder.newFolder(), "backed-up.json")),
+            memoryKeychain(),
+            StandardTestDispatcher(testScheduler),
+        )
+        val service = createSut(StandardTestDispatcher(testScheduler), storeBackups = backups)
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runWallet(wallet)
+        runCurrent()
+        assertTrue(backups.isReady.value)
+        val wasReady = mutableListOf<Boolean>()
+        whenever(requests.awaitReadToPay()).doSuspendableAnswer {
+            wasReady += backups.isReady.value
+            backups.onRead(wallet, report())
+            wasReady += backups.isReady.value
+        }
+
+        service.close()
+
+        assertEquals(listOf(false, true), wasReady)
+        assertFalse(backups.isReady.value)
     }
 
     @Test
