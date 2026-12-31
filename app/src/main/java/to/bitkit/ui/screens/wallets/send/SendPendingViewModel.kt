@@ -543,9 +543,12 @@ class SendPendingViewModel @Inject constructor(
                 return@onFailure
             }
             Logger.warn("Could not release on-chain payment", error, context = TAG)
+            val wasSpentElsewhere = _uiState.value.isSpentElsewhere
             _uiState.update {
                 it.copy(
                     isAbandoning = false,
+                    isSpentElsewhere = false,
+                    abandonableAttempt = it.abandonableAttempt.takeUnless { wasSpentElsewhere },
                     abandonError = when (error) {
                         is CancellationException -> null
                         is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
@@ -557,6 +560,8 @@ class SendPendingViewModel @Inject constructor(
                     },
                 )
             }
+            // After a reorg the coins can be back, and then the retry is too
+            if (wasSpentElsewhere) offerAbandonIfRequestEnded(attempt)
         }
     }
 
@@ -737,7 +742,7 @@ data class SendPendingUiState(
         get() {
             val attempt = recoveryAttempt ?: return false
             // It fails again until the other payment is dealt with
-            if (isCancelWaiting || (coreRefusal?.earlierTxid != null && !isRefusingOver)) return false
+            if (isCancelWaiting || isSpentElsewhere || (coreRefusal?.earlierTxid != null && !isRefusingOver)) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }
