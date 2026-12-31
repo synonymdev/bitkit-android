@@ -7041,7 +7041,7 @@ class AppViewModel @Inject constructor(
     /**
      * Savings from the last run can predate a deposit, so until they synced in this run a refusal waits for a sync, for
      * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. It also waits while the wallet catches up:
-     * after an update the first sync can end before the coins count as complete, and the one behind it completes them.
+     * after an update the first sync can end before the coins count as complete, and the starter runs the next one.
      * A hardware wallet reads its own balance.
      */
     private suspend fun liveMaxSendOnchain(
@@ -7058,11 +7058,10 @@ class AppViewModel @Inject constructor(
         if (!refuses || isSynced) return currentMax
         showingNodeWait {
             withTimeoutOrNull(SAVINGS_SYNC_WAIT) {
-                var synced = onchainStarter.sync(OnchainSyncReason.SEND_REFUSED)
-                if (synced.isSuccess && onchainReadiness.state.value.isCatchingUp) {
-                    synced = onchainStarter.sync(OnchainSyncReason.SEND_REFUSED)
+                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess {
+                    onchainReadiness.state.first { !it.isCatchingUp }
+                    walletRepo.syncBalances()
                 }
-                synced.onSuccess { walletRepo.syncBalances() }
             }
         }
         requireCurrentPaymentPreparation(walletGeneration)
