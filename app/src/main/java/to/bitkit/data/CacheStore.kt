@@ -430,6 +430,8 @@ data class AppCacheData(
     val toldOnchainReceipts: List<OnchainToldReceipt> = emptyList(),
     /** The payments from Savings whose outcome was open at the last read, for the time until the wallet is open. */
     val openPayments: List<StoredOnchainOpenPayment> = emptyList(),
+    /** Whether [openPayments] was ever read with the wallet's records. Before that an empty list says nothing. */
+    val isOpenPaymentsRead: Boolean = false,
     /** The requests an allowance leaves to the user because of an open payment, for a line on their review. */
     val heldRequests: List<HeldPaymentRequest> = emptyList(),
     /** The requests whose payment the user replaced by a newer one with the same coins. */
@@ -556,6 +558,7 @@ data class AppCacheData(
         lastShownOnchainAddress = "",
         toldOnchainReceipts = emptyList(),
         openPayments = emptyList(),
+        isOpenPaymentsRead = false,
         heldRequests = emptyList(),
         replacedRequests = emptyList(),
         balance = null,

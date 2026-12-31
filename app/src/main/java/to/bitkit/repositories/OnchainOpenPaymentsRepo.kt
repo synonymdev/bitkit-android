@@ -43,7 +43,8 @@ import javax.inject.Singleton
  * @property attempt The send journal's attempt while it is open, null for a payment known by its record alone.
  * @property isTransfer It moves the user's own money, to Spending or to a Spark exit, and pays no other person.
  * @property isPaidOtherwise The user made another payment instead.
- * @property isReplaced A newer payment with the same coins can go through or did, so only one of the two can.
+ * @property isReplaced A newer payment with the same coins can go through or did, so only one of the two can. It takes
+ * the wallet's records to tell: without them it is false.
  */
 data class OnchainOpenPayment(
     val txid: String,
@@ -161,49 +162,58 @@ class OnchainOpenPaymentsRepo @Inject constructor(
 
     /**
      * Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. Returns
-     * whether the journal could be read and the list is stored.
+     * whether a payment no user sees can rely on it: the journal could be read, the list is stored, and it was read with
+     * the wallet's records, now or, when no payment in it has a note of a newer one, at any time before.
      */
     suspend fun refresh(): Boolean = withContext(bgDispatcher) {
         turn.withLock {
             // Taken before anything is read: a wipe does not wait for this
             val isSameWallet = lightningRepo.notWipedSinceNow()
-            val stored = cacheStore.data.first().openPayments
+            val cached = cacheStore.data.first()
+            val stored = cached.openPayments
             val journal = runSuspendCatching { attemptStore.current() }
                 .onFailure { Logger.warn("Failed to read the open send: ${redacted(it)}", context = TAG) }
             val attempt = journal.getOrNull()?.takeIf { it.isUnresolved && it.versions.isNotEmpty() }
+            // It is being prepared, so a note can already name the transaction it is about to get
+            val isPreparing = journal.getOrNull()?.let { it.isUnresolved && it.versions.isEmpty() } == true
             val entries = runSuspendCatching { onchainWallet.pendingBroadcasts() }
                 .onFailure {
                     if (it is OnchainWalletNotOpen) return@onFailure
                     Logger.warn("Failed to read the broadcast records: ${redacted(it)}", context = TAG)
                 }
                 .getOrNull()
+            val isComplete = entries != null && journal.isSuccess
             val found = if (entries != null && journal.isSuccess) {
                 read(entries, attempt, stored)
             } else {
                 kept(stored, attempt, isJournalRead = journal.isSuccess)
             }
             val read = found.map { payment ->
-                val replacedBy = stored.findLast { it.replacedByTxid != null && it.isOf(payment.txids) }?.replacedByTxid
+                val noted = stored.findLast { it.replacedByTxid != null && it.isOf(payment.txids) }?.replacedByTxid
+                val isKnown = noted != null && isKnown(noted, entries.orEmpty(), attempt)
                 payment.copy(
                     isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) },
-                    isReplaced = replacedBy != null && canGoThrough(replacedBy, entries, attempt),
-                ) to replacedBy
+                    isReplaced = noted != null && isKnown && entries != null &&
+                        canGoThrough(noted, entries, attempt),
+                ) to noted.takeIf { isKnown || isPreparing || !isComplete }
             }
             val payments = read.map { it.first }
             // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
             cacheStore.update { data ->
-                isCurrent = isSameWallet() && data.openPayments == stored
+                isCurrent = isSameWallet() && data.openPayments == stored &&
+                    data.isOpenPaymentsRead == cached.isOpenPaymentsRead
                 if (!isCurrent) return@update data
                 val copies = read.map { (it, replacedBy) ->
                     StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise, replacedBy)
                 }
-                data.copy(openPayments = copies)
+                data.copy(openPayments = copies, isOpenPaymentsRead = data.isOpenPaymentsRead || isComplete)
             }
             if (!isCurrent) return@withLock false
             _openPayments.update { payments }
             isLoaded = true
-            journal.isSuccess
+            isComplete ||
+                (journal.isSuccess && cached.isOpenPaymentsRead && read.all { (_, replacedBy) -> replacedBy == null })
         }
     }
 
@@ -242,8 +252,8 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     }
 
     /**
-     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the journal, the wallet's
-     * records and their stored copy, or what tells to whom an open payment went cannot be read.
+     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the list cannot be relied on,
+     * see [refresh], or when what tells to whom an open payment went cannot be read.
      */
     suspend fun unattendedPaymentConflict(payment: OnchainPaymentEvidence): Result<OnchainOpenPaymentConflict> =
         withContext(bgDispatcher) {
@@ -336,7 +346,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         }
     }
 
-    /** Notes at the open payment with [txids] that [byTxid], which is about to be sent, spends its coins. */
+    /**
+     * Notes at the open payment with [txids] that [byTxid], which is being prepared, spends its coins. It counts once the
+     * journal or the wallet has [byTxid], and is forgotten when that ends before.
+     */
     suspend fun markReplaced(txids: List<String>, byTxid: String) = withContext(bgDispatcher) {
         turn.withLock {
             cacheStore.update { data ->
@@ -344,11 +357,6 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                     if (it.isOf(txids)) it.copy(replacedByTxid = byTxid.lowercase()) else it
                 }
                 data.copy(openPayments = marked)
-            }
-            _openPayments.update { payments ->
-                payments.map { payment ->
-                    if (payment.txids.any { it in txids }) payment.copy(isReplaced = true) else payment
-                }
             }
         }
     }
@@ -360,20 +368,25 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             it.copy(replacedRequests = others + ReplacedPaymentRequest(requestId, txids, byTxid.lowercase()))
         }
 
-    // Itself or a fee bump of it. One without a record was never sent, unless the journal has it. Without the wallet's
-    // records it counts as sent: where it was dropped, it is in the list itself.
+    // One that neither the wallet nor the journal has was never sent
+    private fun isKnown(txid: String, entries: List<OnchainPendingBroadcastEntry>, attempt: OnchainSendAttempt?) =
+        attempt != null && txid in attempt.versions || recordsOf(txid, entries).isNotEmpty()
+
+    // Itself or a fee bump of it. One the wallet has no record of is known from the journal, so it can be out
     private fun canGoThrough(
         txid: String,
-        entries: List<OnchainPendingBroadcastEntry>?,
+        entries: List<OnchainPendingBroadcastEntry>,
         attempt: OnchainSendAttempt?,
     ): Boolean {
-        entries ?: return true
+        val own = recordsOf(txid, entries)
+        return own.isEmpty() || own.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
+    }
+
+    private fun recordsOf(txid: String, entries: List<OnchainPendingBroadcastEntry>): List<OnchainPendingBroadcastEntry> {
         val replaced = entries.associate { it.txid to it.replacesTxid }
-        val own = entries.filter { entry ->
+        return entries.filter { entry ->
             generateSequence(entry.txid) { replaced[it] }.take(entries.size + 1).any { it == txid }
         }
-        if (own.isEmpty()) return attempt != null && txid in attempt.versions
-        return own.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
     }
 
     // The last list, or the stored one before the first read, with the journal's attempt as it is now

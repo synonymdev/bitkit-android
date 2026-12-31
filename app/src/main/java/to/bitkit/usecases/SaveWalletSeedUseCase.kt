@@ -72,6 +72,7 @@ class SaveWalletSeedUseCase @Inject constructor(
                 lastShownOnchainAddress = "",
                 toldOnchainReceipts = emptyList(),
                 openPayments = emptyList(),
+                isOpenPaymentsRead = false,
                 heldRequests = emptyList(),
                 replacedRequests = emptyList(),
                 sparkSentDeposits = emptyMap(),

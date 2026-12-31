@@ -40,6 +40,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             lastShownOnchainAddress = "old",
             toldOnchainReceipts = listOf(OnchainToldReceipt("old", 5uL)),
             openPayments = listOf(StoredOnchainOpenPayment(listOf("old"))),
+            isOpenPaymentsRead = true,
             heldRequests = listOf(HeldPaymentRequest(PaykitPaymentRequestId("old", "payee"), "old")),
             replacedRequests = listOf(
                 ReplacedPaymentRequest(PaykitPaymentRequestId("old", "payee"), listOf("old"), "new"),

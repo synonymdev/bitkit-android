@@ -180,7 +180,6 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         activity("aa", contact = ALICE)
         listed()
         sut.markReplaced(listOf("aa"), "CC")
-        assertTrue(sut.openPayments.value.single().isReplaced)
 
         // Its send is open, it has a record, a server has it, and its fee was raised
         attempt = attempt("cc", contact = BOB)
@@ -197,11 +196,77 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         entries += entry("dd", State.ACCEPTED, Kind.FEE_BUMP, replaces = "cc")
         assertEquals("none", conflict(contact = ALICE))
 
-        // Also after a restart, before the wallet is open
+        // Not before the wallet is open after a restart: nothing tells then that the newer one is out
         sut = repo()
-        entriesError = IllegalStateException("closed")
+        entriesError = OnchainWalletNotOpen()
+        val new = OnchainPaymentEvidence(contactPublicKey = ALICE)
+        assertEquals("same aa", conflict(contact = ALICE))
+        assertIs<OnchainOpenPaymentsUnreadable>(sut.unattendedPaymentConflict(new).exceptionOrNull())
+
+        // The note stayed
+        entriesError = null
+        assertEquals(OnchainOpenPaymentConflict.None, sut.unattendedPaymentConflict(new).getOrThrow())
+    }
+
+    @Test
+    fun `a payment that was to be replaced by one that was never sent stays open`() = test {
+        val new = OnchainPaymentEvidence(contactPublicKey = ALICE)
+        entries += entry("aa")
+        activity("aa", contact = ALICE)
+        attempt = attempt("cc").copy(txid = null, originalInputs = null, candidateTxids = emptyList())
         listed()
-        assertTrue(sut.openPayments.value.first { it.txid == "aa" }.isReplaced)
+        sut.markReplaced(listOf("aa"), "cc")
+
+        // The app ended after the note, and starts again before the wallet is open
+        sut = repo()
+        entriesError = OnchainWalletNotOpen()
+        assertEquals("same aa", conflict(contact = ALICE))
+        assertIs<OnchainOpenPaymentsUnreadable>(sut.unattendedPaymentConflict(new).exceptionOrNull())
+        entriesError = null
+        assertEquals("same aa", conflict(contact = ALICE))
+
+        // Once its send is released the note is forgotten, so the next start needs no records
+        attempt = null
+        assertIs<OnchainOpenPaymentConflict.Same>(sut.unattendedPaymentConflict(new).getOrThrow())
+        assertEquals(listOf(StoredOnchainOpenPayment(listOf("aa"))), cache.data.first().openPayments)
+        sut = repo()
+        entriesError = OnchainWalletNotOpen()
+        assertIs<OnchainOpenPaymentConflict.Same>(sut.unattendedPaymentConflict(new).getOrThrow())
+    }
+
+    @Test
+    fun `the note of a newer payment stays while that one is prepared`() = test {
+        val prepared = attempt("cc", contact = BOB)
+        entries += entry("aa")
+        activity("aa", contact = ALICE)
+        attempt = prepared.copy(txid = null, originalInputs = null, candidateTxids = emptyList())
+        listed()
+        sut.markReplaced(listOf("aa"), "cc")
+
+        // It can still end before anything is sent
+        assertEquals("same aa", conflict(contact = ALICE))
+
+        attempt = prepared
+        assertEquals("other", conflict(contact = ALICE))
+    }
+
+    @Test
+    fun `before the first read with the wallet's records a payment no user sees fails`() = test {
+        val new = OnchainPaymentEvidence(contactPublicKey = ALICE)
+        entriesError = OnchainWalletNotOpen()
+        assertIs<OnchainOpenPaymentsUnreadable>(sut.unattendedPaymentConflict(new).exceptionOrNull())
+        assertEquals("none", conflict(contact = ALICE))
+
+        entriesError = null
+        assertEquals(OnchainOpenPaymentConflict.None, sut.unattendedPaymentConflict(new).getOrThrow())
+
+        sut = repo()
+        entriesError = OnchainWalletNotOpen()
+        assertEquals(OnchainOpenPaymentConflict.None, sut.unattendedPaymentConflict(new).getOrThrow())
+
+        // As a restore and a new wallet do
+        cache.update { it.withoutDeviceOnlyFields() }
+        assertTrue(sut.unattendedPaymentConflict(new).isFailure)
     }
 
     @Test
@@ -543,6 +608,7 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
             replacedRequests = listOf(ReplacedPaymentRequest(REQUEST, listOf("aa"), "bb")),
         )
 
+        assertFalse(data.copy(isOpenPaymentsRead = true).withoutDeviceOnlyFields().isOpenPaymentsRead)
         for (copy in listOf(data.withoutDeviceOnlyFields(), data.withoutPaymentDetails())) {
             assertEquals(emptyList(), copy.openPayments)
             assertEquals(emptyList(), copy.heldRequests)
