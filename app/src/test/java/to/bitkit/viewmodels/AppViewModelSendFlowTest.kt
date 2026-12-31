@@ -9432,6 +9432,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee tapped while the switch to savings looks for an earlier send opens no speed picker`() = test {
+        showUnifiedReview("lnbcrt1feewhilelooking")
+        val answer = CompletableDeferred<Result<Boolean>>()
+        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            runCurrent()
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            runCurrent()
+            answer.complete(Result.success(false))
+            advanceUntilIdle()
+
+            expectNoEvents()
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        }
+    }
+
+    @Test
     fun `a fee tapped as its code turns out to be sent before opens no speed picker`() = test {
         showUnifiedReview("lnbcrt1feeafterswitch")
         whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
@@ -23383,14 +23402,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `the speed picker asked for behind a slow event never opens over another screen`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         for (isLeft in listOf(false, true)) {
-            val composed = holdSendEvents()
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            advanceUntilIdle()
+            val maximum = CompletableDeferred<Result<ULong>>()
+            whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                .doSuspendableAnswer { maximum.await() }
             sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.CoinSelectionContinue(emptyList()))
+                runCurrent()
                 sut.setSendEvent(SendEvent.SpeedAndFee)
                 if (isLeft) sut.endFundingSourceWait()
-                composed.complete(Unit)
+                maximum.complete(Result.success(99_000uL))
                 advanceUntilIdle()
 
+                assertEquals(SendEffect.NavigateToConfirm, awaitItem())
                 if (!isLeft) assertEquals(SendEffect.NavigateToFee, awaitItem())
                 expectNoEvents()
             }

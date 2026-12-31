@@ -725,6 +725,9 @@ class AppViewModel @Inject constructor(
             // Applied at once: behind an event that takes long, it could reach the next send.
             is SendEvent.CommentChange -> return onCommentChange(event)
 
+            // The switch decides which fee there is to pick.
+            SendEvent.SpeedAndFee -> if (fundingSourceSwitch == sendSession) return
+
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitch == sendSession) return
                 fundingSourceSwitch = sendSession
