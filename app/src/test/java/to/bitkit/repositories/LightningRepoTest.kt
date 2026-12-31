@@ -2454,7 +2454,9 @@ class LightningRepoTest : BaseUnitTest() {
     fun `an invoice that cannot be read is held as pending`() = test {
         whenever(coreService.decode(any())).thenThrow(IllegalStateException("undecodable"))
 
-        assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
+        val pending = assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
+
+        assertNull(pending.paymentHash, "the invoice is not passed on as a hash")
         verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
     }
 

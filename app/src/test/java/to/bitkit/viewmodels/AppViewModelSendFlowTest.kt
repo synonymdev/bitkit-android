@@ -25938,6 +25938,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `two swipes without a confirmation start no payment, and one confirmation starts one`() = test {
+        val sends = holdLightningSend()
+
+        repeat(2) { swipeToPay() }
+        advanceUntilIdle()
+        assertEquals(0, sends())
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        assertEquals(1, sends())
+    }
+
+    @Test
     fun `a send that changed between its swipe and its start sends nothing`() = test {
         val sends = holdLightningSend()
         swipeToPay()

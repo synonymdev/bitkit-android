@@ -2410,7 +2410,8 @@ class LightningRepo @Inject constructor(
 
     /**
      * Like [payInvoice], with [onBeforeSend] run again right before the send is submitted, after the last journal
-     * write, for a check with no side effects such as a payment request's authorization. When it is false there, nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
+     * write, for a check with no side effects such as a payment request's authorization. When it is false there,
+     * nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
      */
     suspend fun payInvoiceRecheckedAtSubmission(
         bolt11: String,
@@ -2457,8 +2458,7 @@ class LightningRepo @Inject constructor(
         // Read before the checks, so a send recorded after them refuses this one at submission.
         val recordsBefore = sparkRepo.sendRecordMark()
         // An invoice that cannot be read cannot be compared with earlier sends, so it counts as one that is pending.
-        val invoice = decodedInvoice(bolt11)
-            ?: return Result.failure(PaymentPendingException(bolt11.lowercase()))
+        val invoice = decodedInvoice(bolt11) ?: return Result.failure(PaymentPendingException(paymentHash = null))
         val paymentHash = invoice.paymentHash.toHex().lowercase()
         val expiresAt = (invoice.timestampSeconds.safe() + invoice.expirySeconds.safe()).toEpochSeconds()
         storedPayments.refusal(paymentHash, expiresAt) { sparkRepo.lightningSend(paymentHash) }?.let {
@@ -3823,7 +3823,6 @@ class LightningRepo @Inject constructor(
     /** Whether Lightning can be received. Paykit publishes a Lightning endpoint only then. */
     fun canReceive(): Boolean = sparkRepo.canReceive()
 
-
     /**
      * A transaction of the send that is still unresolved is not boosted: Payment Pending has the retry, which
      * keeps the send's record.
@@ -4487,7 +4486,6 @@ sealed interface ProbeOutcome {
     ) : ProbeOutcome
 }
 
-/** The Lightning rail a send went out on. */
 /** Spark invoices hold whole sats, so an amount with a part of a sat has nowhere to go. */
 class SubSatAmountUnsupportedError(amountMsats: ULong) :
     AppError("Spark can only receive whole sats, not '$amountMsats' msat")
