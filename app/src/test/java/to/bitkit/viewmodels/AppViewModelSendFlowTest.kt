@@ -23144,6 +23144,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a request whose payment did not replace the earlier one is paid at the next swipe`() = test {
         val address = "bcrt1qrequested"
         val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
         val question = earlierQuestion().copy(isReplaced = true)
         val coins = listOf(OnchainOutpoint("11", 0u))
         var tries = 0
@@ -23166,7 +23167,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
         runCurrent()
-        setActiveContactPaymentContext(testPublicKey, incomingPaymentRequest = request)
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
         setSendState(
             SendUiState(
                 address = address,
@@ -23191,6 +23194,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         // The first try gave everything back, so the request is claimed and accepted again
         verify(paykitPaymentProofRepo, times(1)).failOnchainPayment(request)
+        verify(privatePaykitRepo, times(1)).releasePrivatePaymentList(testPublicKey, privateContext)
         verify(paykitPaymentRequestRepo, times(2)).claimForPayment(request)
         verify(paykitPaymentRequestRepo, times(2)).accept(request)
         verifyOnchainSendCount(2)
