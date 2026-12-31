@@ -23,6 +23,7 @@ import to.bitkit.ui.shared.modifiers.rememberDebouncedClick
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 
+/** Without a [dismissText] the dialog has only its confirm button. */
 @Composable
 fun AppAlertDialog(
     title: String,
@@ -31,7 +32,7 @@ fun AppAlertDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     confirmText: String = stringResource(R.string.common__ok),
-    dismissText: String = stringResource(R.string.common__dialog_cancel),
+    dismissText: String? = stringResource(R.string.common__dialog_cancel),
     confirmTextColor: Color = Color.Unspecified,
     dismissTextColor: Color = Colors.White64,
     confirmTestTag: String = "DialogConfirm",
@@ -66,7 +67,7 @@ fun AppAlertDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     confirmText: String = stringResource(R.string.common__ok),
-    dismissText: String = stringResource(R.string.common__dialog_cancel),
+    dismissText: String? = stringResource(R.string.common__dialog_cancel),
     confirmTextColor: Color = Color.Unspecified,
     dismissTextColor: Color = Colors.White64,
     confirmTestTag: String = "DialogConfirm",
@@ -91,12 +92,14 @@ fun AppAlertDialog(
                 BodyMSB(text = confirmText, color = if (confirmEnabled) confirmTextColor else Colors.White32)
             }
         },
-        dismissButton = {
-            TextButton(
-                onClick = rememberDebouncedClick(onClick = onDismiss),
-                modifier = Modifier.testTag(dismissTestTag)
-            ) {
-                BodyMSB(text = dismissText, color = dismissTextColor)
+        dismissButton = dismissText?.let {
+            {
+                TextButton(
+                    onClick = rememberDebouncedClick(onClick = onDismiss),
+                    modifier = Modifier.testTag(dismissTestTag)
+                ) {
+                    BodyMSB(text = it, color = dismissTextColor)
+                }
             }
         },
         title = { Title(text = title) },

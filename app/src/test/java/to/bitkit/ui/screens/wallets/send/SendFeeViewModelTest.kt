@@ -165,6 +165,26 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hardware wallet's fees can be picked while the fee of the picked speed isn't known`() = test {
+        val fees = mapOf(FeeRate.NORMAL to 250L, FeeRate.SLOW to 100L)
+        // Of 50,000, what it can send at the fast speed, whose estimate failed
+        for (sats in listOf(null, 0L)) {
+            val state = createSendUiState(amount = 49_700uL, fees = fees).let {
+                it.copy(
+                    hardwareWalletId = "hardware",
+                    hardwareAvailableSats = 49_500uL,
+                    speed = TransactionSpeed.Fast,
+                    onchainFeeUi = it.onchainFeeUi.copy(rate = FeeRate.FAST, sats = sats),
+                )
+            }
+
+            sut.init(state)
+
+            assertEquals(emptySet(), sut.uiState.value.disabledRates, "$sats")
+        }
+    }
+
+    @Test
     fun `validateCustomFee should return false when exceeding max rate`() = test {
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)

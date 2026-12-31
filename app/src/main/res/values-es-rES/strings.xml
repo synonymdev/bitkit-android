@@ -1776,6 +1776,8 @@
     <string name="hardware__remove_keep_error">No se pudieron conservar las etiquetas de este monedero en tu copia de seguridad. Inténtalo de nuevo o elimínalo sin conservarlas.</string>
     <string name="hardware__rename_error">No se pudo cambiar el nombre del monedero de hardware. Inténtalo de nuevo.</string>
     <string name="hardware__search_error">No se pudieron buscar monederos de hardware. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="hardware__send_already_paid_text">Esta factura ya se ha pagado por Lightning.</string>
+    <string name="hardware__send_already_paid_title">Ya pagada</string>
     <string name="hardware__send_broadcast_failed_text">Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="hardware__send_broadcast_failed_title">Pago no confirmado</string>
     <string name="hardware__send_broadcast_uncertain_text">Es posible que tu transacción se haya difundido. Comprueba tu actividad antes de volver a intentarlo.</string>
@@ -1786,6 +1788,8 @@
     <string name="hardware__send_onchain_only_title">Se requiere una dirección de Bitcoin</string>
     <string name="hardware__send_open_connect">Abrir Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Firmar con Jade</string>
+    <string name="hardware__send_payment_pending_text">Aún hay un pago Lightning pendiente para esta factura. Pagar de nuevo podría dar lugar a un pago doble.</string>
+    <string name="hardware__send_payment_pending_title">Pago pendiente</string>
     <string name="hardware__send_sign_title">Firmar con el dispositivo</string>
     <string name="hardware__verify_address">Verificar en el dispositivo</string>
     <string name="hardware__verify_address_error">Error al verificar la dirección. Comprueba la dirección en tu dispositivo e inténtalo de nuevo.</string>

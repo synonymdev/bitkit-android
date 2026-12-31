@@ -1782,6 +1782,8 @@
     <string name="hardware__remove_keep_error">Impossible de garder les étiquettes de ce portefeuille dans votre sauvegarde. Réessayez ou retirez-le sans les garder.</string>
     <string name="hardware__rename_error">Impossible de renommer le portefeuille matériel. Veuillez réessayer.</string>
     <string name="hardware__search_error">Impossible de rechercher des portefeuilles matériels. Vérifiez votre connexion et réessayez.</string>
+    <string name="hardware__send_already_paid_text">Cette facture a déjà été payée via Lightning.</string>
+    <string name="hardware__send_already_paid_title">Déjà payée</string>
     <string name="hardware__send_broadcast_failed_text">Vérifiez votre connexion et réessayez.</string>
     <string name="hardware__send_broadcast_failed_title">Paiement non confirmé</string>
     <string name="hardware__send_broadcast_uncertain_text">Votre transaction a peut-être été diffusée. Vérifiez votre activité avant de réessayer.</string>
@@ -1792,6 +1794,8 @@
     <string name="hardware__send_onchain_only_title">Adresse Bitcoin requise</string>
     <string name="hardware__send_open_connect">Ouvrir Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Signer avec Jade</string>
+    <string name="hardware__send_payment_pending_text">Un paiement Lightning pour cette facture est toujours en attente. Payer à nouveau pourrait entraîner un double paiement.</string>
+    <string name="hardware__send_payment_pending_title">Paiement en attente</string>
     <string name="hardware__send_sign_title">Signer avec l\'appareil</string>
     <string name="hardware__verify_address">Vérifier sur l\'appareil</string>
     <string name="hardware__verify_address_error">Échec de la vérification de l\'adresse. Vérifiez l\'adresse sur votre appareil et réessayez.</string>

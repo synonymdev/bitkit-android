@@ -284,6 +284,8 @@
     <string name="hardware__remove_keep_error">Could not keep this wallet\'s tags in your backup. Try again, or remove it without keeping them.</string>
     <string name="hardware__rename_error">Could not rename the hardware wallet. Please try again.</string>
     <string name="hardware__search_error">Could not search for hardware wallets. Check your connection and try again.</string>
+    <string name="hardware__send_already_paid_text">This invoice has already been paid via Lightning.</string>
+    <string name="hardware__send_already_paid_title">Already Paid</string>
     <string name="hardware__send_broadcast_failed_text">Check your connection and try again.</string>
     <string name="hardware__send_broadcast_failed_title">Payment not confirmed</string>
     <string name="hardware__send_broadcast_uncertain_text">Your transaction may have been broadcast. Please check your activity before trying again.</string>
@@ -294,6 +296,8 @@
     <string name="hardware__send_onchain_only_title">Bitcoin address required</string>
     <string name="hardware__send_open_connect">Open Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Sign With Jade</string>
+    <string name="hardware__send_payment_pending_text">A Lightning payment for this invoice is still pending. Paying again could result in a double payment.</string>
+    <string name="hardware__send_payment_pending_title">Payment Pending</string>
     <string name="hardware__send_sign_title">Sign With Device</string>
     <string name="hardware__verify_address">Verify on Device</string>
     <string name="hardware__verify_address_error">Address verification failed. Check the address on your device and try again.</string>
