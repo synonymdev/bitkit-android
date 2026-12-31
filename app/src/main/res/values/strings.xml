@@ -1562,7 +1562,7 @@
     <string name="wallet__balance_unit_switched_title">Switched to %1$s</string>
     <string name="wallet__boost">Boost</string>
     <string name="wallet__boost_decrease_fee">Reduce fee</string>
-    <string name="wallet__boost_error_descendant">A later payment uses the change of this one. Raise the fee of that payment instead.</string>
+    <string name="wallet__boost_error_descendant">A later payment uses the change of this one. Boost that payment instead.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit cannot change the fee of this payment. Wait until it confirms.</string>
     <string name="wallet__boost_error_funds">Your savings cannot pay this fee. Choose a lower fee.</string>
     <string name="wallet__boost_error_msg">Bitkit was unable to boost the transaction.</string>

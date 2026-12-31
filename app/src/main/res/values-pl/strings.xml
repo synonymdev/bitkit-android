@@ -1263,7 +1263,7 @@
     <string name="wallet__boost_error_msg">Bitkit nie był w stanie przyśpieszyć transakcji.</string>
     <string name="wallet__boost_error_no_change">Ta płatność wysłała wszystkie swoje monety, więc jej opłaty nie można zwiększyć.</string>
     <string name="wallet__boost_decrease_fee">Zmniejsz opłatę</string>
-    <string name="wallet__boost_error_descendant">Późniejsza płatność używa reszty z tej płatności. Zwiększ zamiast tego opłatę tamtej płatności.</string>
+    <string name="wallet__boost_error_descendant">Późniejsza płatność używa reszty z tej płatności. Przyśpiesz zamiast tego tamtą płatność.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit nie może zmienić opłaty tej płatności. Poczekaj, aż zostanie potwierdzona.</string>
     <string name="wallet__boost_error_funds">Twoje oszczędności nie wystarczą na tę opłatę. Wybierz niższą opłatę.</string>
     <string name="wallet__boost_increase_fee">Zwiększ opłatę</string>

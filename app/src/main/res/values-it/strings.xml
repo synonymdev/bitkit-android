@@ -1066,7 +1066,7 @@
     <string name="wallet__balance_unit_switched_title">Passato a %1$s</string>
     <string name="wallet__boost">Potenzia</string>
     <string name="wallet__boost_decrease_fee">Riduci commissione</string>
-    <string name="wallet__boost_error_descendant">Un pagamento successivo usa il resto di questo. Aumenta invece la commissione di quel pagamento.</string>
+    <string name="wallet__boost_error_descendant">Un pagamento successivo usa il resto di questo. Potenzia invece quel pagamento.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit non può modificare la commissione di questo pagamento. Attendi la conferma.</string>
     <string name="wallet__boost_error_funds">I tuoi risparmi non bastano per questa commissione. Scegline una più bassa.</string>
     <string name="wallet__boost_error_msg">Bitkit non è stato in grado di potenziare la transazione.</string>

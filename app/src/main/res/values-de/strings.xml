@@ -1270,7 +1270,7 @@
     <string name="wallet__boost_pending_title">Beschleunigung ausstehend</string>
     <string name="wallet__boost_recomended_button">Empfohlene Gebühr verwenden</string>
     <string name="wallet__boost_decrease_fee">Gebühr reduzieren</string>
-    <string name="wallet__boost_error_descendant">Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Erhöhe stattdessen die Gebühr der späteren Zahlung.</string>
+    <string name="wallet__boost_error_descendant">Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Beschleunige stattdessen die spätere Zahlung.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit kann die Gebühr dieser Zahlung nicht ändern. Warte, bis sie bestätigt ist.</string>
     <string name="wallet__boost_error_funds">Dein Sparguthaben reicht für diese Gebühr nicht aus. Wähle eine niedrigere Gebühr.</string>
     <string name="wallet__boost_increase_fee">Gebühr erhöhen</string>

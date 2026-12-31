@@ -1082,7 +1082,7 @@
     <string name="wallet__balance_unit_switched_title">Переключено на %1$s</string>
     <string name="wallet__boost">Ускорить</string>
     <string name="wallet__boost_decrease_fee">Уменьшить комиссию</string>
-    <string name="wallet__boost_error_descendant">Более поздний платёж использует сдачу этого. Повысьте комиссию того платежа.</string>
+    <string name="wallet__boost_error_descendant">Более поздний платёж использует сдачу этого. Ускорьте тот платёж.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit не может изменить комиссию этого платежа. Дождитесь его подтверждения.</string>
     <string name="wallet__boost_error_funds">Ваших сбережений не хватает на эту комиссию. Выберите комиссию ниже.</string>
     <string name="wallet__boost_error_msg">Bitkit не удалось ускорить транзакцию.</string>

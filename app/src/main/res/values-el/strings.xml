@@ -1045,7 +1045,7 @@
     <string name="wallet__balance_unit_switched_title">Αλλαγή σε %1$s</string>
     <string name="wallet__boost">Ενίσχυση</string>
     <string name="wallet__boost_decrease_fee">Μείωση τέλους</string>
-    <string name="wallet__boost_error_descendant">Μια μεταγενέστερη πληρωμή χρησιμοποιεί τα ρέστα αυτής. Αυξήστε τη χρέωση εκείνης της πληρωμής.</string>
+    <string name="wallet__boost_error_descendant">Μια μεταγενέστερη πληρωμή χρησιμοποιεί τα ρέστα αυτής. Ενισχύστε εκείνη την πληρωμή.</string>
     <string name="wallet__boost_error_fee_fixed">Το Bitkit δεν μπορεί να αλλάξει τη χρέωση αυτής της πληρωμής. Περιμένετε μέχρι να επιβεβαιωθεί.</string>
     <string name="wallet__boost_error_funds">Οι αποταμιεύσεις σας δεν επαρκούν για αυτή τη χρέωση. Επιλέξτε χαμηλότερη χρέωση.</string>
     <string name="wallet__boost_error_msg">Το Bitkit δεν μπόρεσε να ενισχύσει τη συναλλαγή.</string>

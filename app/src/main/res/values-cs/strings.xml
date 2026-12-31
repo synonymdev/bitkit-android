@@ -1068,7 +1068,7 @@
     <string name="wallet__balance_unit_switched_title">Přepnuto na %1$s</string>
     <string name="wallet__boost">Posílit</string>
     <string name="wallet__boost_decrease_fee">Snížit poplatek</string>
-    <string name="wallet__boost_error_descendant">Pozdější platba používá drobné z této platby. Zvyšte místo toho poplatek té platby.</string>
+    <string name="wallet__boost_error_descendant">Pozdější platba používá drobné z této platby. Posilte místo toho tu platbu.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit nemůže změnit poplatek této platby. Počkejte, až se potvrdí.</string>
     <string name="wallet__boost_error_funds">Vaše úspory na tento poplatek nestačí. Zvolte nižší poplatek.</string>
     <string name="wallet__boost_error_msg">Bitkit se nepodařilo posílit transakci.</string>

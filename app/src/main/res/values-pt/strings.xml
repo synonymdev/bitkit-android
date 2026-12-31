@@ -1103,7 +1103,7 @@
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_increase_fee">Aumentar taxa</string>
     <string name="wallet__boost_decrease_fee">Reduzir taxa</string>
-    <string name="wallet__boost_error_descendant">Um pagamento posterior usa o troco deste. Aumente antes a taxa desse pagamento.</string>
+    <string name="wallet__boost_error_descendant">Um pagamento posterior usa o troco deste. Impulsione antes esse pagamento.</string>
     <string name="wallet__boost_error_fee_fixed">A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.</string>
     <string name="wallet__boost_error_funds">As suas poupanças não chegam para esta taxa. Escolha uma taxa mais baixa.</string>
     <string name="wallet__send_fee_error_max">Não é possível aumentar a taxa mais. Caso contrário, excederá metade do saldo de entrada atual.</string>

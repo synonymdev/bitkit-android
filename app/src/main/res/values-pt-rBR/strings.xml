@@ -1070,7 +1070,7 @@
     <string name="wallet__balance_unit_switched_title">Saldo exibido em %1$s</string>
     <string name="wallet__boost">Impulsionar</string>
     <string name="wallet__boost_decrease_fee">Reduzir taxa</string>
-    <string name="wallet__boost_error_descendant">Um pagamento posterior usa o troco deste. Aumente a taxa daquele pagamento.</string>
+    <string name="wallet__boost_error_descendant">Um pagamento posterior usa o troco deste. Impulsione aquele pagamento.</string>
     <string name="wallet__boost_error_fee_fixed">A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.</string>
     <string name="wallet__boost_error_funds">Sua poupança não é suficiente para esta taxa. Escolha uma taxa menor.</string>
     <string name="wallet__boost_error_msg">A Bitkit não conseguiu acelerar a transação.</string>

@@ -1061,7 +1061,7 @@
     <string name="wallet__balance_unit_switched_title">Overgeschakeld naar %1$s</string>
     <string name="wallet__boost">Boost</string>
     <string name="wallet__boost_decrease_fee">Vergoeding verlagen</string>
-    <string name="wallet__boost_error_descendant">Een latere betaling gebruikt het wisselgeld van deze. Verhoog in plaats daarvan de kosten van die betaling.</string>
+    <string name="wallet__boost_error_descendant">Een latere betaling gebruikt het wisselgeld van deze. Boost in plaats daarvan die betaling.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit kan de kosten van deze betaling niet wijzigen. Wacht tot de betaling is bevestigd.</string>
     <string name="wallet__boost_error_funds">Je spaargeld is niet genoeg voor deze kosten. Kies lagere kosten.</string>
     <string name="wallet__boost_error_msg">Bitkit kon de transactie niet boosten.</string>

@@ -1066,7 +1066,7 @@
     <string name="wallet__balance_unit_switched_title">Cambió a %1$s</string>
     <string name="wallet__boost">Impulso</string>
     <string name="wallet__boost_decrease_fee">Reducir comisión</string>
-    <string name="wallet__boost_error_descendant">Un pago posterior usa el cambio de este. Sube la comisión de ese pago en su lugar.</string>
+    <string name="wallet__boost_error_descendant">Un pago posterior usa el cambio de este. Impulsa ese pago en su lugar.</string>
     <string name="wallet__boost_error_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Espera a que se confirme.</string>
     <string name="wallet__boost_error_funds">Tus ahorros no alcanzan para esta comisión. Elige una más baja.</string>
     <string name="wallet__boost_error_msg">Bitkit no pudo potenciar la transacción.</string>
