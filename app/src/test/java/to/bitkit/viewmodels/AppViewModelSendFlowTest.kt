@@ -9564,6 +9564,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a speed picked for a unified code pays what its address asks for`() = test {
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.success(141uL))
+        sut.setIsAuthenticated(true)
+        for (speed in listOf(TransactionSpeed.Fast, TransactionSpeed.Custom(4u))) {
+            for (savings in listOf(100_000uL, 2_500uL)) {
+                val case = "$speed with $savings"
+                val uri = stubCodeWithTwoAmounts("lnbcrt1speedamount${speed.serialized()}$savings")
+                balanceState.value = BalanceState(maxSendOnchainSats = savings, maxSendLightningSats = 100_000u)
+                sut.onScannerSheetResult(uri)
+                advanceUntilIdle()
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                sut.setSendEvent(SendEvent.SpeedAndFee)
+                advanceUntilIdle()
+                assertEquals(141L, sut.sendUiState.value.onchainFeeUi.estimates[FeeRate.FAST], case)
+
+                sut.onSelectSpeed(speed)
+                advanceUntilIdle()
+
+                assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, case)
+                assertEquals(3_000uL, sut.sendUiState.value.amount, case)
+                assertEquals(savings >= 3_000uL, sut.sendUiState.value.isAmountInputValid, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+        verify(lightningRepo, never())
+            .calculateTotalFee(eq(2_000uL), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    /** A code whose address asks for 3,000 sats and whose invoice asks for 2,000. */
+    private suspend fun stubCodeWithTwoAmounts(bolt11: String): String {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 2_000u)))
+        return uri
+    }
+
+    @Test
     fun `the review of a unified code not sent before still moves it to savings`() = test {
         val bolt11 = "lnbcrt1switchedfirst"
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)

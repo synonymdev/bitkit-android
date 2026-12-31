@@ -95,7 +95,7 @@ class SendFeeViewModel @Inject constructor(
     private fun getFeeLimit(): ULong {
         val totalBalance = walletRepo.balanceState.value.totalOnchainSats
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
-        val remainingFunds = maxOf(0u, totalBalance - sendUiState.amount)
+        val remainingFunds = maxOf(0u, totalBalance - sendUiState.onchainAmount)
         return minOf(halfBalance, remainingFunds)
     }
 
@@ -171,7 +171,7 @@ class SendFeeViewModel @Inject constructor(
     private fun calculateMaxSatPerVByte() {
         viewModelScope.launch {
             val feeFor1SatPerVByte = lightningRepo.calculateTotalFee(
-                amountSats = sendUiState.amount,
+                amountSats = sendUiState.onchainAmount,
                 address = sendUiState.address,
                 speed = TransactionSpeed.Custom(1u),
                 utxosToSpend = sendUiState.selectedUtxos,
@@ -188,7 +188,7 @@ class SendFeeViewModel @Inject constructor(
 
     suspend fun calculateTotalFee(satsPerVByte: UInt): ULong {
         return lightningRepo.calculateTotalFee(
-            amountSats = sendUiState.amount,
+            amountSats = sendUiState.onchainAmount,
             address = sendUiState.address.takeIf { it.isNotEmpty() },
             speed = TransactionSpeed.Custom(satsPerVByte),
             utxosToSpend = sendUiState.selectedUtxos,

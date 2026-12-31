@@ -5222,15 +5222,11 @@ class AppViewModel @Inject constructor(
         cancelOnchainSendRefresh()
         val previous = _sendUiState.value
         _sendUiState.update {
-            it.copy(
-                payMethod = SendMethod.ONCHAIN,
-                // A speed picked for a Lightning payment moves it to Savings.
-                initialSubscriptionPaymentNeedsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation ||
-                    it.isInitialSubscriptionPayment && it.payMethod == SendMethod.LIGHTNING,
-                speed = speed,
-                onchainFeeUi = it.onchainFeeUi.copy(isLoading = true),
-            )
+            // A speed picked for a Lightning payment moves it to Savings.
+            val state = if (it.payMethod == SendMethod.LIGHTNING) it.movedToSavings() else it
+            state.copy(speed = speed, onchainFeeUi = it.onchainFeeUi.copy(isLoading = true))
         }
+        updateCanSwitchWallet()
         setSendEffect(SendEffect.PopBack(SendRoute.Confirm))
         val generation = sendStateGeneration
         val walletGeneration = connectionRecovery.currentGeneration()
@@ -5266,6 +5262,21 @@ class AppViewModel @Inject constructor(
             }
             updateCanSwitchWallet()
         }
+    }
+
+    /** A Lightning payment as the address of its code is paid, which can ask for another amount than the invoice. */
+    private fun SendUiState.movedToSavings(): SendUiState {
+        val maxSendable = walletRepo.balanceState.value.maxSendOnchainSats
+        return copy(
+            payMethod = SendMethod.ONCHAIN,
+            initialSubscriptionPaymentNeedsConfirmation = initialSubscriptionPaymentNeedsConfirmation ||
+                isInitialSubscriptionPayment,
+            amount = onchainAmount,
+            isMaxAmount = isMaxAmount && onchainAmount == amount,
+            // The cached max stands in until the refresh prices this recipient and speed, or when it can't.
+            isAmountInputValid = onchainAmount > Defaults.dustLimit.toULong() && onchainAmount <= maxSendable,
+            confirmedWarnings = persistentListOf(),
+        )
     }
 
     private fun updateCanSwitchWallet() {
@@ -8739,7 +8750,7 @@ class AppViewModel @Inject constructor(
         }
         if (drainFee != null) return drainFee.toLong()
         return lightningRepo.calculateTotalFee(
-            amountSats = currentState.amount,
+            amountSats = currentState.onchainAmount,
             address = currentState.address,
             speed = speed ?: currentState.speed,
             utxosToSpend = currentState.selectedUtxos,
@@ -10273,6 +10284,10 @@ data class SendUiState(
     val retainedRetryAmountSats: ULong? = null,
     val paykitRoute: PaykitRouteUi? = null,
 ) {
+    /** What its address is paid: that can ask for another amount than the invoice that is on review. */
+    val onchainAmount: ULong
+        get() = fixedOnchainAmount ?: amount
+
     /** Whether it pays a period of a subscription. */
     val isSubscriptionPayment: Boolean
         get() = contactPaymentId?.let { PaykitIncomingRequest.isPeriod(it) } == true
