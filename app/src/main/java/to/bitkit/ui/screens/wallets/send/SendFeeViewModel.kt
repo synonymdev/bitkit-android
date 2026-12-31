@@ -98,6 +98,9 @@ class SendFeeViewModel @Inject constructor(
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
         // Such an amount gets smaller with a higher fee
         if (sendUiState.paysHardwareMax) return halfBalance
+        // What such a wallet has left can't be told without the current fee
+        val isHardwareFeeUnknown = sendUiState.hardwareWalletId != null && (sendUiState.onchainFeeUi.sats ?: 0L) <= 0L
+        if (isHardwareFeeUnknown) return halfBalance
         val remainingFunds = totalBalance.safe() - sendUiState.onchainAmount.safe()
         return minOf(halfBalance, remainingFunds)
     }
