@@ -146,7 +146,7 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             val read = if (entries != null && journal.isSuccess) {
                 read(entries, attempt, stored)
             } else {
-                kept(stored, attempt)
+                kept(stored, attempt, isJournalRead = journal.isSuccess)
             }
             val payments = read.map { payment ->
                 payment.copy(isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) })
@@ -211,10 +211,13 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private suspend fun kept(
         stored: List<StoredOnchainOpenPayment>,
         attempt: OnchainSendAttempt?,
+        isJournalRead: Boolean,
     ): List<OnchainOpenPayment> {
         val last = openPayments.value
         val payments = stored.filter { it.txids.isNotEmpty() }.map { record ->
-            last.find { record.isOf(it.txids) } ?: OnchainOpenPayment(
+            val known = last.find { record.isOf(it.txids) }
+            // An attempt the journal has closed cannot be retried. An open one is put back below
+            known?.copy(attempt = known.attempt.takeUnless { isJournalRead }) ?: OnchainOpenPayment(
                 txid = record.txids.last(),
                 txids = record.txids,
                 state = OnchainOpenPayment.State.UNKNOWN,

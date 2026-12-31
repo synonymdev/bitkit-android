@@ -347,6 +347,27 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a closed attempt is taken from its payment while the wallet's records cannot be read`() = test {
+        val open = attempt("aa")
+        attempt = open
+        entries += entry("aa")
+        listed()
+        entriesError = IllegalStateException("store")
+
+        attemptError = IllegalStateException("keychain")
+        assertEquals(listOf("aa"), listed())
+        assertEquals(open, sut.openPayments.value.single().attempt)
+
+        attemptError = null
+        assertEquals(listOf("aa"), listed())
+        assertEquals(open, sut.openPayments.value.single().attempt)
+
+        attempt = open.copy(evidence = OnchainSendEvidence.Accepted)
+        assertEquals(listOf("aa"), listed())
+        assertEquals(null, sut.openPayments.value.single().attempt)
+    }
+
+    @Test
     fun `the list follows each drain and each change of the journal`() = test {
         sut.start()
         entries += entry("aa")
