@@ -9689,6 +9689,59 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an amount entered for an amountless invoice comes back with spending also after savings failed`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        sut.setIsAuthenticated(true)
+        val leaves = mapOf(
+            "savings" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings)) },
+            "hardware" to {
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+            },
+            "speed" to { sut.onSelectSpeed(TransactionSpeed.Fast) },
+        )
+        val returns = mapOf(
+            "spending" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+        )
+        for ((leave, leaveSpending) in leaves) {
+            for ((back, returnToSpending) in returns) {
+                val case = "$leave, $back"
+                val bolt11 = "lnbcrt1entered$leave$back"
+                val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+                stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = null)
+                whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 0u)))
+                balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+                sut.onScannerSheetResult(uri)
+                advanceUntilIdle()
+                sut.setSendEvent(SendEvent.AmountChange(2_000u))
+                sut.setSendEvent(SendEvent.AmountContinue)
+                advanceUntilIdle()
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                    .thenReturn(Result.failure(AppError("offline")))
+                whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+                    .thenReturn(Result.failure(AppError("offline")))
+
+                leaveSpending()
+                advanceUntilIdle()
+                assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, case)
+                assertEquals(20_000uL, sut.sendUiState.value.amount, case)
+                returnToSpending()
+                advanceUntilIdle()
+
+                assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod, case)
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                assertTrue(sut.sendUiState.value.isAmountInputValid, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
     /** A code whose address asks for 3,000 sats and whose invoice asks for 2,000. */
     private suspend fun stubCodeWithTwoAmounts(bolt11: String): String {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"

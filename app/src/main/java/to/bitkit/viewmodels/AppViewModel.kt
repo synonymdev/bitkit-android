@@ -5270,7 +5270,7 @@ class AppViewModel @Inject constructor(
     /** A Lightning payment as the address of its code is paid, which can ask for another amount than the invoice. */
     private fun SendUiState.movedToSavings(): SendUiState {
         val maxSendable = walletRepo.balanceState.value.maxSendOnchainSats
-        return withoutExpiredInvoice().copy(
+        return leavingSpending().copy(
             payMethod = SendMethod.ONCHAIN,
             initialSubscriptionPaymentNeedsConfirmation = initialSubscriptionPaymentNeedsConfirmation ||
                 isInitialSubscriptionPayment,
@@ -5390,7 +5390,8 @@ class AppViewModel @Inject constructor(
         cancelOnchainSendRefresh()
         _sendUiState.update {
             val nextAmount = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else it.amount
-            val state = if (nextSource == SendFundingSource.Spending) it else it.withoutExpiredInvoice()
+            val state =
+                if (nextSource == SendFundingSource.Spending) it.copy(spendingAmount = null) else it.leavingSpending()
             state.copy(
                 isFundingSourceLoading = nextSource is SendFundingSource.Hardware,
                 // Nothing prices Savings anymore once the payment leaves it.
@@ -5454,6 +5455,12 @@ class AppViewModel @Inject constructor(
     private fun SendUiState.withoutExpiredInvoice() =
         if (unifiedInvoice()?.hasExpiredByNow() == true) copy(decodedInvoice = null, isUnified = false) else this
 
+    /** Keeps what Spending pays for when it is picked again, as the address asks for an amount of its own. */
+    private fun SendUiState.leavingSpending(): SendUiState {
+        val isLeft = payMethod == SendMethod.LIGHTNING && fixedOnchainAmount != null
+        return withoutExpiredInvoice().copy(spendingAmount = if (isLeft) amount else spendingAmount)
+    }
+
     /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
     private fun stayOnFundingSource(isRateUnavailable: Boolean) {
         ++sendStateGeneration
@@ -5475,7 +5482,7 @@ class AppViewModel @Inject constructor(
         if (current.isPaymentRequest) current.paykitRoute?.let { return it.amount(source) }
         val target = if (source == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
         if (source == SendFundingSource.Spending) {
-            fixedContactLightningAmount(current)?.let {
+            (fixedContactLightningAmount(current) ?: current.spendingAmount)?.let {
                 return PaykitAmount(PaykitAsset.BTC, it)
             }
         } else if (source != SendFundingSource.Usdt) {
@@ -5492,6 +5499,10 @@ class AppViewModel @Inject constructor(
 
     private fun fixedContactLightningAmount(state: SendUiState): ULong? =
         state.decodedInvoice?.amountSatoshis?.takeIf { it > 0u && state.lnurl == null }
+
+    /** What [state] pays from Spending, also while another balance is picked. */
+    private fun lightningAmount(state: SendUiState): ULong =
+        fixedContactLightningAmount(state) ?: state.spendingAmount ?: state.amount
 
     private suspend fun selectFundingSource(nextSource: SendFundingSource, current: SendUiState) {
         when (nextSource) {
@@ -5627,10 +5638,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             sendStateGeneration++
             val previous = _sendUiState.value
-            val amount = fixedContactLightningAmount(previous) ?: previous.amount
+            val amount = lightningAmount(previous)
             _sendUiState.update {
                 it.copy(
                     payMethod = SendMethod.LIGHTNING,
+                    spendingAmount = null,
                     initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
                     hardwareWalletId = null,
                     hardwareWalletName = null,
@@ -10292,6 +10304,8 @@ data class SendUiState(
     val requiresAmountReview: Boolean = false,
     /** The amount of a scanned on-chain request; the payee set it, so it cannot be edited. */
     val fixedOnchainAmount: ULong? = null,
+    /** What Spending pays, kept while another balance pays the [fixedOnchainAmount] instead. */
+    val spendingAmount: ULong? = null,
     /** Whether a first payment waits for a swipe: what it pays isn't all known, or the user picked another balance. */
     val initialSubscriptionPaymentNeedsConfirmation: Boolean = false,
     /** What Paykit pays, as [ContactPaymentContext.id] names it; null for every other send. */
