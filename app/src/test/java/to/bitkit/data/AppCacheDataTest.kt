@@ -36,16 +36,42 @@ class AppCacheDataTest : BaseUnitTest() {
 
     @Test
     fun `a backup has no trace of what is known of the node on this phone`() {
-        val backedUp = AppCacheData(knownChannelCount = 0, ldkSendHashesCompleteAt = 1L, nodeId = "node")
-            .withoutDeviceOnlyFields()
+        val backedUp = AppCacheData(
+            knownChannelCount = 0,
+            ldkSendHashesCompleteAt = 1L,
+            ldkFailedSends = setOf("h"),
+            nodeId = "node",
+        ).withoutDeviceOnlyFields()
 
         assertNull(backedUp.knownChannelCount)
         assertNull(backedUp.ldkSendHashesCompleteAt)
+        assertEquals(emptySet(), backedUp.ldkFailedSends)
         assertNull(backedUp.nodeId)
         val stored = json.encodeToString(backedUp)
         assertFalse("nodeId" in stored)
         assertFalse("knownChannelCount" in stored)
         assertFalse("ldkSendHashesCompleteAt" in stored)
+        assertFalse("ldkFailedSends" in stored)
+    }
+
+    @Test
+    fun `a backup holds which of the node's sends may be out`() {
+        val backedUp = AppCacheData(ldkSendHashes = listOf("h"), ldkUncertainSends = setOf("h"))
+            .withoutDeviceOnlyFields()
+
+        val restored = json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).withoutDeviceOnlyFields()
+
+        assertEquals(listOf("h"), restored.ldkSendHashes)
+        assertEquals(setOf("h"), restored.ldkUncertainSends)
+        assertEquals(emptySet(), json.decodeFromString<AppCacheData>("{}").ldkUncertainSends)
+    }
+
+    @Test
+    fun `which of the node's sends failed is kept on this phone`() {
+        val stored = json.encodeToString(AppCacheData(ldkFailedSends = setOf("h")))
+
+        assertEquals(setOf("h"), json.decodeFromString<AppCacheData>(stored).ldkFailedSends)
+        assertEquals(emptySet(), json.decodeFromString<AppCacheData>("{}").ldkFailedSends)
     }
 
     @Test

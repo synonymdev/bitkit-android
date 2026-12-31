@@ -863,7 +863,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.failure(Exception("activity not found")))
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { lightningRepo.earlierSend(any(), any()) }.thenReturn(Result.success(null))
-        whenever { lightningRepo.isNodeSendOpen(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.isNodeSendOpen(any()) }.thenReturn(false)
+        whenever { lightningRepo.isKeptSparkSendOpen(any()) }.thenReturn(false)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
@@ -2996,6 +2997,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.Contacts)
 
             assertEquals(SendEffect.NavigateToComingSoon, awaitItem())
+        }
+    }
+
+    @Test
+    fun `contact button opens the contacts while Paykit payments are on`() = test {
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.Contacts)
+
+            assertEquals(SendEffect.NavigateToContacts, awaitItem())
         }
     }
 
@@ -7651,7 +7661,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val isKept = this == KnownSend.GIVEN_TO_A_STOPPED_NODE
         val told = if (isKept) Result.failure(AppError("stopped")) else Result.success(earlier.takeIf { isOnRail })
         whenever(lightningRepo.earlierSend(HARDWARE_CODE_INVOICE, hash)).thenReturn(told)
-        whenever(lightningRepo.isNodeSendOpen(hash, wasFailed = false)).thenReturn(isKept)
+        whenever(lightningRepo.isNodeSendOpen(hash)).thenReturn(isKept)
         return earlier
     }
 
@@ -8147,15 +8157,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a hardware wallet pays a code while the node is stopped if its payment failed or it had none`() = test {
+    fun `an older failure of a code counts only while the node was given no other payment of it`() = test {
         val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
         val uri = openHardwareSend()
-        val cases = mapOf<String, suspend () -> Unit>(
-            "none" to { whenever(lightningRepo.isNodeSendOpen(hash, wasFailed = false)).thenReturn(false) },
-            "failed by its activity" to {
-                stubEarlierSend(hash, HARDWARE_CODE_INVOICE, 2_000u, PaymentState.FAILED)
-            },
-            "failed by its event" to {
+        val failures = mapOf<String, suspend () -> Unit>(
+            "none" to {},
+            "in its activity" to { stubEarlierSend(hash, HARDWARE_CODE_INVOICE, 2_000u, PaymentState.FAILED) },
+            "told by its event" to {
                 emitNodeEvent(
                     Event.PaymentFailed(
                         paymentId = hash,
@@ -8166,10 +8174,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 advanceUntilIdle()
             },
         )
-        for ((name, stubCase) in cases) {
-            KnownSend.GIVEN_TO_A_STOPPED_NODE.stub()
-            stubCase()
+        for ((name, stubFailure) in failures) {
+            val pending = KnownSend.GIVEN_TO_A_STOPPED_NODE.stub()
+            stubFailure()
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertEquals(pending, sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
 
+            whenever(lightningRepo.isNodeSendOpen(hash)).thenReturn(false)
             sut.sendEffect.test {
                 sut.setSendEvent(SendEvent.AddressContinue(uri))
                 advanceUntilIdle()
@@ -8177,7 +8191,118 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
             assertHardwarePays(name)
             assertTrue(sut.maySignHardwareSend(sut.sendUiState.value.session), name)
+
+            whenever(lightningRepo.isNodeSendOpen(hash)).thenReturn(true)
+            assertFalse(sut.maySignHardwareSend(sut.sendUiState.value.session), name)
+            assertEquals(pending, sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a payment of a code that begins on a rail after its answer keeps a hardware wallet from paying`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        whenever(lightningRepo.sparkSendMark()).thenReturn(7L)
+        val begins = mapOf<String, (Boolean) -> Unit>(
+            "node" to { whenever { lightningRepo.isNodeSendOpen(hash) }.thenReturn(it) },
+            "Spark" to { whenever(lightningRepo.hasSparkSendSince(7L, hash)).thenReturn(it) },
+        )
+        for ((rail, stubBegun) in begins) {
+            null.stub()
+            stubBegun(true)
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, rail)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+
+            stubBegun(false)
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.AddressContinue(uri))
+                advanceUntilIdle()
+                assertEquals(SendEffect.NavigateToConfirm, awaitItem(), rail)
+            }
+            assertHardwarePays(rail)
+            assertTrue(sut.maySignHardwareSend(sut.sendUiState.value.session), rail)
+
+            stubBegun(true)
+            assertFalse(sut.maySignHardwareSend(sut.sendUiState.value.session), rail)
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, rail)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+            stubBegun(false)
+        }
+
+        begins.getValue("Spark")(true)
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        sut.setSendEvent(SendEvent.AddressContinue(uri))
+        advanceUntilIdle()
+        assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, "The node takes long")
+    }
+
+    @Test
+    fun `a kept Spark payment of a code keeps a hardware wallet from paying only while Spark doesn't answer`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        null.stub()
+        var told: Result<EarlierSend?>? = null
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { told ?: awaitCancellation() }
+
+        // Waits out Spark's silence apart from the test, which would go on inside the resumed wait otherwise.
+        suspend fun maySign(): Boolean {
+            val asked = async { sut.maySignHardwareSend(sut.sendUiState.value.session) }
+            advanceUntilIdle()
+            return asked.await()
+        }
+        val noAnswer = mapOf("silent" to null, "error" to Result.failure<EarlierSend?>(AppError("offline")))
+        for ((name, answer) in noAnswer) {
+            told = answer
+            whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(true)
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+
+            for ((isKept, allowing) in listOf(true to Result.success(null), false to answer)) {
+                told = allowing
+                whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(isKept)
+                sut.sendEffect.test {
+                    sut.setSendEvent(SendEvent.AddressContinue(uri))
+                    advanceUntilIdle()
+                    assertEquals(SendEffect.NavigateToConfirm, awaitItem(), "$name, kept: $isKept")
+                }
+                assertHardwarePays("$name, kept: $isKept")
+                assertTrue(maySign(), "$name, kept: $isKept")
+            }
+
+            whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(true)
+            assertFalse(maySign(), name)
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a Spark payment of a code that begins during the last look keeps a hardware wallet from paying`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        null.stub()
+        whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.failure(AppError("offline")))
+        var hasBegun = false
+        whenever(lightningRepo.hasSparkSendSince(any(), eq(hash))).thenAnswer { hasBegun }
+        whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenAnswer {
+            hasBegun = true
+            false
+        }
+
+        sut.setSendEvent(SendEvent.AddressContinue(uri))
+        advanceUntilIdle()
+
+        assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend)
     }
 
     @Test
@@ -10048,7 +10173,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.sendEffect.test {
                 whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
                 // Only a hardware wallet's own Send takes that as pending
-                whenever(lightningRepo.isNodeSendOpen(any(), any())).thenReturn(true)
+                whenever(lightningRepo.isNodeSendOpen(any())).thenReturn(true)
                 repeat(2) {
                     sut.setSendEvent(move)
                     advanceUntilIdle()

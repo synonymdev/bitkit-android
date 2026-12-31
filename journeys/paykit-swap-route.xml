@@ -7,9 +7,8 @@
 
     Preconditions: as paykit-spark-route.xml, but the payer has no Spark balance; instead it has a spending balance
     from an LNURL channel with bitkit-docker's LND above 25 000 sats. The payee has no channels and no Spark balance, so
-    it shares only on-chain endpoints. The payer's build has `PaykitFeatureFlags.canPayWithoutRequest` set to true and
-    PUBKY_SWAPS_ROUTES=true, and its PUBKY_SWAPS_PROVIDERS names a provider running against bitkit-docker's LND and
-    funded.
+    it shares only on-chain endpoints. The payer's build has PUBKY_SWAPS_ROUTES=true, and its PUBKY_SWAPS_PROVIDERS
+    names a provider running against bitkit-docker's LND and funded.
   </description>
   <actions>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
