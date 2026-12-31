@@ -414,6 +414,7 @@ class SendPendingViewModel @Inject constructor(
         }
         // An incomplete view does not tell that the coins are back
         if (state.isSpentElsewhere && onchainReadiness.state.value.isViewComplete) {
+            if (isUserDeciding) return false
             _uiState.update { it.copy(isSpentElsewhere = false, abandonableAttempt = null) }
             offerWhenRequestEnds(attempt)
         }

@@ -577,7 +577,19 @@ class SendPendingViewModelTest : BaseUnitTest() {
         assertEquals(original, sut.uiState.value.abandonableAttempt)
         assertEquals(AbandonError.MayStillConfirm, sut.uiState.value.abandonError)
 
+        // The dialog opens while the look reads: what it asks stays until it is closed
+        var isOpened = false
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).doSuspendableAnswer {
+            if (!isOpened) sut.askCancel()
+            isOpened = true
+            false
+        }
         syncEnds(atSecs = 1)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isAskingCancel)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        sut.dismissCancel()
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.canRetry)
