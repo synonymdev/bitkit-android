@@ -95,6 +95,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("not found")))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
+        whenever { openPaymentsRepo.refresh() }.thenReturn(false)
         whenever(lightningRepo.onchainSendWallet).thenReturn(FakeOnchainSendWallet())
         whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever { paykitPaymentProofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
@@ -792,6 +793,37 @@ class SendPendingViewModelTest : BaseUnitTest() {
             // The same retry would fail again
             assertFalse(sut.uiState.value.canRetry)
         }
+    }
+
+    @Test
+    fun `the list of open payments is read again before a refusal is kept`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val refusing = OnchainOpenPayment("tx", listOf("tx"), OnchainOpenPayment.State.UNKNOWN)
+        val error = OnchainSendNotDispatchedError(OnchainWalletException.UnsettledBroadcastPaysAddress("tx"))
+        whenever(openPaymentsRepo.refresh()).doSuspendableAnswer {
+            openPayments.value = listOf(refusing)
+            true
+        }
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        // The list did not have it yet
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+        advanceUntilIdle()
+        assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+        assertFalse(sut.uiState.value.canRetry)
+
+        openPayments.value = emptyList()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canRetry)
+
+        // It is not open any more: the user reads why, and can try again
+        whenever(openPaymentsRepo.refresh()).thenReturn(true)
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+        advanceUntilIdle()
+        assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+        assertTrue(sut.uiState.value.canRetry)
     }
 
     @Test

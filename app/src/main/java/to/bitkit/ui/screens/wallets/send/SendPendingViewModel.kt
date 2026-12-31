@@ -38,6 +38,7 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.redacted
 import to.bitkit.onchain.refusalOnRetry
 import to.bitkit.onchain.waitAfter
 import to.bitkit.onchain.waitForUser
@@ -112,9 +113,19 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
-    private fun knownOf(refusingTxid: String): Any = lightningRepo.onchainSendAttemptUpdates.value to
+    private fun knownOf(refusingTxid: String) = lightningRepo.onchainSendAttemptUpdates.value to
         openPayments.openPayments.value.find { payment -> payment.txids.any { it.equals(refusingTxid, true) } }
             ?.let { it.txids to it.state }
+
+    // The list can be older than the refusal, so it is read again. One that is not open any more refuses no other try
+    private suspend fun isOver(refusingTxid: String): Boolean {
+        val isRead = runSuspendCatching { openPayments.refresh() }
+            .onFailure { Logger.warn("Failed to refresh the open payments: ${redacted(it)}", context = TAG) }
+            .getOrDefault(false)
+        val known = knownOf(refusingTxid)
+        refusedAt = known
+        return isRead && known.second == null
+    }
 
     // The payment that refused the retry can be settled by now, so another try can go ahead
     private fun forgetOldRefusal() {
@@ -279,7 +290,7 @@ class SendPendingViewModel @Inject constructor(
                     }
                 }.onFailure { error ->
                     val refusal = OnchainError.of(error)?.refusalOnRetry()
-                    refusedAt = refusal?.earlierTxid?.let { knownOf(it) }
+                    val isRefusingOver = refusal?.earlierTxid?.let { isOver(it) } == true
                     val earlierActivity = refusal?.earlierTxid?.let { txid ->
                         runSuspendCatching { activityRepo.getOnchainActivityByTxId(txid) }.getOrNull()
                     }
@@ -290,6 +301,7 @@ class SendPendingViewModel @Inject constructor(
                                 retryRefusal = refusalOf(error),
                                 coreRefusal = refusal,
                                 refusingActivityId = earlierActivity?.id,
+                                isRefusingOver = isRefusingOver,
                                 namedFeeRate = refusal?.minFeeRate ?: it.namedFeeRate,
                             )
                         } else {
@@ -529,6 +541,8 @@ data class SendPendingUiState(
     val coreRefusal: OnchainRefusal? = null,
     /** The activity of the payment [coreRefusal] names. */
     val refusingActivityId: String? = null,
+    /** The payment [coreRefusal] names was not open any more right after the refusal. */
+    val isRefusingOver: Boolean = false,
     val currentTxid: String? = null,
     val recoveredTxid: String? = null,
     val recoveredTransfer: OnchainSendAttempt? = null,
@@ -565,7 +579,7 @@ data class SendPendingUiState(
         get() {
             val attempt = recoveryAttempt ?: return false
             // It fails again until the other payment is dealt with
-            if (coreRefusal?.earlierTxid != null) return false
+            if (coreRefusal?.earlierTxid != null && !isRefusingOver) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }
