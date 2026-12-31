@@ -5114,6 +5114,54 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier send of an invoice is told only when both rails can tell`() = test {
+        suspend fun earlierSend() = sut.hasEarlierSend("bolt11", "hash").getOrNull()
+        val complete = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = 1L)
+        whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashesCompleteAt = null)))
+        assertNull(earlierSend(), "The kept sends can lack one")
+        whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashes = listOf("hash"))))
+        assertNull(earlierSend(), "Only the node knows how the kept one ended")
+        whenever(cacheStore.data).thenReturn(flowOf(complete))
+        assertEquals(false, earlierSend())
+
+        startNodeForTesting()
+        for (status in PaymentStatus.entries) {
+            whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", status)))
+            assertEquals(status != PaymentStatus.FAILED, earlierSend(), "$status")
+        }
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        assertEquals(false, earlierSend())
+        for (send in listOf(EarlierSend.Pending("hash"), EarlierSend.Paid("hash"))) {
+            whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(send)
+            assertEquals(true, earlierSend(), "$send")
+        }
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash"))
+            .doSuspendableAnswer { throw SparkError.RestoredInvoiceUnverified() }
+        assertNull(earlierSend(), "Spark can't tell")
+        whenever(sparkRepo.isToldPaid("hash")).thenReturn(true)
+        assertEquals(true, earlierSend(), "Told as paid, not listed yet")
+    }
+
+    @Test
+    fun `an earlier send of an invoice from before a restore can't be told by its expiry`() = test {
+        startNodeForTesting()
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(sparkRepo.holdsRestoredInvoices()).thenReturn(true)
+        val invoice = lightningInvoice("bolt11").copy(timestampSeconds = 100uL, expirySeconds = 60uL)
+        whenever(coreService.decode("bolt11")).thenReturn(Scanner.Lightning(invoice))
+        var isShownUnsent = false
+        // As Spark, which refuses one it can't show unsent, until an expiry that it is given.
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash", 100L, null))
+            .doSuspendableAnswer { if (isShownUnsent) null else throw SparkError.RestoredInvoiceUnverified() }
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash", 100L, 160L)).thenReturn(null)
+
+        assertIs<SparkError.RestoredInvoiceUnverified>(sut.hasEarlierSend("bolt11", "hash").exceptionOrNull())
+
+        isShownUnsent = true
+        assertEquals(false, sut.hasEarlierSend("bolt11", "hash").getOrThrow())
+    }
+
+    @Test
     fun `an invoice spark is still paying is not sent again through the node`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -5983,6 +6031,53 @@ class LightningRepoTest : BaseUnitTest() {
         isRead.complete(Unit)
         runCurrent()
         assertTrue(sut.canPayWithSparkAlone(1_000uL))
+    }
+
+    @Test
+    fun `the node's id and first run are awaited through the retry of a failed start`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.nodeId).thenReturn("test_node_id")
+        whenever(lightningService.node).thenReturn(null)
+        var starts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            if (++starts == 1) throw AppError("Connection failed")
+            Unit
+        }
+        val start = async { sut.start() }
+        runCurrent()
+        assertFalse(sut.lightningState.value.nodeLifecycleState.canRun(), "The retry is still to come")
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        val nodeId = async { sut.awaitNodeId() }
+        runCurrent()
+        assertFalse(firstRun.isCompleted, "The wait for the run ended before the retry")
+        assertFalse(nodeId.isCompleted, "The wait for the id ended before the retry")
+        advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(firstRun.isCompleted)
+        assertEquals("test_node_id", nodeId.await())
+        assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
+        assertTrue(start.await().isSuccess)
+    }
+
+    @Test
+    fun `the node's id and first run aren't awaited while the node stops with no start coming`() = test {
+        startNodeForTesting()
+        withHeldStop { stopped ->
+            val stop = launch { sut.stop() }
+            runCurrent()
+            assertEquals(NodeLifecycleState.Stopping, sut.lightningState.value.nodeLifecycleState)
+
+            val firstRun = async { sut.awaitFirstNodeRun() }
+            val nodeId = async { sut.awaitNodeId() }
+            runCurrent()
+
+            assertTrue(firstRun.isCompleted)
+            assertTrue(nodeId.isCompleted)
+            stopped.complete(Unit)
+            stop.join()
+        }
     }
 
     @Test

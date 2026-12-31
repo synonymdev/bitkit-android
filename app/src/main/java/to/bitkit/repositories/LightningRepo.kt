@@ -2642,6 +2642,40 @@ class LightningRepo @Inject constructor(
         sparkRepo.isSendInFlight(paymentHash) || synchronized(admittedSends) { admittedSends[key] != null } ||
             (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore
 
+    /**
+     * Spark's pending or paid send of [bolt11], see [SparkRepo.earlierLightningSend]. With [holdsExpired] an invoice
+     * from before a restore that Spark can't show unsent is refused also once it expired.
+     */
+    private suspend fun earlierSparkSend(
+        bolt11: String,
+        paymentHash: String?,
+        holdsExpired: Boolean = false,
+    ): EarlierSend? {
+        // Only a restore hold needs the invoice's times.
+        val invoice = if (sparkRepo.holdsRestoredInvoices()) decodedInvoice(bolt11) else null
+        return sparkRepo.earlierLightningSend(
+            bolt11,
+            paymentHash,
+            invoice?.timestampSeconds?.toEpochSeconds(),
+            invoice?.takeUnless { holdsExpired }
+                ?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
+        )
+    }
+
+    /**
+     * Whether [bolt11] has a payment on either rail that went through or still can, as a send of it asks first. Fails
+     * when that can't be told. It doesn't wait for a node that isn't running, but asks the kept sends then.
+     */
+    suspend fun hasEarlierSend(bolt11: String, paymentHash: String): Result<Boolean> = runSuspendCatching {
+        // Spark tells a send as paid before its list does.
+        sparkRepo.isToldPaid(paymentHash) ||
+            earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash)) != null ||
+            // The address of its code, which is paid instead, doesn't expire with it.
+            earlierSparkSend(bolt11, paymentHash, holdsExpired = true) != null
+    }.onFailure {
+        Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
+    }
+
     private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
         is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
         is EarlierSend.Paid -> Result.success(paymentHash)
@@ -2662,15 +2696,7 @@ class LightningRepo @Inject constructor(
         requireWalletRestoreComplete()
         // Read before the checks, so a Spark send admitted after them refuses this one at submission.
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
-        // Only a restore hold needs the invoice's times.
-        val invoice = if (sparkRepo.holdsRestoredInvoices()) decodedInvoice(bolt11) else null
-        sparkRepo.earlierLightningSend(
-            bolt11,
-            paymentHash,
-            invoice?.timestampSeconds?.toEpochSeconds(),
-            invoice?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
-        )
-            ?.let { return@executeWhenNodeRunning it.toResult() }
+        earlierSparkSend(bolt11, paymentHash)?.let { return@executeWhenNodeRunning it.toResult() }
         if (!onBeforeSend()) return@executeWhenNodeRunning Result.failure(PaymentAbortedBeforeSend())
         requireWalletRestoreComplete()
         val key = ldkSendKey(bolt11, paymentHash)
@@ -3999,12 +4025,14 @@ class LightningRepo @Inject constructor(
      * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
      * Returns at once when the node runs or no start is coming.
      */
-    suspend fun awaitPendingNodeStart() {
+    suspend fun awaitPendingNodeStart() = awaitNodeStart(NODE_RUN_WAIT_TIMEOUT, isStopAwaited = true)
+
+    private suspend fun awaitNodeStart(timeout: Duration, isStopAwaited: Boolean) {
         val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
-        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+        withTimeoutOrNull(timeout) {
             changes.first {
                 val lifecycle = _lightningState.value.nodeLifecycleState
-                val isStopping = lifecycle is NodeLifecycleState.Stopping
+                val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
                 val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
                 lifecycle.isRunning() || !isComing
             }
@@ -4046,9 +4074,9 @@ class LightningRepo @Inject constructor(
             // Asked right after launch, before the cache was read.
             runSuspendCatching { cacheStore.data.first() }.onSuccess { data -> cached.update { it ?: data } }
         }
-        return getLastKnownNodeId() ?: executeWhenNodeRunning("awaitNodeId", NODE_ID_WAIT_TIMEOUT) {
-            runCatching { requireNotNull(getNodeId()) { "Node id not available" } }
-        }.getOrNull()
+        getLastKnownNodeId()?.let { return it }
+        awaitFirstNodeRun()
+        return getNodeId()
     }
 
     /**
@@ -4059,10 +4087,11 @@ class LightningRepo @Inject constructor(
     fun isBeforeFirstNodeRun(hasAwaitedNodeId: Boolean = true): Boolean =
         getNodeId() == null && lastKnownNodeId.value == null && (!hasAwaitedNodeId || cached.value?.nodeId != null)
 
-    /** Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs. Returns at once when it can't. */
-    suspend fun awaitFirstNodeRun() {
-        executeWhenNodeRunning("awaitFirstNodeRun", NODE_ID_WAIT_TIMEOUT) { Result.success(Unit) }
-    }
+    /**
+     * Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs while it is starting or has a start queued. Returns at
+     * once when no start is coming, also while the node stops, as a payment may not need the node.
+     */
+    suspend fun awaitFirstNodeRun() = awaitNodeStart(NODE_ID_WAIT_TIMEOUT, isStopAwaited = false)
 
     fun getBalances(): BalanceDetails? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.balances else null
