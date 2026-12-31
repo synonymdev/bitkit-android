@@ -661,6 +661,31 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `coins that are held while the wallet is asked for a rate do not count as missing`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val answer = CompletableDeferred<ULong?>()
+        whenever(lightningRepo.namedRetryFeeRate(any(), any())).doSuspendableAnswer { answer.await() }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        val rate = async { sut.findRetryFeeRate() }
+        runCurrent()
+        syncEnds(1)
+        runCurrent()
+        assertTrue(sut.uiState.value.isFindingRate)
+        assertFalse(sut.uiState.value.isCoinMissing)
+
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(false)
+        answer.complete(null)
+        rate.await()
+        runCurrent()
+        assertFalse(sut.uiState.value.isCoinMissing)
+        assertNull(sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
     fun `an ended request keeps its own cancel when the missing coin is back`() = test {
         val original = offerCancel()
         whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
