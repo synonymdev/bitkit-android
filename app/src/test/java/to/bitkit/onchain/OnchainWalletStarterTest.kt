@@ -56,6 +56,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -129,6 +130,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     /** The server the wallet is on, and what the next changes of it do. */
     private var server = settings.value.electrumServer
     private val serverErrors = ArrayDeque<Throwable>()
+    private val syncErrors = ArrayDeque<Throwable>()
     private var serverHold: Hold? = null
     private val readiness = OnchainReadiness()
     private lateinit var sut: OnchainWalletStarter
@@ -182,6 +184,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever { wallet.sync() }.doSuspendableAnswer {
             calls += "sync"
             syncHold?.pass()
+            syncErrors.removeFirstOrNull()?.let { error -> throw error }
             syncError?.let { error -> throw error }
             facts = facts.copy(syncedOnce = true, completeOnce = !facts.importOwed, syncOwed = false)
         }
@@ -483,6 +486,65 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertIs<IOException>(runCatching { syncForCancel() }.exceptionOrNull())
         assertTrue(state().isLastSyncFailed)
         collecting.cancelAndJoin()
+    }
+
+    @Test
+    fun `a sync that ended because an account was unloaded runs once more at once and is no failure`() = starterTest {
+        givenStarted()
+        calls.clear()
+        val failures = mutableListOf<Boolean>()
+        var rounds = 0
+        val collecting = launch { sut.rounds.collect { rounds++ } }
+        val watching = launch { readiness.state.collect { failures += it.isLastSyncFailed } }
+        settle()
+
+        syncErrors += OnchainWalletException.SyncSuperseded()
+        assertTrue(sut.sync(OnchainSyncReason.RETRY).isSuccess)
+        settle()
+        assertEquals(listOf("sync", "sync"), calls)
+        assertEquals(1, rounds)
+        assertFalse(true in failures)
+
+        // A second one in a row is neither a failure nor a sync, and the next sync comes with the timer
+        calls.clear()
+        val lastSyncAt = state().lastSyncAt
+        repeat(2) { syncErrors += OnchainWalletException.SyncSuperseded() }
+        assertTrue(sut.sync(OnchainSyncReason.RETRY).isFailure)
+        settle()
+        assertEquals(listOf("sync", "sync"), calls)
+        assertEquals(1, rounds)
+        assertEquals(lastSyncAt, state().lastSyncAt)
+        assertFalse(true in failures)
+        advance(OnchainWalletStarter.SYNC_INTERVAL_IN_FRONT - TICK)
+        assertEquals(2, calls.size)
+        advance(TICK)
+        assertEquals(3, calls.size)
+        assertEquals(2, rounds)
+        assertFalse(true in failures)
+
+        // Another error is not repeated
+        calls.clear()
+        syncErrors += IOException("refused")
+        assertTrue(sut.sync(OnchainSyncReason.RETRY).isFailure)
+        settle()
+        assertEquals(listOf("sync"), calls)
+        collecting.cancelAndJoin()
+        watching.cancelAndJoin()
+    }
+
+    @Test
+    fun `a first sync that an unloaded account ended twice leaves the wallet syncing`() = starterTest {
+        repeat(2) { syncErrors += OnchainWalletException.SyncSuperseded() }
+        givenStarted(OWING)
+        assertEquals(2, count("sync"))
+        assertTrue(state().isSyncing)
+        assertFalse(state().isLastSyncFailed)
+        assertFalse(state().isFirstSyncOver)
+        assertNull(state().lastSyncAt)
+
+        advance(1.seconds)
+        assertEquals(3, count("sync"))
+        assertTrue(state().isFirstSyncOver)
     }
 
     @Test

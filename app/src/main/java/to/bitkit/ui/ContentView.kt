@@ -426,13 +426,12 @@ fun ContentView(
         }
     }
 
-    var walletIsInitializing by remember { mutableStateOf(nodeLifecycleState == NodeLifecycleState.Initializing) }
+    var walletIsInitializing by remember { mutableStateOf(lightningState.isSettingUpWallet) }
     val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
     val walletInitShouldFinish = shouldFinishWalletInitialization(nodeLifecycleState, restoreState)
 
-    // React to nodeLifecycleState changes
-    LaunchedEffect(nodeLifecycleState) {
-        if (nodeLifecycleState == NodeLifecycleState.Initializing) {
+    LaunchedEffect(lightningState.isSettingUpWallet) {
+        if (lightningState.isSettingUpWallet) {
             walletIsInitializing = true
         }
     }
