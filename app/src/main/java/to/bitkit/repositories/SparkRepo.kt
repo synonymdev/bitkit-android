@@ -226,6 +226,9 @@ class SparkRepo @Inject constructor(
     private val sendRecords = AtomicLong()
     private val sendRecordedAt = ConcurrentHashMap<String, Long>()
 
+    /** The [sendRecords] as Spark answered that no send of a payment hash is open, until it is asked for it again. */
+    private val toldUnsentAt = ConcurrentHashMap<String, Long>()
+
     /** Sends whose outcome Spark didn't report, by payment hash. */
     private val uncertainSends = ConcurrentHashMap<String, UncertainSend>()
 
@@ -468,6 +471,7 @@ class SparkRepo @Inject constructor(
         sendsRecordedWithoutFee.clear()
         unsavedPayments.clear()
         toldPaid.clear()
+        toldUnsentAt.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
         restoredAtStart.clear()
@@ -2807,6 +2811,7 @@ class SparkRepo @Inject constructor(
         withContext(bgDispatcher) {
             // A caller asking for the invoice again waits for its outcome, also for a send settled while closed.
             paymentHash?.lowercase()?.let { holdRestoreMutex.withLock { restoredAtStart.remove(it) } }
+            paymentHash?.lowercase()?.let { toldUnsentAt.remove(it) }
             val recordsBefore = sendRecords.get()
             val keptUncertain = cacheStore.data.first().sparkUncertainSends.keys
             val isOfInvoice = { send: Map.Entry<String, String> ->
@@ -2848,12 +2853,14 @@ class SparkRepo @Inject constructor(
                     ?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
                 return@withContext null
             }
             if (send.status == PaymentStatus.FAILED) {
                 retried()?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
             }
             val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
             when (send.status) {
@@ -2951,6 +2958,18 @@ class SparkRepo @Inject constructor(
         return cache.sparkSendHashes.filterTo(mutableSetOf()) { hash ->
             cache.sparkSendExpiries[hash]?.let { it > now } == true
         }
+    }
+
+    /**
+     * Whether a send of [paymentHash] kept from before may still go through, also after a restart, for when the last
+     * [earlierLightningSend] of it got no answer from Spark. One that Spark answered isn't open, or whose failure it
+     * told before, doesn't count.
+     */
+    suspend fun isKeptSendOpen(paymentHash: String): Boolean {
+        val hash = paymentHash.lowercase()
+        if (hash in uncertainSendHashes()) return true
+        val isToldUnsent = toldUnsentAt[hash]?.let { hash !in recordedSince(it) } == true
+        return !isToldUnsent && startedSend(hash) != null
     }
 
     private suspend fun startedSend(paymentHash: String?): String? {

@@ -2771,6 +2771,9 @@ class LightningRepo @Inject constructor(
     fun hasSparkSendSince(mark: Long, paymentHash: String): Boolean =
         sparkRepo.isSendInFlight(paymentHash) || sparkRepo.hasRecordedSendSince(mark, paymentHash)
 
+    /** Whether a kept Spark send of [paymentHash] may still go through, for when Spark didn't answer [earlierSend]. */
+    suspend fun isKeptSparkSendOpen(paymentHash: String): Boolean = sparkRepo.isKeptSendOpen(paymentHash)
+
     /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
     private suspend fun knownSparkSend(bolt11: String, paymentHash: String): EarlierSend? =
         // The address of its code, which is paid instead, doesn't expire with it.

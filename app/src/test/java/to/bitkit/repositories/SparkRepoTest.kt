@@ -885,6 +885,38 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept spark send is open while spark doesn't answer, unless spark told that it isn't`() = test {
+        cacheData.value = AppCacheData(
+            sparkSendHashes = listOf("hash"),
+            sparkUncertainSends = mapOf("uncertain" to now.epochSeconds),
+        )
+        val restarted = createSut()
+        assertTrue(restarted.isKeptSendOpen("HASH"), "Started")
+        assertTrue(restarted.isKeptSendOpen("uncertain"), "Uncertain")
+        assertFalse(restarted.isKeptSendOpen("other"), "Not kept")
+
+        cacheData.value = AppCacheData(sparkSendHashes = listOf("hash", "unlisted"))
+        whenever(sparkService.isConnected).thenReturn(true)
+        var listed: List<Payment>? = emptyList()
+        whenever { sparkService.listPayments() }.doSuspendableAnswer { listed ?: awaitCancellation() }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        for (hash in listOf("hash", "unlisted")) {
+            listed = null
+            withTimeoutOrNull(1.seconds) { sut.earlierLightningSend("lnbc-$hash", hash) }
+            assertTrue(sut.isKeptSendOpen(hash), "No answer: $hash")
+
+            listed = listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
+            assertNull(sut.earlierLightningSend("lnbc-$hash", hash))
+            assertFalse(sut.isKeptSendOpen(hash), "Answered: $hash")
+
+            listed = null
+            withTimeoutOrNull(1.seconds) { sut.earlierLightningSend("lnbc-$hash", hash) }
+            assertTrue(sut.isKeptSendOpen(hash), "No answer again: $hash")
+        }
+    }
+
+    @Test
     fun `a spark send is recorded before it goes out`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)

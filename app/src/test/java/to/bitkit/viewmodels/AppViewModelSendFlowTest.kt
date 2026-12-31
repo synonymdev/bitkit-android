@@ -858,6 +858,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { lightningRepo.earlierSend(any(), any()) }.thenReturn(Result.success(null))
         whenever { lightningRepo.isNodeSendOpen(any()) }.thenReturn(false)
+        whenever { lightningRepo.isKeptSparkSendOpen(any()) }.thenReturn(false)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
@@ -8224,6 +8225,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.AddressContinue(uri))
         advanceUntilIdle()
         assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, "The node takes long")
+    }
+
+    @Test
+    fun `a kept Spark payment of a code keeps a hardware wallet from paying only while Spark doesn't answer`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        null.stub()
+        var told: Result<EarlierSend?>? = null
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { told ?: awaitCancellation() }
+
+        // Waits out Spark's silence apart from the test, which would go on inside the resumed wait otherwise.
+        suspend fun maySign(): Boolean {
+            val asked = async { sut.maySignHardwareSend(sut.sendUiState.value.session) }
+            advanceUntilIdle()
+            return asked.await()
+        }
+        val noAnswer = mapOf("silent" to null, "error" to Result.failure<EarlierSend?>(AppError("offline")))
+        for ((name, answer) in noAnswer) {
+            told = answer
+            whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(true)
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+
+            for ((isKept, allowing) in listOf(true to Result.success(null), false to answer)) {
+                told = allowing
+                whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(isKept)
+                sut.sendEffect.test {
+                    sut.setSendEvent(SendEvent.AddressContinue(uri))
+                    advanceUntilIdle()
+                    assertEquals(SendEffect.NavigateToConfirm, awaitItem(), "$name, kept: $isKept")
+                }
+                assertHardwarePays("$name, kept: $isKept")
+                assertTrue(maySign(), "$name, kept: $isKept")
+            }
+
+            whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(true)
+            assertFalse(maySign(), name)
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+        }
     }
 
     @Test

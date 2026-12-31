@@ -8016,8 +8016,8 @@ class AppViewModel @Inject constructor(
     /**
      * The Lightning payment of the invoice that went through or still can. Fails when that can't be told, also within
      * [EARLIER_SEND_TIMEOUT]. For a hardware wallet that pays, [forHardware], one that QuickPay still has open is
-     * pending too, and so is one that the node was given and can't tell the end of, unless its last one failed, and one
-     * that began on a rail after it answered.
+     * pending too, and so is one that the node was given and can't tell the end of, unless its last one failed, one
+     * that began on a rail after it answered, and one kept of Spark while Spark doesn't answer.
      */
     private suspend fun LightningInvoice.earlierSend(forHardware: Boolean = false): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
@@ -8031,8 +8031,10 @@ class AppViewModel @Inject constructor(
             asked.cancel()
         }
         if (told.getOrNull() != null) return told
-        val isOpen = forHardware &&
-            (lightningRepo.isNodeSendOpen(hash) || lightningRepo.hasSparkSendSince(sparkMark, hash))
+        val isOpen = forHardware && (
+            lightningRepo.isNodeSendOpen(hash) || lightningRepo.hasSparkSendSince(sparkMark, hash) ||
+                told.isFailure && lightningRepo.isKeptSparkSendOpen(hash)
+            )
         // It can go through, or be found pending, while it is looked for.
         val known = recordedSend(hash) ?: EarlierSend.Pending(hash).takeIf { isOpen }
         return known?.let { Result.success(it) } ?: told
