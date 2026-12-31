@@ -25,7 +25,6 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.toHex
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.services.CoreService
@@ -67,9 +66,6 @@ class PrivatePaykitAllowancePaymentTest : BaseUnitTest(StandardTestDispatcher())
     fun setUp() = test {
         whenever(cacheStore.data).thenReturn(MutableStateFlow(PrivatePaykitCacheData()))
         whenever(settingsStore.data).thenReturn(MutableStateFlow(SettingsData()))
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
         whenever(clock.now()).thenReturn(Instant.fromEpochSeconds(NOW_SECONDS))
         whenever(publicPaykitRepo.payableEndpoints(any())).thenAnswer { it.getArgument<List<Endpoint>>(0) }
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
@@ -80,7 +76,7 @@ class PrivatePaykitAllowancePaymentTest : BaseUnitTest(StandardTestDispatcher())
         }
         PublicPaykitRepo.lightningRouteHintsValidator = { true }
         whenever { sparkRepo.receivedLightningPaymentHashes() }.thenReturn(emptySet())
-        whenever { sparkRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever { lightningRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
 
         sut = PrivatePaykitRepo(
             ioDispatcher = testDispatcher,

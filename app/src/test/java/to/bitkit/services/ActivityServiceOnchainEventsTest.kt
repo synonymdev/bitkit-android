@@ -49,12 +49,10 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
 
     private val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     private val cache = mock<CacheStore>()
-    private val lightning = mock<LightningService>()
     private val sut by lazy {
         ActivityService(
             mock(),
             cache,
-            lightning,
             Provider { mock() },
         )
     }

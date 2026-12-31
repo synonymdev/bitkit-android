@@ -10221,47 +10221,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         advanceUntilIdle()
 
-        inOrder(quickPayRepo, activityRepo) {
-            verify(quickPayRepo).signalCompletion(
-                paymentId = "payment_id",
-                paymentHash = paymentHash,
-                success = true,
-                feePaidMsat = 10uL,
-                failureReason = null,
-            )
-            verify(activityRepo).handlePaymentEvent(paymentHash)
-        }
+        verify(quickPayRepo).signalCompletion(
+            paymentId = "payment_id",
+            paymentHash = paymentHash,
+            success = true,
+            feePaidMsat = 10uL,
+            failureReason = null,
+        )
         verify(pendingPaymentRepo, never()).resolve(any())
     }
 
     @Test
-    fun `a spark retry's success is not overwritten by the node's earlier failure`() = test {
-        val paymentHash = "spark_retry_hash"
-        whenever(lightningRepo.isSparkSend(paymentHash)).thenReturn(true)
-        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
-
-        emitNodeEvent(
-            PaymentEvent.Successful(
-                paymentId = paymentHash,
-                paymentHash = paymentHash,
-                paymentPreimage = "preimage",
-                feePaidMsat = 0uL,
-            ),
-        )
-        advanceUntilIdle()
-
-        verify(activityRepo, never()).handlePaymentEvent(paymentHash)
-        verify(pendingPaymentRepo).resolve(
-            PendingPaymentResolution.Success(paymentHash = paymentHash, amountWithFeeSats = null),
-        )
-    }
-
-    @Test
-    fun `pending success still resolves if activity sync fails`() = test {
+    fun `the success of a pending payment resolves it`() = test {
         val paymentHash = "pending_sync_fail"
         whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
         whenever(pendingPaymentRepo.isActive(paymentHash)).thenReturn(false)
-        whenever { activityRepo.handlePaymentEvent(paymentHash) }.thenThrow(RuntimeException("core"))
 
         emitNodeEvent(
             PaymentEvent.Successful(
@@ -10277,11 +10251,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `pending failure still resolves if activity sync fails`() = test {
+    fun `the failure of a pending payment resolves it`() = test {
         val paymentHash = "pending_sync_fail_err"
         whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
         whenever(pendingPaymentRepo.isActive(paymentHash)).thenReturn(false)
-        whenever { activityRepo.handlePaymentEvent(paymentHash) }.thenThrow(RuntimeException("core"))
 
         emitNodeEvent(
             PaymentEvent.Failed(
@@ -10689,7 +10662,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertNull(sut.currentSheet.value)
         verify(activityRepo).notifyPaymentActivityChanged()
-        verify(activityRepo, never()).handlePaymentEvent("payment-hash")
         verify(notifyPaymentReceivedHandler).invoke(any())
     }
 
@@ -10950,7 +10922,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(sheet, sut.currentSheet.value)
         verify(activityRepo).notifyPaymentActivityChanged()
-        verify(activityRepo, never()).handlePaymentEvent("unrelated-payment-hash")
     }
 
     @Test
@@ -11344,26 +11315,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `address types are pruned once nothing is owed, again until it is done, and then never`() = test {
-        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(false, true)
+    fun `the address types of a restored wallet stay, also with the mark of an earlier version`() = test {
+        val types = listOf("nativeSegwit", "taproot", "legacy")
         onchainReadiness.update { it.copy(scanOwed = true) }
-        settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
+        settingsData.value = SettingsData(addressTypesToMonitor = types, pendingRestoreAddressTypePrune = true)
         advanceUntilIdle()
-        onchainReadiness.update { it.copy(importOwed = true) }
-        advanceUntilIdle()
-        verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
-        assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
-
-        // The scan covers what the import would tell, so one that is still owed holds nothing back
         onchainReadiness.update { it.copy(scanOwed = false) }
         advanceUntilIdle()
-        verify(lightningRepo, times(2)).pruneEmptyAddressTypesAfterRestore()
-        assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
 
-        onchainReadiness.update { it.copy(scanOwed = true) }
-        onchainReadiness.update { it.copy(scanOwed = false) }
-        advanceUntilIdle()
-        verify(lightningRepo, times(2)).pruneEmptyAddressTypesAfterRestore()
+        assertEquals(types, settingsData.value.addressTypesToMonitor)
+        verify(lightningRepo, never()).setMonitoring(any(), any())
     }
 
     @Test
@@ -11478,7 +11439,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         inOrder(activityRepo, publicPaykitRepo) {
             verify(activityRepo).notifyPaymentActivityChanged()
             verify(activityRepo).markActivityAsSeen(paymentId)
-            verify(activityRepo).setContact(contactKey, paymentHash, syncLdkPayments = false)
+            verify(activityRepo).setContact(contactKey, paymentHash)
             verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any(), any())
         }
         verify(privatePaykitRepo, never()).handleReceivedPayment(paymentHash)
@@ -21583,7 +21544,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).setContact(
             contactPublicKey = request.counterparty,
             forPaymentId = transactionId,
-            syncLdkPayments = false,
         )
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
     }
@@ -24430,7 +24390,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo, never()).setContact(
             contactPublicKey = eq(nextContactKey),
             forPaymentId = eq(paymentHash),
-            syncLdkPayments = any(),
             walletId = any(),
         )
     }
@@ -26429,7 +26388,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).setContact(
             contactPublicKey = eq(testPublicKey),
             forPaymentId = eq(SWAP_HOLD_HASH),
-            syncLdkPayments = any(),
             walletId = any(),
         )
         verify(preActivityMetadataRepo).savePreActivityMetadata(
@@ -26702,8 +26660,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `swap route hold payment failing before it returns opens the error once its handler catches up`() = test {
-        val activityRefreshed = CompletableDeferred<Unit>()
-        whenever { activityRepo.handlePaymentEvent(SWAP_HOLD_HASH) }.doSuspendableAnswer { activityRefreshed.await() }
+        val isHandlerFree = CompletableDeferred<Unit>()
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                isHandlerFree.await()
+                QuickPayCompletionOutcome.None
+            }
         whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
         whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())).doSuspendableAnswer {
             emitSwapHoldPaymentFailed()
@@ -26718,7 +26680,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertEquals(SendEffect.NavigateToConfirm, awaitItem())
             confirmSwapRoutedPayment()
-            activityRefreshed.complete(Unit)
+            isHandlerFree.complete(Unit)
             advanceBeforeHoldWatchDeadline()
             assertIs<SendEffect.NavigateToError>(awaitItem())
             expectNoEvents()
@@ -26801,7 +26763,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).setContact(
             contactPublicKey = eq(testPublicKey),
             forPaymentId = eq(SWAP_HOLD_HASH),
-            syncLdkPayments = any(),
             walletId = any(),
         )
     }
@@ -27067,7 +27028,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).setContact(
             contactPublicKey = eq(testPublicKey),
             forPaymentId = eq(SWAP_HOLD_HASH),
-            syncLdkPayments = any(),
             walletId = any(),
         )
     }
@@ -27089,13 +27049,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).setContact(
             contactPublicKey = eq(testPublicKey),
             forPaymentId = eq(SWAP_HOLD_HASH),
-            syncLdkPayments = any(),
             walletId = any(),
         )
         verify(activityRepo, never()).setContact(
             contactPublicKey = eq(SWAP_NEXT_CONTACT_PUBLIC_KEY),
             forPaymentId = any(),
-            syncLdkPayments = any(),
             walletId = any(),
         )
     }

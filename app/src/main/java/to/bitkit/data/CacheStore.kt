@@ -454,8 +454,13 @@ data class AppCacheData(
     val ldkSendHashes: List<String> = listOf(),
     /** Invoice expiry in epoch seconds of the [ldkSendHashes] that know it. */
     val ldkSendExpiries: Map<String, Long> = mapOf(),
-    /** Written by earlier versions, no longer read. */
+    /**
+     * Written by earlier versions once [ldkSendHashes] had the node's sends of before they were kept. Without it a
+     * node send older than [sparkOnlySince] can be missing in them.
+     */
     val ldkSendHashesSeeded: Boolean = false,
+    /** When the first version without the node first ran on this phone, in epoch seconds. */
+    val sparkOnlySince: Long? = null,
     /**
      * When a metadata restore brought back [sparkSendHashes], in epoch seconds, until Spark's synced list fills them,
      * as the backup can predate a send Spark made. Null on an install that was never restored.
@@ -504,6 +509,7 @@ data class AppCacheData(
         sparkHistoryUnseededSince = null,
         ldkHistoryUnseededSince = null,
         sparkRestoredAt = null,
+        sparkOnlySince = null,
     )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")

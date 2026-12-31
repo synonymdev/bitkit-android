@@ -26,11 +26,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import org.junit.Test
-import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -44,7 +39,6 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.PrivatePaykitCacheData
 import to.bitkit.data.PrivatePaykitCacheStore
-import to.bitkit.data.PrivatePaykitContactCacheData
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.PrivatePaykitStoredAssignmentData
@@ -85,7 +79,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     private val cacheStore = mock<CacheStore>()
     private val cacheData = MutableStateFlow(AppCacheData(onchainAddress = "wallet-address"))
     private val settingsStore = mock<SettingsStore>()
-    private val lightningService = mock<LightningService>()
     private val coreService = mock<CoreService>()
     private val resolver by lazy {
         PrivatePaykitContactResolver(
@@ -101,7 +94,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         ActivityService(
             coreService,
             cacheStore,
-            lightningService,
             Provider { resolver },
         )
     }
@@ -471,50 +463,16 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `received private invoice keeps its historical contact during pending profile cleanup`() = coreTest {
-        val cached = MutableStateFlow(
-            PrivatePaykitCacheData(
-                contacts = mapOf(
-                    BUYER to PrivatePaykitContactCacheData(receivedInvoicePaymentHashes = listOf("received"))
-                )
-            )
-        )
-        whenever(privateCacheStore.data).thenReturn(cached)
-        val id = UUID.randomUUID().toString()
-        profileRemovalStore.withAccess(id) { profileRemovalStore.begin(id) }
-        val received = payment().copy(
-            kind = PaymentKind.Bolt11(
-                hash = "received",
-                preimage = "preimage",
-                secret = null,
-                bolt11 = null,
-                description = "receipt",
-            )
-        )
-
-        sut.syncLdkNodePaymentsToActivities({ listOf(received) })
-
-        val first = updates.single() as Activity.Lightning
-        assertEquals(15_000uL, first.v1.value)
-        assertEquals(BUYER, first.v1.contact)
-        rows = listOf(first)
-        cached.value = PrivatePaykitCacheData()
-        profileRemovalStore.withAccess(id) { profileRemovalStore.complete(id) }
-        sut.syncLdkNodePaymentsToActivities({ listOf(received) })
-        assertEquals(BUYER, (updates.last() as Activity.Lightning).v1.contact)
+    fun `profile cleanup backfills no contact and does not claim complete contacts`() = coreTest {
+        verifyBackfillWithUnavailableAssociations(cleanupPending = true)
     }
 
     @Test
-    fun `profile cleanup preserves accounting without claiming complete contacts`() = coreTest {
-        verifyAccountingWithUnavailableAssociations(cleanupPending = true)
+    fun `an unreadable invoice cache backfills nothing and a later valid source can`() = coreTest {
+        verifyBackfillWithUnavailableAssociations(cleanupPending = false)
     }
 
-    @Test
-    fun `unreadable invoice cache preserves accounting and a later valid source can backfill`() = coreTest {
-        verifyAccountingWithUnavailableAssociations(cleanupPending = false)
-    }
-
-    private suspend fun verifyAccountingWithUnavailableAssociations(cleanupPending: Boolean) {
+    private suspend fun verifyBackfillWithUnavailableAssociations(cleanupPending: Boolean) {
         whenever(contacts.contactsForPaymentHash(any())).thenReturn(setOf(BUYER))
         val id = UUID.randomUUID().toString()
         if (cleanupPending) {
@@ -525,17 +483,10 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         } else {
             whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData(receiptSourceReadable = false)))
         }
-        val inbound = payment().copy(kind = PaymentKind.Bolt11("received", "preimage", null, null, "receipt"))
-        val outbound = inbound.copy(id = "sent", direction = PaymentDirection.OUTBOUND)
-        sut.syncLdkNodePaymentsToActivities({ listOf(inbound, outbound) })
-        assertEquals(2, updates.size)
-        val stored = updates.filterIsInstance<Activity.Lightning>()
-        assertTrue(
-            stored.all { it.v1.value == 15_000uL && it.v1.status == PaymentState.SUCCEEDED && it.v1.contact == null }
+        rows = listOf(
+            Activity.Lightning(lightning()),
+            Activity.Lightning(lightning().copy(id = "sent", txType = PaymentType.SENT)),
         )
-        assertEquals(setOf(PaymentType.RECEIVED, PaymentType.SENT), stored.map { it.v1.txType }.toSet())
-        rows = updates.toList()
-        updates.clear()
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
         assertEquals(0, activityReads)
@@ -608,27 +559,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         assertTrue(updates.isEmpty())
     }
-
-    @Test
-    fun `the node's payment sync writes no on-chain payment and reads no details`() = coreTest {
-        val txid = "ab".repeat(32)
-        val incoming = payment().copy(kind = PaymentKind.Onchain(txid, ConfirmationStatus.Unconfirmed))
-
-        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(incoming) }) }
-
-        assertTrue(updates.isEmpty())
-        assertEquals(0, detailReads)
-    }
-
-    private fun payment() = PaymentDetails(
-        id = "received",
-        kind = PaymentKind.Onchain("transaction", ConfirmationStatus.Unconfirmed),
-        amountMsat = 15_000_000uL,
-        feePaidMsat = 0uL,
-        direction = PaymentDirection.INBOUND,
-        status = PaymentStatus.SUCCEEDED,
-        latestUpdateTimestamp = 100uL,
-    )
 
     private fun coreTest(block: suspend () -> Unit) = test {
         whenever(requestRepo.receivedPaymentContacts).thenReturn(contacts)

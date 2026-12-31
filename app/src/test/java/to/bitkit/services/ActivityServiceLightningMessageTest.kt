@@ -7,22 +7,14 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.getActivityById
 import com.synonym.bitkitcore.updateActivity
 import com.synonym.bitkitcore.upsertActivity
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Test
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
-import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.test.BaseUnitTest
@@ -39,115 +31,29 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     private val cacheStore = mock<CacheStore>()
-    private val lightningService = mock<LightningService>()
 
     private var row: Activity? = null
 
     @Test
-    fun `set message does not write back a row the payment sync replaced meanwhile`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = DESCRIPTION_HASH))
-        val succeeded = sent(status = PaymentState.SUCCEEDED, message = DESCRIPTION_HASH, fee = 1uL, preimage = "pre")
-        whenever(lightningService.listPayments()).thenAnswer {
-            row = Activity.Lightning(succeeded)
-            listOf(payment())
+    fun `set message replaces an empty message or a description hash and nothing else`() = coreTest {
+        val expected = mapOf("" to COMMENT, DESCRIPTION_HASH to COMMENT, "coffee" to "coffee")
+        for ((message, stored) in expected) {
+            val sent = sent(status = PaymentState.SUCCEEDED, message = message, fee = 1uL, preimage = "pre")
+            row = Activity.Lightning(sent)
+
+            sut().setLightningMessageIfEmpty(HASH, COMMENT)
+
+            assertEquals(sent.copy(message = stored), (row as Activity.Lightning).v1)
         }
-
-        sut().setLightningMessageIfEmpty(HASH, COMMENT)
-
-        assertEquals(succeeded.copy(message = COMMENT), (row as Activity.Lightning).v1)
-        verify(cacheStore).removePendingLightningMessage(HASH)
+        verify(cacheStore, times(expected.size)).removePendingLightningMessage(HASH)
     }
 
     @Test
     fun `set message keeps the pending comment when the row does not exist yet`() = coreTest {
-        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
-
         sut().setLightningMessageIfEmpty(HASH, COMMENT)
 
         assertNull(row)
         verify(cacheStore, never()).removePendingLightningMessage(any())
-    }
-
-    @Test
-    fun `payment sync creates the row with the pending comment and clears it`() = coreTest {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(pendingLightningMessages = mapOf(HASH to COMMENT))))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment()) })
-
-        val stored = (row as Activity.Lightning).v1
-        assertEquals(COMMENT, stored.message)
-        assertEquals(PaymentState.SUCCEEDED, stored.status)
-        verify(cacheStore).removePendingLightningMessage(HASH)
-    }
-
-    @Test
-    fun `payment sync replaces the description hash on an existing row with the pending comment`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = DESCRIPTION_HASH))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(pendingLightningMessages = mapOf(HASH to COMMENT))))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment()) })
-
-        val stored = (row as Activity.Lightning).v1
-        assertEquals(COMMENT, stored.message)
-        assertEquals(PaymentState.SUCCEEDED, stored.status)
-        verify(cacheStore).removePendingLightningMessage(HASH)
-    }
-
-    @Test
-    fun `payment sync keeps a comment stored while it read the pending messages`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = DESCRIPTION_HASH))
-        val commentStoredMeanwhile: Flow<AppCacheData> = flow {
-            row = Activity.Lightning(sent(status = PaymentState.PENDING, message = COMMENT))
-            emit(AppCacheData())
-        }
-        whenever(cacheStore.data).thenReturn(commentStoredMeanwhile)
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment()) })
-
-        val stored = (row as Activity.Lightning).v1
-        assertEquals(COMMENT, stored.message)
-        assertEquals(PaymentState.SUCCEEDED, stored.status)
-    }
-
-    @Test
-    fun `payment sync keeps a pending spark retry over the channel's earlier failure`() = coreTest {
-        val retry = sent(status = PaymentState.PENDING, message = "").copy(timestamp = 300uL, updatedAt = 300uL)
-        row = Activity.Lightning(retry)
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(sparkSendHashes = listOf(HASH))))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.FAILED)) })
-
-        assertEquals(PaymentState.PENDING, (row as Activity.Lightning).v1.status)
-    }
-
-    @Test
-    fun `payment sync fails a node send whose row was written after the node failed it`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = "").copy(updatedAt = 300uL))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.FAILED)) })
-
-        assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status)
-    }
-
-    @Test
-    fun `payment sync still fails the node's own earlier pending attempt`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = ""))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.FAILED)) })
-
-        assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status)
-    }
-
-    @Test
-    fun `payment sync keeps a succeeded row over an older pending snapshot`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.SUCCEEDED, message = "", fee = 1uL, preimage = "pre"))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-
-        sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.PENDING)) })
-
-        assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
     }
 
     private fun coreTest(block: suspend () -> Unit) = test {
@@ -170,7 +76,6 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     private fun sut() = ActivityService(
         coreService = mock(),
         cacheStore = cacheStore,
-        lightningService = lightningService,
         privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
     )
 
@@ -189,21 +94,5 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         fee = fee,
         message = message,
         preimage = preimage,
-    )
-
-    private fun payment() = PaymentDetails(
-        id = HASH,
-        kind = PaymentKind.Bolt11(
-            hash = HASH,
-            preimage = "pre",
-            secret = null,
-            description = DESCRIPTION_HASH,
-            bolt11 = "invoice",
-        ),
-        amountMsat = 22_000uL,
-        feePaidMsat = 1_000uL,
-        direction = PaymentDirection.OUTBOUND,
-        status = PaymentStatus.SUCCEEDED,
-        latestUpdateTimestamp = 200uL,
     )
 }

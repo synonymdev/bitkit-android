@@ -1305,11 +1305,6 @@ class AppViewModel @Inject constructor(
                 listOf(state.isFirstSyncOver, state.syncedOnce, lightning.nodeLifecycleState.isRunning())
             }.distinctUntilChanged().collect { consumePaymentReceivedInBackground() }
         }
-        viewModelScope.launch {
-            combine(onchainReadiness.state, settingsStore.data) { state, settings ->
-                state.isHistoryComplete && settings.pendingRestoreAddressTypePrune
-            }.distinctUntilChanged().collectLatest { isDue -> if (isDue) pruneAddressTypesAfterRestore() }
-        }
     }
 
     private suspend fun followListedTransactions(transactions: List<OnchainListedTransaction>) {
@@ -1787,7 +1782,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = resolution.requestId.counterparty,
                 forPaymentId = resolution.transactionId,
-                syncLdkPayments = false,
                 walletId = resolution.walletId,
             ).onFailure {
                 Logger.warn("Failed to associate a resolved Paykit payment with its contact", it, context = TAG)
@@ -3172,17 +3166,6 @@ class AppViewModel @Inject constructor(
             }
     }
 
-    /** Runs until the address types without a balance were looked at once with the whole history known. */
-    private suspend fun pruneAddressTypesAfterRestore() {
-        do {
-            delay(POST_RESTORE_PRUNE_DELAY_MS)
-        } while (!lightningRepo.pruneEmptyAddressTypesAfterRestore())
-        withContext(NonCancellable) {
-            settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
-            walletRepo.debounceSyncByEvent {}
-        }
-    }
-
     /** Whether the RN app's channel files can be the only copy of its channels, which a wipe then keeps. */
     suspend fun isChannelMigrationPending(): Boolean = withContext(bgDispatcher) {
         migrationService.shouldWarnAboutChannelsOnReset()
@@ -3256,7 +3239,6 @@ class AppViewModel @Inject constructor(
                 paykitPaymentProofRepo.failLightningPayment(paymentHash)
                 refreshIncomingPaykitPaymentRequests()
             }
-            refreshPaymentActivity(paymentHash)
             // A failed automatic Allowance payment falls back to the request's manual flow without a send error.
             if (isAutomaticAllowancePayment(paymentHash)) return
             if (pendingPaymentRepo.isPending(paymentHash)) {
@@ -3339,7 +3321,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = publicKey,
                 forPaymentId = paymentHash,
-                syncLdkPayments = false,
             )
         }
         if (!isSessionCurrent()) return
@@ -3380,7 +3361,6 @@ class AppViewModel @Inject constructor(
             success = true,
             feePaidMsat = event.feePaidMsat,
         ).wasQuickPay
-        refreshPaymentActivity(paymentHash)
         // An automatic Allowance payment settles headlessly; the allowance repo posts its notice and contact tag.
         if (isAutomaticAllowancePayment(paymentHash)) return
         if (!pendingPaymentRepo.isPending(paymentHash)) {
@@ -3404,14 +3384,6 @@ class AppViewModel @Inject constructor(
     private fun isQuickPayHandling(paymentHash: String): Boolean {
         if (_quickPayData.value == null || _currentSheet.value !is Sheet.Send) return false
         return _sendUiState.value.decodedInvoice?.paymentHash?.toHex() == paymentHash
-    }
-
-    private suspend fun refreshPaymentActivity(paymentHash: String) {
-        // Spark records its own sends; the node's record of the hash is an earlier attempt that would overwrite it.
-        if (lightningRepo.isSparkSend(paymentHash)) return
-        runSuspendCatching { activityRepo.handlePaymentEvent(paymentHash) }.onFailure {
-            Logger.warn("Failed to refresh payment activity for '$paymentHash'", it, context = TAG)
-        }
     }
 
     private suspend fun quickPaySettledAmountSats(
@@ -11433,7 +11405,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = contactContext.publicKey,
                 forPaymentId = paymentHashOrTxId,
-                syncLdkPayments = walletId == WalletScope.default,
                 walletId = walletId,
             )
         }
@@ -12239,7 +12210,6 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
         private val SAVINGS_UNAVAILABLE_DELAY = 5.seconds
-        private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val AUTH_CHECK_INITIAL_DELAY_MS = 1000L
         private const val AUTH_CHECK_SPLASH_DELAY_MS = 500L
         private const val ADDRESS_VALIDATION_DEBOUNCE_MS = 1000L

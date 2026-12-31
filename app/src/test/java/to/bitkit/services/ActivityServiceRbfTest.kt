@@ -12,11 +12,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import org.junit.Test
-import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
@@ -75,8 +70,7 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     private val cache = mock<CacheStore>()
-    private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, Provider { resolver }) }
+    private val sut by lazy { ActivityService(mock(), cache, Provider { resolver }) }
     private val genericWrites = mutableListOf<String>()
 
     @Test
@@ -88,17 +82,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
             assertEquals(25uL, result.feeRate)
             assertEquals(25uL, saved.getValue("b").feeRate)
             assertEquals(1uL, saved.getValue("a").feeRate)
-            assertEquals(emptyList(), genericWrites)
-        }
-    }
-
-    @Test
-    fun `the node's payment sync leaves an on-chain activity to the wallet`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        withActivities { saved, _ ->
-            val before = saved.toMap()
-            sut.syncLdkNodePaymentsToActivities({ listOf(payment("b")) })
-            assertEquals(before, saved.toMap())
             assertEquals(emptyList(), genericWrites)
         }
     }
@@ -281,19 +264,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
             assertFalse(saved.getValue("b").isBoosted)
         }
     }
-
-    private fun payment(txid: String) = PaymentDetails(
-        id = "payment-$txid",
-        kind = PaymentKind.Onchain(
-            txid = txid,
-            status = ConfirmationStatus.Confirmed(blockHash = "block", height = 100u, timestamp = 200uL),
-        ),
-        amountMsat = 10_000_000uL,
-        feePaidMsat = 422_000uL,
-        direction = PaymentDirection.OUTBOUND,
-        status = PaymentStatus.SUCCEEDED,
-        latestUpdateTimestamp = 200uL,
-    )
 
     private fun recordGenericWrite(saved: MutableMap<String, OnchainActivity>, activity: Activity) {
         val onchain = (activity as? Activity.Onchain)?.v1 ?: return

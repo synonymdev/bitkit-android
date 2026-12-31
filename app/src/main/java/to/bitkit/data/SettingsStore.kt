@@ -78,10 +78,6 @@ class SettingsStore @Inject constructor(
     }
     val subscriptionClockOffsetDays: Flow<Int> = localStore.data.map { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] ?: 0 }
 
-    @Volatile
-    var restoredMonitoredTypesFromBackup: Boolean = false
-        private set
-
     suspend fun restoreFromBackup(payload: SettingsBackupV1) =
         runSuspendCatching {
             val data = payload.settings.resetPin()
@@ -91,13 +87,9 @@ class SettingsStore @Inject constructor(
                 .withPublicSharingDisabledForRestore()
                 .withRetiredElectrumServerReplaced()
             store.updateData { data }
-
-            val monitored = data.addressTypesToMonitor
-            val selected = data.selectedAddressType
-            restoredMonitoredTypesFromBackup = monitored.size > 1 ||
-                (monitored.size == 1 && monitored.first() != selected)
+            Unit
         }.onSuccess {
-            Logger.debug("Restored settings, monitoredFromBackup=$restoredMonitoredTypesFromBackup", context = TAG)
+            Logger.debug("Restored settings", context = TAG)
         }
 
     suspend fun update(transform: (SettingsData) -> SettingsData) {
@@ -180,7 +172,6 @@ class SettingsStore @Inject constructor(
             it.clear()
             it[PaykitUiResetMigration.MIGRATED_KEY] = true
         }
-        restoredMonitoredTypesFromBackup = false
         Logger.info("Deleted all user settings data.")
     }
 
@@ -287,6 +278,7 @@ data class SettingsData(
     val rgsServerUrl: String? = Env.ldkRgsServerUrl,
     val selectedAddressType: String = DEFAULT_ADDRESS_TYPE_STRING,
     val addressTypesToMonitor: List<String> = listOf(DEFAULT_ADDRESS_TYPE_STRING),
+    /** Written by earlier versions and read by nothing. */
     val pendingRestoreAddressTypePrune: Boolean = false,
 )
 

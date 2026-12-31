@@ -562,12 +562,6 @@ class WalletViewModel @Inject constructor(
     }
 
     fun onRestoreContinue() {
-        viewModelScope.launch(bgDispatcher) {
-            val shouldPrune = !settingsStore.restoredMonitoredTypesFromBackup
-            settingsStore.update {
-                it.copy(pendingRestoreAddressTypePrune = it.pendingRestoreAddressTypePrune || shouldPrune)
-            }
-        }
         _restoreState.update { RestoreState.Settled }
     }
 

@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -20,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
+import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
@@ -60,7 +60,6 @@ import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import java.io.File
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
@@ -312,12 +311,16 @@ class LightningServiceTest : BaseUnitTest() {
             syncStarted.countDown()
             releaseSync.await()
         }
-        whenever(node.signMessage(any())).thenReturn("signature")
+        val balances = mock<BalanceDetails> {
+            on { lightningBalances } doReturn emptyList()
+            on { pendingBalancesFromChannelClosures } doReturn emptyList()
+        }
+        whenever(node.listBalances()).thenReturn(balances)
         try {
             val sync = launch(Dispatchers.Default) { sut.sync() }
             assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
-            withTimeout(VERIFY_TIMEOUT_MS) { sut.sign("message") }
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.disconnectIdlePeers() }
 
             val stop = launch(Dispatchers.Default) { sut.stop() }
             delay(RELEASE_GATE_PROBE_MS)
@@ -337,70 +340,35 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `listing payments after a wallet sync waits for the sync in progress`() = runBlocking {
-        val ldk = newSingleThreadDispatcher("test-list-ldk")
-        // Two IO threads, so a listing that skipped the lock would not just queue behind the blocked sync's thread
-        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
-        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val syncStarted = CountDownLatch(1)
-        val releaseSync = CountDownLatch(1)
-        whenever(node.syncWallets()).doAnswer {
-            syncStarted.countDown()
-            releaseSync.await()
-        }
-        whenever(node.listPayments()).thenReturn(emptyList())
-        try {
-            val sync = launch(Dispatchers.Default) { sut.sync() }
-            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-
-            val listing = async(Dispatchers.Default) { sut.listPayments() }
-            delay(RELEASE_GATE_PROBE_MS)
-            verify(node, never()).listPayments()
-
-            releaseSync.countDown()
-            val payments = withTimeout(STOP_BOUND_MS) {
-                sync.join()
-                listing.await()
-            }
-            assertEquals(emptyList(), payments)
-        } finally {
-            releaseSync.countDown()
-            ldk.close()
-            io.close()
-        }
-    }
-
-    @Test
     fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-skip-ldk")
         val io = newSingleThreadDispatcher("test-skip-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val listingStarted = CountDownLatch(1)
-        val releaseListing = CountDownLatch(1)
-        whenever(node.listPayments()).doAnswer {
-            listingStarted.countDown()
-            releaseListing.await()
-            emptyList()
+        val firstSyncStarted = CountDownLatch(1)
+        val releaseFirstSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            firstSyncStarted.countDown()
+            releaseFirstSync.await()
         }
         try {
-            val listing = launch(Dispatchers.Default) { sut.listPayments() }
-            assertTrue(listingStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val firstSync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(firstSyncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
             delay(RELEASE_GATE_PROBE_MS)
             val stop = launch(Dispatchers.Default) { sut.stop() }
             withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
 
-            releaseListing.countDown()
+            releaseFirstSync.countDown()
             val result = withTimeout(STOP_BOUND_MS) {
-                listing.join()
+                firstSync.join()
                 stop.join()
                 sync.await()
             }
             assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
             verify(node).stop()
-            verify(node, never()).syncWallets()
+            verify(node, times(1)).syncWallets()
         } finally {
-            releaseListing.countDown()
+            releaseFirstSync.countDown()
             ldk.close()
             io.close()
         }

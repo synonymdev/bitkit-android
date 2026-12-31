@@ -53,7 +53,7 @@ suspend fun LightningService.awaitReleasedDeposits(
             val received = deposits.mapValues { (txid, _) ->
                 outputs.filter { it.outpoint.txid == txid }.sumOf { it.valueSats }
             }
-            val confirmed = listPayments().orEmpty().mapNotNull {
+            val confirmed = releasedNode().listPayments().mapNotNull {
                 (it.kind as? PaymentKind.Onchain)?.takeIf { payment ->
                     payment.status is ConfirmationStatus.Confirmed
                 }?.txid

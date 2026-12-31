@@ -47,7 +47,6 @@ import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
-import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.Mockito.after
@@ -596,19 +595,11 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `PaymentReceived invalidates the cached invoice without decoding during event handling`() = test {
         val bolt11 = "lnbc1"
-        val activityService = mock<ActivityService>()
-        val processingStarted = CompletableDeferred<Unit>()
-        val resumeProcessing = CompletableDeferred<Unit>()
         whenever(cacheStore.data).thenReturn(
             flowOf(AppCacheData(bolt11 = bolt11, bolt11PaymentHash = "010203"))
         )
         whenever(coreService.decode(bolt11)).thenThrow(IllegalStateException("decoder unavailable"))
         whenever(cacheStore.invalidateReceiveLightningInvoice(bolt11)).thenReturn(true)
-        whenever(coreService.activity).thenReturn(activityService)
-        whenever(activityService.handlePaymentEvent("payment-id")).doSuspendableAnswer {
-            processingStarted.complete(Unit)
-            resumeProcessing.await()
-        }
         val eventHandler = startNodeAndCaptureEvents()
         val event = Event.PaymentReceived(
             paymentId = "payment-id",
@@ -618,15 +609,10 @@ class LightningRepoTest : BaseUnitTest() {
         )
         val publishedUpdate = async { sut.nodeEventUpdates.first() }
 
-        val handling = async { eventHandler(event) }
-        processingStarted.await()
+        eventHandler(event)
 
         verify(cacheStore).invalidateReceiveLightningInvoice(bolt11)
         verify(coreService, never()).decode(bolt11)
-        assertFalse(publishedUpdate.isCompleted)
-
-        resumeProcessing.complete(Unit)
-        handling.await()
         val update = publishedUpdate.await()
         assertEquals(event.toNodeEvent(), update.event)
         assertEquals(
@@ -636,54 +622,11 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `receipt admission cancellation preserves the active listener event dispatch`() = test {
-        val activityService = mock<ActivityService>()
-        whenever(coreService.activity).thenReturn(activityService)
-        whenever(activityService.handlePaymentEvent("payment-id")).doSuspendableAnswer {
-            throw CancellationException("Receipt admission refused")
-        }
-        val eventHandler = startNodeAndCaptureEvents()
-        val publishedUpdate = async { sut.nodeEventUpdates.first() }
-        val event = Event.PaymentReceived("payment-id", "010203", 1_000uL, emptyList())
-
-        val outcome = runCatching { eventHandler(event) }
-
-        try {
-            assertTrue(outcome.isSuccess)
-            assertEquals(event.toNodeEvent(), publishedUpdate.await().event)
-        } finally {
-            publishedUpdate.cancel()
-        }
-    }
-
-    @Test
-    fun `cancelling the listener still propagates through received payment admission`() = test {
-        val entered = CompletableDeferred<Unit>()
-        val activityService = mock<ActivityService>()
-        whenever(coreService.activity).thenReturn(activityService)
-        whenever(activityService.handlePaymentEvent("payment-id")).doSuspendableAnswer {
-            entered.complete(Unit)
-            awaitCancellation()
-        }
-        val eventHandler = startNodeAndCaptureEvents()
-        var returned = false
-        val handling = launch {
-            eventHandler(Event.PaymentReceived("payment-id", "010203", 1_000uL, emptyList()))
-            returned = true
-        }
-        entered.await()
-        handling.cancelAndJoin()
-        assertFalse(returned)
-    }
-
-    @Test
     fun `PaymentReceived preserves a cached invoice with a different payment hash`() = test {
         val bolt11 = "lnbc1"
-        val activityService = mock<ActivityService>()
         whenever(cacheStore.data).thenReturn(
             flowOf(AppCacheData(bolt11 = bolt11, bolt11PaymentHash = "010203"))
         )
-        whenever(coreService.activity).thenReturn(activityService)
         val eventHandler = startNodeAndCaptureEvents()
         val event = Event.PaymentReceived(
             paymentId = "payment-id",
@@ -700,7 +643,6 @@ class LightningRepoTest : BaseUnitTest() {
         val update = publishedUpdate.await()
         assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveInvoice)
-        verify(activityService).handlePaymentEvent("payment-id")
     }
 
     @Test
@@ -720,7 +662,6 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `PaymentReceived does not publish settlement when cache invalidation fails`() = test {
         val bolt11 = "lnbc1"
-        val activityService = mock<ActivityService>()
         whenever(cacheStore.data).thenReturn(
             flowOf(AppCacheData(bolt11 = bolt11, bolt11PaymentHash = "010203"))
         )
@@ -729,7 +670,6 @@ class LightningRepoTest : BaseUnitTest() {
         ).thenThrow(
             IllegalStateException("disk unavailable")
         )
-        whenever(coreService.activity).thenReturn(activityService)
         val eventHandler = startNodeAndCaptureEvents()
         val event = Event.PaymentReceived(
             paymentId = "payment-id",
@@ -744,7 +684,6 @@ class LightningRepoTest : BaseUnitTest() {
         val update = publishedUpdate.await()
         assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveInvoice)
-        verify(activityService).handlePaymentEvent("payment-id")
     }
 
     @Test
@@ -2999,108 +2938,12 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `getPayments should fail when node is not running`() = test {
-        val result = sut.getPayments()
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `getPayments should succeed when node is running`() = test {
-        startNodeForTesting()
-        val testPayments = listOf(mock<PaymentDetails>())
-        whenever(lightningService.listPayments()).thenReturn(testPayments)
-
-        val result = sut.getPayments()
-        assertTrue(result.isSuccess)
-        assertEquals(testPayments, result.getOrNull())
-    }
-
-    @Test
-    fun `a hint-less payee is routable through spark while the node starts`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
-
-        assertTrue(sut.canRouteWithoutHints("payee"))
-
-        assertEquals(0L, currentTime)
-        verify(lightningService, never()).hasPublicChannels(any())
-    }
-
-    @Test
-    fun `a hint-less payee is routable through Spark while the running node has no ready channel`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
-
-        assertTrue(sut.canRouteWithoutHints("payee"))
-
-        verify(lightningService, never()).hasPublicChannels(any())
-    }
-
-    @Test
-    fun `a hint-less payee is routable through Spark while the only channel is not ready`() = test {
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = false)))
-        startNodeForTesting()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
-
-        assertTrue(sut.canRouteWithoutHints("payee"))
-    }
-
-    @Test
-    fun `a hint-less payee stays routable through Spark when Spark holds no balance`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 0uL)))
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
-
-        assertTrue(sut.canRouteWithoutHints("payee"))
-
-        verify(lightningService, never()).hasPublicChannels(any())
-    }
-
-    @Test
     fun `canSend and canReceive are what spark can do`() = test {
         whenever(sparkRepo.canSend(5_000uL)).thenReturn(true)
 
         assertTrue(sut.canSend(5_000uL))
         assertFalse(sut.canSend(5_001uL))
         assertFalse(sut.canReceive())
-    }
-
-    @Test
-    fun `a hint-less payee needs a public channel once the running node has a ready channel`() = test {
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
-        startNodeForTesting()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
-
-        assertFalse(sut.canRouteWithoutHints("payee"))
-
-        verify(lightningService).hasPublicChannels("payee")
-    }
-
-    @Test
-    fun `a hint-less payee needs a public channel while Spark is not usable`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
-
-        assertFalse(sut.canRouteWithoutHints("payee"))
-    }
-
-    @Test
-    fun `hasPublicChannels should fail when node is not running`() = test {
-        val result = sut.hasPublicChannels("payee")
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `hasPublicChannels should report the graph lookup when node is running`() = test {
-        startNodeForTesting()
-        whenever(lightningService.hasPublicChannels("payee")).thenReturn(true)
-
-        val result = sut.hasPublicChannels("payee")
-        assertEquals(true, result.getOrNull())
     }
 
     @Test

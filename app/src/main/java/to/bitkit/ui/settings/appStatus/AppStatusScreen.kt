@@ -133,20 +133,13 @@ private fun Content(
                 statusUi = StatusUi(
                     id = "lightning_connection",
                     title = stringResource(R.string.settings__status__lightning_connection__title),
-                    subtitle = when {
-                        uiState.health.isLightningViaSpark ->
-                            stringResource(R.string.settings__status__lightning_connection__spark)
-
-                        uiState.health.channels == HealthState.READY ->
-                            stringResource(R.string.settings__status__lightning_connection__ready)
-
-                        uiState.health.channels == HealthState.PENDING ->
-                            stringResource(R.string.settings__status__lightning_connection__pending)
-
-                        else -> stringResource(R.string.settings__status__lightning_connection__error)
+                    subtitle = when (uiState.health.lightning) {
+                        HealthState.READY -> stringResource(R.string.settings__status__lightning_connection__spark)
+                        HealthState.PENDING -> stringResource(R.string.settings__status__lightning_connection__pending)
+                        HealthState.ERROR -> stringResource(R.string.settings__status__lightning_connection__error)
                     },
                     iconRes = R.drawable.ic_lightning,
-                    state = uiState.health.channels,
+                    state = uiState.health.lightning,
                 ),
                 onClick = onLightningClick,
             )
@@ -315,8 +308,7 @@ private fun Preview() {
                 health = AppHealthState(
                     internet = HealthState.PENDING,
                     electrum = HealthState.READY,
-                    channels = HealthState.READY,
-                    isLightningViaSpark = true,
+                    lightning = HealthState.READY,
                     spark = HealthState.READY,
                     backups = HealthState.READY,
                 ),

@@ -214,19 +214,17 @@ class PaykitAllowanceRepo @Inject constructor(
     }
 
     init {
+        scope.launch { executor.markFirstStart() }
         scope.launch { executor.events.collect { onAllowanceEvent(it) } }
         // Apart from the events, so a slow event never delays backing up a spend.
         scope.launch { executor.spendBackups.collect { backUpSpend() } }
         scope.launch { lightningRepo.paymentEvents.collect { onPaymentEvent(it) } }
+        // Attempts recovery left open while Spark could not list payments or a restore ran are settled after that.
         scope.launch {
-            lightningRepo.lightningState
-                .map { it.nodeLifecycleState.isRunning() }
-                .distinctUntilChanged()
-                .filter { it }
-                .collect { settleAttemptsLeftOpen() }
+            combine(lightningRepo.isSparkSynced, backupRepo.get().restoreInProgress) { isSynced, isRestoring ->
+                isSynced && !isRestoring
+            }.distinctUntilChanged().filter { it }.collect { settleAttemptsLeftOpen() }
         }
-        // Attempts recovery left open while the node or Spark could not list payments are settled once both can.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { settleAttemptsLeftOpen() } }
     }
 
     private suspend fun settleAttemptsLeftOpen() {
@@ -662,7 +660,7 @@ class PaykitAllowanceRepo @Inject constructor(
                 !paidRecords.hasFailedAutomaticPayment(it.id)
         }
         val payable = payableNow(covered)
-        // A deferral stays hidden only while the request is payable now; one waiting for the node or handed back shows.
+        // A deferral stays hidden only while the request is payable now; one waiting for Spark or handed back shows.
         val payableIds = payable.mapTo(mutableSetOf()) { it.id }
         deferredRequestIds.update { it intersect payableIds }
         if (covered.isEmpty()) return@withContext false
@@ -690,19 +688,13 @@ class PaykitAllowanceRepo @Inject constructor(
     }
 
     /**
-     * A node that just started lists its channels before they reconnect, and a payment sent then fails with no route.
-     * Covered requests wait for the next refresh instead of falling back to the manual flow, except those Spark can
-     * pay: Spark pays whenever the node cannot, so it needs neither a running node nor a usable channel.
+     * Covered requests wait for the next refresh while Spark does not run yet, instead of falling back to the manual
+     * flow. Once it runs, one it cannot pay asks.
      */
-    private fun payableNow(covered: List<PaykitPaymentRequest>): List<PaykitPaymentRequest> {
-        val state = lightningRepo.lightningState.value
-        val nodeCanPay = state.nodeLifecycleState.isRunning() &&
-            (state.channels.isEmpty() || state.channels.any { it.isUsable })
-        if (nodeCanPay) return covered
-        return covered.filter { request -> request.allowanceSats()?.let { lightningRepo.canSend(it) } == true }
-    }
+    private fun payableNow(covered: List<PaykitPaymentRequest>): List<PaykitPaymentRequest> =
+        if (lightningRepo.isSparkNotReady()) emptyList() else covered
 
-    /** While the node cannot pay, a request that fits no allowance must not wait for channels: it asks at once. */
+    /** While Spark cannot pay yet, a request that fits no allowance must not wait for it: it asks at once. */
     private suspend fun markAboveLimitManual(
         covered: List<PaykitPaymentRequest>,
         identity: String,

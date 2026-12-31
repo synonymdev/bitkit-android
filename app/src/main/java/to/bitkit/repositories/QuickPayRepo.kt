@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -26,10 +25,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -102,16 +97,7 @@ class QuickPayRepo @Inject constructor(
     val pendingSettingsChange: StateFlow<QuickPayAuthorization?> = _pendingSettingsChange.asStateFlow()
 
     init {
-        scope.launch {
-            lightningRepo.lightningState
-                .map { it.nodeLifecycleState.isRunning() to it.isSyncHealthy }
-                .distinctUntilChanged()
-                .collect { (running, _) ->
-                    if (running) reconcileAgainstLdk()
-                }
-        }
-        // The lookup waits for Spark's history, so a first Spark sync after the node's runs the reconcile again.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { reconcileAgainstLdk() } }
+        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { reconcile() } }
         scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
     }
 
@@ -277,7 +263,7 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
-    internal suspend fun reconcileAgainstLdk() {
+    internal suspend fun reconcile() {
         val rows = loadPaymentRows()
         mutex.withLock { reconcileLocked(rows) }
     }
@@ -1257,20 +1243,6 @@ data class QuickPayReconcileRow(
     val status: Status,
 ) {
     enum class Status { SUCCEEDED, FAILED, PENDING }
-
-    constructor(payment: PaymentDetails) : this(
-        paymentId = payment.id,
-        invoicePaymentHash = when (val kind = payment.kind) {
-            is PaymentKind.Bolt11 -> kind.hash
-            else -> payment.id
-        },
-        isOutboundBolt11 = payment.direction == PaymentDirection.OUTBOUND && payment.kind is PaymentKind.Bolt11,
-        status = when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Status.SUCCEEDED
-            PaymentStatus.FAILED -> Status.FAILED
-            PaymentStatus.PENDING -> Status.PENDING
-        },
-    )
 }
 
 private fun quickPayThresholdCents(thresholdUsd: Int): Long = thresholdUsd.toLong() * 100L

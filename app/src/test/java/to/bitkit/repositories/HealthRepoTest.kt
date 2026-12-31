@@ -1,21 +1,16 @@
 package to.bitkit.repositories
 
 import app.cash.turbine.test
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.ChannelDetails
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
@@ -28,7 +23,6 @@ import kotlin.time.Instant
 class HealthRepoTest : BaseUnitTest() {
     private val onchainReadiness = readyOnchainReadiness()
     private val connectivityRepo = mock<ConnectivityRepo>()
-    private val lightningRepo = mock<LightningRepo>()
     private val sparkRepo = mock<SparkRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val cacheStore = mock<CacheStore>()
@@ -41,7 +35,6 @@ class HealthRepoTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.CONNECTED))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
         whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState()))
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(emptyMap()))
@@ -52,7 +45,6 @@ class HealthRepoTest : BaseUnitTest() {
         return HealthRepo(
             bgDispatcher = testDispatcher,
             connectivityRepo = connectivityRepo,
-            lightningRepo = lightningRepo,
             sparkRepo = sparkRepo,
             sparkExitRepo = sparkExitRepo,
             cacheStore = cacheStore,
@@ -176,68 +168,13 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `channels status is ready when open channels exist`() = test {
-        val mockChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-        }
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            channels = listOf(mockChannel).toImmutableList(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.channels)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is pending when only pending channels exist`() = test {
-        val mockChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn false
-        }
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            channels = listOf(mockChannel).toImmutableList(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.channels)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is error when no channels exist`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            channels = persistentListOf(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.channels)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
     fun `spark is null when spark is unsupported`() = test {
         sut = createSut()
 
         sut.healthState.test {
-            assertEquals(null, awaitItem().spark)
+            val state = awaitItem()
+            assertEquals(null, state.spark)
+            assertEquals(HealthState.ERROR, state.lightning)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -258,16 +195,14 @@ class HealthRepoTest : BaseUnitTest() {
             isOnline.value = ConnectivityState.DISCONNECTED
             val offline = awaitItem()
             assertEquals(HealthState.ERROR, offline.spark)
-            assertEquals(HealthState.ERROR, offline.channels)
-            assertEquals(false, offline.isLightningViaSpark)
+            assertEquals(HealthState.ERROR, offline.lightning)
             cancelAndIgnoreRemainingEvents()
         }
     }
 
     @Test
     fun `app status counts spark`() = test {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
         val sparkState = MutableStateFlow(SparkState(isSupported = true, isReady = true))
         whenever(sparkRepo.state).thenReturn(sparkState)
 
@@ -285,8 +220,7 @@ class HealthRepoTest : BaseUnitTest() {
 
     @Test
     fun `app status is pending while a force transfer to savings runs`() = test {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true, hasStartFailed = true)))
         val exitState = MutableStateFlow(SparkExitState(record = SparkExitFixtures.record()))
         whenever(sparkExitRepo.state).thenReturn(exitState)
@@ -334,109 +268,20 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `channels status is ready through spark when no channel is usable`() = test {
-        val pendingChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn false
-            on { isUsable } doReturn false
-        }
-        val lightningState = LightningState(channels = listOf(pendingChannel).toImmutableList())
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true, isReady = true)))
+    fun `lightning has the state of spark, and is error during an emergency exit`() = test {
+        val sparkState = MutableStateFlow(SparkState(isSupported = true))
+        whenever(sparkRepo.state).thenReturn(sparkState)
 
         sut = createSut()
 
         sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.channels)
-            assertEquals(true, state.isLightningViaSpark)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is ready through spark when the ready channel's peer is disconnected`() = test {
-        val disconnectedChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn false
-        }
-        val lightningState = LightningState(channels = listOf(disconnectedChannel).toImmutableList())
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true, isReady = true)))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.channels)
-            assertEquals(true, state.isLightningViaSpark)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is open when a channel is usable beside spark`() = test {
-        val openChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-        }
-        val lightningState = LightningState(channels = listOf(openChannel).toImmutableList())
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true, isReady = true)))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.channels)
-            assertEquals(false, state.isLightningViaSpark)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is not through spark while an emergency exit runs`() = test {
-        whenever(sparkRepo.state).thenReturn(
-            MutableStateFlow(SparkState(isSupported = true, isReady = true, isExiting = true))
-        )
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.channels)
-            assertEquals(false, state.isLightningViaSpark)
-            assertEquals(HealthState.READY, state.spark)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `channels status is error when neither a channel nor spark can pay`() = test {
-        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true)))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.channels)
-            assertEquals(false, state.isLightningViaSpark)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum is ready while the node runs and has synced`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            lastSuccessfulSyncAt = System.currentTimeMillis(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.electrum)
+            assertEquals(HealthState.PENDING, awaitItem().lightning)
+            sparkState.value = SparkState(isSupported = true, isReady = true)
+            assertEquals(HealthState.READY, awaitItem().lightning)
+            sparkState.value = SparkState(isSupported = true, isReady = true, isExiting = true)
+            val exiting = awaitItem()
+            assertEquals(HealthState.ERROR, exiting.lightning)
+            assertEquals(HealthState.READY, exiting.spark)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -446,14 +291,8 @@ class HealthRepoTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
 
         // Set up conditions that would normally be READY/PENDING if online
-        val mockChannel = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-        }
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            channels = listOf(mockChannel).toImmutableList(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+        onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true, isReady = true)))
 
         val now = fixedTime.toEpochMilliseconds()
         val backupStatuses = mapOf(
@@ -467,7 +306,7 @@ class HealthRepoTest : BaseUnitTest() {
             val state = awaitItem()
             assertEquals(HealthState.ERROR, state.internet)
             assertEquals(HealthState.ERROR, state.electrum)
-            assertEquals(HealthState.ERROR, state.channels)
+            assertEquals(HealthState.ERROR, state.lightning)
             // backups should still be READY as they don't depend on internet
             assertEquals(HealthState.READY, state.backups)
             // app should be ERROR due to other components being ERROR
@@ -482,11 +321,7 @@ class HealthRepoTest : BaseUnitTest() {
         val connectivityFlow = MutableStateFlow(ConnectivityState.CONNECTED)
         whenever(connectivityRepo.isOnline).thenReturn(connectivityFlow)
 
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            lastSuccessfulSyncAt = System.currentTimeMillis(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+        onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(emptyMap()))
 
         sut = createSut()
@@ -504,7 +339,7 @@ class HealthRepoTest : BaseUnitTest() {
             val disconnectedState = awaitItem()
             assertEquals(HealthState.ERROR, disconnectedState.internet)
             assertEquals(HealthState.ERROR, disconnectedState.electrum)
-            assertEquals(HealthState.ERROR, disconnectedState.channels)
+            assertEquals(HealthState.ERROR, disconnectedState.lightning)
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -524,132 +359,14 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `electrum is error when sync fails`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            lastSyncError = RuntimeException("Sync failed"),
-            lastSuccessfulSyncAt = null,
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
+    fun `electrum follows the last sync of the savings`() = test {
         sut = createSut()
 
         sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum is pending when syncing`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            isSyncingWallet = true,
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum stays ready while a node whose last start reached it is built again`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Starting,
-            hasChainSourceConnected = true,
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.READY, state.electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum is pending while a node is built before any start reached it`() = test {
-        for (lifecycle in listOf(NodeLifecycleState.Initializing, NodeLifecycleState.Starting)) {
-            whenever(lightningRepo.lightningState)
-                .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = lifecycle)))
-
-            sut = createSut()
-
-            sut.healthState.test {
-                assertEquals(HealthState.PENDING, awaitItem().electrum)
-                cancelAndIgnoreRemainingEvents()
-            }
-        }
-    }
-
-    @Test
-    fun `electrum is pending while the built node connects to it`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Starting,
-            isConnectingChainSource = true,
-            hasChainSourceConnected = true,
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.PENDING, state.electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum is error when the node failed to start`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.ErrorStarting(RuntimeException("Connection failed")),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-
-        sut = createSut()
-
-        sut.healthState.test {
-            val state = awaitItem()
-            assertEquals(HealthState.ERROR, state.electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum follows the savings while the node is stopped`() = test {
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        sut = createSut()
-
-        sut.healthState.test {
-            assertEquals(HealthState.ERROR, awaitItem().electrum)
+            assertEquals(HealthState.PENDING, awaitItem().electrum)
             onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
             assertEquals(HealthState.READY, awaitItem().electrum)
             onchainReadiness.update { it.copy(isLastSyncFailed = true) }
-            assertEquals(HealthState.ERROR, awaitItem().electrum)
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
-
-    @Test
-    fun `electrum is error when savings cannot sync beside a node that can`() = test {
-        val lightningState = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            lastSuccessfulSyncAt = System.currentTimeMillis(),
-        )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
-        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
-        sut = createSut()
-
-        sut.healthState.test {
             assertEquals(HealthState.ERROR, awaitItem().electrum)
             cancelAndIgnoreRemainingEvents()
         }

@@ -212,9 +212,6 @@ class RecoveryViewModel @Inject constructor(
         return buildString {
             appendLine("Platform: ${Env.platform}")
             appendLine("Version: ${Env.version}")
-
-            val nodeId = lightningRepo.lightningState.value.nodeId
-            appendLine("LDK node ID: $nodeId")
             appendLine()
         }
     }

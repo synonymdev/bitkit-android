@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.paykit.AccountingAmount
 import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
@@ -32,14 +33,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.CacheStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAsset
@@ -52,11 +53,11 @@ import to.bitkit.services.PaykitSdkService
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /** The side effects of paying one request, kept apart so the admission logic is testable without a node. */
 @Singleton
@@ -66,13 +67,20 @@ class PaykitAllowancePayer @Inject constructor(
     private val paymentProofRepo: PaykitPaymentProofRepo,
     private val lightningRepo: LightningRepo,
     private val paymentRequestRepo: PaykitPaymentRequestRepo,
+    private val cacheStore: CacheStore,
+    private val backupRepo: Provider<BackupRepo>,
+    private val clock: Clock,
 ) {
+    private companion object {
+        const val TAG = "PaykitAllowancePayer"
+    }
+
     suspend fun resolve(
         request: PaykitPaymentRequest,
         eligibleIdentifiers: List<String>,
     ): Result<PrivatePaykitAllowancePayment?> = privatePaykitRepo.resolveAllowancePayment(request, eligibleIdentifiers)
 
-    /** Whether the channels or Spark can send [amountSats] now. */
+    /** Whether Spark can send [amountSats] now. */
     fun canPay(amountSats: ULong): Boolean = lightningRepo.canSend(amountSats)
 
     suspend fun consumePaymentList(
@@ -164,37 +172,37 @@ class PaykitAllowancePayer @Inject constructor(
         return PaymentOutcome.SUCCEEDED.takeIf { hasProof }
     }
 
-    /**
-     * True once the node and Spark can both list their payments, so a payment missing from both lists is one the
-     * wallet never sent.
-     */
-    suspend fun canListLightningPayments(): Boolean =
-        runSuspendCatching { lightningRepo.listPaymentsOrNull() }.getOrNull() != null &&
-            lightningRepo.canListSparkPayments()
+    /** True once the stored payments and Spark's are complete: Spark can list its own, and no restore runs. */
+    suspend fun canListLightningPayments(): Boolean = runSuspendCatching {
+        lightningRepo.canListSparkPayments() && !backupRepo.get().restoreInProgress.first()
+    }.getOrDefault(false)
+
+    /** Keeps when this version first ran, before it makes a payment. See [isUnknownSendUnsent]. */
+    suspend fun markFirstStart() {
+        runSuspendCatching {
+            if (cacheStore.data.first().sparkOnlySince == null) {
+                cacheStore.update { it.copy(sparkOnlySince = it.sparkOnlySince ?: clock.now().epochSeconds) }
+            }
+        }.onFailure { Logger.warn("Failed to save the first start of this version", it, context = TAG) }
+    }
 
     /**
-     * The status of an outbound payment from the node, else from Spark; null when neither knows it (or the node is
-     * not running). PENDING while Spark cannot list its payments, so a Spark send is never read as never sent.
+     * Whether a send started at [startedAt] that nothing knows was never made, so its request can be paid again. The
+     * node of an earlier version can have made it unseen when the wallet was restored since, as the backup can lack
+     * it, or when that version kept no hashes of its sends. The payee's next invoice would then pay it once more.
      */
-    suspend fun lightningPaymentStatus(paymentHash: String): PaymentStatus? {
-        val node = runSuspendCatching { lightningRepo.listPaymentsOrNull() }
-            .getOrNull()
-            ?.firstOrNull { it.direction == PaymentDirection.OUTBOUND && it.id.equals(paymentHash, ignoreCase = true) }
-            ?.status
-        // A Spark retry of an invoice the node failed shares its hash and decides the payment.
-        if (node != null && node != PaymentStatus.FAILED) return node
-        val spark = runSuspendCatching { lightningRepo.sparkLightningSend(paymentHash) }
-            .getOrDefault(SparkLightningSend.Unavailable)
-        return when (spark) {
-            SparkLightningSend.Unavailable -> PaymentStatus.PENDING
-            SparkLightningSend.NotFound -> node
-            is SparkLightningSend.Found -> when (spark.status) {
-                SparkPaymentStatus.COMPLETED -> PaymentStatus.SUCCEEDED
-                SparkPaymentStatus.PENDING -> PaymentStatus.PENDING
-                SparkPaymentStatus.FAILED -> PaymentStatus.FAILED
-            }
-        }
-    }
+    suspend fun isUnknownSendUnsent(startedAt: Instant): Boolean = runSuspendCatching {
+        val cache = cacheStore.data.first()
+        val knownSince = cache.sparkRestoredAt ?: if (cache.ldkSendHashesSeeded) 0L else cache.sparkOnlySince
+        knownSince != null && startedAt.epochSeconds > knownSince
+    }.getOrDefault(false)
+
+    /**
+     * The state of an outbound payment, null when nothing knows it. Pending while Spark cannot list its payments, so
+     * a send is never read as never sent.
+     */
+    suspend fun lightningPaymentState(paymentHash: String): PaymentState? =
+        runSuspendCatching { lightningRepo.lightningSend(paymentHash).state }.getOrDefault(PaymentState.PENDING)
 }
 
 /**
@@ -480,7 +488,7 @@ class PaykitAllowanceExecutor @Inject constructor(
                     }
                     PaymentExecutionStatus.SUBMITTED, PaymentExecutionStatus.UNKNOWN -> {
                         val entry = journal[attempt.attemptId]
-                        val outcome = if (entry != null && awaitsNode(entry)) {
+                        val outcome = if (entry != null && awaitsPaymentList(entry)) {
                             null
                         } else {
                             entry?.let { journalOutcome(it) }
@@ -574,6 +582,8 @@ class PaykitAllowanceExecutor @Inject constructor(
         return matching.filter { PaykitAllowanceCapacity.fits(amountSats, it, attempts, now, localAttempts) }
     }
 
+    suspend fun markFirstStart() = payer.markFirstStart()
+
     /** Settles journaled Lightning attempts whose outcome the node already knows, for events missed while inactive. */
     suspend fun settleOpenLightningAttempts(): Unit = withContext(ioDispatcher) {
         val identity = activeIdentity ?: return@withContext
@@ -582,10 +592,10 @@ class PaykitAllowanceExecutor @Inject constructor(
             .mapNotNull { it.paymentHash }
             .distinct()
         for (paymentHash in paymentHashes) {
-            when (payer.lightningPaymentStatus(paymentHash)) {
-                PaymentStatus.SUCCEEDED -> lightningPaymentSettled(paymentHash, succeeded = true)
-                PaymentStatus.FAILED -> lightningPaymentSettled(paymentHash, succeeded = false)
-                PaymentStatus.PENDING, null -> Unit
+            when (payer.lightningPaymentState(paymentHash)) {
+                PaymentState.SUCCEEDED -> lightningPaymentSettled(paymentHash, succeeded = true)
+                PaymentState.FAILED -> lightningPaymentSettled(paymentHash, succeeded = false)
+                PaymentState.PENDING, null -> Unit
             }
         }
     }
@@ -604,13 +614,14 @@ class PaykitAllowanceExecutor @Inject constructor(
         Stage.FAILED -> PaymentOutcome.FAILED
         // The live journal is written before the node call, but a restored snapshot may predate the send,
         // so a node that knows the payment decides.
-        Stage.PREPARED, Stage.SUBMITTED -> if (awaitsNode(entry)) {
+        Stage.PREPARED, Stage.SUBMITTED -> if (awaitsPaymentList(entry)) {
             null
         } else {
-            when (entry.paymentHash?.let { payer.lightningPaymentStatus(it) }) {
-                PaymentStatus.SUCCEEDED -> PaymentOutcome.SUCCEEDED
-                PaymentStatus.PENDING -> null
-                PaymentStatus.FAILED, null -> PaymentOutcome.FAILED
+            when (entry.paymentHash?.let { payer.lightningPaymentState(it) }) {
+                PaymentState.SUCCEEDED -> PaymentOutcome.SUCCEEDED
+                PaymentState.PENDING -> null
+                PaymentState.FAILED -> PaymentOutcome.FAILED
+                null -> PaymentOutcome.FAILED.takeIf { entry.isNeverSent() }
             }
         }
         Stage.SUCCEEDED -> PaymentOutcome.SUCCEEDED
@@ -619,17 +630,25 @@ class PaykitAllowanceExecutor @Inject constructor(
             if (paymentHash == null) {
                 entry.transactionId?.let { payer.onchainPaymentOutcome(entry.requestId, it) }
             } else {
-                when (payer.lightningPaymentStatus(paymentHash)) {
-                    PaymentStatus.SUCCEEDED -> PaymentOutcome.SUCCEEDED
-                    PaymentStatus.FAILED -> PaymentOutcome.FAILED
-                    PaymentStatus.PENDING, null -> null
+                when (payer.lightningPaymentState(paymentHash)) {
+                    PaymentState.SUCCEEDED -> PaymentOutcome.SUCCEEDED
+                    PaymentState.FAILED -> PaymentOutcome.FAILED
+                    PaymentState.PENDING, null -> null
                 }
             }
         }
     }
 
-    // Before the node runs (a restore starts Pubky first) its empty list would read as never sent.
-    private suspend fun awaitsNode(entry: JournalEntry): Boolean =
+    /** Whether this attempt, whose payment nothing knows, sent nothing: it stopped before it had a payment to make. */
+    private suspend fun JournalEntry.isNeverSent(): Boolean {
+        if (paymentHash == null) return true
+        val isUnsent = payer.isUnknownSendUnsent(Instant.fromEpochMilliseconds(createdAtMillis))
+        if (!isUnsent) Logger.info("Kept attempt '$attemptId' open, an earlier version can have paid it", context = TAG)
+        return isUnsent
+    }
+
+    // Before the payments are known (a restore starts Pubky first) an empty list would read as never sent.
+    private suspend fun awaitsPaymentList(entry: JournalEntry): Boolean =
         (entry.stage == Stage.PREPARED || entry.stage == Stage.SUBMITTED) &&
             entry.paymentHash != null &&
             !payer.canListLightningPayments()

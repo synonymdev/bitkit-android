@@ -64,16 +64,9 @@ import com.synonym.bitkitcore.upsertOrders
 import com.synonym.bitkitcore.upsertTransactionDetails
 import com.synonym.bitkitcore.wipeAllDatabases
 import io.ktor.client.request.get
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -86,7 +79,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.walletId
 import to.bitkit.models.Network
 import to.bitkit.models.WalletScope
-import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPaidActivity
@@ -111,7 +103,6 @@ import com.synonym.bitkitcore.markActivityAsSeen as coreMarkActivityAsSeen
 
 @Singleton
 class CoreService @Inject constructor(
-    private val lightningService: LightningService,
     private val cacheStore: CacheStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
@@ -122,7 +113,6 @@ class CoreService @Inject constructor(
         ActivityService(
             coreService = this,
             cacheStore = cacheStore,
-            lightningService = lightningService,
             privatePaykitContactResolver = privatePaykitContactResolver,
         )
     }
@@ -219,7 +209,6 @@ class CoreService @Inject constructor(
 // endregion
 
 // region Activity
-private const val CHUNK_SIZE = 50
 private const val HW_PENDING_SEND_GRACE_PERIOD_SECONDS = 86_400L
 
 /**
@@ -300,47 +289,22 @@ private fun OnchainActivity.withRecoveredTransfer(recoveredChannelId: String?): 
     }
 
 /**
- * Applies the latest LDK payment details to a stored Lightning activity.
- *
- * A retry of the same invoice reuses the payment hash, so the stored row must take the final
- * attempt's amount, fee and preimage. Missing values keep the stored ones. The stored message is
- * never replaced, because LDK reports a description-hash invoice's hash as its description.
- */
-internal fun LightningActivity.withPaymentUpdate(
-    payment: PaymentDetails,
-    kind: PaymentKind.Bolt11,
-    state: PaymentState,
-    contact: String?,
-): LightningActivity = copy(
-    value = payment.amountSats ?: value,
-    fee = payment.feePaidMsat?.let { msatFloorOf(it) } ?: fee,
-    preimage = kind.preimage ?: preimage,
-    updatedAt = payment.latestUpdateTimestamp,
-    status = state,
-    contact = contact,
-)
-
-/**
  * Applies a pending LNURL-pay comment as the stored Lightning activity message.
  *
- * The comment replaces only an empty message or the [description] LDK reported, which for a
- * description-hash invoice is the hash itself. A comment is stored only for invoices without a
- * direct description, so an invoice's own description is never replaced.
+ * The comment replaces only an empty message or the hash that a description-hash invoice has as its message, so an
+ * invoice's own description is never replaced.
  */
-internal fun LightningActivity.withPendingMessage(
-    pendingMessage: String?,
-    description: String?,
-): LightningActivity {
-    if (pendingMessage.isNullOrBlank()) return this
-    if (message.isNotEmpty() && message != description) return this
+internal fun LightningActivity.withPendingMessage(pendingMessage: String): LightningActivity {
+    if (pendingMessage.isBlank()) return this
+    if (message.isNotEmpty() && !message.isDescriptionHash()) return this
     return copy(message = pendingMessage)
 }
 
 /**
  * Applies [note], a payment note another device on the same wallet backed up, as the stored Lightning activity message.
  *
- * The note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
- * message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+ * The note replaces only an empty message or the hash that a description-hash invoice has as its message, so an
+ * invoice's own description is kept, and a stored note that is itself such a hash is no note.
  */
 internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
     if (note.isBlank() || note.isDescriptionHash()) return this
@@ -384,7 +348,6 @@ private fun AppCacheData.isOnchainActivityDeleted(txid: String, walletId: String
 class ActivityService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
     private val cacheStore: CacheStore,
-    private val lightningService: LightningService,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
     private val defaultWalletId = WalletScope.default
@@ -1109,166 +1072,17 @@ class ActivityService(
 
     // endregion
 
-    suspend fun handlePaymentEvent(paymentHash: String) = withReceiptOperation { receipt ->
-        ServiceQueue.CORE.background {
-            receipt.requireCurrent()
-            val payments = lightningService.listPayments() ?: run {
-                Logger.warn("No payments available for hash $paymentHash", context = TAG)
-                return@background
-            }
-            receipt.requireCurrent()
-            val payment = payments.firstOrNull { it.id == paymentHash }
-            if (payment != null) {
-                processSinglePayment(payment, receipt)
-            } else {
-                syncReceiptPayments(payments, receipt)
-            }
-        }
-    }
-
-    /** Capture wallet admission before obtaining the owner-specific payment list. */
-    suspend fun syncLdkNodePaymentsToActivities(
-        payments: suspend () -> List<PaymentDetails>,
-    ) = withReceiptOperation { receipt ->
-        val capturedPayments = payments()
-        receipt.requireCurrent()
-        ServiceQueue.CORE.background {
-            syncReceiptPayments(capturedPayments, receipt)
-        }
-    }
-
-    private suspend fun syncReceiptPayments(
-        payments: List<PaymentDetails>,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ) = coroutineScope {
-        val allResults = mutableListOf<Result<String>>()
-        payments.chunked(CHUNK_SIZE).forEach { chunk ->
-            receipt.requireCurrent()
-            val results = chunk.map { payment ->
-                async {
-                    runSuspendCatching {
-                        processSinglePayment(payment, receipt)
-                        payment.id
-                    }.onFailure { e ->
-                        Logger.error("Error syncing payment", e, context = TAG)
-                    }
-                }
-            }.awaitAll()
-            allResults.addAll(results)
-        }
-        receipt.requireCurrent()
-        val (successful, failed) = allResults.partition { it.isSuccess }
-        Logger.info("Synced ${successful.size} payments successfully, ${failed.size} failed", context = TAG)
-    }
-
-    private suspend fun processSinglePayment(
-        payment: PaymentDetails,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ) {
-        receipt.requireCurrent()
-        val state = when (payment.status) {
-            PaymentStatus.FAILED -> PaymentState.FAILED
-            PaymentStatus.PENDING -> PaymentState.PENDING
-            PaymentStatus.SUCCEEDED -> PaymentState.SUCCEEDED
-        }
-
-        when (val kind = payment.kind) {
-            // The on-chain wallet writes its own activities, see OnchainEventPump
-            is PaymentKind.Onchain -> Unit
-
-            is PaymentKind.Bolt11 -> {
-                processBolt11(kind = kind, payment = payment, state = state, receipt = receipt)
-            }
-
-            else -> Unit // Handle spontaneous payments if needed
-        }
-    }
-
-    private suspend fun processBolt11(
-        kind: PaymentKind.Bolt11,
-        payment: PaymentDetails,
-        state: PaymentState,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ) {
-        // Skip pending inbound payments, just means an invoice was created
-        if (
-            payment.status == PaymentStatus.PENDING &&
-            payment.direction == PaymentDirection.INBOUND
-        ) {
-            return
-        }
-
-        val pendingMessage = payment.id.takeIf { payment.direction == PaymentDirection.OUTBOUND }
-            ?.let { cacheStore.data.first().pendingLightningMessages[it] }
-
-        val resolvedContact = if (payment.direction == PaymentDirection.INBOUND && state != PaymentState.FAILED) {
-            receipt.contactForInvoice(payment.id)
-        } else {
-            null
-        }
-        receipt.requireCurrent()
-        val cache = cacheStore.data.first()
-        val applied = receipt.commit {
-            if (cache.isActivityDeleted(payment.id, defaultWalletId)) return@commit false
-            val existing = getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Lightning
-            // A pending or failed update cannot undo success or end a pending Spark retry.
-            if (existing?.v1?.status == PaymentState.SUCCEEDED && state != PaymentState.SUCCEEDED) return@commit false
-            if (existing?.v1?.status == PaymentState.PENDING && state == PaymentState.FAILED &&
-                payment.id.lowercase() in cache.sparkSendHashes
-            ) {
-                return@commit false
-            }
-            val contact = existing?.v1?.contact ?: resolvedContact.takeUnless {
-                cache.isContactDetached(payment.id, defaultWalletId)
-            }
-            if (existing != null && (existing.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
-                existing.v1.status == state && !(existing.v1.contact == null && contact != null)
-            ) {
-                return@commit false
-            }
-            val ln = if (existing != null) {
-                existing.v1.withPaymentUpdate(payment, kind, state, contact)
-            } else {
-                LightningActivity.create(
-                    id = payment.id,
-                    txType = payment.direction.toPaymentType(),
-                    status = state,
-                    value = payment.amountSats ?: 0u,
-                    invoice = kind.bolt11 ?: "Loading...",
-                    timestamp = payment.latestUpdateTimestamp,
-                    fee = msatFloorOf(payment.feePaidMsat ?: 0u),
-                    message = kind.description.orEmpty(),
-                    preimage = kind.preimage,
-                    contact = contact,
-                    seenAt = null,
-                )
-            }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
-            if (existing != Activity.Lightning(ln)) paykitActivityRevision++
-            if (existing != null) {
-                updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))
-            } else {
-                upsertActivity(Activity.Lightning(ln))
-            }
-            true
-        }
-
-        if (applied && pendingMessage != null) cacheStore.removePendingLightningMessage(payment.id)
-    }
-
     /**
      * Applies a pending LNURL-pay comment to the Lightning activity for [paymentHash] if the row exists.
      *
      * The row is read and written with no suspension point in between, so on the single-threaded Core
-     * queue no payment sync can write the same row from a stale snapshot. The pending comment is kept
-     * when the row does not exist yet, so the payment sync applies it later.
+     * queue nothing can write the same row from a stale snapshot. The pending comment is kept when the row
+     * does not exist yet.
      */
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
-        val description = lightningService.listPayments()
-            ?.firstOrNull { it.id == paymentHash }
-            ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
-        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = description)
+        val updated = existing.v1.withPendingMessage(message)
         if (updated != existing.v1) {
             update(paymentHash, Activity.Lightning(updated))
         }
@@ -1278,7 +1092,7 @@ class ActivityService(
     /**
      * Stores [note], a payment note another device on the same wallet backed up, on the Lightning activity
      * [activityId] as [withStoredNote] allows. As in [setLightningMessageIfEmpty], the row is read and written in one
-     * Core-queue step, so no payment sync writes it from an older read. Returns whether the note was stored.
+     * Core-queue step, so nothing writes it from an older read. Returns whether the note was stored.
      */
     suspend fun setStoredNoteIfEmpty(activityId: String, walletId: String, note: String): Boolean =
         ServiceQueue.CORE.background {
@@ -1303,9 +1117,6 @@ class ActivityService(
             update(stored.id, Activity.Lightning(updated))
             true
         }
-
-    private fun PaymentDirection.toPaymentType(): PaymentType =
-        if (this == PaymentDirection.OUTBOUND) PaymentType.SENT else PaymentType.RECEIVED
 
     // MARK: - Test Data Generation (regtest only)
 

@@ -10,11 +10,6 @@ import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Test
-import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString
@@ -22,7 +17,6 @@ import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.never
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
@@ -56,20 +50,18 @@ class ActivityServiceTest : BaseUnitTest() {
     private val markActivityAsSeen = binding.methods.single { it.name.startsWith("markActivityAsSeen") }
 
     private val cacheStore = mock<CacheStore>()
-    private val lightningService = mock<LightningService>()
     private val coreService = mock<CoreService>()
 
     private val sut by lazy {
         ActivityService(
             coreService = coreService,
             cacheStore = cacheStore,
-            lightningService = lightningService,
             privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
         )
     }
 
     @Test
-    fun `transaction details are what the wallet stored, and no node is asked`() = test {
+    fun `transaction details are what the wallet stored`() = test {
         val txid = "ab".repeat(32)
         val walletId = WalletScope.default
         val stored = CoreTransactionDetails(walletId, txid, 5000L, emptyList(), emptyList())
@@ -81,7 +73,6 @@ class ActivityServiceTest : BaseUnitTest() {
                 assertEquals(stored, sut.getTransactionDetails(txid))
                 assertNull(sut.getTransactionDetails(txid))
                 assertNull(sut.getTransactionDetails(txid, "hardware-wallet"))
-                verifyNoInteractions(lightningService)
             }
         }
     }
@@ -258,15 +249,6 @@ class ActivityServiceTest : BaseUnitTest() {
             txType = PaymentType.SENT,
             fee = 300uL,
         )
-        val payment = PaymentDetails(
-            id = "ldk-payment-id",
-            kind = PaymentKind.Onchain(transactionId, ConfirmationStatus.Unconfirmed),
-            amountMsat = 5_000_000uL,
-            feePaidMsat = 209_000uL,
-            direction = PaymentDirection.OUTBOUND,
-            status = PaymentStatus.SUCCEEDED,
-            latestUpdateTimestamp = 100uL,
-        )
         withOnchainActivities(transactionId) { saved ->
             saved[listed.id] = Activity.Onchain(listed)
             sut.createSentOnchainActivityFromSendResult(
@@ -280,8 +262,6 @@ class ActivityServiceTest : BaseUnitTest() {
                 walletId = walletId,
             )
             sut.restoreSentOnchainContact(transactionId, walletId, "recipient-contact")
-            // The node may still know the transaction, and its list adds nothing
-            sut.syncLdkNodePaymentsToActivities({ listOf(payment) })
 
             assertEquals(listOf(Activity.Onchain(listed.copy(contact = "recipient-contact"))), saved.values.toList())
         }

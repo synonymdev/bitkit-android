@@ -57,8 +57,11 @@ enum class BackupCategory(
     // ),
     ;
 
-    /** Whether Bitkit still uploads this category; [BLOCKTANK] is only restored from older backups. */
-    val isUploaded: Boolean get() = this != BLOCKTANK
+    /**
+     * Whether Bitkit still uploads this category. [BLOCKTANK] is only restored from older backups, and
+     * [LIGHTNING_CONNECTIONS] was the node's own backup, of which older versions saved a status.
+     */
+    val isUploaded: Boolean get() = this != BLOCKTANK && this != LIGHTNING_CONNECTIONS
 }
 
 /**

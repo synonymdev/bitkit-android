@@ -145,7 +145,7 @@ private fun BackupStatusItem(
             CaptionB(text = subtitle, color = Colors.White64, maxLines = 1)
         }
 
-        val showRetry = !uiState.disableRetry && !status.running && status.isRequired
+        val showRetry = !status.running && status.isRequired
         if (showRetry) {
             BackupRetryButton(
                 onClick = { onRetryClick(uiState.category) },

@@ -104,7 +104,6 @@ class ActivityAssignContactViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = publicKey,
                 forPaymentId = activityId,
-                syncLdkPayments = false,
             ).onSuccess {
                 _effects.emit(ActivityAssignContactEffect.Close)
             }.onFailure {

@@ -156,9 +156,7 @@ class WipeWalletUseCase @Inject constructor(
                 lightningRepo.setWiping(false)
                 onchainStarter.setWiping(false)
                 backupRepo.setWiping(false)
-                if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
-                    backupRepo.startObservingBackups()
-                }
+                if (!credentialsMayBeErased) backupRepo.startObservingBackups()
             }
             wipeMutex.unlock()
         }

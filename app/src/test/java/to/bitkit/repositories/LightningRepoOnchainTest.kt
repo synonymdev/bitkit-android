@@ -20,12 +20,9 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
@@ -373,19 +370,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the prune after a restore keeps a type with the coins of an open payment`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot", "legacy")
-        loaded += listOf(TAPROOT, LEGACY)
-        payment("tx", TAPROOT)
-
-        // Not done: it looks again after the payment
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
-    }
-
-    @Test
     fun `a type that is off is turned on once when a dropped payment returned coins there`() = test {
         startNode()
         payment("unknown", LEGACY, OnchainPendingBroadcastEntry.State.UNKNOWN)
@@ -528,7 +512,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         isLookOwed = true
 
         assertIs<OnchainHistoryNotCompleteError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
         assertTrue("taproot" in settings.value.addressTypesToMonitor)
 
         isLookOwed = false
@@ -565,20 +548,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             Result.success(Unit)
         }
         assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
-    }
-
-    @Test
-    fun `the prune after a restore keeps the type of an open payment and takes it later`() = test(LOOK_TIMEOUT) {
-        startNode()
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        oldPayment("old", coin("a", TAPROOT))
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
-
-        listed = listed.orEmpty() + ("old" to MINED)
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
     }
 
     @Test
@@ -999,33 +968,22 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     @Test
     fun `a type that got money while the node was told stays, and so does one whose balance cannot be read`() = test {
         startNode()
-        val calls = listOf<suspend () -> Unit>(
-            {
-                val message = assertNotNull(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message)
-                assertTrue((if (errors.isEmpty()) "has balance" else "verify") in message, message)
-            },
-            { assertTrue(sut.pruneEmptyAddressTypesAfterRestore()) },
-        )
-        for (call in calls) {
-            for (sats in listOf(1uL, null)) {
-                monitor("nativeSegwit", "taproot")
-                loaded.clear()
-                loaded += listOf(SEGWIT, TAPROOT)
-                balances.clear()
-                errors.clear()
-                var isTold = false
-                doSuspendableAnswer {
-                    isTold = true
-                    if (sats == null) errors["balance P2TR"] = IllegalStateException("closed")
-                    balances[TAPROOT] = sats ?: 0uL
-                }.whenever(lightningService).removeAddressTypeFromMonitor(any())
+        for (sats in listOf(1uL, null)) {
+            monitor("nativeSegwit", "taproot")
+            loaded.clear()
+            loaded += listOf(SEGWIT, TAPROOT)
+            balances.clear()
+            errors.clear()
+            doSuspendableAnswer {
+                if (sats == null) errors["balance P2TR"] = IllegalStateException("closed")
+                balances[TAPROOT] = sats ?: 0uL
+            }.whenever(lightningService).removeAddressTypeFromMonitor(any())
 
-                call()
+            val message = assertNotNull(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message)
 
-                assertTrue(isTold)
-                assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-                assertEquals(listOf(SEGWIT, TAPROOT), loaded)
-            }
+            assertTrue((if (errors.isEmpty()) "has balance" else "verify") in message, message)
+            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+            assertEquals(listOf(SEGWIT, TAPROOT), loaded)
         }
     }
 
@@ -1287,30 +1245,23 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type looked at before a wipe is not taken from the next wallet`() = test {
-        val calls = listOf<suspend () -> Unit>(
-            { sut.setMonitoring(TAPROOT, enabled = false) },
-            { sut.pruneEmptyAddressTypesAfterRestore() },
-        )
-        for (call in calls) {
-            startNode()
-            monitor("nativeSegwit", "taproot")
-            loaded.clear()
-            loaded += listOf(SEGWIT, TAPROOT)
-            val read = CompletableDeferred<Unit>()
-            whenever(backend.balance(any())).doSuspendableAnswer {
-                read.await()
-                OnchainBalance(0uL, 0uL)
-            }
-            val change = launch { call() }
-            runCurrent()
-
-            sut.wipeStorage(0)
-            read.complete(Unit)
-            change.join()
-
-            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-            assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        val read = CompletableDeferred<Unit>()
+        whenever(backend.balance(any())).doSuspendableAnswer {
+            read.await()
+            OnchainBalance(0uL, 0uL)
         }
+        val change = launch { sut.setMonitoring(TAPROOT, enabled = false) }
+        runCurrent()
+
+        sut.wipeStorage(0)
+        read.complete(Unit)
+        change.join()
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
     }
 
     @Test
@@ -1465,147 +1416,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertEquals(listOf("node primary P2TR"), steps)
         assertEquals(NodeLifecycleState.Starting, stateWhenTold)
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-    }
-
-    @Test
-    fun `after a restore the empty types go, and the ones that are needed or hold money stay`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot", "legacy", "nestedSegwit")
-        loaded += listOf(TAPROOT, LEGACY, AddressType.P2SH)
-        balances[LEGACY] = 5_000uL
-
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertEquals(listOf("nativeSegwit", "legacy"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, LEGACY), loaded)
-
-        monitor("nativeSegwit", "taproot", selected = "taproot")
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-    }
-
-    @Test
-    fun `no type is pruned while the node has a channel or does not tell, and the user can change them`() = test {
-        monitor("nativeSegwit", "taproot", "legacy")
-        loaded += listOf(TAPROOT, LEGACY)
-        val types = settings.value.addressTypesToMonitor
-
-        // The node does not run
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-
-        startNode()
-        for (channels in listOf(listOf<ChannelDetails>(mock()), null)) {
-            whenever(lightningService.channels).thenReturn(channels)
-            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-        }
-        assertEquals(types, settings.value.addressTypesToMonitor)
-        assertEquals(emptyList(), steps)
-        assertTrue(sut.setMonitoring(LEGACY, enabled = false).isSuccess)
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-
-        // The last channel is gone
-        whenever(lightningService.channels).thenReturn(emptyList())
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
-    }
-
-    @Test
-    fun `no type is pruned while money of a closed channel is on its way`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        val claim = mock<LightningBalance>()
-        val sweep = PendingSweepBalance.BroadcastAwaitingConfirmation("channel", 7u, "ABCD", 9_000uL)
-        val closing = listOf(
-            mock<BalanceDetails> {
-                on { lightningBalances } doReturn listOf(claim)
-                on { pendingBalancesFromChannelClosures } doReturn emptyList()
-            },
-            mock<BalanceDetails> {
-                on { lightningBalances } doReturn emptyList()
-                on { pendingBalancesFromChannelClosures } doReturn listOf(sweep)
-            },
-            null,
-        )
-        for (balances in closing) {
-            whenever(lightningService.balances).thenReturn(balances)
-            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-        }
-        // A close that begins while the wallet syncs
-        whenever(lightningService.balances).thenReturn(noNodeBalances, closing.first())
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(emptyList(), steps)
-
-        whenever(lightningService.balances).thenReturn(noNodeBalances)
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
-    }
-
-    @Test
-    fun `the money of the last channel is looked for by a sync that began after it was gone`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        // The first sync is one that already ran and does not know the close, the second one finds its money
-        var syncs = 0
-        whenever(starter.sync(any())).doSuspendableAnswer {
-            if (++syncs == 2) balances[TAPROOT] = 9_000uL
-            Result.success(Unit)
-        }
-
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-    }
-
-    @Test
-    fun `no type is pruned after a sync that failed, and the user can change them during it`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot", "legacy")
-        loaded += listOf(TAPROOT, LEGACY)
-        var change: Result<Unit>? = null
-        whenever(starter.sync(any())).doSuspendableAnswer {
-            if (change == null) change = sut.setMonitoring(LEGACY, enabled = false)
-            Result.failure(AppError("offline"))
-        }
-
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertTrue(assertNotNull(change).isSuccess)
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-    }
-
-    @Test
-    fun `no type is pruned before the history is complete, and the caller asks again`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot")
-        whenever(starter.isHistoryComplete()).thenReturn(false)
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-
-        // It was complete before the wait for the node and is not any more
-        whenever(starter.isHistoryComplete()).thenReturn(true, false)
-        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertEquals(emptyList(), steps)
-    }
-
-    @Test
-    fun `pruning keeps what the settings gained meanwhile, and nothing changes the types beside it`() = test {
-        startNode()
-        monitor("nativeSegwit", "taproot", "legacy")
-        loaded += listOf(TAPROOT, LEGACY)
-        var change: Result<Unit>? = null
-        whenever(backend.balance(eq(OnchainAccount(LEGACY)))).doSuspendableAnswer {
-            change = sut.setMonitoring(AddressType.P2SH, enabled = true)
-            settings.value = settings.value.copy(selectedAddressType = "taproot")
-            OnchainBalance(0uL, 0uL)
-        }
-
-        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
-
-        assertTrue(assertNotNull(change).isFailure)
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
     }
 
     // endregion

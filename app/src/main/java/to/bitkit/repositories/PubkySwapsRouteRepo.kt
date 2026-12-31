@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PaykitRouteRequest
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PubkySwapException
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
@@ -33,9 +34,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
@@ -58,7 +56,6 @@ import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /**
  * Routes a Paykit payment through a Pubky Swaps provider when no balance the wallet holds reaches an endpoint the
@@ -155,6 +152,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         val wallet = wipes.value
         val run = RestoreRun()
         val restore = launch {
+            // A hold can be one of Spark's payments, which it lists only once it synced
+            lightningRepo.isSparkSynced.first { it }
             // A running restore finishes before the next contact list starts one, so none is cut short.
             val contactKeys = pubkyRepo.contacts.map { contacts -> contacts.map { it.publicKey }.toSet() }
             contactKeys.distinctUntilChanged().conflate().collect {
@@ -190,8 +189,8 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /**
      * The listing does not carry the contact's address, so a restored swap claims to a fresh Savings address.
-     * bitkit-core checks each listed lockup against the Lightning payment this node sent for its hash. Swaps already on
-     * record keep the destination they were committed with.
+     * bitkit-core checks each listed lockup against the Lightning payment the wallet sent for its hash. Swaps already
+     * on record keep the destination they were committed with.
      */
     private suspend fun restoreSwaps(
         run: RestoreRun
@@ -241,20 +240,22 @@ class PubkySwapsRouteRepo @Inject constructor(
         return key.removePrefix("pubky").takeIf { it.length == PUBKY_KEY_LENGTH } ?: key
     }
 
-    /** The Lightning payments this node sent, pending or settled, by hash and the amount paid to the payee. */
-    private suspend fun sentPayments(): List<PubkySwapSentPayment> =
-        lightningRepo.getPayments().getOrThrow().mapNotNull { payment ->
-            val kind = payment.kind as? PaymentKind.Bolt11 ?: return@mapNotNull null
-            val amountMsat = payment.amountMsat ?: return@mapNotNull null
-            if (payment.direction != PaymentDirection.OUTBOUND || payment.status == PaymentStatus.FAILED) {
-                return@mapNotNull null
-            }
+    /**
+     * The Lightning payments the wallet sent, pending or settled, by hash and the amount paid to the payee. One without
+     * a stored amount is left out, as a lockup cannot be checked against it. Fails while they can't be listed.
+     */
+    private suspend fun sentPayments(): List<PubkySwapSentPayment> {
+        val sends = lightningRepo.lightningSends() ?: throw AppError("Lightning payments can't be listed yet")
+        return sends.mapNotNull { send ->
+            val amountSats = send.amountSats ?: return@mapNotNull null
+            if (send.state == null || send.state == PaymentState.FAILED) return@mapNotNull null
             PubkySwapSentPayment(
-                paymentHashHex = kind.hash,
-                amountSat = amountMsat / 1000u,
-                settled = payment.status == PaymentStatus.SUCCEEDED,
+                paymentHashHex = send.paymentHash,
+                amountSat = amountSats,
+                settled = send.state == PaymentState.SUCCEEDED,
             )
         }
+    }
 
     /** Providers come from the user's own graph: every contact is asked for its swap offer. */
     private fun candidates(): List<String> =
@@ -301,18 +302,9 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
     }
 
-    // The hold goes out over the node or Spark, which shares its hash and decides a send the node failed.
     private suspend fun isHoldFailed(swapId: String): Boolean {
         val hash = cacheStore.data.first().pubkySwapHoldHashes[swapId] ?: return false
-        val node = lightningRepo.getPayments().getOrNull()
-            ?.firstOrNull { (it.kind as? PaymentKind.Bolt11)?.hash.equals(hash, ignoreCase = true) }
-            ?.status
-        if (node != null && node != PaymentStatus.FAILED) return false
-        return when (val spark = runSuspendCatching { lightningRepo.sparkLightningSend(hash) }.getOrNull()) {
-            is SparkLightningSend.Found -> spark.status == SparkPaymentStatus.FAILED
-            SparkLightningSend.NotFound -> node == PaymentStatus.FAILED
-            SparkLightningSend.Unavailable, null -> false
-        }
+        return runSuspendCatching { lightningRepo.lightningSend(hash).state }.getOrNull() == PaymentState.FAILED
     }
 
     /**

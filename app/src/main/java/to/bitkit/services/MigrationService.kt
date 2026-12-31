@@ -212,13 +212,9 @@ class MigrationService internal constructor(
             it.copy(
                 selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
                 addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS,
-                pendingRestoreAddressTypePrune = true,
             )
         }
-        runSuspendCatching { saveWalletSeed.saveExisting(mnemonic, passphrase) }.onFailure {
-            // The words are the last write, so there is no wallet: a restore by hand decides this for itself
-            settingsStore.update { settings -> settings.copy(pendingRestoreAddressTypePrune = false) }
-        }.getOrThrow()
+        saveWalletSeed.saveExisting(mnemonic, passphrase)
     }
 
     private suspend fun migratePin() {

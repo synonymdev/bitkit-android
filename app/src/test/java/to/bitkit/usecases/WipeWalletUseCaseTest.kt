@@ -71,7 +71,6 @@ import to.bitkit.data.profileRemovalCorruptionHandler
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainWalletService
@@ -747,9 +746,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should fail without wiping and restart observers when node stop fails while running`() = runTest {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+    fun `invoke should fail without wiping and restart observers when the stop fails`() = runTest {
         whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
 
         val result = sut.invoke(

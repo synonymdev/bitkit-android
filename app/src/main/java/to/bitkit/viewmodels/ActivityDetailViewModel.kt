@@ -233,7 +233,6 @@ class ActivityDetailViewModel @Inject constructor(
         viewModelScope.launch(bgDispatcher) {
             activityRepo.clearContact(
                 forPaymentId = id,
-                syncLdkPayments = false,
                 walletId = currentActivity.walletId(),
             ).onSuccess {
                 reloadActivity(id, currentActivity.walletId())

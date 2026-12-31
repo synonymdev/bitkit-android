@@ -37,9 +37,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.PrivatePaykitCacheStore
@@ -2095,9 +2092,8 @@ class PrivatePaykitRepo @Inject constructor(
                         rawPayload = PublicPaykitRepo.serializePayload(invoice.bolt11),
                     )
                 }.onFailure {
-                    val isNodeMissing = !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
                     val isLeftOut = it is PrivatePaykitError.RouteHintsUnavailable ||
-                        isNodeMissing && endpoints.isNotEmpty()
+                        !lightningRepo.canReceive() && endpoints.isNotEmpty()
                     if (!isLeftOut) throw it
                     Logger.warn(
                         "Failed to prepare private Paykit invoice for '${redacted(publicKey)}'",
@@ -2518,7 +2514,7 @@ class PrivatePaykitRepo @Inject constructor(
         val payable = publicPaykitRepo.payableEndpoints(endpoints)
         val onchainAddresses = payable.filter { it.methodId.isOnchain && !allowUsedOnchainAddress }.map { it.value }
         val addressUsage = if (onchainAddresses.isEmpty()) emptyMap() else coreService.getAddressUsage(onchainAddresses)
-        val attemptedHashes = attemptedOutboundBolt11PaymentHashes()
+        val attemptedHashes = lightningRepo.attemptedLightningPaymentHashes()
         val staleLightningHashes = mutableSetOf<String>()
         val reusable = payable.filter { endpoint ->
             when {
@@ -2526,20 +2522,12 @@ class PrivatePaykitRepo @Inject constructor(
                     val invoice = decodeBolt11(endpoint.value) ?: return@filter false
                     val paymentHash = invoice.paymentHash.toHex().lowercase()
                     if (attemptedHashes == null) {
-                        // Unknown while the node or Spark can't list its payments: the invoice may be paid already.
+                        // Unknown while the payments can't be listed: the invoice may be paid already.
                         false
                     } else if (paymentHash in attemptedHashes) {
                         staleLightningHashes += paymentHash
                         Logger.warn(
                             "Ignoring already-attempted private Paykit invoice for '${redacted(publicKey)}'",
-                            context = TAG,
-                        )
-                        false
-                    } else if (!canRouteToPayee(endpoint.value, invoice)) {
-                        staleLightningHashes += paymentHash
-                        Logger.warn(
-                            "Ignoring private Paykit invoice without route hints or a public payee for " +
-                                "'${redacted(publicKey)}'",
                             context = TAG,
                         )
                         false
@@ -2611,8 +2599,7 @@ class PrivatePaykitRepo @Inject constructor(
         return hasAccess && !isDeletingProfile()
     }
 
-    // Savings give an address and Spark an invoice without the node
-    private suspend fun canReceiveNow(): Boolean = lightningRepo.lightningState.value.nodeLifecycleState.isRunning() ||
+    private suspend fun canReceiveNow(): Boolean =
         onchainReadiness.state.value.addressWait() == OnchainAddressWait.NONE || lightningRepo.canReceiveWithSpark()
 
     private suspend fun hasPrivatePaymentAccessForCurrentProfile(priority: Priority): Boolean = runSuspendCatching {
@@ -2688,11 +2675,11 @@ class PrivatePaykitRepo @Inject constructor(
     }
 
     private suspend fun settledPrivateInvoicePaymentHashes(): List<String> {
-        val settled = receivedSettledPaymentHashes()
+        val settled = sparkRepo.receivedLightningPaymentHashes()
         return ensureState().contacts.values
             .mapNotNull { it.localInvoice }
             .map { it.paymentHash }
-            .filter(settled::contains)
+            .filter { it in settled || lightningRepo.isLightningPaymentReceived(it) }
     }
 
     private suspend fun paymentHashForBolt11(bolt11: String): String? = decodeBolt11(bolt11)?.paymentHash?.toHex()
@@ -2700,44 +2687,9 @@ class PrivatePaykitRepo @Inject constructor(
     private suspend fun decodeBolt11(bolt11: String): LightningInvoice? =
         runSuspendCatching { (coreService.decode(bolt11) as? Scanner.Lightning)?.invoice }.getOrNull()
 
-    private suspend fun canRouteToPayee(bolt11: String, invoice: LightningInvoice): Boolean {
-        if (PublicPaykitRepo.hasLightningRouteHints(bolt11)) return true
-        val payeeNodeId = invoice.payeeNodeId?.toHex() ?: return false
-        return lightningRepo.canRouteWithoutHints(payeeNodeId)
-    }
-
-    /** Null while the node or Spark can't list its payments, so a payment either may have made isn't read as none. */
-    private suspend fun attemptedOutboundBolt11PaymentHashes(): Set<String>? {
-        val payments = lightningRepo.getPayments().getOrElse {
-            if (it is CancellationException) throw it
-            return null
-        }
-        val sparkHashes = sparkRepo.attemptedLightningPaymentHashes() ?: return null
-        return payments
-            .filter {
-                it.direction == PaymentDirection.OUTBOUND &&
-                    it.status != PaymentStatus.FAILED &&
-                    it.kind is PaymentKind.Bolt11
-            }
-            .map { it.id.lowercase() }
-            .toSet() + sparkHashes
-    }
-
     private suspend fun isReceivedInvoiceSettled(paymentHash: String): Boolean =
-        paymentHash in receivedSettledPaymentHashes()
-
-    private suspend fun receivedSettledPaymentHashes(): Set<String> =
-        lightningRepo.getPayments().getOrElse {
-            if (it is CancellationException) throw it
-            emptyList()
-        }
-            .filter {
-                it.direction == PaymentDirection.INBOUND &&
-                    it.status == PaymentStatus.SUCCEEDED &&
-                    it.kind is PaymentKind.Bolt11
-            }
-            .map { it.id }
-            .toSet() + sparkRepo.receivedLightningPaymentHashes()
+        paymentHash in sparkRepo.receivedLightningPaymentHashes() ||
+            lightningRepo.isLightningPaymentReceived(paymentHash)
 
     private suspend fun rememberReceivedInvoicePaymentHash(paymentHash: String, publicKey: String) {
         if (paymentHash.isBlank()) return

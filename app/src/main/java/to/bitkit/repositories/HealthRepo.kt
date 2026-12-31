@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.di.BgDispatcher
@@ -29,7 +28,6 @@ import kotlin.time.ExperimentalTime
 class HealthRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val connectivityRepo: ConnectivityRepo,
-    private val lightningRepo: LightningRepo,
     private val sparkRepo: SparkRepo,
     private val sparkExitRepo: SparkExitRepo,
     private val cacheStore: CacheStore,
@@ -56,19 +54,18 @@ class HealthRepo @Inject constructor(
         repoScope.launch {
             combine(
                 internetHealthState,
-                combine(lightningRepo.lightningState, onchainReadiness.state, ::Pair),
+                onchainReadiness.state,
                 sparkRepo.state,
                 sparkExitRepo.state.map { it.record?.isActive == true },
-            ) { internetHealth, (lightningState, onchain), sparkState, isSparkExiting ->
-                computeHealthState(internetHealth, lightningState, onchain, sparkState)
+            ) { internetHealth, onchain, sparkState, isSparkExiting ->
+                computeHealthState(internetHealth, onchain, sparkState)
                     .copy(isSparkExiting = isSparkExiting)
             }.collect { newHealthState ->
                 updateState {
                     it.copy(
                         internet = newHealthState.internet,
                         electrum = newHealthState.electrum,
-                        channels = newHealthState.channels,
-                        isLightningViaSpark = newHealthState.isLightningViaSpark,
+                        lightning = newHealthState.lightning,
                         spark = newHealthState.spark,
                         isSparkExiting = newHealthState.isSparkExiting,
                     )
@@ -79,55 +76,25 @@ class HealthRepo @Inject constructor(
 
     private fun computeHealthState(
         internetHealth: HealthState,
-        lightningState: LightningState,
         onchain: OnchainReadinessState,
         sparkState: SparkState,
     ): AppHealthState {
         val isOnline = internetHealth == HealthState.READY
-        val nodeLifecycleState = lightningState.nodeLifecycleState
-        val isSyncing = lightningState.isSyncingWallet
-        val hasSyncError = lightningState.lastSyncError != null
-
         val electrumHealth = when {
-            !isOnline -> HealthState.ERROR
-            // In every state of the node: savings use the server on their own
-            onchain.isLastSyncFailed && onchain.phase !is OnchainWalletPhase.Unavailable -> HealthState.ERROR
-            isSyncing -> HealthState.PENDING
-            hasSyncError && nodeLifecycleState.isRunning() -> HealthState.ERROR
-            nodeLifecycleState.isRunning() || onchain.lastSyncAt != null -> HealthState.READY
-            lightningState.isConnectingChainSource -> HealthState.PENDING
-            // A node being built has not contacted Electrum yet, so its last start speaks for it.
-            nodeLifecycleState.canRun() && lightningState.hasChainSourceConnected -> HealthState.READY
-            nodeLifecycleState.canRun() -> HealthState.PENDING
-            else -> HealthState.ERROR
+            !isOnline || onchain.isLastSyncFailed -> HealthState.ERROR
+            onchain.phase is OnchainWalletPhase.Unavailable -> HealthState.ERROR
+            onchain.lastSyncAt != null -> HealthState.READY
+            else -> HealthState.PENDING
         }
-
-        val hasUsableChannels = lightningState.channels.any { it.isUsable }
-        val isLightningViaSpark = isOnline && !hasUsableChannels && sparkState.isUsable
-
-        val channelsHealth = when {
-            !isOnline -> HealthState.ERROR
-            isLightningViaSpark -> HealthState.READY
-            else -> computeChannelsHealth(lightningState.channels)
-        }
+        val sparkHealth = sparkState.health(isOnline)
 
         return AppHealthState(
             internet = internetHealth,
             electrum = electrumHealth,
-            channels = channelsHealth,
-            isLightningViaSpark = isLightningViaSpark,
-            spark = sparkState.health(isOnline),
+            // Spark carries the Lightning payments, and none during an exit
+            lightning = sparkHealth?.takeUnless { sparkState.isExiting } ?: HealthState.ERROR,
+            spark = sparkHealth,
         )
-    }
-
-    private fun computeChannelsHealth(channels: List<ChannelDetails>): HealthState {
-        val hasOpenChannels = channels.any { it.isChannelReady }
-        val hasPendingChannels = channels.any { !it.isChannelReady }
-        return when {
-            hasOpenChannels -> HealthState.READY
-            hasPendingChannels -> HealthState.PENDING
-            else -> HealthState.ERROR
-        }
     }
 
     private fun ConnectivityState.asHealth() = when (this) {
@@ -145,7 +112,7 @@ class HealthRepo @Inject constructor(
                     synced >= required || (now - required) < 5.minutes.inWholeMilliseconds
 
                 val isBackupSyncOk = BackupCategory.entries
-                    .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
+                    .filter { it.isUploaded }
                     .all { category ->
                         val status: BackupItemStatus? = backupStatuses[category]
                         if (status != null) {
@@ -183,9 +150,7 @@ internal fun SparkState.health(isOnline: Boolean): HealthState? = when {
 data class AppHealthState(
     val internet: HealthState = HealthState.READY,
     val electrum: HealthState = HealthState.READY,
-    val channels: HealthState = HealthState.READY,
-    /** No channel is usable, so Spark carries Lightning payments. */
-    val isLightningViaSpark: Boolean = false,
+    val lightning: HealthState = HealthState.READY,
     /** Null where Spark is unsupported. */
     val spark: HealthState? = null,
     val backups: HealthState = HealthState.READY,

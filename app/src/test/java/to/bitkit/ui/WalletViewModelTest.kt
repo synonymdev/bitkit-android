@@ -805,27 +805,6 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `onRestoreContinue should request address type pruning`() = test {
-        val settingsData = stubSettingsUpdate()
-
-        sut.onRestoreContinue()
-        advanceUntilIdle()
-
-        assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
-    }
-
-    @Test
-    fun `onRestoreContinue should skip address type pruning when backup had monitored types`() = test {
-        whenever(settingsStore.restoredMonitoredTypesFromBackup).thenReturn(true)
-        val settingsData = stubSettingsUpdate()
-
-        sut.onRestoreContinue()
-        advanceUntilIdle()
-
-        assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
-    }
-
-    @Test
     fun `restores swap routes once a wallet restore completes`() = test {
         whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
         whenever(pubkySwapsRouteRepo.restoredSwaps())
