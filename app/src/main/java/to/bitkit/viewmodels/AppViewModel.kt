@@ -343,7 +343,6 @@ import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -7991,15 +7990,12 @@ class AppViewModel @Inject constructor(
     /**
      * The Lightning payment of the invoice that went through or still can. Fails when that can't be told, also within
      * [EARLIER_SEND_TIMEOUT]. For a hardware wallet that pays, [forHardware], one that QuickPay still has open is
-     * pending too, and so is one that the node was given and can't tell the end of, unless it is known to have failed.
+     * pending too, and so is one that the node was given and can't tell the end of, unless its last one failed.
      */
     private suspend fun LightningInvoice.earlierSend(forHardware: Boolean = false): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
-        val isActivityFailed = AtomicBoolean()
         // Left behind at the limit, as the node's list can't be stopped while it is read.
-        val asked = viewModelScope.async(bgDispatcher) {
-            askEarlierSend(asksQuickPay = forHardware, onFailedActivity = { isActivityFailed.set(true) })
-        }
+        val asked = viewModelScope.async(bgDispatcher) { askEarlierSend(asksQuickPay = forHardware) }
         val told = try {
             withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
                 ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
@@ -8007,8 +8003,7 @@ class AppViewModel @Inject constructor(
             asked.cancel()
         }
         if (told.getOrNull() != null) return told
-        val isNodeSendOpen = forHardware && told.isFailure &&
-            lightningRepo.isNodeSendOpen(hash, wasFailed = failedByEvent[hash] ?: isActivityFailed.get())
+        val isNodeSendOpen = forHardware && told.isFailure && lightningRepo.isNodeSendOpen(hash)
         // It can go through, or be found pending, while it is looked for.
         val known = recordedSend(hash) ?: EarlierSend.Pending(hash).takeIf { isNodeSendOpen }
         return known?.let { Result.success(it) } ?: told
@@ -8023,10 +8018,7 @@ class AppViewModel @Inject constructor(
     }
 
     /** What the app knows itself comes first, as the rails can take too long to tell. */
-    private suspend fun LightningInvoice.askEarlierSend(
-        asksQuickPay: Boolean,
-        onFailedActivity: () -> Unit,
-    ): Result<EarlierSend?> {
+    private suspend fun LightningInvoice.askEarlierSend(asksQuickPay: Boolean): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
         recordedSend(hash)?.let { return Result.success(it) }
         val activity = activityRepo.getActivity(hash)
@@ -8034,8 +8026,7 @@ class AppViewModel @Inject constructor(
         when (sent?.status) {
             PaymentState.SUCCEEDED -> return Result.success(EarlierSend.Paid(hash))
             PaymentState.PENDING -> return Result.success(EarlierSend.Pending(hash))
-            PaymentState.FAILED -> onFailedActivity()
-            null -> Unit
+            PaymentState.FAILED, null -> Unit
         }
         if (asksQuickPay) {
             val isOpen = runSuspendCatching { hasOpenQuickPay() }

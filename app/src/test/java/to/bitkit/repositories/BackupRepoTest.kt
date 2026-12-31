@@ -6517,6 +6517,7 @@ class BackupRepoTest : BaseUnitTest() {
             sparkUnsavedOwnFailures = setOf(id),
             ldkSendHashes = listOf(id),
             ldkSendExpiries = mapOf(id to 1),
+            ldkFailedSends = setOf(id),
             sparkSentDeposits = mapOf(id to SparkSentDeposit(amountSats = 1uL, sentAt = 1)),
             heldUsdtSends = mapOf(id to id),
         )

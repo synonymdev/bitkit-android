@@ -343,6 +343,30 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node's send is kept as failed until the next one of it or until it is dropped`() = test {
+        val store = expiringStore()
+        store.addLdkFailedSend("H")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "It isn't kept")
+        store.addLdkSendHash("h")
+        store.addLdkFailedSend("H") { false }
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "It isn't the last one")
+        store.addLdkFailedSend("H")
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends)
+
+        store.addLdkSendHash("H")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Sent again")
+
+        store.addLdkFailedSend("h")
+        store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Listed")
+
+        store.addLdkSendHash("h")
+        store.addLdkFailedSend("h")
+        store.removeLdkSendHash("h")
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Removed")
+    }
+
+    @Test
     fun `of two invoices with one payment hash the later expiry counts`() = test {
         val store = expiringStore()
         for (expiresAt in listOf(NOW - 1, NOW + 1, NOW - 1)) {

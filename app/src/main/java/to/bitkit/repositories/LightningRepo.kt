@@ -897,6 +897,7 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun onEvent(event: Event) {
+        if (event is Event.PaymentFailed) event.paymentHash?.let { keepFailedNodeSend(it) }
         if (event is Event.PaymentFailed && isOfEarlierAttempt(event)) {
             Logger.info("Skipped node failure of '${event.paymentHash}', it was tried again", context = TAG)
             return
@@ -2697,16 +2698,30 @@ class LightningRepo @Inject constructor(
     fun isToldPaidBySpark(paymentHash: String): Boolean = sparkRepo.isToldPaid(paymentHash)
 
     /**
-     * Whether the node was given a send of [paymentHash] that can still go through, or did, by its kept sends. Those
-     * hold a failed one until the node lists it, so one known to have failed, [wasFailed], counts only while in flight.
+     * Whether the node was given a send of [paymentHash] that can still go through, or did, by its kept sends, also
+     * after a restart. One that failed isn't open, unless the node was given another since.
      */
-    suspend fun isNodeSendOpen(paymentHash: String, wasFailed: Boolean): Boolean {
+    suspend fun isNodeSendOpen(paymentHash: String): Boolean {
         val key = paymentHash.lowercase()
         if (ldkSendsInFlight.containsKey(key)) return true
-        if (wasFailed) return false
-        return runSuspendCatching { key in cacheStore.data.first().ldkSendHashes }
+        return runSuspendCatching {
+            cacheStore.data.first().let { key in it.ldkSendHashes && key !in it.ldkFailedSends }
+        }
             .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
             .getOrDefault(false)
+    }
+
+    /**
+     * Keeps that the last send of [paymentHash] the node was given has failed, if the node says so. While another one
+     * is under way, or was recorded since, the failure can be the one's before it, so nothing is kept.
+     */
+    private suspend fun keepFailedNodeSend(paymentHash: String) {
+        val key = paymentHash.lowercase()
+        val recordedAt = ldkSendRecordedAt[key]
+        if (ldkSendsInFlight.containsKey(key)) return
+        if (lightningService.sentPayment(key)?.status != PaymentStatus.FAILED) return
+        runSuspendCatching { cacheStore.addLdkFailedSend(key) { ldkSendRecordedAt[key] == recordedAt } }
+            .onFailure { Logger.warn("Failed to keep that node send '$key' failed", it, context = TAG) }
     }
 
     /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
@@ -2804,6 +2819,8 @@ class LightningRepo @Inject constructor(
             uncount()
             sent
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
+                // A send the node refuses has no event
+                .onFailure { if (it !is CancellationException) keepFailedNodeSend(key) }
                 .also { syncState() }
         } finally {
             if (isCounted) uncount()

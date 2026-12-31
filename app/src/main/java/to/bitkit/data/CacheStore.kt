@@ -382,7 +382,16 @@ class CacheStore internal constructor(
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash + hash,
                 ldkSendExpiries = it.ldkSendExpiries.with(hash, expiresAt),
+                ldkFailedSends = it.ldkFailedSends - hash,
             )
+        }
+    }
+
+    /** Keeps that the node's last send of [paymentHash] failed, if [isLast] still holds inside the write. */
+    suspend fun addLdkFailedSend(paymentHash: String, isLast: () -> Boolean = { true }) {
+        val hash = paymentHash.lowercase()
+        store.updateData {
+            if (hash in it.ldkSendHashes && isLast()) it.copy(ldkFailedSends = it.ldkFailedSends + hash) else it
         }
     }
 
@@ -487,6 +496,7 @@ class CacheStore internal constructor(
             data.copy(
                 ldkSendHashes = kept,
                 ldkSendExpiries = expiries,
+                ldkFailedSends = data.ldkFailedSends intersect kept.toSet(),
                 ldkSendHashesCompleteAt = when {
                     sends == null -> completeAt
                     else -> sends.listedAt.takeIf { sends.isWhole || completeAt != null }
@@ -541,7 +551,11 @@ class CacheStore internal constructor(
         if (hash !in store.data.first().ldkSendHashes) return
         store.updateData {
             if (isKept(it)) return@updateData it
-            it.copy(ldkSendHashes = it.ldkSendHashes - hash, ldkSendExpiries = it.ldkSendExpiries - hash)
+            it.copy(
+                ldkSendHashes = it.ldkSendHashes - hash,
+                ldkSendExpiries = it.ldkSendExpiries - hash,
+                ldkFailedSends = it.ldkFailedSends - hash,
+            )
         }
     }
 
@@ -694,6 +708,12 @@ data class AppCacheData(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkSendHashesCompleteAt: Long? = null,
     /**
+     * The [ldkSendHashes] whose last send the node said has failed, which a new send of one ends. Written only when
+     * there are any, as the backup leaves them out: a later send can be missing there.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ldkFailedSends: Set<String> = setOf(),
+    /**
      * The node's ID, which the recovery phrase sets, so it is known before the node runs. Null before it first ran and
      * after a wipe. Written only when known, as the backup leaves it out.
      */
@@ -713,9 +733,9 @@ data class AppCacheData(
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
      * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
-     * number of channels, when the node's sends were complete, the node's ID and the deposits this install sent. The
-     * receive address stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a
-     * restored install needs to record and settle it.
+     * number of channels, when the node's sends were complete and which failed, the node's ID and the deposits this
+     * install sent. The receive address stays, since a restore keeps it out of reuse, and so does the Spark withdrawal
+     * in flight, which a restored install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -732,6 +752,7 @@ data class AppCacheData(
         sparkRestoredAt = null,
         knownChannelCount = null,
         ldkSendHashesCompleteAt = null,
+        ldkFailedSends = setOf(),
         nodeId = null,
     )
 
