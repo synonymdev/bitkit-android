@@ -5287,11 +5287,11 @@ class AppViewModel @Inject constructor(
         val canSwitchWallet = if (state.hardwareWalletId != null || !state.isUnified) {
             false
         } else {
-            val amount = state.amount
+            val lightningAmount = lightningAmount(state)
             val balance = walletRepo.balanceState.value
-            amount > Defaults.dustLimit.toULong() &&
-                amount <= balance.maxSendOnchainSats &&
-                amount <= balance.maxSendLightningSats
+            state.onchainAmount > Defaults.dustLimit.toULong() && lightningAmount > 0uL &&
+                state.onchainAmount <= balance.maxSendOnchainSats &&
+                lightningAmount <= balance.maxSendLightningSats
         }
         _sendUiState.update {
             it.copy(
@@ -6349,6 +6349,7 @@ class AppViewModel @Inject constructor(
             return
         }
         val amount = lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
+        val fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL }
         // A request below the on-chain minimum is refused on its amount alone, without waiting for the live max.
         val isBelowUriMinimum = lnInvoice == null && amount in 1uL..Defaults.dustLimit.toULong()
         if (lnInvoice == null && !isBelowUriMinimum) {
@@ -6366,7 +6367,7 @@ class AppViewModel @Inject constructor(
                 isAddressInputValid = true,
                 amount = amount,
                 isUnified = hardwareWalletId == null && lnInvoice != null &&
-                    amount <= maxSendOnchain && maxSendOnchain > 0u,
+                    (fixedOnchainAmount ?: amount) <= maxSendOnchain && maxSendOnchain > 0u,
                 decodedInvoice = lnInvoice,
                 payMethod = if (hardwareWalletId != null) {
                     SendMethod.ONCHAIN
@@ -6375,7 +6376,7 @@ class AppViewModel @Inject constructor(
                 },
                 hardwareWalletId = hardwareWalletId,
                 hardwareAvailableSats = selectedMaxSendOnchain.takeIf { hardwareWalletId != null } ?: 0uL,
-                fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL },
+                fixedOnchainAmount = fixedOnchainAmount,
             )
         }
         updateCanSwitchWallet()

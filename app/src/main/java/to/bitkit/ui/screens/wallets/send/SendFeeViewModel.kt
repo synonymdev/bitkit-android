@@ -21,6 +21,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
@@ -95,7 +96,7 @@ class SendFeeViewModel @Inject constructor(
     private fun getFeeLimit(): ULong {
         val totalBalance = walletRepo.balanceState.value.totalOnchainSats
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
-        val remainingFunds = maxOf(0u, totalBalance - sendUiState.onchainAmount)
+        val remainingFunds = totalBalance.safe() - sendUiState.onchainAmount.safe()
         return minOf(halfBalance, remainingFunds)
     }
 

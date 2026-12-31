@@ -9742,11 +9742,55 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
-    /** A code whose address asks for 3,000 sats and whose invoice asks for 2,000. */
-    private suspend fun stubCodeWithTwoAmounts(bolt11: String): String {
+    @Test
+    fun `a unified code offers its fees if each balance covers what it would pay itself`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        whenever(context.getString(R.string.other__pay_insufficient_savings_amount_description)).thenReturn("{amount}")
+        whenever(formatMoneyValue(500uL)).thenReturn("500")
+        sut.setIsAuthenticated(true)
+        suspend fun scan(invoiceSats: ULong, savings: ULong, spending: ULong): String {
+            sut.hideSheet()
+            advanceUntilIdle()
+            val uri = stubCodeWithTwoAmounts("lnbcrt1covers$invoiceSats$savings", invoiceSats)
+            balanceState.value = BalanceState(maxSendOnchainSats = savings, maxSendLightningSats = spending)
+            whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                .thenReturn(Result.success(savings))
+            sut.onScannerSheetResult(uri)
+            advanceUntilIdle()
+            assertEquals(invoiceSats, sut.sendUiState.value.amount)
+            return "invoice $invoiceSats, savings $savings, spending $spending"
+        }
+        suspend fun select(source: SendFundingSource) {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
+            advanceUntilIdle()
+        }
+
+        val savingsLacks = scan(invoiceSats = 2_000u, savings = 2_500u, spending = 100_000u)
+        assertFalse(sut.sendUiState.value.canSwitchWallet, savingsLacks)
+        select(SendFundingSource.Savings)
+        assertFalse(sut.sendUiState.value.isAmountInputValid, savingsLacks)
+        select(SendFundingSource.Hardware(HARDWARE_WALLET_ID))
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId, savingsLacks)
+        assertEquals(3_000uL, sut.sendUiState.value.amount, savingsLacks)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, savingsLacks)
+
+        val savingsCovers = scan(invoiceSats = 5_000u, savings = 4_000u, spending = 100_000u)
+        assertTrue(sut.sendUiState.value.canSwitchWallet, savingsCovers)
+
+        val spendingCovers = scan(invoiceSats = 2_000u, savings = 100_000u, spending = 2_500u)
+        select(SendFundingSource.Savings)
+        assertTrue(sut.sendUiState.value.canSwitchWallet, spendingCovers)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, spendingCovers)
+    }
+
+    /** A code whose address asks for 3,000 sats and whose invoice asks for [invoiceSats]. */
+    private suspend fun stubCodeWithTwoAmounts(bolt11: String, invoiceSats: ULong = 2_000u): String {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
-        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 2_000u)))
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, invoiceSats)))
         return uri
     }
 

@@ -129,6 +129,15 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no rate can be picked when the balance is short of what the address asks for`() = test {
+        val fees = mapOf(FeeRate.FAST to 4_000L, FeeRate.SLOW to 2_000L)
+
+        sut.init(createSendUiState(amount = 10_000uL, fees = fees).copy(fixedOnchainAmount = 120_000uL))
+
+        assertEquals(fees.keys, sut.uiState.value.disabledRates)
+    }
+
+    @Test
     fun `validateCustomFee should return false when exceeding max rate`() = test {
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)
