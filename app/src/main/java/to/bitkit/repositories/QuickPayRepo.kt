@@ -730,6 +730,8 @@ class QuickPayRepo @Inject constructor(
             QuickPayDispatchClass.DUPLICATE_PAYMENT,
             QuickPayDispatchClass.AMBIGUOUS,
             -> {
+                // The node refuses a repeat before anything leaves, so a success from here on is another send's.
+                if (kind == QuickPayDispatchClass.DUPLICATE_PAYMENT) mutex.withLock { op.refusedAsDuplicate = true }
                 val rows = loadPaymentRows()
                 val isEarlierSendTracked = mutex.withLock {
                     if (isSupersededLocked(op)) return@withLock false
@@ -913,9 +915,13 @@ class QuickPayRepo @Inject constructor(
             return QuickPayCompletionOutcome.None
         }
 
-        spend.settle(keys, success)
+        // Another send's payment doesn't count against the limit, while the screen still shows how it ended.
+        val isUncounted = success && op?.refusedAsDuplicate == true
+        if (isUncounted) spend.release(record.invoicePaymentHash) else spend.settle(keys, success)
 
-        val kind = if (success) {
+        val kind = if (isUncounted) {
+            QuickPayCompletionKind.NONE
+        } else if (success) {
             QuickPayCompletionKind.SETTLED_SUCCESS
         } else {
             QuickPayCompletionKind.SETTLED_FAILURE
@@ -1207,6 +1213,7 @@ class QuickPayRepo @Inject constructor(
         var job: Job?,
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
+        var refusedAsDuplicate: Boolean = false,
         var emitted: Boolean = false,
         var outcome: QuickPaySessionEvent? = null,
         val settled: CompletableDeferred<Unit> = CompletableDeferred(),
@@ -1348,6 +1355,9 @@ data class QuickPayCompletionOutcome(
     val requestId: String? = null,
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE
+
+    /** Whether QuickPay's screen shows how the payment ended, also when it isn't counted against the limit. */
+    val isShownByQuickPay: Boolean get() = wasQuickPay || requestId != null
 
     /** Whether the failure was an earlier payment's of the invoice, which the payment of [requestId] still pays. */
     val isOfEarlierPayment: Boolean get() = !wasQuickPay && requestId != null

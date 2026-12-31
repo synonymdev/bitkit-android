@@ -109,6 +109,7 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.seconds
 import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
 import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
 import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
@@ -1042,10 +1043,11 @@ class ActivityService(
             receipt.requireCurrent()
             // A send that went through is asked for alone first: the list of all payments waits for a wallet sync.
             val paid = lightningService.paidSend(paymentHash)
-            val payments = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
+            val listed = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
                 Logger.warn("No payments available for hash $paymentHash", context = TAG)
                 return@background
             }
+            val payments = withPaymentsMadeAgain(listed)
             receipt.requireCurrent()
             val payment = payments.firstOrNull { it.id == paymentHash }
             if (payment != null) {
@@ -1062,12 +1064,28 @@ class ActivityService(
         forceUpdate: Boolean = false,
         channelIdsByTxId: suspend (List<PaymentDetails>) -> Map<String, String> = { emptyMap() },
     ) = withReceiptOperation { receipt ->
-        val capturedPayments = payments()
+        val capturedPayments = withPaymentsMadeAgain(payments())
         receipt.requireCurrent()
         val channels = channelIdsByTxId(capturedPayments)
         receipt.requireCurrent()
         ServiceQueue.CORE.background {
             syncReceiptPayments(capturedPayments, forceUpdate, channels, receipt)
+        }
+    }
+
+    /**
+     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as pending: the node
+     * keeps that record until it saves the later one, and says nothing of it before.
+     */
+    private suspend fun withPaymentsMadeAgain(payments: List<PaymentDetails>): List<PaymentDetails> {
+        if (payments.none { it.status == PaymentStatus.FAILED }) return payments
+        val failures = runSuspendCatching { privatePaykitContactResolver.get().failuresPaidAgain() }
+            .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
+            .getOrNull().orEmpty()
+        return payments.map {
+            val isPaidAgain = it.status == PaymentStatus.FAILED &&
+                failures[it.id.lowercase()] == it.latestUpdateTimestamp.toLong().seconds.inWholeMilliseconds
+            if (isPaidAgain) it.copy(status = PaymentStatus.PENDING) else it
         }
     }
 

@@ -434,6 +434,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { signInId } doReturn signInId
         on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
         on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
+        on { listedWallet } doReturn mock()
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
@@ -5591,6 +5592,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             QuickPayCompletionOutcome(
                 kind = QuickPayCompletionKind.SETTLED_SUCCESS,
                 invoicePaymentHash = paymentHash,
+            ),
+        )
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
+            .thenReturn(Result.success(activity))
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 10_000uL,
+            ),
+        )
+        advanceUntilIdle()
+
+        verify(pendingPaymentRepo).resolve(
+            PendingPaymentResolution.Success(
+                paymentHash = paymentHash,
+                amountWithFeeSats = 510L,
+            ),
+        )
+        verify(quickPayRepo).signalCompletion(
+            paymentId = "payment_id",
+            paymentHash = paymentHash,
+            success = true,
+            feePaidMsat = 10_000uL,
+            failureReason = null,
+        )
+    }
+
+    @Test
+    fun `a QuickPay payment that isn't counted still shows its fee once it succeeds`() = test {
+        val paymentHash = "pending_quickpay_hash"
+        val activityV1 = mock<LightningActivity> {
+            on { value } doReturn 500u
+            on { fee } doReturn 0u
+        }
+        val activity = mock<BitkitActivity.Lightning> { on { v1 } doReturn activityV1 }
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+        whenever(pendingPaymentRepo.isActive(paymentHash)).thenReturn(false)
+        whenever {
+            quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+        }.thenReturn(
+            QuickPayCompletionOutcome(
+                requestId = "request",
             ),
         )
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
@@ -24377,6 +24424,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         app.onFocusChanged(main, true)
         runCurrent()
         assertQueued()
+        assertEquals("ContactPaymentUnclearToast", toasts.currentToast.value?.testTag)
+        verifyBlocking(paykitRequests) { noteToldUnclear(testPublicKey) }
+    }
+
+    @Test
+    fun `an earlier payment without an end isn't told while no open wallet can note it`() = test {
+        whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(PaykitContactHold.UNCLEAR)
+        // The launch screen is gone by then.
+        advanceTimeBy(2.seconds)
+        bringToFront()
+        val toasts = showToasts()
+        val wallet = paykitWalletService.listedWallet
+        whenever(paykitWalletService.listedWallet).thenReturn(null)
+
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(paykitRequests, never()) { noteToldUnclear(any()) }
+
+        whenever(paykitWalletService.listedWallet).thenReturn(wallet)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
         assertEquals("ContactPaymentUnclearToast", toasts.currentToast.value?.testTag)
         verifyBlocking(paykitRequests) { noteToldUnclear(testPublicKey) }
     }

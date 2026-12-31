@@ -2450,19 +2450,25 @@ class PaykitWalletRequests internal constructor(
         val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return null
         if (contactPayments.containsKey(payee)) return PaykitContactHold.OPEN
         // Paying asks again, and refuses while the journal can't be read.
-        return runSuspendCatching { holdOfOpenPayments(payee) }
+        return runSuspendCatching { holdOfOpenPayments(payee, identity()) }
             .onFailure { Logger.warn("Failed to read the open payments to a contact", it, context = TAG) }
             .getOrNull()
     }
 
-    private suspend fun holdOfOpenPayments(payee: String): PaykitContactHold? = withContext(ioDispatcher) {
-        val open = journal.openTo(payee)
+    // One that names no payer can be the user's own, as can any while no [payer] is known, so it holds back for as long
+    // as it can still end. Only one known to be theirs is told, as no other can be noted as told.
+    private suspend fun holdOfOpenPayments(payee: String, payer: String?) = withContext(ioDispatcher) {
+        val open = journal.openTo(payee).filter { payer == null || it.payer == null || it.payer == payer }
         when {
-            open.isEmpty() -> null
             open.any { canStillEnd(it) } -> PaykitContactHold.OPEN
-            else -> PaykitContactHold.UNCLEAR
+            payer != null && open.any { it.payer == payer } -> PaykitContactHold.UNCLEAR
+            else -> null
         }
     }
+
+    /** The key of the identity whose wallet is open, as hex; null while none is, or while it can't be read. */
+    private suspend fun identity(): String? =
+        runSuspendCatching { listedWallet()?.identity()?.toHex() }.getOrNull()
 
     // The phone's clock can be set back meanwhile, so an attempt can also seem to begin in the future.
     private fun canStillEnd(attempt: PaykitMethodAttempt): Boolean =
@@ -2472,8 +2478,10 @@ class PaykitWalletRequests internal constructor(
     /** The user was told of the payments behind [PaykitContactHold.UNCLEAR], and decides whether to pay again. */
     suspend fun noteToldUnclear(publicKey: String) = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return@withContext
+        val payer = identity() ?: return@withContext
         runSuspendCatching {
-            journal.openTo(payee).filterNot { canStillEnd(it) }.forEach { journal.noteToldUnclear(it.attemptId) }
+            journal.openTo(payee).filter { it.payer == payer && !canStillEnd(it) }
+                .forEach { journal.noteToldUnclear(it.attemptId) }
         }.onFailure { Logger.warn("Failed to save that an open payment was told", it, context = TAG) }
         Unit
     }
@@ -2490,8 +2498,8 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = untilPaid(screen) { watched ->
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         requireProfileStays()
-        payingAlone(payee) { onNoting ->
-            val wallet = openContactWallet()
+        val wallet = openContactWallet()
+        payingAlone(payee, wallet) { onNoting ->
             if (destination.isPublic && isPaidPrivately(publicKey, destination.amount)) {
                 return@payingAlone PaykitPayment(PaykitPayResult.Refused(DESTINATION_CHANGED), attempt = null)
             }
@@ -2504,11 +2512,12 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Has [pay] make a payment to [payee], unless an earlier one can still go through, or it isn't noted yet that one
-     * may have gone out. [pay] hands over what notes that.
+     * Has [pay] make a payment to [payee], unless an earlier one of the [wallet]'s identity can still go through, or it
+     * isn't noted yet that one may have gone out. [pay] hands over what notes that.
      */
     private suspend fun payingAlone(
         payee: ByteArray,
+        wallet: NativeWallet,
         pay: suspend (onNoting: (Job) -> Unit) -> PaykitPayment,
     ): PaykitPayment {
         val key = payee.toHex()
@@ -2517,7 +2526,7 @@ class PaykitWalletRequests internal constructor(
         var noting: Job? = null
         try {
             // Refused like a payment whose attempt can't be saved.
-            val hold = runSuspendCatching { holdOfOpenPayments(key) }.getOrElse {
+            val hold = runSuspendCatching { holdOfOpenPayments(key, wallet.identity().toHex()) }.getOrElse {
                 Logger.warn("Failed to read the open payments to a contact", it, context = TAG)
                 throw PaykitRailNotSent("journal unavailable")
             }
@@ -4019,16 +4028,30 @@ class PaykitWalletRequests internal constructor(
      * may lack one the app ended with.
      */
     suspend fun showOpenPayments() = withContext(ioDispatcher) {
+        openNodePayments().forEach { attempt ->
+            runSuspendCatching { effects()?.showOpen(attempt) }
+                .onFailure { Logger.warn("Failed to show an open payment", it, context = TAG) }
+        }
+    }
+
+    /**
+     * The earlier failures the node still has on record of invoices that open payments pay again: when it recorded
+     * each, in epoch milliseconds, by lowercase payment hash. It replaces a record only after sending the invoice.
+     */
+    suspend fun failuresPaidAgain(): Map<String, Long> = withContext(ioDispatcher) {
+        openNodePayments().mapNotNull {
+            val paymentHash = it.paymentHash?.lowercase() ?: return@mapNotNull null
+            it.earlierNodeRecordMs?.let { recordedMs -> paymentHash to recordedMs }
+        }.toMap()
+    }
+
+    private fun openNodePayments(): List<PaykitMethodAttempt> {
         val since = journal.running.events()
-        runSuspendCatching { journal.attempts() }.getOrDefault(emptyList())
+        return runCatching { journal.attempts() }.getOrDefault(emptyList())
             .filter { it.state == PaykitMethodAttempt.State.SUBMITTING && it.lightningRail == LightningRail.Ldk }
             .filterNot { it.awaitsLightningAdmission }
             // One still being sent can be refused by the node, which then tells how it ended.
             .filterNot { journal.running.isMoving(it.attemptId, since, ownCalls = 0) }
-            .forEach { attempt ->
-                runSuspendCatching { effects()?.showOpen(attempt) }
-                    .onFailure { Logger.warn("Failed to show an open payment", it, context = TAG) }
-            }
     }
 
     /** Whether a USDT payment was just made, see [PaykitMethodJournal.recentUsdt]. */

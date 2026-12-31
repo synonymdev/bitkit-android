@@ -33,6 +33,8 @@ data class PaykitMethodAttempt(
     val paysFor: String? = null,
     /** The key of who is paid, as lowercase hex. One saved by an older version doesn't say so. */
     val payee: String? = null,
+    /** The key of who pays, as lowercase hex. One saved by an older version doesn't say so. */
+    val payer: String? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
