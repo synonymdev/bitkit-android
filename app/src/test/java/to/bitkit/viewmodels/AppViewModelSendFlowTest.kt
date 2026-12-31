@@ -92,6 +92,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.SyncType
@@ -193,6 +194,7 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.repositories.ActivityRepo
@@ -338,6 +340,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -13248,20 +13251,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a full scan does not end the wait for savings`() = test {
+    fun `a full scan and a slow open do not end the wait for savings`() = test {
         val input = stubCatchingUpScan()
-        onchainReadiness.update { it.copy(isScanRunning = true) }
         whenever(onchainStarter.sync(any()))
+            .thenReturn(Result.failure(OnchainWalletNotOpen()))
             .thenReturn(Result.failure(OnchainScanRunning()))
             .thenReturn(Result.success(Unit))
         openWaitingLink(input)
-        verify(onchainStarter).sync(any())
 
         savingsCaughtUp()
-        onchainReadiness.update { it.copy(isScanRunning = false) }
         advanceUntilIdle()
 
-        verify(onchainStarter, times(2)).sync(OnchainSyncReason.SEND_REFUSED)
+        verify(onchainStarter, times(3)).sync(OnchainSyncReason.SEND_REFUSED)
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
@@ -13273,9 +13274,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 20_000u, null, null, null)),
         )
 
-        openWaitingLink(second)
         val shown = mutableListOf<Sheet?>()
         val collecting = backgroundScope.launch { sut.currentSheet.collect { shown += it } }
+        openWaitingLink(second)
+        assertEquals(listOf<Sheet?>(Sheet.SavingsWait), shown.toList())
         savingsCaughtUp()
         advanceUntilIdle()
         collecting.cancel()
@@ -13318,6 +13320,102 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.hideSheet()
         advanceUntilIdle()
         assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a link that starts the app waits for a wallet that opens and then catches up`() = test {
+        val input = stubCatchingUpScan()
+        savingsSyncedAt.value = null
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Opening) }
+        openWaitingLink(input)
+        verify(onchainStarter, never()).sync(any())
+
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        advanceTimeBy(30.seconds)
+        assertEquals(Sheet.SavingsWait, sut.currentSheet.value)
+
+        savingsSynced()
+        savingsCaughtUp()
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a wallet that cannot be opened ends the wait of a link`() = test {
+        val input = stubCatchingUpScan()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Opening) }
+        openWaitingLink(input)
+
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)) }
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+    }
+
+    @Test
+    fun `a link that starts the app with a ready wallet shows no wait`() = test {
+        val input = stubCatchingUpScan()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Opening) }
+        val shown = mutableListOf<Sheet?>()
+        val collecting = backgroundScope.launch { sut.currentSheet.collect { shown += it } }
+
+        sut.onScanResult(input)
+        advanceTimeBy(900.milliseconds)
+        savingsCaughtUp()
+        advanceUntilIdle()
+        collecting.cancel()
+
+        assertEquals(listOf(null, Sheet.Send(SendRoute.Confirm)), shown.toList())
+    }
+
+    @Test
+    fun `sheets of the app itself wait until the link that waits for savings is done`() = test {
+        openWaitingLink(stubCatchingUpScan())
+
+        needsPairingCode.value = true
+        pairingCodeRequestId.value = 1L
+        emitNodeEvent(
+            Event.ChannelClosed(
+                channelId = "testChannelId",
+                userChannelId = "testUserChannelId",
+                counterpartyNodeId = null,
+                reason = ClosureReason.CounterpartyInitiatedCooperativeClosure,
+            ),
+        )
+        runCurrent()
+        assertEquals(Sheet.SavingsWait, sut.currentSheet.value)
+        savingsCaughtUp()
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertEquals(Sheet.ConnectionClosed, sut.currentSheet.value)
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertEquals(Sheet.Hardware(route = HardwareRoute.PairCode(1L)), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a sheet that the user opens ends the wait for savings and one that closes does not`() = test {
+        val input = stubCatchingUpScan()
+        sut.showSheet(Sheet.Pin())
+        advanceUntilIdle()
+        sut.onScanResult(input)
+        advanceTimeBy(500.milliseconds)
+        sut.hideSheet()
+        advanceTimeBy(5.seconds)
+        assertEquals(Sheet.SavingsWait, sut.currentSheet.value)
+
+        sut.showSheet(Sheet.Pin())
+        advanceUntilIdle()
+        savingsCaughtUp()
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Pin(), sut.currentSheet.value)
+        assertEquals(SavingsWait.NONE, sut.savingsWait.value)
     }
 
     @Test
@@ -21571,7 +21669,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
         confirmCurrentPayment()
 
-        verify(toastManager).enqueue(check { assertEquals("Savings" to "Safe.\nKeep open.", it.title to it.description) })
+        verify(toastManager).enqueue(
+            check { assertEquals("Savings" to "Safe.\nKeep open.", it.title to it.description) },
+        )
     }
 
     @Test
