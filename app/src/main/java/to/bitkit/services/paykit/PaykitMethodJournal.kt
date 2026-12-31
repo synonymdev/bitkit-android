@@ -107,6 +107,9 @@ data class PaykitMethodAttempt(
 
     /** The bitcoin amount in whole sats, null for a fraction of a sat. */
     val sats: ULong? get() = PaykitBitcoin.sats(Amount(PaykitBitcoin.ASSET, amountValue))
+
+    /** The bitcoin amount in millisats, null for a fraction of one. */
+    val msats: ULong? get() = PaykitBitcoin.msats(Amount(PaykitBitcoin.ASSET, amountValue))
 }
 
 /** A JSON file next to the Paykit store, so it goes with the store when the store is deleted. */

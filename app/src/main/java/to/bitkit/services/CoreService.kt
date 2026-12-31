@@ -109,6 +109,7 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
 import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
@@ -318,8 +319,9 @@ private fun OnchainActivity.withRecoveredTransfer(recoveredChannelId: String?): 
  * Applies the latest LDK payment details to a stored Lightning activity.
  *
  * A retry of the same invoice reuses the payment hash, so the stored row must take the final
- * attempt's amount, fee and preimage. Missing values keep the stored ones. The stored message is
- * never replaced, because LDK reports a description-hash invoice's hash as its description.
+ * attempt's amount, fee and preimage, and its time while it is open. Missing values keep the stored
+ * ones. The stored message is never replaced, because LDK reports a description-hash invoice's hash
+ * as its description.
  */
 internal fun LightningActivity.withPaymentUpdate(
     payment: PaymentDetails,
@@ -330,6 +332,7 @@ internal fun LightningActivity.withPaymentUpdate(
     value = payment.amountSats ?: value,
     fee = payment.feePaidMsat?.let { msatFloorOf(it) } ?: fee,
     preimage = kind.preimage ?: preimage,
+    timestamp = if (state == PaymentState.PENDING) payment.latestUpdateTimestamp else timestamp,
     updatedAt = payment.latestUpdateTimestamp,
     status = state,
     contact = contact,
@@ -1043,17 +1046,16 @@ class ActivityService(
             receipt.requireCurrent()
             // A send that went through is asked for alone first: the list of all payments waits for a wallet sync.
             val paid = lightningService.paidSend(paymentHash)
-            val listed = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
+            val payments = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
                 Logger.warn("No payments available for hash $paymentHash", context = TAG)
                 return@background
             }
-            val payments = withPaymentsMadeAgain(listed)
             receipt.requireCurrent()
             val payment = payments.firstOrNull { it.id == paymentHash }
             if (payment != null) {
-                processSinglePayment(payment, false, emptyMap(), receipt)
+                processSinglePayment(withPaymentsMadeAgain(listOf(payment)).first(), false, emptyMap(), receipt)
             } else {
-                syncReceiptPayments(payments, false, emptyMap(), receipt)
+                syncReceiptPayments(withPaymentsMadeAgain(payments), false, emptyMap(), receipt)
             }
         }
     }
@@ -1074,18 +1076,24 @@ class ActivityService(
     }
 
     /**
-     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as pending: the node
-     * keeps that record until it saves the later one, and says nothing of it before.
+     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as that payment: the
+     * node keeps that record until it saves the later one, and says nothing of it before.
      */
     private suspend fun withPaymentsMadeAgain(payments: List<PaymentDetails>): List<PaymentDetails> {
         if (payments.none { it.status == PaymentStatus.FAILED }) return payments
-        val failures = runSuspendCatching { privatePaykitContactResolver.get().failuresPaidAgain() }
+        val open = runSuspendCatching { privatePaykitContactResolver.get().paymentsMadeAgain() }
             .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
             .getOrNull().orEmpty()
         return payments.map {
-            val isPaidAgain = it.status == PaymentStatus.FAILED &&
-                failures[it.id.lowercase()] == it.latestUpdateTimestamp.toLong().seconds.inWholeMilliseconds
-            if (isPaidAgain) it.copy(status = PaymentStatus.PENDING) else it
+            val recordedMs = it.latestUpdateTimestamp.toLong().seconds.inWholeMilliseconds
+            val again = open[it.id.lowercase()]?.takeIf { attempt ->
+                it.status == PaymentStatus.FAILED && attempt.earlierNodeRecordMs == recordedMs
+            } ?: return@map it
+            it.copy(
+                amountMsat = again.msats ?: it.amountMsat,
+                status = PaymentStatus.PENDING,
+                latestUpdateTimestamp = again.createdAtMs.milliseconds.inWholeSeconds.toULong(),
+            )
         }
     }
 

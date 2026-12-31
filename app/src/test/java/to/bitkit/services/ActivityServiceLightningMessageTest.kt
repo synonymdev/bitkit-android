@@ -30,6 +30,7 @@ import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PrivatePaykitContactResolver
+import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
@@ -48,6 +49,17 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     private val cacheStore = mock<CacheStore>()
     private val lightningService = mock<LightningService>()
     private val contactResolver = mock<PrivatePaykitContactResolver>()
+
+    // Pays 5,000 sats at 300 s to the invoice whose first try the node has as failed at 200 s.
+    private val again = PaykitMethodAttempt(
+        attemptId = "again",
+        endpoint = "btc-lightning-bolt11",
+        payload = "invoice",
+        amountValue = "0.00005",
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        createdAtMs = 300_500,
+        earlierNodeRecordMs = 200_000,
+    )
 
     private var row: Activity? = null
 
@@ -172,10 +184,10 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an earlier try's failure shows as pending while a payment of its invoice is open`() = coreTest {
+    fun `an earlier try's failure shows as the payment of its invoice that is open`() = coreTest {
         val failure = payment().copy(status = PaymentStatus.FAILED)
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        whenever(contactResolver.failuresPaidAgain()).thenReturn(mapOf(HASH to 200_000L))
+        whenever(contactResolver.paymentsMadeAgain()).thenReturn(mapOf(HASH to again))
         whenever(lightningService.listPayments()).thenReturn(listOf(failure))
         val reads = listOf<suspend () -> Unit>(
             { sut().syncLdkNodePaymentsToActivities({ listOf(failure) }) },
@@ -185,18 +197,35 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
             for (status in listOf(null, PaymentState.FAILED, PaymentState.PENDING)) {
                 row = status?.let { Activity.Lightning(sent(status = it, message = COMMENT)) }
 
-                read()
+                repeat(2) {
+                    read()
 
-                assertEquals(PaymentState.PENDING, (row as Activity.Lightning).v1.status, "$status")
+                    val shown = (row as Activity.Lightning).v1
+                    assertEquals(PaymentState.PENDING, shown.status, "$status")
+                    assertEquals(5_000uL, shown.value, "$status")
+                    assertEquals(300uL, shown.timestamp, "$status")
+                }
             }
         }
+    }
+
+    @Test
+    fun `an event reads the open payments only for a payment that failed`() = coreTest {
+        val other = payment().copy(id = "other", status = PaymentStatus.FAILED)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(lightningService.listPayments()).thenReturn(listOf(other, payment()))
+
+        sut().handlePaymentEvent(HASH)
+
+        assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+        verify(contactResolver, never()).paymentsMadeAgain()
     }
 
     @Test
     fun `no other failure shows as pending, nor does one end a success or bring back a deleted row`() = coreTest {
         val failure = payment().copy(status = PaymentStatus.FAILED)
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        whenever(contactResolver.failuresPaidAgain()).thenReturn(mapOf(HASH to 200_000L))
+        whenever(contactResolver.paymentsMadeAgain()).thenReturn(mapOf(HASH to again))
         row = Activity.Lightning(sent(status = PaymentState.PENDING, message = ""))
         sut().syncLdkNodePaymentsToActivities({ listOf(failure.copy(latestUpdateTimestamp = 201uL)) })
         assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status, "The later payment failed")
@@ -212,7 +241,7 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         assertNull(row)
 
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        whenever(contactResolver.failuresPaidAgain()).thenThrow(IllegalStateException("unreadable"))
+        whenever(contactResolver.paymentsMadeAgain()).thenThrow(IllegalStateException("unreadable"))
         sut().syncLdkNodePaymentsToActivities({ listOf(failure) })
         assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status, "The sync goes on")
     }

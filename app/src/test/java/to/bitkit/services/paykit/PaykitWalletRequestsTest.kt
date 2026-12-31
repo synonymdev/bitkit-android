@@ -10531,7 +10531,7 @@ class PaykitWalletRequestsTest {
             ).forEach { sut.journal.begin(it) }
             sut.journal.running.start("sending")
 
-            assertEquals(mapOf("0a" to 7_000L), sut.failuresPaidAgain())
+            assertEquals(mapOf("0a" to "open"), sut.paymentsMadeAgain().mapValues { it.value.attemptId })
         }
 
     @Test
