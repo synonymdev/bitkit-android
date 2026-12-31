@@ -664,7 +664,7 @@ class OnchainWalletStarter @Inject constructor(
         // syncs by itself, and goes back when it fails.
         val server = owedServer()
         val result = runSuspendCatching {
-            tellingWhenSlow { if (server == null) wallet.sync() else wallet.setElectrumServer(server) }
+            tellingWhenSlow { if (server == null) syncWallet() else wallet.setElectrumServer(server) }
         }
         if (current != session) return result
         lastEndedAt = timeSource.markNow()
@@ -705,6 +705,15 @@ class OnchainWalletStarter @Inject constructor(
         if (error == null) _rounds.tryEmit(Unit)
         wake()
         return result
+    }
+
+    // bitkit-core ends a sync that way when an account was unloaded meanwhile, as at the end of a look at the address
+    // types that are off. The server did not fail, so this syncs once more at once.
+    private suspend fun syncWallet() {
+        val error = runSuspendCatching { wallet.sync() }.exceptionOrNull() ?: return
+        if (error !is OnchainWalletException.SyncSuperseded) throw error
+        Logger.info("Syncing on-chain wallet again: its accounts changed", context = TAG)
+        wallet.sync()
     }
 
     // What arrives during a long sync is listed late, so the receive screen has to know of it
