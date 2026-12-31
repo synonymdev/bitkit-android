@@ -114,7 +114,10 @@ import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
 import to.bitkit.models.tagRowIds
 import to.bitkit.models.toNetwork
+import to.bitkit.onchain.OnchainRevealFloorStore
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.receiveIndexesOfBackup
+import to.bitkit.onchain.toBackupField
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
@@ -196,6 +199,7 @@ class BackupRepo @Inject constructor(
     private val vssClients: VssClientCoordinator,
     private val walletRepo: Provider<WalletRepo>,
     private val onchainStarter: Provider<OnchainWalletStarter>,
+    private val onchainRevealFloorStore: OnchainRevealFloorStore,
 ) {
     private val walletBackupMutex = Mutex()
     private val importedAllowanceHistory = PaykitImportedAllowanceHistory(keychain)
@@ -639,6 +643,7 @@ class BackupRepo @Inject constructor(
         observeBackupChanges(owner, paykitSdkService.backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitPaymentProofStore.backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET)
+        observeBackupChanges(owner, onchainRevealFloorStore.receiveIndexes, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.USDT_RECOVERY)
         observeBackupChanges(
@@ -2033,6 +2038,7 @@ class BackupRepo @Inject constructor(
                     .ifEmpty { null },
                 sentReceipts = paykitOutboundDeliveryStore.backupSnapshot().ifEmpty { null },
             ),
+            onchainReceiveIndexes = receiveIndexesForBackup(walletIndex),
         )
 
         check(paykitSdkService.runtimeGeneration == sdkGeneration) {
@@ -2046,6 +2052,12 @@ class BackupRepo @Inject constructor(
         }
         return json.encodeToString(payload).toByteArray()
     }
+
+    // Left out when the record cannot be read: a guess could be lower than what was handed out
+    private suspend fun receiveIndexesForBackup(walletIndex: Int): JsonObject? =
+        runSuspendCatching { onchainRevealFloorStore.load(walletIndex)?.receiveIndexes()?.toBackupField() }
+            .onFailure { Logger.warn("Left the receive indexes out of the wallet backup", it, context = TAG) }
+            .getOrNull()
 
     /**
      * Restores every backup category. Only WALLET is fatal; the result holds the other categories that were
@@ -2405,6 +2417,11 @@ class BackupRepo @Inject constructor(
             parsed.watchOnlyAccounts.orEmpty(),
             parsed.watchOnlyAccountAllocationState,
         )
+        val receiveIndexes = receiveIndexesOfBackup(parsed.onchainReceiveIndexes)
+        if (receiveIndexes.isNotEmpty()) {
+            // The record was left by the wipe before the seed was stored. The wallet decides on the indexes.
+            onchainRevealFloorStore.update(backupWalletIndex()) { it?.withBackupIndexes(receiveIndexes) }
+        }
         val addressReservationRepo = privatePaykitAddressReservationRepo.get()
         addressReservationRepo.restoreBackup(
             parsed.privatePaykitHighestReservedReceiveIndexByAddressType,

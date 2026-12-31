@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import com.synonym.bitkitcore.ActivityTags
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.paykit.PaykitException
 import com.synonym.vssclient.VssException
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +49,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -132,8 +135,12 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.tagRowIds
+import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainRevealFloorData
+import to.bitkit.onchain.OnchainRevealFloorStore
+import to.bitkit.onchain.OnchainWalletFloors
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
@@ -142,6 +149,7 @@ import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleOnchainStarter
 import to.bitkit.usecases.WipeStep
@@ -179,6 +187,13 @@ import kotlin.time.Instant
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class BackupRepoTest : BaseUnitTest() {
     private val onchainStarter = idleOnchainStarter()
+    private var floorsError: Throwable? = null
+    private val floorData = InMemoryDataStore(OnchainRevealFloorData())
+    private val floorStore = OnchainRevealFloorStore(
+        object : DataStore<OnchainRevealFloorData> by floorData {
+            override val data = floorData.data.onEach { floorsError?.let { error -> throw error } }
+        }
+    )
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -6116,6 +6131,86 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet backup carries the receive indexes and a restore hands them to the wallet`() = test {
+        val wiped = OnchainWalletFloors(restored = true)
+        floorStore.update(0) { wiped.raise(OnchainAccount(AddressType.P2WPKH), 29u) }
+        val stored = uploadedWallet()
+        assertEquals(mapOf("nativeSegwit" to JsonPrimitive(29)), stored.onchainReceiveIndexes?.jsonObject?.toMap())
+
+        floorStore.update(0) { wiped }
+        stubStoredWallet(json.encodeToString(stored))
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(wiped.withBackupIndexes(mapOf(AddressType.P2WPKH to 29u)), floorStore.load(0))
+    }
+
+    @Test
+    fun `a receive index that is handed out marks the wallet backup and nothing else of the record does`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        floorStore.update(0) { OnchainWalletFloors() }
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            floorStore.update(0) { it?.copy(syncedOnce = true) }
+            runCurrent()
+            assertNull(statuses.value[BackupCategory.WALLET])
+
+            floorStore.update(0) { it?.raise(OnchainAccount(AddressType.P2WPKH), 0u) }
+            runCurrent()
+            assertTrue(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `wallet backup leaves out receive indexes it cannot read`() = test {
+        floorStore.update(0) { OnchainWalletFloors().raise(OnchainAccount(AddressType.P2WPKH), 29u) }
+        floorsError = IOException("disk")
+
+        assertEquals(JsonNull, uploadedWallet().onchainReceiveIndexes ?: JsonNull)
+    }
+
+    @Test
+    fun `a wallet backup without readable receive indexes restores as before`() = test {
+        val wiped = OnchainWalletFloors(restored = true)
+        floorStore.update(0) { wiped }
+        listOf("wallet-receive-indexes-missing", "wallet-receive-indexes-undecodable").forEach { name ->
+            stubStoredWallet(requireNotNull(javaClass.getResourceAsStream("/$name.json")).reader().readText())
+            sut.performFullRestoreFromLatestBackup().getOrThrow()
+            assertEquals(wiped, floorStore.load(0))
+        }
+    }
+
+    @Test
+    fun `a merge during use raises no receive index`() = test {
+        val floors = OnchainWalletFloors().raise(OnchainAccount(AddressType.P2WPKH), 4u)
+        floorStore.update(0) { floors }
+        val merged = """{"onchainReceiveIndexes": {"nativeSegwit": 40, "taproot": 7}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        assertEquals(floors, floorStore.load(0))
+    }
+
+    private suspend fun uploadedWallet(): WalletBackupV1 {
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        val bytes = argumentCaptor<ByteArray>()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), bytes.capture())
+        return json.decodeFromString(bytes.lastValue.decodeToString())
+    }
+
+    private suspend fun stubStoredWallet(backup: String) {
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name))
+            .thenReturn(Result.success(VssItem(BackupCategory.WALLET.name, backup.toByteArray(), 1)))
+    }
+
+    @Test
     fun `wallet restore restores watch-only accounts and allocator before runtime reconciliation`() = test {
         val account = watchOnlyAccount()
         val allocationState = WatchOnlyAccountAllocationState(
@@ -8592,5 +8687,6 @@ class BackupRepoTest : BaseUnitTest() {
         vssClients = vssClients,
         walletRepo = Provider { walletRepo },
         onchainStarter = { onchainStarter },
+        onchainRevealFloorStore = floorStore,
     )
 }
