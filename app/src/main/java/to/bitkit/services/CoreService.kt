@@ -1022,7 +1022,9 @@ class ActivityService(
             ?.let { row ->
                 OnchainStoredTransaction(
                     inputs = row.inputs.map { OnchainOutpoint(it.txid, it.vout) },
-                    outputs = row.outputs.map { OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong()) },
+                    outputs = row.outputs.map {
+                        OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong(), it.n)
+                    },
                     netSats = row.amountSats,
                 )
             }

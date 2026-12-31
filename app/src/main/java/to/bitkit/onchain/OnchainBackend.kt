@@ -91,7 +91,8 @@ sealed interface OnchainBroadcastStatus {
 
 /** A confirmed transaction that spends a coin; [feeSats] is null when it cannot be told. */
 data class OnchainSpender(val txid: String, val feeSats: ULong?, val outputs: List<Output>) {
-    data class Output(val address: String?, val sats: ULong)
+    /** [vout] is its number in the transaction, null when that is not known. */
+    data class Output(val address: String?, val sats: ULong, val vout: UInt? = null)
 
     /** What the transaction pays to [address] in all, or null when no output pays it. */
     fun paidSats(address: String): ULong? = outputs

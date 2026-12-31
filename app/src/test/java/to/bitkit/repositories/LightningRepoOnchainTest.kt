@@ -246,7 +246,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         stored[txid] = OnchainStoredTransaction(listOf(coin(txid, type)), emptyList())
     }
 
-    /** The second output of a stored transaction, the first one paid somebody else. */
+    /** Output 1 of a stored transaction, listed before output 0, which paid somebody else. */
     private fun coin(name: String, type: AddressType?): OnchainOutpoint {
         val address = when (type) {
             TAPROOT -> "bcrt1pown"
@@ -255,7 +255,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             SEGWIT -> "bcrt1qown"
             else -> null
         }
-        val outputs = listOf("bcrt1qother", address).map { OnchainSpender.Output(it, 1_000uL) }
+        val outputs = listOf(
+            OnchainSpender.Output(address, 1_000uL, vout = 1u),
+            OnchainSpender.Output("bcrt1qother", 1_000uL, vout = 0u),
+        )
         if (type != null) stored["paid $name"] = OnchainStoredTransaction(listOf(COIN.outpoint), outputs)
         return OnchainOutpoint("paid $name", 1u)
     }

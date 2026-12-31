@@ -1960,7 +1960,7 @@ class LightningRepo @Inject constructor(
     /** The address types [coins] were paid to, with null for a coin whose stored transaction does not tell it. */
     private suspend fun addressTypesOf(coins: List<OnchainOutpoint>): Set<AddressType?> = coins.map { coin ->
         val paidBy = runSuspendCatching { coreService.activity.storedOnchainTransaction(coin.txid) }.getOrNull()
-        paidBy?.outputs?.getOrNull(coin.vout.toInt())?.address?.addressTypeFromAddress()?.toAddressType()
+        paidBy?.outputs?.find { it.vout == coin.vout }?.address?.addressTypeFromAddress()?.toAddressType()
     }.toSet()
 
     /**
