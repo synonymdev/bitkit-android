@@ -22,6 +22,7 @@ import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.repositories.HeldPaymentRequest
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
+import to.bitkit.repositories.ReplacedPaymentRequest
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.repositories.StoredOnchainOpenPayment
@@ -431,6 +432,8 @@ data class AppCacheData(
     val openPayments: List<StoredOnchainOpenPayment> = emptyList(),
     /** The requests an allowance leaves to the user because of an open payment, for a line on their review. */
     val heldRequests: List<HeldPaymentRequest> = emptyList(),
+    /** The requests whose payment the user replaced by a newer one with the same coins. */
+    val replacedRequests: List<ReplacedPaymentRequest> = emptyList(),
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -554,6 +557,7 @@ data class AppCacheData(
         toldOnchainReceipts = emptyList(),
         openPayments = emptyList(),
         heldRequests = emptyList(),
+        replacedRequests = emptyList(),
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),

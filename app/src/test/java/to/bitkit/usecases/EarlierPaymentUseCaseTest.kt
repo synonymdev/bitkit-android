@@ -2,6 +2,7 @@ package to.bitkit.usecases
 
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
 import org.junit.Test
@@ -14,6 +15,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
@@ -419,6 +421,22 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
 
         sut.onPrepared(question, new(), receipt("11"))
         verify(openPayments).markReplaced(listOf("aa", "bb"), "CC")
+    }
+
+    @Test
+    fun `the request of the replaced payment is noted, and a slow or failed answer stops nothing`() = test {
+        bumped()
+        val txids = listOf("aa", "bb")
+        whenever(proofRepo.requestOfOnchainPayment(txids)).thenReturn(Result.success(REQUEST_ID to "payer"))
+        sut.onPrepared(null, new(), receipt("11"))
+        verify(openPayments).noteReplacedRequest(REQUEST_ID, txids, "CC")
+
+        whenever(proofRepo.requestOfOnchainPayment(txids)).thenReturn(Result.failure(IllegalStateException("sdk")))
+        sut.onPrepared(null, new(), receipt("11"))
+        whenever(proofRepo.requestOfOnchainPayment(txids)).doSuspendableAnswer { awaitCancellation() }
+        sut.onPrepared(null, new(), receipt("11"))
+        verify(openPayments, times(3)).markReplaced(txids, "CC")
+        verify(openPayments, times(1)).noteReplacedRequest(any(), any(), any())
     }
 
     @Test

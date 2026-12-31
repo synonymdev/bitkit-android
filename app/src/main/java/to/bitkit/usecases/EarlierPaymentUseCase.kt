@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.synonym.bitkitcore.OnchainActivity
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -27,6 +28,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * A payment that is about to be made to a person.
@@ -130,6 +132,7 @@ class EarlierPaymentUseCase @Inject constructor(
     companion object {
         private const val TAG = "EarlierPaymentUseCase"
         private const val SHORT_LENGTH = 17
+        private val REQUEST_TIMEOUT = 3.seconds
     }
 
     /**
@@ -176,8 +179,14 @@ class EarlierPaymentUseCase @Inject constructor(
             Logger.info("Replaced an earlier payment on purpose", context = TAG)
         }
         for (payment in replaced) {
-            runSuspendCatching { openPayments.markReplaced(payment.txids, receipt.txid) }
-                .onFailure { Logger.warn("Failed to note a replacing payment: ${redacted(it)}", context = TAG) }
+            runSuspendCatching {
+                openPayments.markReplaced(payment.txids, receipt.txid)
+                // The prepared payment waits for this, so Paykit gets a moment and no more
+                val request = withTimeoutOrNull(REQUEST_TIMEOUT) {
+                    paykitPaymentProofRepo.requestOfOnchainPayment(payment.txids).getOrThrow()
+                }?.first
+                request?.let { openPayments.noteReplacedRequest(it, payment.txids, receipt.txid) }
+            }.onFailure { Logger.warn("Failed to note a replacing payment: ${redacted(it)}", context = TAG) }
         }
     }
 

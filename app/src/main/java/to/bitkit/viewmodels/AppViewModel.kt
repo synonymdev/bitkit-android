@@ -8188,8 +8188,8 @@ class AppViewModel @Inject constructor(
                 incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
             },
             recheckBeforeSubmission = { receipt ->
-                incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
                 earlierPayment.onPrepared(answer?.question, new, receipt)
+                incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
             },
         ).onSuccess { outcome ->
             proofRequest = null

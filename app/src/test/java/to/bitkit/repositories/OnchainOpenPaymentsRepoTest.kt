@@ -540,11 +540,13 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         val data = AppCacheData(
             openPayments = listOf(StoredOnchainOpenPayment(listOf("aa"))),
             heldRequests = listOf(HeldPaymentRequest(REQUEST, "aa")),
+            replacedRequests = listOf(ReplacedPaymentRequest(REQUEST, listOf("aa"), "bb")),
         )
 
         for (copy in listOf(data.withoutDeviceOnlyFields(), data.withoutPaymentDetails())) {
             assertEquals(emptyList(), copy.openPayments)
             assertEquals(emptyList(), copy.heldRequests)
+            assertEquals(emptyList(), copy.replacedRequests)
         }
         assertEquals(emptyList(), json.decodeFromString<AppCacheData>("{}").openPayments)
         assertEquals(data, json.decodeFromString<AppCacheData>(json.encodeToString(data)))

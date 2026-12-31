@@ -73,6 +73,13 @@ data class StoredOnchainOpenPayment(
 @Serializable
 data class HeldPaymentRequest(val requestId: PaykitPaymentRequestId, val txid: String)
 
+/**
+ * A payment request whose payment [txids] the user replaced by [byTxid], so its proof can name a transaction that never
+ * confirms. On this phone only.
+ */
+@Serializable
+data class ReplacedPaymentRequest(val requestId: PaykitPaymentRequestId, val txids: List<String>, val byTxid: String)
+
 /** The records that tell which payments are open could not be read. */
 class OnchainOpenPaymentsUnreadable : AppError("The open payments cannot be read")
 
@@ -332,6 +339,13 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             }
         }
     }
+
+    /** Notes that the payment [txids] of [requestId] is replaced by [byTxid]. The latest note of a request counts. */
+    suspend fun noteReplacedRequest(requestId: PaykitPaymentRequestId, txids: List<String>, byTxid: String) =
+        cacheStore.update {
+            val others = it.replacedRequests.filterNot { note -> note.requestId == requestId }
+            it.copy(replacedRequests = others + ReplacedPaymentRequest(requestId, txids, byTxid.lowercase()))
+        }
 
     // Itself or a fee bump of it. One without a record was never sent, unless the journal has it. Without the wallet's
     // records it counts as sent: where it was dropped, it is in the list itself.
