@@ -1596,6 +1596,70 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         }
     }
 
+    /** A dropped payment to [ADDRESS] that spent [COIN], which is spendable again. */
+    private suspend fun droppedWithCoin() {
+        entries += OnchainPendingBroadcastEntry(
+            "dropped",
+            OnchainPendingBroadcastEntry.State.DROPPED,
+            OnchainPendingBroadcastEntry.Kind.SEND,
+            141uL,
+            null,
+            Instant.fromEpochSeconds(1),
+        )
+        val outputs = listOf(OnchainSpender.Output(ADDRESS, 1_000uL))
+        stored["dropped"] = OnchainStoredTransaction(listOf(COIN.outpoint), outputs)
+        whenever(backend.spendableOutputs()).thenReturn(listOf(COIN, OTHER_COIN))
+    }
+
+    @Test
+    fun `automatic coins leave out those of a dropped payment while the others can pay`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        droppedWithCoin()
+        val asked = mutableListOf<List<OnchainOutpoint>?>()
+        whenever(backend.selectUtxos(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            val from = it.getArgument<List<OnchainOutpoint>?>(3)
+            asked += from
+            if (from != null && it.arguments[0] == 55_000L) throw OnchainWalletException.InsufficientFunds()
+            listOf(COIN, OTHER_COIN).filter { coin -> from == null || coin.outpoint in from }
+        }
+        val others = listOf(OTHER_COIN.outpoint)
+
+        assertEquals(listOf(OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf<List<OnchainOutpoint>?>(others), asked)
+
+        // The others do not cover it
+        asked.clear()
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(55_000uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(others, null), asked)
+
+        // The wallet pays this address only with a coin of the dropped payment
+        asked.clear()
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS.uppercase()))
+        assertEquals(listOf<List<OnchainOutpoint>?>(null), asked)
+
+        // Nothing is left out for a payment that is not dropped, or that cannot be read
+        asked.clear()
+        entries[0] = entries[0].copy(state = OnchainPendingBroadcastEntry.State.UNKNOWN)
+        sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew")
+        errors["entries"] = IllegalStateException("store")
+        sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew")
+        assertEquals(listOf<List<OnchainOutpoint>?>(null, null), asked)
+    }
+
+    @Test
+    fun `consolidating leaves out the coins of a dropped payment while the others can pay`() = test {
+        settings.value = settings.value.copy(
+            coinSelectAuto = true,
+            coinSelectPreference = CoinSelectionPreference.Consolidate,
+        )
+        droppedWithCoin()
+        whenever(backend.totalFee(any(), any(), any(), anyOrNull())).thenReturn(300uL)
+
+        assertEquals(listOf(OTHER_COIN), sut.determineUtxosToSpend(49_700uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(49_701uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
+    }
+
     @Test
     fun `coins that cannot be picked are the wallet's choice, and a send that was left picks none`() = test {
         settings.value = settings.value.copy(

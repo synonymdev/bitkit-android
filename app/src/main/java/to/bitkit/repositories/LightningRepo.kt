@@ -129,6 +129,7 @@ import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.redacted
+import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
@@ -3626,22 +3627,28 @@ class LightningRepo @Inject constructor(
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
+                val others = coinsBesidesDropped(address)
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
-                    return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address)
+                    return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address, others)
                 }
 
                 val coinSelectionAlgorithm = coinSelectionPreference.toCoinSelectAlgorithm().getOrThrow()
 
                 Logger.debug("Selecting UTXOs with algorithm: $coinSelectionAlgorithm for sats: $sats", context = TAG)
-                onchainBackend.selectUtxos(
+                val picked = others?.let { coins ->
+                    // They do not cover the amount and its fee, or one was spent meanwhile
+                    runSuspendCatching {
+                        val from = coins.map { it.outpoint }
+                        onchainBackend.selectUtxos(sats, satsPerVByte, coinSelectionAlgorithm, from)
+                    }.getOrNull()
+                } ?: onchainBackend.selectUtxos(
                     targetSats = sats,
                     satsPerVByte = satsPerVByte,
                     algorithm = coinSelectionAlgorithm,
                     // The wallet leaves out what it could not spend; coins that are named it has to spend
                     from = null,
-                ).also {
-                    Logger.debug("Selected ${it.size} UTXOs", context = TAG)
-                }
+                )
+                picked.also { Logger.debug("Selected ${it.size} UTXOs", context = TAG) }
             } else {
                 null // let the wallet choose
             }
@@ -3650,10 +3657,45 @@ class LightningRepo @Inject constructor(
         }.getOrNull()
     }
 
-    /** All coins, or null when they do not fit one transaction: the wallet then pays with those it can spend. */
-    private suspend fun coinsToConsolidate(sats: ULong, satsPerVByte: ULong, address: Address?): List<OnchainUtxo>? {
+    /**
+     * The spendable coins without those of a dropped payment, which can be sent again only while it has them. Null when
+     * there is none to leave out, and when [address] is the one it pays: bitkit-core then takes only a payment that
+     * spends one of its coins.
+     */
+    private suspend fun coinsBesidesDropped(address: Address?): List<OnchainUtxo>? = runSuspendCatching {
+        val dropped = onchainBackend.pendingBroadcasts()
+            .filter { it.state == OnchainPendingBroadcastEntry.State.DROPPED }
+            .map { coreService.activity.storedOnchainTransaction(it.txid) ?: return@runSuspendCatching null }
+        val paysOneAgain = address != null && dropped.any { payment ->
+            payment.outputs.any { it.address != null && sameOnchainAddress(it.address, address) }
+        }
+        val coins = dropped.flatMap { it.inputs }.toSet()
+        if (coins.isEmpty() || paysOneAgain) return@runSuspendCatching null
         val all = onchainBackend.spendableOutputs()
+        all.filterNot { it.outpoint in coins }.takeIf { it.isNotEmpty() && it.size < all.size }
+    }.onFailure {
+        Logger.warn("Failed to read the coins of dropped payments: ${redacted(it)}", context = TAG)
+    }.getOrNull()
+
+    /**
+     * All coins, or [others] while they cover the amount and its fee. Null when they do not fit one transaction: the
+     * wallet then pays with those it can spend.
+     */
+    private suspend fun coinsToConsolidate(
+        sats: ULong,
+        satsPerVByte: ULong,
+        address: Address?,
+        others: List<OnchainUtxo>?,
+    ): List<OnchainUtxo>? {
         val payTo = address ?: cacheStore.data.first().onchainAddress
+        if (others != null) {
+            val fee = runSuspendCatching {
+                onchainBackend.totalFee(payTo, sats, satsPerVByte, others.map { it.outpoint })
+            }.getOrNull()
+            val held = others.fold(0uL) { sum, coin -> sum.safe() + coin.valueSats.safe() }
+            if (fee != null && held >= sats.safe() + fee.safe()) return others
+        }
+        val all = onchainBackend.spendableOutputs()
         val refusal = runSuspendCatching {
             onchainBackend.totalFee(payTo, sats, satsPerVByte, all.map { it.outpoint })
         }.exceptionOrNull()
