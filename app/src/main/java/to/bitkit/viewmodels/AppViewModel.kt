@@ -151,7 +151,6 @@ import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAmountError
@@ -591,29 +590,14 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Waits for the node's channels before a Lightning send. When Spark covers [amountSats] there is no wait for a
-     * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
-     * running yet is skipped, so a payment opened right after launch does not wait for the node to start.
+     * Waits before a Lightning send until Spark can tell what it can pay, as right after launch. A wait is shown, and
+     * there is none once Spark runs.
      */
-    private suspend fun waitForUsableChannels(
-        walletGeneration: Long? = connectionRecovery.currentGeneration(),
-        amountSats: ULong? = null,
-    ) {
+    private suspend fun waitForSpark(walletGeneration: Long? = connectionRecovery.currentGeneration()) {
         requireCurrentPaymentPreparation(walletGeneration)
-        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-        val sparkCovers = amountSats != null && lightningRepo.canSendWithSpark(amountSats)
-        when {
-            // A wait for a usable channel is shown, past a slow or queued start; with Spark covering, only the
-            // channels are published
-            !sparkCovers -> showingNodeWait {
-                lightningRepo.awaitPendingNodeStart()
-                lightningRepo.waitForUsableChannels(awaitUsable = true)
-            }
-            isNodeRunning -> lightningRepo.waitForUsableChannels(awaitUsable = false)
-        }
+        if (lightningRepo.isSparkNotReady()) showingNodeWait { lightningRepo.awaitSparkReady() }
         requireCurrentPaymentPreparation(walletGeneration)
         walletRepo.refreshMaxSendLightning()
-        requireCurrentPaymentPreparation(walletGeneration)
     }
 
     private val sendEvents = MutableSharedFlow<SendEvent>()
@@ -3914,16 +3898,7 @@ class AppViewModel @Inject constructor(
         }
 
         if (invoice.amountSatoshis > 0uL) {
-            // Manual entry opens before the node runs or its channels reconnect, so wait for them unless Spark covers
-            // the amount. The published channels go stale once a peer drops, so a running node refreshes them first.
-            val isRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-            if (isRunning) lightningRepo.syncState()
-            val channels = lightningRepo.lightningState.value.channels
-            val isReconnecting = channels.isNotEmpty() && channels.none { it.isUsable }
-            if (!isRunning || isReconnecting) {
-                waitForUsableChannels(amountSats = invoice.amountSatoshis)
-                lightningRepo.syncState()
-            }
+            waitForSpark()
             if (!lightningRepo.canSend(invoice.amountSatoshis)) {
                 val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats
                 val shortfall = invoice.amountSatoshis.safe() - maxSendLightning.safe()
@@ -4107,13 +4082,12 @@ class AppViewModel @Inject constructor(
                     )
                     return@takeIf false
                 }
-                waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
+                waitForSpark(walletGeneration)
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
-                    val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
-                    if (nodeState is NodeLifecycleState.Stopped && !savingsCover(lnInv.amountSatoshis)) {
+                    if (lightningRepo.isSparkNotReady() && !savingsCover(lnInv.amountSatoshis)) {
                         Logger.debug(
-                            "Node stopped, optimistically including LN invoice in unified QR",
+                            "Spark not ready yet, optimistically including LN invoice in unified QR",
                             context = TAG,
                         )
                         return@takeIf true
@@ -5970,8 +5944,8 @@ class AppViewModel @Inject constructor(
                 val maxSendable = maxSendableLightningSats(routingFee)
                 // Spark keeps the routing reserve that Available leaves out
                 val sparkDebit = amount.safe() + routingFee.safe()
-                if (onlySparkTakesInvoiceAmount(_sendUiState.value)) {
-                    return lightningRepo.canSendWithSpark(sparkDebit)
+                if (takesInvoiceAmount(_sendUiState.value)) {
+                    return lightningRepo.canSend(sparkDebit)
                 }
                 when (val lnurl = _sendUiState.value.lnurl) {
                     null -> amount <= spendingCapacitySats(amount, routingFee) && lightningRepo.canSend(amount)
@@ -6053,7 +6027,7 @@ class AppViewModel @Inject constructor(
 
     private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val cached = maxSendableLightningSats(fee)
-        return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
+        return if (amount > cached && lightningRepo.canSend(amount.safe() + fee.safe())) amount else cached
     }
 
     private fun onPasteClick() {
@@ -6717,7 +6691,7 @@ class AppViewModel @Inject constructor(
 
         if (incomingPaymentRequest != null) {
             if (lnInvoice != null) {
-                waitForUsableChannels(walletGeneration)
+                waitForSpark(walletGeneration)
                 val onchainAmount = incomingPaymentRequest.payment(
                     PublicPaykitRepo.onchainMethodId(invoice.address),
                     Clock.System.now()
@@ -7155,8 +7129,8 @@ class AppViewModel @Inject constructor(
         hasOpenQuickPay: Boolean? = null,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
-        // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
-        // channels, so it skips the waits. Its invoice can have expired since, which does not end a payment in flight.
+        // A rescan of a payment QuickPay still tracks only replays its status, which needs no Spark, so it skips
+        // the wait. Its invoice can have expired since, which does not end a payment in flight.
         // This wallet is paying it, so it is not the wallet's own invoice either.
         val replaysOpenQuickPay = hasOpenQuickPay ?: invoice.hasOpenQuickPay()
         requireCurrentPaymentPreparation(walletGeneration)
@@ -7202,7 +7176,7 @@ class AppViewModel @Inject constructor(
         }
 
         // Checked before QuickPay, which pays without review
-        waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
+        waitForSpark(walletGeneration)
         val canSend = lightningRepo.canSend(amount)
         requireCurrentPaymentPreparation(walletGeneration)
         if (canSend && !replaysOpenQuickPay) {
@@ -7294,7 +7268,7 @@ class AppViewModel @Inject constructor(
         }
         val paymentAmount = incomingAmount ?: displaySats
 
-        waitForUsableChannels(walletGeneration, paymentAmount.coerceAtLeast(1u))
+        waitForSpark(walletGeneration)
         if (!lightningRepo.canSend(paymentAmount.coerceAtLeast(1u))) {
             toast(
                 type = Toast.ToastType.WARNING,
@@ -9988,8 +9962,7 @@ class AppViewModel @Inject constructor(
                         outcome(it)?.let { result -> WatchResult.Complete(result) } ?: WatchResult.Continue()
                     }
                 }
-                // A node failure comes with its reason in the watched event, which the payment list does not carry.
-                lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
+                lightningRepo.settledSparkSendEvent(hash)
                     ?.let(::outcome)
                     ?.also { watch.cancel() }
                     ?: watch.await()
@@ -10403,12 +10376,9 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Until a channel is usable only Spark can take the amount, even with the node running. */
-    private fun onlySparkTakesInvoiceAmount(state: SendUiState): Boolean {
-        val lightning = lightningRepo.lightningState.value
-        val hasUsableChannels = lightning.nodeLifecycleState.isRunning() && lightning.channels.any { it.isUsable }
-        return state.isAmountlessLightningInvoice && !hasUsableChannels && lightningRepo.canSendWithSpark(1u)
-    }
+    /** The user enters the amount of the invoice, which Spark can take. */
+    private fun takesInvoiceAmount(state: SendUiState): Boolean =
+        state.isAmountlessLightningInvoice && lightningRepo.canSend(1u)
 
     private fun estimateMaxAmountRoutingFee(quote: SendEvent.EstimateMaxRoutingFee) {
         val session = sendSession

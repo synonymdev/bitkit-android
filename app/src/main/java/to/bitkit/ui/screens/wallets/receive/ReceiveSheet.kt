@@ -32,7 +32,6 @@ import to.bitkit.R
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.repositories.PaykitPaymentRequestDraft
 import to.bitkit.repositories.PaykitPaymentRequestTarget
@@ -84,7 +83,6 @@ fun ReceiveSheet(
     LaunchedEffect(startRoute) {
         navController.navigateToReceiveStart(startRoute)
     }
-    val lightningState: LightningState by wallet.lightningState.collectAsStateWithLifecycle()
     val sparkState by wallet.sparkState.collectAsStateWithLifecycle()
     val paymentRequestTargets by appViewModel.eligiblePaymentRequestTargets.collectAsStateWithLifecycle()
     val paymentRequestContacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
@@ -151,7 +149,6 @@ fun ReceiveSheet(
                     ReceiveQrScreen(
                         onUsdtSelected = onUsdtSelected,
                         walletState = walletState,
-                        lightningState = lightningState,
                         canReceiveWithSpark = sparkState.isUsable,
                         onClickEditInvoice = {
                             invoiceEditState.beginSoftwareEdit(it, walletState.bip21Description)

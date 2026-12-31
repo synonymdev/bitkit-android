@@ -45,7 +45,6 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
-import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -58,7 +57,6 @@ import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NodeEvent
 import to.bitkit.models.PaymentEvent
-import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
 import to.bitkit.models.toAccountDerivationPath
@@ -544,7 +542,7 @@ class WalletRepo @Inject constructor(
 
     /**
      * Creates a fresh invoice and BIP21 for the current request, keeping its amount, description and tags.
-     * A Spark invoice shown for the request stays while the node's channels can't take its payment.
+     * A Spark invoice shown for the request stays while it is valid.
      */
     /** [refreshBip21] for the service that runs the node: the screen refreshes by itself once it is there. */
     suspend fun refreshBip21IfShown(): Result<Unit> = if (hasScreen.value) refreshBip21() else Result.success(Unit)
@@ -732,14 +730,10 @@ class WalletRepo @Inject constructor(
         result
     }
 
-    /** Re-derives the Spending limit from the published channels, without the balances call of [syncBalances]. */
+    /** Reads the Spending limit from Spark again, without the balances call of [syncBalances]. It stays until then. */
     fun refreshMaxSendLightning() {
-        _balanceState.update {
-            val state = lightningRepo.lightningState.value
-            if (!state.nodeLifecycleState.isRunning()) return@update it
-            val maxSendSats = maxOf(state.channels.totalNextOutboundHtlcLimitSats(), sparkRepo.state.value.sendableSats)
-            it.copy(maxSendLightningSats = maxSendSats)
-        }
+        val spark = sparkRepo.state.value
+        if (spark.isReady) _balanceState.update { it.copy(maxSendLightningSats = spark.sendableSats) }
     }
 
     /**
@@ -898,7 +892,7 @@ class WalletRepo @Inject constructor(
                 // Only refresh bolt11 if we can now receive on lightning
                 Logger.debug("refreshBip21ForEvent: $ldkEvent", context = TAG)
                 val state = _walletState.value
-                if (canCreateLightningInvoice(state.bip21AmountSats) && !canKeepShownSparkInvoice()) {
+                if (canReceiveWithSpark() && !canKeepShownSparkInvoice()) {
                     val bolt11 = lightningRepo.createInvoice(
                         amountSats = state.bip21AmountSats,
                         description = state.bip21Description,
@@ -910,7 +904,7 @@ class WalletRepo @Inject constructor(
             is Event.ChannelClosed -> {
                 // Clear bolt11 if we can no longer receive on lightning
                 Logger.debug("refreshBip21ForEvent: $ldkEvent", context = TAG)
-                if (!canCreateLightningInvoice(_walletState.value.bip21AmountSats)) {
+                if (!canReceiveWithSpark()) {
                     setBolt11Locked("")
                 }
             }
@@ -1550,7 +1544,7 @@ class WalletRepo @Inject constructor(
             backupRepo.awaitReservationImport()
             val tags = requestTags()
 
-            val bolt11 = if (canCreateLightningInvoice(amountSats)) {
+            val bolt11 = if (canReceiveWithSpark()) {
                 lightningRepo.createInvoice(amountSats, description).getOrThrow()
             } else {
                 ""
@@ -1572,28 +1566,10 @@ class WalletRepo @Inject constructor(
     /** Spark receives any amount without inbound liquidity, so no channel or CJIT is needed. */
     fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
 
-    private fun canCreateLightningInvoice(amountSats: ULong?): Boolean {
-        if (sparkRepo.canReceive()) return true
-        val readyChannels = currentReadyChannels()
-        return ReceiveLiquidityDecision.canCreateLightningInvoice(
-            hasReadyChannels = readyChannels.isNotEmpty(),
-            inboundCapacitySats = readyChannels.calculateRemoteBalance(),
-            invoiceAmountSats = amountSats,
-        )
-    }
-
-    /** Whether the unexpired Spark invoice shown still fits the request while the node can't take its payment. */
+    /** Whether the unexpired Spark invoice shown still fits the request. */
     private suspend fun canKeepShownSparkInvoice(): Boolean {
         val state = _walletState.value
         if (state.bip21.isEmpty() || !state.isBolt11OnSpark || !sparkRepo.canReceive()) return false
-        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-        val readyChannels = if (isNodeRunning) currentReadyChannels() else emptyList()
-        val canNodeReceive = ReceiveLiquidityDecision.canCreateLightningInvoice(
-            hasReadyChannels = readyChannels.isNotEmpty(),
-            inboundCapacitySats = readyChannels.calculateRemoteBalance(),
-            invoiceAmountSats = state.bip21AmountSats,
-        )
-        if (canNodeReceive) return false
         val invoice = runSuspendCatching {
             (coreService.decode(state.bolt11) as? Scanner.Lightning)?.invoice
         }.getOrNull() ?: return false
@@ -1605,14 +1581,6 @@ class WalletRepo @Inject constructor(
         return !invoice.isExpired && keepsEnoughValidity &&
             invoice.amountSatoshis == (state.bip21AmountSats ?: 0uL) &&
             invoice.description.orEmpty() == state.bip21Description
-    }
-
-    private fun currentChannels(): List<ChannelDetails> {
-        return lightningRepo.getChannels() ?: lightningRepo.lightningState.value.channels
-    }
-
-    private fun currentReadyChannels(): List<ChannelDetails> {
-        return currentChannels().filter { it.isChannelReady }
     }
 
     private suspend fun Scanner.OnChain.extractLightningHash(): String? {

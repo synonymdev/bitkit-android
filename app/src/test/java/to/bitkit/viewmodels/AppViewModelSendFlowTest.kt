@@ -93,7 +93,6 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
@@ -146,7 +145,6 @@ import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.callbackAmountMsats
-import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.fromHex
@@ -4718,9 +4716,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `amount Spark can pay is valid above a stale spending limit`() = test {
-        // The cached limit is only re-derived once the node runs, so it can trail Spark's balance
+        // The cached limit can trail Spark's balance
         balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
-        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
         whenever(lightningRepo.canSend(5_000u)).thenReturn(true)
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING))
 
@@ -5939,118 +5936,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `manual invoice Spark cannot cover waits for the node before checking capacity`() = test {
+    fun `manual invoice waits for Spark before checking what it can pay`() = test {
         val bolt11 = "lnbcrt1manualwait"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
         sut.showSheet(Sheet.Send())
 
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
         advanceUntilIdle()
 
         inOrder(lightningRepo) {
-            verify(lightningRepo).awaitPendingNodeStart()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).awaitSparkReady()
             verify(lightningRepo).canSend(50_000u)
         }
         assertTrue(sut.sendUiState.value.isAddressInputValid)
     }
 
     @Test
-    fun `manual invoice waits for a running node's channels to reconnect`() = test {
-        val bolt11 = "lnbcrt1manualreconnect"
-        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf(reconnecting),
-                )
-            )
-        )
-        sut.showSheet(Sheet.Send())
-
-        sut.setSendEvent(SendEvent.AddressChange(bolt11))
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
-            verify(lightningRepo).canSend(50_000u)
-        }
-    }
-
-    @Test
-    fun `manual invoice with usable channels refreshes node state once`() = test {
-        val bolt11 = "lnbcrt1manualusable"
-        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        val usable = createChannelDetails().copy(channelId = "usable", isUsable = true)
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
-            )
-        )
-        sut.showSheet(Sheet.Send())
-
-        sut.setSendEvent(SendEvent.AddressChange(bolt11))
-        advanceUntilIdle()
-
-        verify(lightningRepo, times(1)).syncState()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
-        verify(lightningRepo).canSend(50_000u)
-    }
-
-    @Test
-    fun `manual invoice refreshes channels a dropped peer left marked usable`() = test {
-        val bolt11 = "lnbcrt1manualstale"
-        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        val usable = createChannelDetails().copy(channelId = "dropped", isUsable = true)
-        val state = MutableStateFlow(
-            LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
-        )
-        whenever(lightningRepo.lightningState).thenReturn(state)
-        doAnswer {
-            state.value = state.value.copy(channels = persistentListOf(usable.copy(isUsable = false)))
-            null
-        }.whenever(lightningRepo).syncState()
-        sut.showSheet(Sheet.Send())
-
-        sut.setSendEvent(SendEvent.AddressChange(bolt11))
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).syncState()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
-            verify(lightningRepo).canSend(50_000u)
-        }
-    }
-
-    @Test
-    fun `scanned invoice Spark cannot cover waits for a pending node start before checking capacity`() = test {
+    fun `scanned invoice waits for Spark before checking what it can pay`() = test {
         val bolt11 = "lnbcrt1scanwait"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
 
         sut.onScanResult(bolt11)
         advanceUntilIdle()
 
         inOrder(lightningRepo) {
-            verify(lightningRepo).awaitPendingNodeStart()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).awaitSparkReady()
             verify(lightningRepo).canSend(50_000u)
         }
     }
 
     @Test
-    fun `a home-scanner invoice waiting for the node shows a wait toast until the wait ends`() = test {
+    fun `a home-scanner invoice waiting for Spark shows a wait toast until the wait ends`() = test {
         val bolt11 = "lnbcrt1scantoast"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        val nodeStarted = CompletableDeferred<Unit>()
-        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        val sparkStarted = CompletableDeferred<Unit>()
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer { sparkStarted.await() }
         whenever(context.getString(R.string.lightning__sync_connecting))
             .thenReturn("<accent>Connecting</accent>\nto network")
         sut.setIsAuthenticated(true)
@@ -6066,7 +5989,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
         )
 
-        nodeStarted.complete(Unit)
+        sparkStarted.complete(Unit)
         advanceUntilIdle()
         // Dismissed before the scan goes on to a result toast, which would otherwise re-queue it
         inOrder(toastManager, lightningRepo) {
@@ -6076,42 +5999,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `manual invoice Spark covers skips the queued node start`() = test {
+    fun `manual invoice waits for nothing once Spark runs`() = test {
         val bolt11 = "lnbcrt1manualspark"
         stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
-        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
         sut.showSheet(Sheet.Send())
 
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(awaitUsable = true)
+        verify(lightningRepo, never()).awaitSparkReady()
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
     }
 
     @Test
-    fun `manual invoice with the node running checks capacity without waiting`() = test {
-        val bolt11 = "lnbcrt1manualrunning"
-        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        sut.showSheet(Sheet.Send())
-
-        sut.setSendEvent(SendEvent.AddressChange(bolt11))
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).waitForUsableChannels(any())
-        verify(lightningRepo).canSend(50_000u)
-    }
-
-    @Test
-    fun `closing Send cancels a typed invoice's node wait`() = test {
+    fun `closing Send cancels a typed invoice's wait for Spark`() = test {
         val bolt11 = "lnbcrt1manualclosed"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
-        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        val nodeReady = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        val sparkReady = CompletableDeferred<Unit>()
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer { sparkReady.await() }
         sut.showSheet(Sheet.Send())
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
         advanceTimeBy(5_000)
@@ -6120,7 +6026,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.hideSheet()
         runCurrent()
-        nodeReady.complete(Unit)
+        sparkReady.complete(Unit)
         advanceUntilIdle()
 
         assertFalse(sut.isSendWaitingForNode.value)
@@ -6130,10 +6036,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `amount Spark can pay keeps the routing fee reserve`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
-        whenever(lightningRepo.canSendWithSpark(9_950u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(10_000u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(10_050u)).thenReturn(false)
-        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(9_950u)).thenReturn(true)
+        whenever(lightningRepo.canSend(10_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(10_050u)).thenReturn(false)
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, estimatedRoutingFee = 100u))
 
         sut.setSendEvent(SendEvent.AmountChange(9_950u))
@@ -6146,21 +6051,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `amount over Spark's reserve is refused while a running node's channels reconnect`() = test {
+    fun `amount over Spark's reserve is refused for an invoice without an amount`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf(reconnecting),
-                )
-            )
-        )
-        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(40_050u)).thenReturn(false)
-        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(1u)).thenReturn(true)
+        whenever(lightningRepo.canSend(40_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(40_050u)).thenReturn(false)
         setSendState(
             SendUiState(
                 payMethod = SendMethod.LIGHTNING,
@@ -6182,8 +6077,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
         val bolt11 = "lnbcrt1maxspark"
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 40_000uL }
         val quote = CompletableDeferred<Result<ULong>>()
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
@@ -6216,11 +6110,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
         val bolt11 = "lnbcrt1maxaccepted"
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
-        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(false)
-        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 195_000uL }
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
         sut.setSendEvent(SendEvent.AmountChange(194_999u))
@@ -6243,33 +6134,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
         assertFalse(sut.sendUiState.value.isAmountInputValid)
-    }
-
-    @Test
-    fun `max quote holds Continue with the node running too`() = test {
-        val bolt11 = "lnbcrt1maxrunning"
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        balanceState.value = BalanceState(maxSendLightningSats = 40_000u)
-        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
-        whenever(lightningRepo.canSend(any())).thenReturn(true)
-        val quote = CompletableDeferred<Result<ULong>>()
-        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
-        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
-
-        sut.setSendEvent(SendEvent.AmountMax(40_000u))
-        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
-        runCurrent()
-
-        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
-        sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.AmountContinue)
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-        quote.complete(Result.success(120u))
-        advanceUntilIdle()
-        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
     }
 
     @Test
@@ -12934,7 +12798,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address refused by savings of an earlier run waits for a sync and no node`() = test {
+    fun `an address refused by savings of an earlier run waits for a sync and not for Spark`() = test {
         val input = stubOnchainAmountScan(amountSats = 10_000u)
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)
         whenever(onchainStarter.sync(any())).doSuspendableAnswer {
@@ -12952,7 +12816,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(onchainStarter).sync(OnchainSyncReason.SEND_REFUSED)
             verify(walletRepo).syncBalances()
         }
-        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).awaitSparkReady()
         verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
         assertEquals(10_000uL, sut.sendUiState.value.amount)
     }
@@ -13581,12 +13445,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning channel wait cannot continue for a replaced wallet`() = test {
+    fun `lightning wait cannot continue for a replaced wallet`() = test {
         val input = "lnbcrt1heldscan"
         stubLightningScan(bolt11 = input, amountSats = 500u)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -13610,53 +13475,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning scan skips the channel wait when spark covers the amount and the node is stopped`() = test {
-        val input = "lnbcrt1sparkscan"
-        stubLightningScan(bolt11 = input, amountSats = 500u)
-        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
-        sut.setIsAuthenticated(true)
-
-        sut.onScanResult(input)
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).waitForUsableChannels()
-    }
-
-    @Test
-    fun `lightning scan refreshes a running node's channels without waiting when spark covers the amount`() = test {
-        val input = "lnbcrt1runningscan"
-        stubLightningScan(bolt11 = input, amountSats = 500u)
-        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        sut.setIsAuthenticated(true)
-
-        sut.onScanResult(input)
-        advanceUntilIdle()
-
-        verify(lightningRepo).waitForUsableChannels(awaitUsable = false)
-    }
-
-    @Test
-    fun `lightning scan waits for channels when spark does not cover the amount`() = test {
-        val input = "lnbcrt1ldkscan"
-        stubLightningScan(bolt11 = input, amountSats = 500u)
-        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(false)
-        sut.setIsAuthenticated(true)
-
-        sut.onScanResult(input)
-        advanceUntilIdle()
-
-        verify(lightningRepo).waitForUsableChannels()
-    }
-
-    @Test
-    fun `lightning channel wait cannot continue during required recovery`() = test {
+    fun `lightning wait cannot continue during required recovery`() = test {
         val input = "lnbcrt1heldscan"
         stubLightningScan(bolt11 = input, amountSats = 500u)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -13739,7 +13564,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `LNURL channel wait cannot present a payment during required recovery`() = test {
+    fun `LNURL wait cannot present a payment during required recovery`() = test {
         val input = "lnbcrt1heldscan"
         whenever(coreService.decode(input)).thenReturn(
             Scanner.LnurlPay(
@@ -13749,7 +13574,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -13885,12 +13711,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 900_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 799_821u)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
-            ),
-        )
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer {
             balanceState.value = BalanceState(maxSendOnchainSats = 1_099_753u)
             Unit
         }
@@ -13912,8 +13734,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         sut.setIsAuthenticated(true)
         runCurrent()
         clearInvocations(toastManager)
@@ -14043,8 +13863,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         whenever(lightningRepo.canSend(any())).thenReturn(false)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         sut.setIsAuthenticated(true)
 
         sut.onScanResult(uri)
@@ -14057,11 +13875,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a unified scan with a stopped node is paid from savings that cover it, else it keeps lightning`() = test {
+    fun `a unified scan before Spark is ready is paid from savings that cover it, else it keeps lightning`() = test {
         val bolt11 = "lnbcrt1nodestopped"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)))
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
         whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(1uL))
         sut.setIsAuthenticated(true)
 
@@ -14089,17 +13906,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a unified payment handed over is never paid from savings, also when the node stops`() = test {
+    fun `a unified payment handed over is never paid from savings, also when Spark stops`() = test {
         val bolt11 = "lnbcrt1handedover"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri, bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        val lightning = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(lightning)
         whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(1uL))
         val paymentHash = lightningInvoice(bolt11, 1_000u).paymentHash.toHex()
         whenever(lightningRepo.payInvoice(any(), anyOrNull()))
             .doSuspendableAnswer {
-                lightning.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+                whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
                 Result.failure(PaymentPendingException(paymentHash))
             }
         sut.setIsAuthenticated(true)
@@ -14223,27 +14038,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a scan while the node starts waits for the channels when Spark covers less than the amount`() = test {
+    fun `a scan while Spark starts waits for it before it uses QuickPay`() = test {
         val bolt11 = "lnbcrt1quickpaysparkshort"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
-        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(false)
-        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
-        whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        var canSend = false
-        whenever(lightningRepo.canSend(500uL)).thenAnswer { canSend }
+        var isReady = false
+        whenever(lightningRepo.isSparkNotReady()).thenAnswer { !isReady }
+        whenever(lightningRepo.canSend(500uL)).thenAnswer { isReady }
         var isQuickPaySetBeforeWait = false
-        whenever(lightningRepo.waitForUsableChannels()).thenAnswer {
+        whenever(lightningRepo.awaitSparkReady()).thenAnswer {
             isQuickPaySetBeforeWait = sut.quickPayData.value != null
-            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-            canSend = true
+            isReady = true
             Unit
         }
 
         sut.onScanResult(bolt11)
         advanceUntilIdle()
 
-        verify(lightningRepo).waitForUsableChannels()
+        verify(lightningRepo).awaitSparkReady()
         assertFalse(isQuickPaySetBeforeWait)
         assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
     }
@@ -14286,12 +14098,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a rescan of an open QuickPay payment replays it without waiting for the node`() = test {
+    fun `a rescan of an open QuickPay payment replays it without waiting for Spark`() = test {
         val bolt11 = "lnbcrt1quickpayopennowait"
         enableQuickPay()
         whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
         sut.setIsAuthenticated(true)
 
         sut.onScanResult(bolt11)
@@ -14299,8 +14112,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
-        verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitSparkReady()
     }
 
     @Test
@@ -14318,13 +14130,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a rescan of a unified code with an open QuickPay payment replays it without waiting for the node`() = test {
+    fun `a rescan of a unified code with an open QuickPay payment replays it without waiting for Spark`() = test {
         val bolt11 = "lnbcrt1quickpayopenunified"
         val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
         enableQuickPay()
         whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true, false)
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 500u, payeeNodeId = null)
         whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
         sut.setIsAuthenticated(true)
 
         sut.onScanResult(uri)
@@ -14332,15 +14145,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
-        verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitSparkReady()
     }
 
     @Test
     fun `a unified rescan of an open QuickPay payment that crosses a lock never offers savings`() = test {
         val bolt11 = "lnbcrt1quickpayopenlocked"
         val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
-        // A stopped node would keep the invoice without checking it
         whenever(lightningRepo.lightningState).thenReturn(
             MutableStateFlow(
                 LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
@@ -14541,7 +14352,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val invoice = lightningInvoice(bolt11, 1_000u)
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14578,7 +14389,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 1_000u)).thenReturn(Result.success(paymentHash))
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14611,7 +14422,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = invoice.paymentHash.toHex()
         whenever(context.getString(R.string.wallet__send_quickpay__already_paid)).thenReturn("Already paid")
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14648,7 +14459,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val invoice = lightningInvoice(bolt11, 0u)
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14676,7 +14487,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val invoice = lightningInvoice(bolt11, 1_000u)
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14702,7 +14513,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val invoice = lightningInvoice(bolt11, 1_000u)
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14749,7 +14560,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val invoice = lightningInvoice(bolt11, 1_000u)
         val paymentHash = invoice.paymentHash.toHex()
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -14954,7 +14765,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.onSendSuccess(details)
             Result.success(paymentHash)
         }
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = "payment_id",
                 paymentHash = paymentHash,
@@ -17659,7 +17470,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `router none after the node limit drops the only lnurl says the balance is short`() = test {
         val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
         balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
-        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(30_000u)).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
         setSendState(
@@ -17682,7 +17493,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
         val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
         balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
-        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(30_000u)).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
         setSendState(
@@ -17704,7 +17515,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
         val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
         balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
-        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(30_000u)).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.failure(SparkError.WithdrawalPending()))
         setSendState(
@@ -18054,7 +17865,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1amountless")
         val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
         balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
-        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(30_000u)).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
         setSendState(
@@ -24526,7 +24337,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val paymentHash = "spark_hash"
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
@@ -24558,7 +24369,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
             .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
         // Spark's success was handled after the send returned pending, before the send screen tracked it.
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(
             PaymentEvent.Successful(
                 paymentId = paymentHash,
                 paymentHash = paymentHash,
@@ -24592,7 +24403,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
             .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
         // The send screen moved on to a payment to a contact before the pending send's success was read.
-        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenAnswer {
+        whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenAnswer {
             setActiveContactPaymentContext(nextContactKey)
             PaymentEvent.Successful(
                 paymentId = paymentHash,
@@ -26111,6 +25922,73 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
+    }
+
+    @Test
+    fun `two swipes and two confirmations of one send start one payment`() = test {
+        val sends = holdLightningSend()
+
+        repeat(2) { swipeToPay() }
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        repeat(2) { sut.setSendEvent(SendEvent.PayConfirmed) }
+        advanceUntilIdle()
+
+        assertEquals(1, sends())
+    }
+
+    @Test
+    fun `a send that changed between its swipe and its start sends nothing`() = test {
+        val sends = holdLightningSend()
+        swipeToPay()
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        assertEquals(0, sends())
+    }
+
+    /** Reviews a Lightning send whose payment never ends, and counts the payments started. */
+    private suspend fun TestScope.holdLightningSend(): () -> Int {
+        val bolt11 = "lnbcrt1swipedonce"
+        var sends = 0
+        stubLightningScan(bolt11 = bolt11, amountSats = 1_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, totalLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).doSuspendableAnswer {
+            sends++
+            awaitCancellation()
+        }
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        return { sends }
+    }
+
+    @Test
+    fun `a screen decided without Spark stays decided when Spark's start is tried again`() = test {
+        val bolt11 = "lnbcrt1decided"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+
+        // The next start clears the failure, and waits again until it ends
+        whenever(lightningRepo.awaitSparkReady()).doSuspendableAnswer { awaitCancellation() }
+        advanceUntilIdle()
+
+        verify(lightningRepo, times(1)).awaitSparkReady()
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
     private fun swipeToPay() = sut.setSendEvent(SendEvent.SwipeToPay(sut.sendUiState.value.session))
@@ -27857,55 +27735,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a scan while the node starts uses QuickPay without the channel wait when Spark covers the amount`() = test {
+    fun `a scan while the node starts uses QuickPay without a wait`() = test {
         val bolt11 = "lnbcrt1quickpaysparkstarting"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
-        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
 
         sut.onScanResult(bolt11)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitSparkReady()
         assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
     }
 
     @Test
-    fun `a fixed lnurl scan while the node starts uses QuickPay without the channel wait when Spark covers`() = test {
+    fun `a fixed lnurl scan while the node starts uses QuickPay without a wait`() = test {
         val input = "lnurl1quickpaysparkstarting"
         val data =
             LnurlPayData(input, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
         enableQuickPay()
         whenever(coreService.decode(input)).thenReturn(Scanner.LnurlPay(data))
         whenever(lightningRepo.canSend(1_000u)).thenReturn(true)
-        whenever(lightningRepo.canSendWithSpark(1_000u)).thenReturn(true)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
 
         sut.onScanResult(input)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitSparkReady()
         assertEquals(QuickPayData.LnurlPay(sats = 1_000u, data = data), sut.quickPayData.value?.data)
     }
 
     @Test
-    fun `a unified scan while the node starts uses QuickPay without the channel wait when Spark covers`() = test {
+    fun `a unified scan while the node starts uses QuickPay without a wait`() = test {
         val bolt11 = "lnbcrt1quickpaysparkunified"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
         enableQuickPay()
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.canSendWithSpark(20_000u)).thenReturn(true)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
 
         sut.onScanResult(uri)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitSparkReady()
         // The address goes along, as an earlier payment to it stops an automatic one
         val expected = QuickPayData.Bolt11(sats = 20_000u, bolt11 = bolt11, onchainAddress = REGTEST_ADDRESS)
         assertEquals(expected, sut.quickPayData.value?.data)
@@ -27944,25 +27819,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
+    fun `a fixed-amount scan with QuickPay off waits for Spark once`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        val offlinePeerChannel = mock<ChannelDetails> { on { isUsable } doReturn false }
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf(offlinePeerChannel),
-                )
-            )
-        )
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
 
         sut.onScanResult(uri)
         advanceUntilIdle()
 
         // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
-        verify(lightningRepo, times(1)).waitForUsableChannels()
+        verify(lightningRepo, times(1)).awaitSparkReady()
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
     }
 

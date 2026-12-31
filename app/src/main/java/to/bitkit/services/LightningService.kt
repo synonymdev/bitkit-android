@@ -27,7 +27,6 @@ import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BackgroundSyncConfig
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.Bolt11Invoice
-import org.lightningdevkit.ldknode.Bolt11InvoiceDescription
 import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.ChannelDetails
@@ -45,7 +44,6 @@ import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.PublicKey
-import org.lightningdevkit.ldknode.RouteParametersConfig
 import org.lightningdevkit.ldknode.ScoringFeeParameters
 import org.lightningdevkit.ldknode.defaultConfig
 import to.bitkit.App
@@ -58,7 +56,6 @@ import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
-import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
@@ -82,11 +79,9 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.path.Path
-import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import kotlin.time.TimeSource
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
@@ -150,7 +145,6 @@ class LightningService internal constructor(
     private val settingsStore: SettingsStore,
     private val loggerLdk: LoggerLdk,
     private val ldkQueue: CoroutineContext,
-    private val clock: Clock = Clock.System,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
     private val cancelNodeStopWork: () -> Unit = {},
@@ -162,11 +156,6 @@ class LightningService internal constructor(
 
         /** Paykit Server accounts and other extra wallets sync on their own, less often than the wallet. */
         private const val ADDITIONAL_WALLET_SYNC_INTERVAL_SECS = 60uL
-
-        /** LDK's defaults for route parameters, kept when only the routing fee is capped. */
-        private const val DEFAULT_MAX_TOTAL_CLTV_EXPIRY_DELTA = 1008u
-        private const val DEFAULT_MAX_PATH_COUNT: UByte = 10u
-        private const val DEFAULT_MAX_CHANNEL_SATURATION_POWER_OF_HALF: UByte = 2u
 
         private const val SCORING_BASE_PENALTY_MSAT = 40_000uL
         private const val SCORING_LIQUIDITY_PENALTY_MULTIPLIER_MSAT = 10_000uL
@@ -209,7 +198,6 @@ class LightningService internal constructor(
         settingsStore: SettingsStore,
         loggerLdk: LoggerLdk,
         nodeStopWork: NodeStopWork,
-        clock: Clock = Clock.System,
     ) : this(
         bgDispatcher = bgDispatcher,
         ioDispatcher = ioDispatcher,
@@ -218,7 +206,6 @@ class LightningService internal constructor(
         settingsStore = settingsStore,
         loggerLdk = loggerLdk,
         ldkQueue = ServiceQueue.LDK.queueContext,
-        clock = clock,
         cancelNodeStopWork = nodeStopWork::cancel,
     )
 
@@ -765,148 +752,6 @@ class LightningService internal constructor(
             )
         }.onFailure {
             Logger.warn("Failed to collect close peer state for channel '${channel.channelId}'", it, context = TAG)
-        }
-    }
-    // endregion
-
-    // region payments
-    fun canReceive(): Boolean {
-        val channels = this.channels
-        if (channels == null) {
-            Logger.warn("canReceive = false: Channels not available", context = TAG)
-            return false
-        }
-
-        if (channels.none { it.isUsable }) {
-            Logger.warn("canReceive = false: Found no LN channel usable to enable receive: '$channels'", context = TAG)
-            return false
-        }
-
-        return true
-    }
-
-    suspend fun receive(
-        sat: ULong? = null,
-        description: String,
-        expirySecs: UInt = Defaults.bolt11ExpirySec,
-    ): String {
-        return receiveMsats(amountMsat = sat?.let { it * 1000u }, description = description, expirySecs = expirySecs)
-    }
-
-    suspend fun receiveMsats(
-        amountMsat: ULong? = null,
-        description: String,
-        expirySecs: UInt = Defaults.bolt11ExpirySec,
-    ): String {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        val message = description
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            val bolt11Invoice: Bolt11Invoice = if (amountMsat != null) {
-                node.bolt11Payment()
-                    .receive(
-                        amountMsat = amountMsat,
-                        description = Bolt11InvoiceDescription.Direct(description = message),
-                        expirySecs = expirySecs,
-                    )
-            } else {
-                node.bolt11Payment()
-                    .receiveVariableAmount(
-                        description = Bolt11InvoiceDescription.Direct(description = message),
-                        expirySecs = expirySecs,
-                    )
-            }
-
-            return@background bolt11Invoice.toString()
-        }
-    }
-
-    suspend fun send(
-        bolt11: String,
-        sats: ULong? = null,
-        paymentDeadlineAt: Instant? = null,
-        maxTotalRoutingFeeMsat: ULong? = null,
-    ): PaymentId = send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat, isAuthorizedAtSubmission = { true })
-
-    /**
-     * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
-     * after any wait behind other node work such as a node build. Throws
-     * [ServiceError.PaymentStoppedAtSubmission] when false.
-     */
-    suspend fun send(
-        bolt11: String,
-        sats: ULong?,
-        paymentDeadlineAt: Instant?,
-        maxTotalRoutingFeeMsat: ULong?,
-        isAuthorizedAtSubmission: () -> Boolean,
-    ): PaymentId {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        Logger.debug("Paying bolt11: $bolt11", context = TAG)
-
-        val bolt11Invoice = runCatching { Bolt11Invoice.fromStr(bolt11) }
-            .getOrElse { throw LdkError(it as NodeException) }
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            ensurePaymentDeadline(paymentDeadlineAt)
-            if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
-            runCatching {
-                val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
-                when (sats != null) {
-                    true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
-                    else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
-                }
-            }
-        }.onFailure {
-            loggerLdk.dumpNetworkGraphInfo(node, bolt11)
-        }.getOrThrow()
-    }
-
-    /** LDK's default route parameters with the total routing fee capped at [maxTotalRoutingFeeMsat]. */
-    private fun routeParametersWithFeeCap(maxTotalRoutingFeeMsat: ULong) = RouteParametersConfig(
-        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
-        maxTotalCltvExpiryDelta = DEFAULT_MAX_TOTAL_CLTV_EXPIRY_DELTA,
-        maxPathCount = DEFAULT_MAX_PATH_COUNT,
-        maxChannelSaturationPowerOfHalf = DEFAULT_MAX_CHANNEL_SATURATION_POWER_OF_HALF,
-    )
-
-    private fun ensurePaymentDeadline(paymentDeadlineAt: Instant?) {
-        if (paymentDeadlineAt != null && clock.now() > paymentDeadlineAt) {
-            throw ServiceError.PaymentDeadlineExpired()
-        }
-    }
-
-    suspend fun estimateRoutingFees(bolt11: String): Result<ULong> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            return@background runCatching {
-                val invoice = Bolt11Invoice.fromStr(bolt11)
-                val feesMsat = node.bolt11Payment().estimateRoutingFees(invoice)
-                val feeSat = msatFloorOf(feesMsat)
-                Result.success(feeSat)
-            }.getOrElse {
-                Result.failure(if (it is NodeException) LdkError(it) else it)
-            }
-        }
-    }
-
-    suspend fun estimateRoutingFeesForAmount(bolt11: String, amountSats: ULong): Result<ULong> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            return@background runCatching {
-                val invoice = Bolt11Invoice.fromStr(bolt11)
-                val amountMsat = amountSats * 1000u
-                val feesMsat = node.bolt11Payment().estimateRoutingFeesUsingAmount(invoice, amountMsat)
-                val feeSat = msatFloorOf(feesMsat)
-                Result.success(feeSat)
-            }.getOrElse {
-                Result.failure(if (it is NodeException) LdkError(it) else it)
-            }
         }
     }
     // endregion

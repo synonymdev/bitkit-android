@@ -59,21 +59,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
-import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.setClipboardText
-import to.bitkit.models.NodeLifecycleState
-import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.onchain.OnchainAddressWait
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
@@ -112,7 +106,6 @@ private val BUTTON_TOP_SPACING = 24.dp
 @Suppress("CyclomaticComplexMethod")
 fun ReceiveQrScreen(
     walletState: WalletState,
-    lightningState: LightningState,
     onClickEditInvoice: (ReceiveTab) -> Unit,
     modifier: Modifier = Modifier,
     onClickHardwareEditInvoice: () -> Unit = { onClickEditInvoice(ReceiveTab.HARDWARE) },
@@ -139,35 +132,18 @@ fun ReceiveQrScreen(
     SetMaxBrightness()
 
     val haptic = LocalHapticFeedback.current
-    val hasReadyChannels = lightningState.channels.any { it.isChannelReady }
-    val readyInboundLiquiditySats = remember(lightningState.channels) {
-        lightningState.channels.filter { it.isChannelReady }.calculateRemoteBalance()
-    }
-    val canCreateLightningInvoice = remember(
-        hasReadyChannels,
-        readyInboundLiquiditySats,
-        walletState.bip21AmountSats,
-        canReceiveWithSpark,
-    ) {
-        canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
-            hasReadyChannels = hasReadyChannels,
-            inboundCapacitySats = readyInboundLiquiditySats,
-            invoiceAmountSats = walletState.bip21AmountSats,
-        )
-    }
-
     var showDetails by remember { mutableStateOf(false) }
 
     val usdtEnabled by appViewModel?.isUsdtEnabled?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(false) }
-    val visibleTabs = remember(canCreateLightningInvoice, hardwareWalletId, usdtEnabled) {
+    val visibleTabs = remember(canReceiveWithSpark, hardwareWalletId, usdtEnabled) {
         buildList {
             if (hardwareWalletId != null) {
                 add(ReceiveTab.HARDWARE)
             }
             add(ReceiveTab.SAVINGS)
-            // Without a usable Spark wallet or channel there is no Lightning invoice, so Auto and Spending hide.
-            if (canCreateLightningInvoice) {
+            // Without a usable Spark wallet there is no Lightning invoice, so Auto and Spending hide.
+            if (canReceiveWithSpark) {
                 add(ReceiveTab.AUTO)
                 add(ReceiveTab.SPENDING)
             }
@@ -179,7 +155,6 @@ fun ReceiveQrScreen(
     }
 
     val canShowBolt11 = canShowBolt11(
-        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
         canReceiveWithSpark = canReceiveWithSpark,
         isBolt11OnSpark = walletState.isBolt11OnSpark,
     )
@@ -201,7 +176,6 @@ fun ReceiveQrScreen(
                 bip21 = walletState.bip21,
                 bolt11 = walletState.bolt11,
                 canShowBolt11 = canShowBolt11,
-                canCreateLightningInvoice = canCreateLightningInvoice,
                 onchainAddress = walletState.onchainAddress,
                 hardwareAddress = hardwareReceiveState.address?.address.orEmpty(),
                 hardwareAmountSats = walletState.bip21AmountSats,
@@ -253,11 +227,11 @@ fun ReceiveQrScreen(
         }
     }
 
-    LaunchedEffect(canCreateLightningInvoice, initialTab) {
+    LaunchedEffect(canReceiveWithSpark, initialTab) {
         if (initialTab == ReceiveTab.HARDWARE || initialTab == ReceiveTab.USDT || selectedTab == ReceiveTab.USDT) {
             return@LaunchedEffect
         }
-        if (!canCreateLightningInvoice) {
+        if (!canReceiveWithSpark) {
             selectedTab = ReceiveTab.SAVINGS
             lazyListState.scrollToItem(visibleTabs.pageIndexOf(ReceiveTab.SAVINGS))
         }
@@ -294,11 +268,11 @@ fun ReceiveQrScreen(
     }
 
     // Jump to AUTO tab without animation when it becomes available before the user picks a tab
-    LaunchedEffect(canCreateLightningInvoice) {
+    LaunchedEffect(canReceiveWithSpark) {
         val shouldAutoSwitch = shouldAutoSwitchToAuto(
             selectedTab = selectedTab,
             hasUserSelectedTab = hasUserSelectedTab,
-            canCreateLightningInvoice = canCreateLightningInvoice,
+            canReceiveWithSpark = canReceiveWithSpark,
             initialTab = initialTab,
         )
         if (!shouldAutoSwitch) return@LaunchedEffect
@@ -626,12 +600,12 @@ private fun List<ReceiveTab>.defaultReceiveTab(): ReceiveTab {
 internal fun shouldAutoSwitchToAuto(
     selectedTab: ReceiveTab,
     hasUserSelectedTab: Boolean,
-    canCreateLightningInvoice: Boolean,
+    canReceiveWithSpark: Boolean,
     initialTab: ReceiveTab?,
 ): Boolean {
     if (initialTab != null || hasUserSelectedTab) return false
     if (selectedTab == ReceiveTab.AUTO) return false
-    return canCreateLightningInvoice
+    return canReceiveWithSpark
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1073,10 +1047,6 @@ private fun PreviewSavingsMode() {
                 walletState = WalletState(
                     onchainAddress = "bcrt1qfserxgtuesul4m9zva56wzk849yf9l8rk4qy0l",
                 ),
-                lightningState = LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf()
-                ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SAVINGS,
@@ -1089,49 +1059,6 @@ private fun PreviewSavingsMode() {
 @Preview(showSystemUi = true, name = "Auto Mode")
 @Composable
 private fun PreviewAutoMode() {
-    // Mock channel for preview (AUTO tab requires non-empty channels list)
-    val mockChannel = ChannelDetails(
-        channelId = "0".repeat(64),
-        counterpartyNodeId = "0".repeat(66),
-        fundingTxo = null,
-        shortChannelId = null,
-        outboundScidAlias = null,
-        inboundScidAlias = null,
-        channelValueSats = 1000000uL,
-        unspendablePunishmentReserve = null,
-        userChannelId = "0".repeat(32),
-        feerateSatPer1000Weight = 1000u,
-        outboundCapacityMsat = 500000000uL,
-        inboundCapacityMsat = 500000000uL,
-        confirmationsRequired = null,
-        confirmations = null,
-        isOutbound = true,
-        isChannelReady = true,
-        isUsable = true,
-        isAnnounced = false,
-        cltvExpiryDelta = null,
-        counterpartyUnspendablePunishmentReserve = 0uL,
-        counterpartyOutboundHtlcMinimumMsat = null,
-        counterpartyOutboundHtlcMaximumMsat = null,
-        counterpartyForwardingInfoFeeBaseMsat = null,
-        counterpartyForwardingInfoFeeProportionalMillionths = null,
-        counterpartyForwardingInfoCltvExpiryDelta = null,
-        nextOutboundHtlcLimitMsat = 0uL,
-        nextOutboundHtlcMinimumMsat = 0uL,
-        forceCloseSpendDelay = null,
-        inboundHtlcMinimumMsat = 0uL,
-        inboundHtlcMaximumMsat = null,
-        claimableOnCloseSats = 0uL,
-        config = org.lightningdevkit.ldknode.ChannelConfig(
-            forwardingFeeProportionalMillionths = 0u,
-            forwardingFeeBaseMsat = 0u,
-            cltvExpiryDelta = 0u,
-            maxDustHtlcExposure = org.lightningdevkit.ldknode.MaxDustHtlcExposure.FeeRateMultiplier(0uL),
-            forceCloseAvoidanceMaxFeeSatoshis = 0uL,
-            acceptUnderpayingHtlcs = false,
-        ),
-    )
-
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
@@ -1143,13 +1070,10 @@ private fun PreviewAutoMode() {
                         "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq",
                 ),
-                lightningState = LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf(mockChannel),
-                ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.AUTO,
+                canReceiveWithSpark = true,
             )
         }
     }
@@ -1159,48 +1083,6 @@ private fun PreviewAutoMode() {
 @Preview(showSystemUi = true, name = "Spending Mode")
 @Composable
 private fun PreviewSpendingMode() {
-    val mockChannel = ChannelDetails(
-        channelId = "0".repeat(64),
-        counterpartyNodeId = "0".repeat(66),
-        fundingTxo = null,
-        shortChannelId = null,
-        outboundScidAlias = null,
-        inboundScidAlias = null,
-        channelValueSats = 1000000uL,
-        unspendablePunishmentReserve = null,
-        userChannelId = "0".repeat(32),
-        feerateSatPer1000Weight = 1000u,
-        outboundCapacityMsat = 500000000uL,
-        inboundCapacityMsat = 500000000uL,
-        confirmationsRequired = null,
-        confirmations = null,
-        isOutbound = true,
-        isChannelReady = true,
-        isUsable = true,
-        isAnnounced = false,
-        cltvExpiryDelta = null,
-        counterpartyUnspendablePunishmentReserve = 0uL,
-        counterpartyOutboundHtlcMinimumMsat = null,
-        counterpartyOutboundHtlcMaximumMsat = null,
-        counterpartyForwardingInfoFeeBaseMsat = null,
-        counterpartyForwardingInfoFeeProportionalMillionths = null,
-        counterpartyForwardingInfoCltvExpiryDelta = null,
-        nextOutboundHtlcLimitMsat = 0uL,
-        nextOutboundHtlcMinimumMsat = 0uL,
-        forceCloseSpendDelay = null,
-        inboundHtlcMinimumMsat = 0uL,
-        inboundHtlcMaximumMsat = null,
-        claimableOnCloseSats = 0uL,
-        config = org.lightningdevkit.ldknode.ChannelConfig(
-            forwardingFeeProportionalMillionths = 0u,
-            forwardingFeeBaseMsat = 0u,
-            cltvExpiryDelta = 0u,
-            maxDustHtlcExposure = org.lightningdevkit.ldknode.MaxDustHtlcExposure.FeeRateMultiplier(0uL),
-            forceCloseAvoidanceMaxFeeSatoshis = 0uL,
-            acceptUnderpayingHtlcs = false,
-        ),
-    )
-
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
@@ -1208,13 +1090,10 @@ private fun PreviewSpendingMode() {
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                lightningState = LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    channels = persistentListOf(mockChannel),
-                ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SPENDING,
+                canReceiveWithSpark = true,
             )
         }
     }
@@ -1227,9 +1106,6 @@ private fun PreviewNodeNotReady() {
         BottomSheetPreview {
             ReceiveQrScreen(
                 walletState = WalletState(),
-                lightningState = LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Starting,
-                ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
             )
@@ -1244,9 +1120,6 @@ private fun PreviewSmall() {
         BottomSheetPreview {
             ReceiveQrScreen(
                 walletState = WalletState(),
-                lightningState = LightningState(
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
             )

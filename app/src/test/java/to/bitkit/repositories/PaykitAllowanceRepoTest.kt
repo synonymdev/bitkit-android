@@ -1306,7 +1306,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     fun `covered request Spark can pay is paid while the node is stopped`() = test {
         records = listOf(fixtures.record())
         sut.activate(identity)
-        whenever(lightningRepo.canSendWithSpark(1_000uL)).thenReturn(true)
+        whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
         val request = fixtures.paymentRequest()
 
         sut.processIncomingRequests(listOf(request))
@@ -1322,7 +1322,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         lightningState.update {
             it.copy(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(reconnecting))
         }
-        whenever(lightningRepo.canSendWithSpark(1_000uL)).thenReturn(true)
+        whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
         val request = fixtures.paymentRequest()
 
         sut.processIncomingRequests(listOf(request))

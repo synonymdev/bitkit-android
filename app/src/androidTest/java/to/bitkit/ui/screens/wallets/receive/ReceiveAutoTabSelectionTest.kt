@@ -9,12 +9,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
-import to.bitkit.ext.createChannelDetails
-import to.bitkit.models.NodeLifecycleState
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.theme.AppThemeSurface
@@ -25,7 +21,7 @@ class ReceiveAutoTabSelectionTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    private var lightningState by mutableStateOf(STATE_WITHOUT_INBOUND)
+    private var canReceiveWithSpark by mutableStateOf(false)
     private val editedTabs = mutableListOf<ReceiveTab>()
 
     @Test
@@ -55,7 +51,7 @@ class ReceiveAutoTabSelectionTest {
             AppThemeSurface {
                 ReceiveQrScreen(
                     walletState = WALLET_STATE,
-                    lightningState = lightningState,
+                    canReceiveWithSpark = canReceiveWithSpark,
                     onClickEditInvoice = { editedTabs += it },
                 )
             }
@@ -63,7 +59,7 @@ class ReceiveAutoTabSelectionTest {
     }
 
     private fun makeAutoAvailable() {
-        composeTestRule.runOnIdle { lightningState = STATE_WITH_INBOUND }
+        composeTestRule.runOnIdle { canReceiveWithSpark = true }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("Tab-auto").assertIsDisplayed()
     }
@@ -83,17 +79,6 @@ class ReceiveAutoTabSelectionTest {
             onchainAddress = ADDRESS,
             bolt11 = BOLT11,
             bip21 = "bitcoin:$ADDRESS?lightning=$BOLT11",
-        )
-        val STATE_WITHOUT_INBOUND = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        val STATE_WITH_INBOUND = LightningState(
-            nodeLifecycleState = NodeLifecycleState.Running,
-            channels = persistentListOf(
-                createChannelDetails().copy(
-                    isChannelReady = true,
-                    isUsable = true,
-                    inboundCapacityMsat = 100_000_000u,
-                )
-            ),
         )
     }
 }

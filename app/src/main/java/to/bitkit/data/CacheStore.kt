@@ -278,33 +278,6 @@ class CacheStore internal constructor(
         store.updateData { it.copy(sparkUnsavedOwnFailures = it.sparkUnsavedOwnFailures - paymentId) }
     }
 
-    /** Keeps [paymentHash] with its invoice's expiry in epoch seconds, [expiresAt], when known. */
-    suspend fun addLdkSendHash(paymentHash: String, expiresAt: Long? = null) {
-        val hash = paymentHash.lowercase()
-        store.updateData {
-            it.copy(
-                ldkSendHashes = it.ldkSendHashes - hash + hash,
-                ldkSendExpiries = it.ldkSendExpiries.with(hash, expiresAt),
-            )
-        }
-    }
-
-    private fun Map<String, Long>.with(hash: String, expiresAt: Long?) =
-        if (expiresAt == null) this else this + (hash to expiresAt)
-
-    /** Keeps [paymentHashes], the node's pending and paid sends, once, ahead of the hashes kept since. */
-    suspend fun seedLdkSendHashes(paymentHashes: List<String>) {
-        if (store.data.first().ldkSendHashesSeeded) return
-        store.updateData { data ->
-            if (data.ldkSendHashesSeeded) return@updateData data
-            val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.ldkSendHashes.toSet()
-            data.copy(
-                ldkSendHashes = seeded + data.ldkSendHashes,
-                ldkSendHashesSeeded = true,
-            )
-        }
-    }
-
     /**
      * After a restore, keeps [paymentHashes], Spark's pending and paid sends from its synced list, once, with their
      * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap.
@@ -324,37 +297,11 @@ class CacheStore internal constructor(
         }
     }
 
-    /** After a restore, keeps [paymentHashes], the node's pending and paid sends from its own list, once. */
-    suspend fun seedRestoredLdkSendHashes(paymentHashes: List<String>) {
-        if (store.data.first().ldkHistoryUnseededSince == null) return
-        store.updateData { data ->
-            if (data.ldkHistoryUnseededSince == null) return@updateData data
-            val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.ldkSendHashes.toSet()
-            data.copy(ldkSendHashes = seeded + data.ldkSendHashes, ldkHistoryUnseededSince = null)
-        }
-    }
-
     /**
-     * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, ones it didn't
-     * show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS], and past the cap
-     * the oldest paid or unlisted ones with no known expiry. A send that may be pending ([live], or [isLive] inside
-     * the write, as for one recorded since the listing) always stays.
+     * Drops Spark's sends a listing showed as [failed] only, or as [paid] with an expired invoice, ones it didn't show
+     * ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS], and past the cap the
+     * oldest paid or unlisted ones with no known expiry. A send that may be pending ([live]) always stays.
      */
-    suspend fun trimLdkSendHashes(
-        paid: Set<String>,
-        failed: Set<String>,
-        listed: Set<String>,
-        live: Set<String>,
-        isLive: (String) -> Boolean = { false },
-    ) {
-        store.updateData {
-            val listing = SendListing(paid, failed, listed, live + it.ldkSendHashes.filter(isLive))
-            val (hashes, expiries) = withoutSettled(it.ldkSendHashes, it.ldkSendExpiries, listing)
-            it.copy(ldkSendHashes = hashes, ldkSendExpiries = expiries)
-        }
-    }
-
-    /** Drops Spark's sends as [trimLdkSendHashes] drops the node's. */
     suspend fun trimSparkSendHashes(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         store.updateData {
             val (hashes, expiries) =
@@ -392,16 +339,6 @@ class CacheStore internal constructor(
         var excess = unsettled.size - MAX_SPARK_SEND_HASHES
         val kept = unsettled.filterNot { hash -> (excess > 0 && isAged(hash)).also { if (it) excess-- } }
         return kept to expiries.filterKeys { it in kept }
-    }
-
-    /** Drops the node's send of [paymentHash] unless [isKept] holds inside the write, as for a send recorded since. */
-    suspend fun removeLdkSendHash(paymentHash: String, isKept: () -> Boolean = { false }) {
-        val hash = paymentHash.lowercase()
-        if (hash !in store.data.first().ldkSendHashes) return
-        store.updateData {
-            if (isKept()) return@updateData it
-            it.copy(ldkSendHashes = it.ldkSendHashes - hash, ldkSendExpiries = it.ldkSendExpiries - hash)
-        }
     }
 
     /** Keeps a payment until its sheet can show. It replaces one that waits, which is in the activity list. */
@@ -484,7 +421,7 @@ data class AppCacheData(
     val unfinishedPubkySwaps: List<String> = listOf(),
     /** The hold payment hash of each unfinished Pubky Swaps route by swap id, so its failure stops the swap. */
     val pubkySwapHoldHashes: Map<String, String> = mapOf(),
-    /** Hashes of the latest Lightning sends Spark started, so the node holds off while Spark can't list them. */
+    /** Hashes of the latest Lightning sends Spark started, which it can still resume while it can't list them. */
     val sparkSendHashes: List<String> = listOf(),
     /** Invoice expiry in epoch seconds of the [sparkSendHashes] that know it. */
     val sparkSendExpiries: Map<String, Long> = mapOf(),
@@ -510,28 +447,22 @@ data class AppCacheData(
      * attempt's row, kept across a restart until it saves.
      */
     val sparkUnsavedOwnFailures: Set<String> = setOf(),
-    /** Hashes of the Lightning sends the node started, so Spark holds off while the node can't list them. */
+    /** Hashes of the Lightning sends the node of an earlier version started. They are only read. */
     val ldkSendHashes: List<String> = listOf(),
     /** Invoice expiry in epoch seconds of the [ldkSendHashes] that know it. */
     val ldkSendExpiries: Map<String, Long> = mapOf(),
-    /**
-     * Set once the node's own list has filled [ldkSendHashes], as node sends made before hashes were kept carry none
-     * there. Until then an unlistable node holds every Spark send.
-     */
+    /** Written by earlier versions, no longer read. */
     val ldkSendHashesSeeded: Boolean = false,
     /**
      * When a metadata restore brought back [sparkSendHashes], in epoch seconds, until Spark's synced list fills them,
      * as the backup can predate a send Spark made. Null on an install that was never restored.
      */
     val sparkHistoryUnseededSince: Long? = null,
-    /**
-     * When a metadata restore brought back [ldkSendHashes], in epoch seconds, until the node's own list fills them:
-     * while the node can't list its payments, Spark holds off invoices created before it. Null when never restored.
-     */
+    /** Written by earlier versions, no longer read. */
     val ldkHistoryUnseededSince: Long? = null,
     /**
      * When the wallet was restored, in epoch seconds. Spark's list can lack a send it made before then even after a
-     * sync, so both rails refuse a still-valid invoice created before it that Spark hasn't listed as pending or paid,
+     * sync, so a still-valid invoice created before it that Spark hasn't listed as pending or paid is refused,
      * unless the Spark operators show it unsent.
      */
     val sparkRestoredAt: Long? = null,

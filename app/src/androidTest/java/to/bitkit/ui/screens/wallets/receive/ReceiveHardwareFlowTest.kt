@@ -22,7 +22,6 @@ import org.junit.Test
 import to.bitkit.R
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwReceiveAddress
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalBottomSheetOverlayState
@@ -55,7 +54,6 @@ class ReceiveHardwareFlowTest {
                 } else {
                     ReceiveQrScreen(
                         walletState = WALLET_STATE,
-                        lightningState = LightningState(),
                         onClickEditInvoice = {},
                         onClickHardwareEditInvoice = {
                             editState.beginHardwareEdit()

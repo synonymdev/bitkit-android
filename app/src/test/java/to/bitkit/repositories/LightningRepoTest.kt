@@ -1,12 +1,6 @@
 package to.bitkit.repositories
 
-import androidx.datastore.core.DataStore
 import app.cash.turbine.test
-import breez_sdk_spark.Bolt11InvoiceDetails
-import breez_sdk_spark.FeePolicy
-import breez_sdk_spark.Payment
-import breez_sdk_spark.PrepareSendPaymentResponse
-import breez_sdk_spark.SendPaymentMethod
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.FeeRates
@@ -29,7 +23,6 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -41,7 +34,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
@@ -56,10 +48,7 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentId
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.Mockito.after
 import org.mockito.kotlin.any
@@ -78,6 +67,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
@@ -87,8 +77,6 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
-import to.bitkit.data.WatchLinkData
-import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
@@ -131,11 +119,8 @@ import to.bitkit.services.LdkEventHandler
 import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
-import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleOnchainStarter
 import to.bitkit.test.idleSparkRepo
@@ -144,8 +129,6 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
-import java.io.IOException
-import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
@@ -169,14 +152,6 @@ import org.lightningdevkit.ldknode.PaymentFailureReason as LdkPaymentFailureReas
 class LightningRepoTest : BaseUnitTest() {
     private val onchainStarter = idleOnchainStarter()
     companion object {
-        private const val NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS = 2_500L
-
-        /** Mirrors the interval at which `LightningRepo.waitForUsableChannels` re-reads the channels. */
-        private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
-
-        /** Mirrors how long `LightningRepo.waitForUsableChannels` polls before giving up. */
-        private val CHANNELS_USABLE_TIMEOUT = 15.seconds
-
         private const val BACKGROUND_STOP_DELAY_MS = 5_000L
 
         /** Mirrors the bounded start retry delay `LightningRepo.startNode` waits before its one retry. */
@@ -205,6 +180,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val keychain = mock<Keychain>()
     private val cacheStore = mock<CacheStore>()
+    private val storedPayments = mock<StoredLightningPayments>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val lnurlService = mock<LnurlService>()
@@ -219,8 +195,8 @@ class LightningRepoTest : BaseUnitTest() {
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
     private val probeHashA = "probe-hash-a"
+    private val invoiceHash = "010203"
     private val probeHashB = "probe-hash-b"
-    private val restoredAt = 1_800_000_000L
     private val probeNodeId = "02abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef12"
 
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
@@ -231,7 +207,10 @@ class LightningRepoTest : BaseUnitTest() {
             .thenReturn(Unit)
         whenever(lightningService.start(anyOrNull(), any())).thenReturn(Unit)
         whenever { electrumProbeService.probe(any(), any()) }.thenReturn(Result.success(Unit))
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(coreService.decode(any())).thenReturn(Scanner.Lightning(lightningInvoice("bolt11")))
+        whenever(storedPayments.refusal(any(), anyOrNull(), any())).thenReturn(null)
+        whenever(storedPayments.status(any())).thenReturn(StoredLightningPayment.NotKnown)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(true)
@@ -255,6 +234,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
         )
@@ -405,19 +385,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `node startup failures do not dispatch invoice payment`() = test {
-        var dispatched = false
-        val beforeSend: suspend () -> Boolean = {
-            dispatched = true
-            true
-        }
-        assertIs<NodeNotRunningError>(sut.payInvoice("invoice", null, onBeforeSend = beforeSend).exceptionOrNull())
-        sut.setInitNodeLifecycleState()
-        assertIs<NodeRunTimeoutError>(sut.payInvoice("invoice", null, onBeforeSend = beforeSend).exceptionOrNull())
-        assertFalse(dispatched)
-    }
-
-    @Test
     fun `a refused start leaves the caller handler out of later events`() = test {
         val received = mutableListOf<NodeEvent>()
         val serviceHandler: NodeEventHandler = { received.add(it) }
@@ -470,6 +437,7 @@ class LightningRepoTest : BaseUnitTest() {
             wipeCoordinator = { mock() },
             profileRemovalStore = to.bitkit.data.ProfileRemovalStore.inMemoryForTesting(),
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
             backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
             vssClients = vssClients,
@@ -2310,25 +2278,7 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(keychain.exists(marker.name)).thenReturn(false)
         }
         verify(onchainBackend, never()).newAddress(anyOrNull(), any())
-        verify(lightningService, never()).receive(anyOrNull(), any(), any())
-        verify(lightningService, never()).receiveMsats(any(), any(), any())
         assertEquals("address", sut.newAddress().getOrThrow())
-    }
-
-    @Test
-    fun `pending wallet recovery prevents ordinary payment admission`() = test {
-        startNodeForTesting()
-        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        var beforeSend = false
-        sut.payInvoice("invoice", null, onBeforeSend = {
-            beforeSend = true
-            true
-        })
-        assertFalse(beforeSend)
-        assertIs<WalletBackupRestorePendingError>(sut.sendOnChain("address", 1000uL).exceptionOrNull())
-        verify(onchainSendAttemptStore, never()).current()
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -2402,34 +2352,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node send checks its authorization again where it is submitted`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).thenReturn("hash")
-        val isAuthorizedAtSubmission = { false }
-
-        sut.payInvoiceAuthorizedAtSubmission("bolt11", 1_000uL, isAuthorizedAtSubmission) { true }
-
-        verify(lightningService).send(eq("bolt11"), eq(1_000uL), anyOrNull(), anyOrNull(), eq(isAuthorizedAtSubmission))
-    }
-
-    @Test
-    fun `a node send stopped at submission keeps an earlier send of the invoice`() = test {
-        // An earlier node send of this invoice is pending or paid, so its hash is kept.
-        val cache = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("bolt11"))
-        val store = CacheStore(InMemoryDataStore(cache))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenAnswer { throw AppError(ServiceError.PaymentStoppedAtSubmission()) }
-
-        sut.payInvoiceAuthorizedAtSubmission("bolt11", 1_000uL, { false }) { true }
-
-        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes, "The earlier send's hash must stay")
-    }
-
-    @Test
     fun `a payment request's spark send checks its authorization again right before sending`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -2447,953 +2369,8 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment request's node send stops at submission when its authorization lapses`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("hash")
-        var isAllowed = true
-
-        val result = sut.payInvoiceRecheckedAtSubmission(
-            "bolt11",
-            1_000uL,
-            null
-        ) { isAllowed.also { isAllowed = false } }
-
-        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `a payment request's node send stopped at submission leaves no record of a send`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        var isAllowed = true
-
-        sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
-
-        // A retry on Spark while the node can't list its payments isn't refused as a possible node send.
-        assertEquals(emptyList(), store.data.first().ldkSendHashes)
-    }
-
-    @Test
-    fun `a payment request's node send stopped at submission stays refused when dropping its record fails`() = test {
-        val store = spy(CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))))
-        doSuspendableAnswer { throw IOException("disk full") }.whenever(store).removeLdkSendHash(any(), any())
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        var isAllowed = true
-
-        val result =
-            sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
-
-        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
-    }
-
-    @Test
-    fun `a payment request's node send stopped at submission keeps an earlier send's record`() = test {
-        val store =
-            CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("bolt11"))))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        var isAllowed = true
-
-        sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
-
-        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes, "The earlier send's hash must stay")
-    }
-
-    @Test
-    fun `a payment request's node send stopped at submission keeps the record of a send in flight`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        val releaseSend = CompletableDeferred<Unit>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            releaseSend.await()
-            "payment-id"
-        }
-        val refusal = CompletableDeferred<Unit>()
-        var checks = 0
-        val refused = async {
-            sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) {
-                // The recheck at submission waits while another send of the invoice starts.
-                if (++checks == 2) refusal.await()
-                checks < 2
-            }
-        }
-        runCurrent()
-        val inFlight = async { sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { true } }
-        runCurrent()
-
-        refusal.complete(Unit)
-        refused.await()
-
-        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes, "The send in flight must keep its hash")
-        releaseSend.complete(Unit)
-        inFlight.await()
-    }
-
-    @Test
-    fun `an earlier spark failure never settles a retry the node is paying`() = test {
-        startNodeForTesting()
-        val events = mutableListOf<PaymentEvent>()
-        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
-        runCurrent()
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.failure(PaymentPendingException("hash")))
-        sut.payInvoice("bolt11", 1_000uL)
-        assertTrue(sut.isSparkSend("hash"))
-
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
-        assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
-        @Suppress("UNCHECKED_CAST")
-        (sparkRepo.paymentEvents as MutableSharedFlow<PaymentEvent>)
-            .emit(PaymentEvent.Failed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
-        runCurrent()
-
-        assertTrue(events.none { it is PaymentEvent.Failed })
-        assertNull(sut.settledSparkSendEvent("hash"))
-        verify(sparkRepo, never()).settledSendEvent(any())
-        assertFalse(sut.isSparkSend("hash"))
-    }
-
-    @Test
-    fun `a spark retry of an invoice the node failed is the send that settles it`() = test {
-        startNodeForTesting()
-        val events = mutableListOf<PaymentEvent>()
-        backgroundScope.launch { sut.paymentEvents.collect { events += it } }
-        runCurrent()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
-        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
-        assertFalse(sut.isSparkSend("hash"))
-
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
-        val succeeded = PaymentEvent.Successful("hash", "hash", "preimage", 0uL)
-        @Suppress("UNCHECKED_CAST")
-        (sparkRepo.paymentEvents as MutableSharedFlow<PaymentEvent>).emit(succeeded)
-        runCurrent()
-
-        assertTrue(sut.isSparkSend("hash"))
-        assertEquals(listOf<PaymentEvent>(succeeded), events)
-    }
-
-    @Test
-    fun `an invoice the node is still paying is not sent again through spark`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
-        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
-        val inFlight = PaymentDetails(
-            id = "hash",
-            kind = PaymentKind.Bolt11(
-                hash = "hash",
-                preimage = null,
-                secret = null,
-                description = null,
-                bolt11 = "bolt11",
-            ),
-            amountMsat = 1_000_000uL,
-            feePaidMsat = null,
-            direction = PaymentDirection.OUTBOUND,
-            status = PaymentStatus.PENDING,
-            latestUpdateTimestamp = 0uL,
-        )
-        whenever(lightningService.listPayments()).thenReturn(listOf(inFlight))
-        // The HTLC in flight leaves the channel too little outbound, so the retry falls to Spark.
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        val retry = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        assertIs<PaymentPendingException>(retry.exceptionOrNull())
-    }
-
-    @Test
-    fun `an invoice the node sent fails rather than pends through spark while the node can't list it`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        val retry = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        // A Pending would wait on a node event that may never come, so it fails until the node can list again.
-        assertIs<ServiceError.NodeNotStarted>(retry.exceptionOrNull())
-    }
-
-    @Test
-    fun `a spark send held for the node's listing is retried once the starting node runs`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        var authorizations = 0
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL, onBeforeSend = { authorizations++ == 0 }) }
-        runCurrent()
-        assertFalse(payment.isCompleted, "The send failed instead of waiting for the starting node")
-        assertEquals(0, authorizations, "The send was authorized before the node listed its sends")
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        startNodeForTesting()
-
-        assertEquals("hash", payment.await().getOrThrow())
-        verify(sparkRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `a spark send held for the node's listing fails with the hold once the node start times out`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        var isAuthorizationAsked = false
-
-        val payment = async {
-            sut.payInvoice("bolt11", 1_000uL, onBeforeSend = {
-                isAuthorizationAsked = true
-                true
-            })
-        }
-        advanceTimeBy(59.seconds)
-        assertFalse(payment.isCompleted)
-        advanceTimeBy(2.seconds)
-
-        assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-        assertFalse(isAuthorizationAsked)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a spark send held for the node's listing fails at once when the node cannot run`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-
-        assertTrue(payment.isCompleted)
-        assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    // Reachable only while a running node is being reset: the stale-graph restart and the recovery screen's reset.
-    @Test
-    fun `a held spark send fails with the hold after the bound when a running node never lists`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        advanceTimeBy(59.seconds)
-        assertFalse(payment.isCompleted, "The send gave up while the node could still list its sends in time")
-        advanceTimeBy(2.seconds)
-
-        assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a listing that fails during the hold returns the hold's failure instead of throwing`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        var listings = 0
-        whenever(lightningService.listPayments()).doSuspendableAnswer {
-            if (listings++ == 0) null else throw AppError("listing failed")
-        }
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        val payment = runCatching { sut.payInvoice("bolt11", 1_000uL) }
-
-        assertTrue(payment.isSuccess, "The send threw instead of returning its failure")
-        assertIs<ServiceError.NodeNotStarted>(payment.getOrThrow().exceptionOrNull())
-        assertTrue(listings > 1)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a held spark send keeps waiting through a failed start when another start is queued`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.sync()).thenReturn(Unit)
-        val blocktank = mock<BlocktankService>()
-        whenever(coreService.blocktank).thenReturn(blocktank)
-        whenever(blocktank.info(any())).thenReturn(null)
-        val failed = CompletableDeferred<Unit>()
-        var starts = 0
-        whenever { lightningService.start(anyOrNull(), any()) }.doSuspendableAnswer {
-            if (starts++ == 0) {
-                failed.await()
-                throw AppError("start failed")
-            }
-        }
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        val failingStart = async { sut.start(shouldRetry = false) }
-        runCurrent()
-        val queuedStart = async { sut.start(shouldRetry = false) }
-        runCurrent()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        failed.complete(Unit)
-
-        assertTrue(failingStart.await().isFailure)
-        assertTrue(queuedStart.await().isSuccess)
-        assertEquals("hash", payment.await().getOrThrow())
-    }
-
-    @Test
-    fun `a held spark send ends when a wipe begins, before any storage is wiped`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        sut.setWiping(true)
-        assertTrue(sut.start().isFailure)
-        runCurrent()
-
-        assertTrue(payment.isCompleted, "The send kept waiting through a wipe")
-        assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a spark send held while a restart stops the node is retried once the restart runs it`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        withHeldStop { stopped ->
-            val restart = async { sut.restartNode() }
-            runCurrent()
-            whenever(lightningService.listPayments()).thenReturn(null)
-
-            val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-            runCurrent()
-            assertFalse(payment.isCompleted)
-            whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-            whenever(lightningService.listPayments()).thenReturn(emptyList())
-            stopped.complete(Unit)
-
-            assertTrue(restart.await().isSuccess)
-            assertEquals("hash", payment.await().getOrThrow())
-        }
-    }
-
-    @Test
-    fun `a held spark send waits for the listing when the node runs before it can list`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        advanceTimeBy(5.seconds)
-        assertFalse(payment.isCompleted, "The send used its retry before the node could list")
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-
-        assertEquals("hash", payment.await().getOrThrow())
-        verify(sparkRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a held spark send sends nothing when its caller is cancelled during the wait`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        var isAuthorizationAsked = false
-
-        val payment = async {
-            sut.payInvoice("bolt11", 1_000uL, onBeforeSend = {
-                isAuthorizationAsked = true
-                true
-            })
-        }
-        runCurrent()
-        assertFalse(payment.isCompleted)
-        payment.cancel()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        startNodeForTesting()
-        advanceTimeBy(2.minutes)
-
-        assertTrue(payment.isCancelled)
-        assertFalse(isAuthorizationAsked)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `a held spark send fails promptly when the node start fails`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(lightningService.node).thenReturn(mock())
-        whenever { lightningService.start(anyOrNull(), any()) }.doSuspendableAnswer { throw AppError("start failed") }
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        assertFalse(payment.isCompleted)
-        assertTrue(sut.start(shouldRetry = false).isFailure)
-        runCurrent()
-
-        assertTrue(payment.isCompleted, "The send kept waiting for a node whose start failed")
-        assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a held spark send sends nothing when the wallet is wiped during the wait`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        whenever(sparkRepo.wipe(0)).thenReturn(Result.success(Unit))
-        whenever(lightningService.node).thenReturn(mock())
-        withHeldStop { stopped ->
-            var isAuthorizationAsked = false
-
-            val payment = async {
-                sut.payInvoice("bolt11", 1_000uL, onBeforeSend = {
-                    isAuthorizationAsked = true
-                    true
-                })
-            }
-            runCurrent()
-            val wipe = launch { sut.wipeStorage(0) }
-            runCurrent()
-            // The next wallet's node starts behind the wipe, so the wait sees a start coming all along.
-            whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-            whenever(lightningService.listPayments()).thenReturn(emptyList())
-            val start = launch { startNodeForTesting() }
-            runCurrent()
-            stopped.complete(Unit)
-            wipe.join()
-            start.join()
-
-            assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-            assertFalse(isAuthorizationAsked)
-            verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        }
-    }
-
-    @Test
-    fun `a spark send held while the node stops is retried once the queued start runs`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-        withHeldStop { stopped ->
-            val stop = launch { sut.stop() }
-            runCurrent()
-            assertEquals(NodeLifecycleState.Stopping, sut.lightningState.value.nodeLifecycleState)
-            whenever(lightningService.listPayments()).thenReturn(null)
-
-            val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-            runCurrent()
-            assertFalse(payment.isCompleted, "The send failed while the node was stopping")
-            val start = launch { sut.start() }
-            runCurrent()
-            whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-            whenever(lightningService.listPayments()).thenReturn(emptyList())
-            stopped.complete(Unit)
-            stop.join()
-            start.join()
-
-            assertEquals("hash", payment.await().getOrThrow())
-            verify(sparkRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        }
-    }
-
-    @Test
-    fun `a pending node start is awaited through a stop it queued behind`() = test {
-        startNodeForTesting()
-        withHeldStop { stopped ->
-            val stop = launch { sut.stop() }
-            runCurrent()
-            val wait = async { sut.awaitPendingNodeStart() }
-            val start = launch { sut.start() }
-            runCurrent()
-            assertFalse(wait.isCompleted, "The wait ended while the node was stopping")
-            stopped.complete(Unit)
-            stop.join()
-            start.join()
-            wait.await()
-
-            assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
-        }
-    }
-
-    @Test
-    fun `a pending node start is awaited while the node is still starting`() = test {
-        val starting = CompletableDeferred<Unit>()
-        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { starting.await() }
-        val start = launch { sut.start() }
-        runCurrent()
-        assertTrue(sut.lightningState.value.nodeLifecycleState.isStarting())
-
-        val wait = async { sut.awaitPendingNodeStart() }
-        runCurrent()
-        assertFalse(wait.isCompleted, "The wait ended while the node was starting")
-        starting.complete(Unit)
-        start.join()
-        wait.await()
-
-        assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
-    }
-
-    @Test
-    fun `a pending node start returns at once when the node is stopped with no start coming`() = test {
-        startNodeForTesting()
-        sut.stop()
-
-        sut.awaitPendingNodeStart()
-
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
-    }
-
-    @Test
-    fun `a spark send held while the node stops fails once it is stopped with no start coming`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        withHeldStop { stopped ->
-            val stop = launch { sut.stop() }
-            runCurrent()
-            whenever(lightningService.listPayments()).thenReturn(null)
-
-            val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-            runCurrent()
-            assertFalse(payment.isCompleted)
-            stopped.complete(Unit)
-            stop.join()
-            runCurrent()
-
-            assertTrue(payment.isCompleted, "The send kept waiting for a node nothing starts")
-            assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
-            verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        }
-    }
-
-    @Test
-    fun `the retry after the node starts returns the node's payment when it lists the invoice as paid`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        var isAuthorizationAsked = false
-
-        val payment = async {
-            sut.payInvoice("bolt11", 1_000uL, onBeforeSend = {
-                isAuthorizationAsked = true
-                true
-            })
-        }
-        runCurrent()
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED)))
-        startNodeForTesting()
-
-        assertEquals("bolt11", payment.await().getOrThrow())
-        assertFalse(isAuthorizationAsked)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `the retry after the node starts pays over the node when its channels cover the amount`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("spark-hash"))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("node-hash")
-
-        val payment = async { sut.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        assertFalse(payment.isCompleted)
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.channels).thenReturn(
-            listOf(createChannelDetails().copy(isUsable = true, nextOutboundHtlcLimitMsat = 2_000_000uL)),
-        )
-        startNodeForTesting()
-
-        assertEquals("node-hash", payment.await().getOrThrow())
-        verify(lightningService, times(1)).send(eq("bolt11"), eq(1_000uL), anyOrNull(), anyOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `the retry after the node starts sends nothing when the node lists its earlier send`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        var isAuthorizationAsked = false
-
-        val payment = async {
-            sut.payInvoice("bolt11", 1_000uL, onBeforeSend = {
-                isAuthorizationAsked = true
-                true
-            })
-        }
-        runCurrent()
-        assertFalse(payment.isCompleted)
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", PaymentStatus.PENDING)))
-        startNodeForTesting()
-
-        assertIs<PaymentPendingException>(payment.await().exceptionOrNull())
-        assertFalse(isAuthorizationAsked)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `spark still pays while the node can't list when the node never tried the invoice`() = test {
-        startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
-    }
-
-    @Test
-    fun `spark refuses an invoice from before the restore while the node hasn't listed since it`() = test {
-        startNodeForTesting()
-        restoredCacheWithInvoiceAt(restoredAt - 60)
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        assertIs<ServiceError.NodeNotStarted>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
-        whenever(coreService.decode("bolt11")).thenThrow(IllegalStateException("undecodable"))
-        assertIs<ServiceError.NodeNotStarted>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `spark pays an invoice from after the restore while the node is down`() = test {
-        startNodeForTesting()
-        restoredCacheWithInvoiceAt(restoredAt + 60)
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
-    }
-
-    @Test
-    fun `spark is never held on an install that was never restored`() = test {
-        startNodeForTesting()
-        whenever(coreService.decode("bolt11"))
-            .thenReturn(Scanner.Lightning(lightningInvoice("bolt11").copy(timestampSeconds = 1uL)))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
-    }
-
-    @Test
-    fun `the node's listing after a restore seeds its hashes and ends the hold`() = test {
-        val cache = AppCacheData(ldkSendHashesSeeded = true, ldkHistoryUnseededSince = restoredAt)
-        val store = CacheStore(InMemoryDataStore(cache))
-        sut = repoWith(store)
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("paid", PaymentStatus.SUCCEEDED)))
-
-        startNodeForTesting()
-
-        assertNull(store.data.first().ldkHistoryUnseededSince)
-        assertEquals(listOf("paid"), store.data.first().ldkSendHashes)
-    }
-
-    /** Holds the node's stop until [block] releases it or ends, as a stop left held would hang a failed test. */
-    private suspend fun withHeldStop(block: suspend (CompletableDeferred<Unit>) -> Unit) {
-        val stopped = CompletableDeferred<Unit>()
-        whenever(lightningService.stop()).doSuspendableAnswer { stopped.await() }
-        try {
-            block(stopped)
-        } finally {
-            stopped.complete(Unit)
-        }
-    }
-
-    private suspend fun restoredCacheWithInvoiceAt(createdAt: Long) {
-        val cache = AppCacheData(ldkSendHashesSeeded = true, ldkHistoryUnseededSince = restoredAt)
-        whenever(cacheStore.data).thenReturn(flowOf(cache))
-        whenever(coreService.decode("bolt11"))
-            .thenReturn(Scanner.Lightning(lightningInvoice("bolt11").copy(timestampSeconds = createdAt.toULong())))
-    }
-
-    @Test
-    fun `spark waits for the node's first listing when its earlier sends were never kept`() = test {
-        startNodeForTesting()
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        whenever(lightningService.listPayments()).thenReturn(null)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        val result = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        assertTrue(result.isFailure, "Spark paid while the node's earlier sends were unknown")
-    }
-
-    @Test
-    fun `the node's first listing keeps the sends it made before sends were kept`() = test {
-        startNodeForTesting()
-        val earlier = { status: PaymentStatus, hash: String ->
-            PaymentDetails(
-                id = hash,
-                kind = PaymentKind.Bolt11(
-                    hash = hash,
-                    preimage = null,
-                    secret = null,
-                    description = null,
-                    bolt11 = hash,
-                ),
-                amountMsat = 1_000_000uL,
-                feePaidMsat = null,
-                direction = PaymentDirection.OUTBOUND,
-                status = status,
-                latestUpdateTimestamp = 0uL,
-            )
-        }
-        whenever(lightningService.listPayments()).thenReturn(
-            listOf(
-                earlier(PaymentStatus.PENDING, "PENDING"),
-                earlier(PaymentStatus.SUCCEEDED, "paid"),
-                earlier(PaymentStatus.FAILED, "failed"),
-            )
-        )
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        sut.payInvoice("bolt11", 1_000uL)
-
-        verifyBlocking(cacheStore) { seedLdkSendHashes(listOf("PENDING", "paid")) }
-    }
-
-    @Test
-    fun `a node send listed only as failed leaves the kept hashes`() = test {
-        val cache = AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesSeeded = true)
-        val store = CacheStore(InMemoryDataStore(cache))
-        sut = repoWith(store)
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
-
-        startNodeForTesting()
-
-        assertEquals(emptyList(), store.data.first().ldkSendHashes)
-    }
-
-    @Test
-    fun `a node retry in flight keeps its hash while an older listing shows it failed`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        val sent = CompletableDeferred<String>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .doSuspendableAnswer { sent.await() }
-        val retry = async { sut.payInvoice("h") }
-        runCurrent()
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("other"))
-
-        sut.payInvoice("other", 1_000uL)
-
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes)
-        sent.complete("h")
-        retry.await()
-    }
-
-    @Test
-    fun `a node retry that ends while an older listing is read keeps its hash`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        var isRetried = false
-        // The node retries the invoice, and its send returns, after this listing was read with the failed attempt.
-        whenever(lightningService.listPayments()).doSuspendableAnswer {
-            val listed = listOf(nodeSend("h", PaymentStatus.FAILED))
-            if (!isRetried) {
-                isRetried = true
-                sut.payInvoice("h")
-            }
-            listed
-        }
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("other"))
-
-        sut.payInvoice("other", 1_000uL)
-
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes)
-    }
-
-    @Test
-    fun `a node retry in flight when an older listing is read keeps its hash after it ends`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        val sent = CompletableDeferred<String>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .doSuspendableAnswer { sent.await() }
-        val retry = async { sut.payInvoice("h") }
-        runCurrent()
-        var isEnded = false
-        // The retry recorded before this listing ends while the listing, which still shows it failed, is read.
-        whenever(lightningService.listPayments()).doSuspendableAnswer {
-            if (!isEnded) {
-                isEnded = true
-                sent.complete("h")
-                retry.await()
-            }
-            listOf(nodeSend("h", PaymentStatus.FAILED))
-        }
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("other"))
-
-        sut.payInvoice("other", 1_000uL)
-
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes, "an older listing dropped a retry that ended")
-    }
-
-    @Test
-    fun `a node retry of the same invoice that ends while an older listing is read keeps its hold`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        var isRetried = false
-        // The node retries the invoice Spark is about to pay, and its send returns, while this listing is read.
-        whenever(lightningService.listPayments()).doSuspendableAnswer {
-            val listed = listOf(nodeSend("h", PaymentStatus.FAILED))
-            if (!isRetried) {
-                isRetried = true
-                sut.payInvoice("h")
-            }
-            listed
-        }
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("h"))
-
-        val result = sut.payInvoice("h", 1_000uL)
-
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes, "an older listing released the node retry's hold")
-        assertIs<PaymentPendingException>(result.exceptionOrNull(), "Spark paid an invoice the node is retrying")
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a node send of an invoice that ends keeps the hold of another node send of it still under way`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        // The first node send waits in the node's queue, unlisted; the second fails before it is submitted.
-        val queued = CompletableDeferred<String>()
-        var sends = 0
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            if (sends++ == 0) queued.await() else throw ServiceError.NodeNotStarted()
-        }
-        val first = launch { sut.payInvoice("h") }
-        runCurrent()
-        assertTrue(sut.payInvoice("h").isFailure)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        sut.payInvoice("h", 1_000uL)
-
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes, "an ended node send released a queued one's hold")
-        queued.complete("h")
-        first.join()
-    }
-
-    @Test
-    fun `a node send of an invoice spark admitted is refused at submission`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        var nodeResult: Result<PaymentId>? = null
-        // The node starts the same invoice after Spark's checks passed, while Spark is sending it.
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
-            val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
-            check(authorizeSend())
-            nodeResult = sut.payInvoice("h")
-            Result.success("h")
-        }
-
-        sut.payInvoice("h", 1_000uL)
-
-        assertIs<PaymentPendingException>(nodeResult?.exceptionOrNull(), "the node paid an invoice Spark is sending")
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
     fun `of two overlapping spark sends of one invoice only one reaches spark`() = test {
         startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         var sends = 0
         var isOverlapped = false
@@ -3406,13 +2383,13 @@ class LightningRepoTest : BaseUnitTest() {
                 sends++
                 if (!isOverlapped) {
                     isOverlapped = true
-                    overlapping = sut.payInvoice("h", 1_000uL)
+                    overlapping = sut.payInvoice("bolt11", 1_000uL)
                 }
-                "h"
+                invoiceHash
             }
         }
 
-        sut.payInvoice("h", 1_000uL).getOrThrow()
+        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
 
         assertIs<PaymentPendingException>(overlapping?.exceptionOrNull(), "Spark sent an invoice it is sending")
         assertEquals(1, sends)
@@ -3421,24 +2398,149 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a spark send of an invoice spark recorded since its checks is refused at submission`() = test {
         startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         // An earlier Spark send of the invoice was recorded after this send's checks passed, and is still pending.
         whenever(sparkRepo.hasRecordedSendSince(any(), anyOrNull())).thenReturn(true)
-        whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.PENDING, null))
+        whenever(sparkRepo.lightningSend(invoiceHash))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.PENDING, null))
         var isSent = false
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
             runSuspendCatching {
                 isSent = authorizeSend()
-                "h"
+                invoiceHash
             }
         }
 
-        val result = sut.payInvoice("h", 1_000uL)
+        val result = sut.payInvoice("bolt11", 1_000uL)
 
         assertIs<PaymentPendingException>(result.exceptionOrNull(), "Spark sent an invoice it sent meanwhile")
         assertFalse(isSent)
+    }
+
+    @Test
+    fun `an earlier send refuses a new one before anything reaches spark`() = test {
+        var isAsked = false
+        whenever(storedPayments.refusal(eq(invoiceHash), anyOrNull(), any()))
+            .thenReturn(EarlierSend.Pending(invoiceHash), EarlierSend.Paid(invoiceHash))
+
+        val pending = sut.payInvoice("bolt11", 1_000uL) { true.also { isAsked = true } }
+        val paid = sut.payInvoice("bolt11", 1_000uL) { true.also { isAsked = true } }
+
+        assertEquals(invoiceHash, assertIs<PaymentPendingException>(pending.exceptionOrNull()).paymentHash)
+        assertEquals(invoiceHash, paid.getOrThrow())
+        assertFalse(isAsked)
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `an earlier send is checked with the invoice's own expiry and what spark holds of it`() = test {
+        whenever(coreService.decode(any()))
+            .thenReturn(Scanner.Lightning(lightningInvoice("bolt11").copy(timestampSeconds = 1_000uL)))
+        whenever(sparkRepo.lightningSend(invoiceHash)).thenReturn(SparkLightningSend.NotFound)
+        var spark: SparkLightningSend? = null
+        whenever(storedPayments.refusal(any(), anyOrNull(), any())).doSuspendableAnswer {
+            spark = it.getArgument<suspend () -> SparkLightningSend>(2)()
+            EarlierSend.Pending(invoiceHash)
+        }
+
+        sut.payInvoice("bolt11", 1_000uL)
+
+        verify(storedPayments).refusal(eq(invoiceHash), eq(4_600L), any())
+        assertEquals(SparkLightningSend.NotFound, spark)
+    }
+
+    @Test
+    fun `an invoice that cannot be read is held as pending`() = test {
+        whenever(coreService.decode(any())).thenThrow(IllegalStateException("undecodable"))
+
+        assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a spark payment asks nothing of the node`() = test {
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(invoiceHash))
+
+        assertEquals(invoiceHash, sut.payInvoice("bolt11", 1_000uL).getOrThrow())
+
+        assertEquals(0L, currentTime)
+        verifyNoInteractions(lightningService)
+    }
+
+    @Test
+    fun `a stored paid payment settles a send that spark lists as failed or not at all`() = test {
+        val failed = PaymentEvent.Failed(invoiceHash, invoiceHash, PaymentFailureReason.UNEXPECTED_ERROR)
+        whenever(storedPayments.status(invoiceHash)).thenReturn(StoredLightningPayment.Paid(1_000uL, 2uL, null))
+
+        for (event in listOf(null, failed)) {
+            whenever(sparkRepo.settledSendEvent(invoiceHash)).thenReturn(event)
+            val settled = assertIs<PaymentEvent.Successful>(sut.settledSparkSendEvent(invoiceHash))
+            assertEquals(2_000uL, settled.feePaidMsat)
+        }
+
+        whenever(storedPayments.status(invoiceHash)).thenReturn(StoredLightningPayment.Pending)
+        assertEquals(failed, sut.settledSparkSendEvent(invoiceHash))
+    }
+
+    @Test
+    fun `the wait for spark ends when it runs, has nothing to wait for, or after its limit`() = test {
+        val state = MutableStateFlow(SparkState(isSupported = true))
+        whenever(sparkRepo.state).thenReturn(state)
+        assertTrue(sut.isSparkNotReady())
+
+        val wait = async { sut.awaitSparkReady() }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+        state.value = SparkState(isSupported = true, isReady = true)
+        runCurrent()
+        assertTrue(wait.isCompleted)
+        assertFalse(sut.isSparkNotReady())
+
+        val ended = listOf(
+            SparkState(isSupported = false),
+            SparkState(isSupported = true, isExiting = true),
+            SparkState(isSupported = true, hasStartFailed = true),
+        )
+        for (end in ended) {
+            state.value = end
+            sut.awaitSparkReady()
+        }
+        assertEquals(0L, currentTime)
+
+        state.value = SparkState(isSupported = true)
+        sut.awaitSparkReady()
+        assertEquals(15.seconds.inWholeMilliseconds, currentTime)
+    }
+
+    @Test
+    fun `an invoice of the node needs replacing once spark receives`() = test {
+        whenever(sparkRepo.madeInvoice("node", "hash")).thenReturn(false)
+        whenever(sparkRepo.madeInvoice("spark", "hash")).thenReturn(true)
+        assertFalse(sut.needsSparkInvoice("node", "hash"))
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertTrue(sut.needsSparkInvoice("node", "hash"))
+        assertFalse(sut.needsSparkInvoice("spark", "hash"))
+    }
+
+    @Test
+    fun `an invoice spark cannot make fails at once`() = test {
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(SparkError.SendRefused("no spark")))
+
+        assertIs<SparkError.SendRefused>(sut.createInvoice(1_000uL, "test").exceptionOrNull())
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
+    fun `a routing fee is the one spark asks`() = test {
+        whenever(sparkRepo.estimateFeeSats("bolt11", null)).thenReturn(Result.success(2uL))
+        whenever(sparkRepo.estimateFeeSats("bolt11", 1_000uL)).thenReturn(Result.success(3uL))
+
+        assertEquals(2uL, sut.estimateRoutingFees("bolt11").getOrThrow())
+        assertEquals(3uL, sut.estimateRoutingFeesForAmount("bolt11", 1_000uL).getOrThrow())
     }
 
     private var sparkRecords = 0L
@@ -3464,7 +2566,7 @@ class LightningRepoTest : BaseUnitTest() {
             recordSparkSend()
             runSuspendCatching {
                 authorizeSend()
-                "h"
+                invoiceHash
             }
         }
     }
@@ -3472,67 +2574,67 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a spark send refused for an earlier spark send that settled first returns its outcome`() = test {
         startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         // The earlier Spark send of the invoice was recorded after this send's checks passed, and completed first.
         stubSparkSendRefusedForARecordedOne()
-        whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, "p"))
+        whenever(sparkRepo.lightningSend(invoiceHash))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, "p"))
 
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow(), "a paid send left its caller pending")
+        assertEquals(invoiceHash, sut.payInvoice("bolt11", 1_000uL).getOrThrow(), "a paid send left its caller pending")
 
-        whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
+        whenever(sparkRepo.lightningSend(invoiceHash))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
 
-        assertIs<SparkError.SendRefused>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+        assertIs<SparkError.SendRefused>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
     }
 
     @Test
     fun `a spark send refused over a failed spark row stays pending while a spark retry is in flight`() = test {
         startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         stubSparkSendRefusedForARecordedOne()
         // A retry recorded since the checks is still inside its send call, over an earlier attempt's failed row.
-        whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
-        whenever(sparkRepo.isSendInFlight("h")).thenReturn(true)
+        whenever(sparkRepo.lightningSend(invoiceHash))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
+        whenever(sparkRepo.isSendInFlight(invoiceHash)).thenReturn(true)
 
-        assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+        assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
     }
 
     @Test
     fun `a spark send refused over a failed spark row stays pending when a send ends or starts during its read`() =
         test {
             startNodeForTesting()
-            whenever(lightningService.listPayments()).thenReturn(emptyList())
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
             stubSparkSendRefusedForARecordedOne()
             var isInFlight = true
-            whenever(sparkRepo.isSendInFlight("h")).thenAnswer { isInFlight }
+            whenever(sparkRepo.isSendInFlight(invoiceHash)).thenAnswer { isInFlight }
             // The competing retry completes and is released while the older attempt's failed row is read.
-            whenever(sparkRepo.lightningSend("h")).doSuspendableAnswer {
+            whenever(sparkRepo.lightningSend(invoiceHash)).doSuspendableAnswer {
                 isInFlight = false
                 SparkLightningSend.Found(SparkPaymentStatus.FAILED, null)
             }
 
-            assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull(), "a send that ended")
+            assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull(), "a send that ended")
 
             // Another retry starts and ends while the row is read.
-            whenever(sparkRepo.lightningSend("h")).doSuspendableAnswer {
+            whenever(sparkRepo.lightningSend(invoiceHash)).doSuspendableAnswer {
                 recordSparkSend()
                 SparkLightningSend.Found(SparkPaymentStatus.FAILED, null)
             }
 
-            assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull(), "a send that started")
+            val retried = sut.payInvoice("bolt11", 1_000uL)
+            assertIs<PaymentPendingException>(retried.exceptionOrNull(), "a send that started")
         }
 
     @Test
     fun `a spark send refused over a failed spark row stays pending when a send records as its mark is read`() =
         test {
             startNodeForTesting()
-            whenever(lightningService.listPayments()).thenReturn(emptyList())
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
             stubSparkSendRefusedForARecordedOne()
             var isInFlight = false
-            whenever(sparkRepo.isSendInFlight("h")).thenAnswer { isInFlight }
+            whenever(sparkRepo.isSendInFlight(invoiceHash)).thenAnswer { isInFlight }
             // The refused send's settling mark read is its second; a competing retry is admitted and records just then.
             var marks = 0
             whenever(sparkRepo.sendRecordMark()).thenAnswer {
@@ -3543,120 +2645,13 @@ class LightningRepoTest : BaseUnitTest() {
                 sparkRecords
             }
             // The competing retry completes and is released while the older attempt's failed row is read.
-            whenever(sparkRepo.lightningSend("h")).doSuspendableAnswer {
+            whenever(sparkRepo.lightningSend(invoiceHash)).doSuspendableAnswer {
                 isInFlight = false
                 SparkLightningSend.Found(SparkPaymentStatus.FAILED, null)
             }
 
-            assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+            assertIs<PaymentPendingException>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
         }
-
-    @Test
-    fun `a spark send refused over a failed spark row stays pending once the node sent the invoice`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        stubSparkSendRecords()
-        // Refused for a failed Spark send recorded since the checks, while the node's retry of the invoice is sent.
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
-            val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
-            recordSparkSend()
-            runSuspendCatching {
-                authorizeSend()
-                "h"
-            }.also { sut.payInvoice("h").getOrThrow() }
-        }
-        whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
-
-        assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
-        verify(lightningService).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `a failed node send with no attempt live settles as failed`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-
-        // Its failure event was handled before the caller watched for it, so the caller reads the settled payment.
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
-
-        assertEquals("h", assertIs<PaymentEvent.Failed>(sut.settledSparkSendEvent("h")).paymentHash)
-    }
-
-    @Test
-    fun `a failed node send settles nothing while a retry of it is sent`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
-        val proceed = CompletableDeferred<Unit>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            proceed.await()
-            "h"
-        }
-        val retry = backgroundScope.launch { sut.payInvoice("h", 1_000uL) }
-        runCurrent()
-
-        assertNull(sut.settledSparkSendEvent("h"))
-        proceed.complete(Unit)
-        retry.join()
-    }
-
-    @Test
-    fun `a failed node send settles nothing when a retry of it ends while the payments are listed`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-        val proceed = CompletableDeferred<Unit>()
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            proceed.await()
-            "h"
-        }
-        val retry = backgroundScope.launch { sut.payInvoice("h", 1_000uL) }
-        runCurrent()
-        // The listing reads the earlier attempt's failed row, and the retry is sent and released before it returns.
-        whenever(lightningService.listPayments()).doSuspendableAnswer {
-            proceed.complete(Unit)
-            retry.join()
-            listOf(nodeSend("h", PaymentStatus.FAILED))
-        }
-
-        assertNull(sut.settledSparkSendEvent("h"))
-    }
-
-    @Test
-    fun `a failed node send is left to its event when the caller can still get it`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
-
-        assertNull(sut.settledSparkSendEvent("h", includeNodeFailure = false))
-    }
-
-    @Test
-    fun `a spark send of an invoice the node already paid settles as paid`() = test {
-        startNodeForTesting()
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.SUCCEEDED)))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-
-        // The node's own success event fired before this send, so its caller reads the settled payment instead.
-        assertEquals("h", assertIs<PaymentEvent.Successful>(sut.settledSparkSendEvent("h")).paymentHash)
-        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
 
     @Test
     fun `a late channel failure never fails a spark retry of the invoice`() = test {
@@ -3687,294 +2682,14 @@ class LightningRepoTest : BaseUnitTest() {
         // The node's earlier attempt fails while Spark is sending the retry, before Spark returns.
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             check(it.getArgument<suspend () -> Boolean>(4)())
-            onEvent(Event.PaymentFailed("h", "h", LdkPaymentFailureReason.UNEXPECTED_ERROR))
-            Result.success("h")
+            onEvent(Event.PaymentFailed(invoiceHash, invoiceHash, LdkPaymentFailureReason.UNEXPECTED_ERROR))
+            Result.success(invoiceHash)
         }
 
-        sut.payInvoice("h", 1_000uL)
+        sut.payInvoice("bolt11", 1_000uL)
         runCurrent()
 
         assertTrue(events.none { it is PaymentEvent.Failed }, "an older node failure failed the Spark retry")
-    }
-
-    @Test
-    fun `a node send whose hash write fails releases its in-flight count`() = test {
-        sut = repoWith(CacheStore(failingOnceOnLdkHash("h")))
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-
-        assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("h"))
-
-        val result = sut.payInvoice("h", 1_000uL)
-
-        assertFalse(result.exceptionOrNull() is PaymentPendingException, "a node send that never left held the invoice")
-        verify(sparkRepo).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a failed hash write's in-flight count is released by the next node send of the invoice`() = test {
-        sut = repoWith(CacheStore(failingOnceOnLdkHash("h")))
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(emptyList())
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .thenAnswer { throw AppError("Route not found") }
-
-        assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
-        // The node retries and fails before anything leaves.
-        assertTrue(sut.payInvoice("h").isFailure)
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("h"))
-
-        val result = sut.payInvoice("h", 1_000uL)
-
-        assertFalse(result.exceptionOrNull() is PaymentPendingException, "a node send that never left held the invoice")
-        verify(sparkRepo).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-    }
-
-    @Test
-    fun `a node send recorded while a spark check releases the invoice keeps its hash`() = test {
-        assertNodeSendRecordedDuringReleaseKeepsHash(listed = emptyList())
-    }
-
-    @Test
-    fun `a node send recorded while the listing trims its failed attempt keeps its hash`() = test {
-        assertNodeSendRecordedDuringReleaseKeepsHash(listed = listOf(nodeSend("h", PaymentStatus.FAILED)))
-    }
-
-    /** The node sends the invoice again once a Spark send's check decided to release the node's [listed] attempt. */
-    private suspend fun TestScope.assertNodeSendRecordedDuringReleaseKeepsHash(listed: List<PaymentDetails>) {
-        val inner = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("h")))
-        val entered = CompletableDeferred<Unit>()
-        val queued = CompletableDeferred<String>()
-        var isArmed = true
-        var node: Job? = null
-        val store = CacheStore(
-            object : DataStore<AppCacheData> by inner {
-                override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData {
-                    val current = inner.data.first()
-                    if (isArmed && "h" in current.ldkSendHashes && "h" !in transform(current).ldkSendHashes) {
-                        isArmed = false
-                        node = launch { sut.payInvoice("h") }
-                        entered.await()
-                    }
-                    return inner.updateData(transform)
-                }
-            }
-        )
-        sut = repoWith(store)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.listPayments()).thenReturn(listed)
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            entered.complete(Unit)
-            queued.await()
-        }
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-
-        val result = sut.payInvoice("h", 1_000uL)
-
-        assertIs<PaymentPendingException>(result.exceptionOrNull())
-        assertEquals(listOf("h"), store.data.first().ldkSendHashes, "a Spark check released a node send's hold")
-        queued.complete("h")
-        node?.join()
-    }
-
-    private fun failingOnceOnLdkHash(hash: String): DataStore<AppCacheData> = object : DataStore<AppCacheData> {
-        private val inner = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
-        private var isArmed = true
-        override val data: Flow<AppCacheData> = inner.data
-        override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData) =
-            inner.updateData { current ->
-                transform(current).also {
-                    if (isArmed && hash in it.ldkSendHashes && hash !in current.ldkSendHashes) {
-                        isArmed = false
-                        throw IOException("disk full")
-                    }
-                }
-            }
-    }
-
-    private fun nodeSend(hash: String, status: PaymentStatus) = PaymentDetails(
-        id = hash,
-        kind = PaymentKind.Bolt11(hash = hash, preimage = null, secret = null, description = null, bolt11 = hash),
-        amountMsat = 1_000_000uL,
-        feePaidMsat = null,
-        direction = PaymentDirection.OUTBOUND,
-        status = status,
-        latestUpdateTimestamp = 0uL,
-    )
-
-    private fun repoWith(store: CacheStore) = LightningRepo(
-        bgDispatcher = testDispatcher,
-        lightningService = lightningService,
-        onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
-        onchainReader = onchainReader,
-        onchainReadiness = readyOnchainReadiness(),
-        settingsStore = settingsStore,
-        coreService = coreService,
-        keychain = keychain,
-        lnurlService = lnurlService,
-        cacheStore = store,
-        preActivityMetadataRepo = preActivityMetadataRepo,
-        onchainSendAttemptStore = onchainSendAttemptStore,
-        connectivityRepo = connectivityRepo,
-        vssBackupClientLdk = vssBackupClientLdk,
-        vssClients = vssClients,
-        urlValidator = urlValidator,
-        electrumProbeService = electrumProbeService,
-        sparkRepo = sparkRepo,
-        profileRemovalStore = profileRemovalStore,
-        nodeStopWork = nodeStopWork,
-        onchainStarter = { onchainStarter },
-    )
-
-    @Test
-    fun `a node listing trims its paid and failed sends but not its pending ones`() = test {
-        startNodeForTesting()
-        val earlier = { status: PaymentStatus, hash: String ->
-            PaymentDetails(
-                id = hash,
-                kind = PaymentKind.Bolt11(
-                    hash = hash,
-                    preimage = null,
-                    secret = null,
-                    description = null,
-                    bolt11 = hash,
-                ),
-                amountMsat = 1_000_000uL,
-                feePaidMsat = null,
-                direction = PaymentDirection.OUTBOUND,
-                status = status,
-                latestUpdateTimestamp = 0uL,
-            )
-        }
-        whenever(lightningService.listPayments()).thenReturn(
-            listOf(
-                earlier(PaymentStatus.PENDING, "pending"),
-                earlier(PaymentStatus.SUCCEEDED, "PAID"),
-                earlier(PaymentStatus.FAILED, "failed"),
-            )
-        )
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("hash"))
-
-        sut.payInvoice("bolt11", 1_000uL)
-
-        verifyBlocking(cacheStore) {
-            trimLdkSendHashes(
-                paid = eq(setOf("paid")),
-                failed = eq(setOf("failed")),
-                listed = eq(setOf("pending", "paid", "failed")),
-                live = eq(setOf("pending")),
-                isLive = any(),
-            )
-        }
-    }
-
-    @Test
-    fun `a node send is recorded before it leaves`() = test {
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
-
-        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
-
-        verifyBlocking(cacheStore) { addLdkSendHash("bolt11") }
-    }
-
-    @Test
-    fun `an invoice spark is still paying is not sent again through the node`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.failure(PaymentPendingException("hash")))
-        sut.payInvoice("bolt11", 1_000uL)
-        // Channels come up, so the retry goes to the node while Spark still pays the first attempt.
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(sparkRepo.earlierLightningSend("bolt11", null)).thenReturn(EarlierSend.Pending("hash"))
-
-        val retry = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-        assertIs<PaymentPendingException>(retry.exceptionOrNull())
-    }
-
-    @Test
-    fun `an invoice spark is still sending is not sent again through the node`() = test {
-        val sparkService = mock<SparkService>()
-        whenever(sparkService.isSupported).thenReturn(true)
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.sendKey(any(), any())).thenReturn("key")
-        val details = mock<Bolt11InvoiceDetails> { on { paymentHash } doReturn "hash" }
-        val prepared = PrepareSendPaymentResponse(
-            paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 1uL),
-            amount = BigInteger.valueOf(1_000),
-            tokenIdentifier = null,
-            conversionEstimate = null,
-            feePolicy = FeePolicy.FEES_EXCLUDED,
-        )
-        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
-        whenever(sparkService.listPayments()).thenReturn(emptyList())
-        val sending = CompletableDeferred<Payment>()
-        whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { sending.await() }
-        val spark = SparkRepo(
-            bgDispatcher = testDispatcher,
-            sparkService = sparkService,
-            activityRepo = { mock() },
-            cacheStore = cacheStore,
-            contactResolver = { mock() },
-            pendingPaymentRepo = PendingPaymentRepo(),
-            clock = Clock.System,
-            coreService = { coreService },
-            onchainBackend = { onchainBackend },
-            settingsStore = settingsStore,
-            payoutChain = mock(),
-            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
-            nodeServiceFgState = NodeServiceFgState(),
-        )
-        sut = LightningRepo(
-            bgDispatcher = testDispatcher,
-            lightningService = lightningService,
-            onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
-            onchainReader = onchainReader,
-            onchainReadiness = readyOnchainReadiness(),
-            settingsStore = settingsStore,
-            coreService = coreService,
-            keychain = keychain,
-            lnurlService = lnurlService,
-            cacheStore = cacheStore,
-            preActivityMetadataRepo = preActivityMetadataRepo,
-            onchainSendAttemptStore = onchainSendAttemptStore,
-            connectivityRepo = connectivityRepo,
-            vssBackupClientLdk = vssBackupClientLdk,
-            vssClients = vssClients,
-            urlValidator = urlValidator,
-            electrumProbeService = electrumProbeService,
-            sparkRepo = spark,
-            profileRemovalStore = profileRemovalStore,
-            nodeStopWork = nodeStopWork,
-            onchainStarter = { onchainStarter },
-        )
-        startNodeForTesting()
-        val first = async { spark.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        verify(sparkService).send(eq(prepared), any())
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-
-        val retry = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-        assertIs<PaymentPendingException>(retry.exceptionOrNull())
-        first.cancel()
     }
 
     @Test
@@ -4006,17 +2721,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertIs<WalletBackupRestorePendingError>(result.exceptionOrNull())
         assertFalse(dispatched)
-    }
-
-    @Test
-    fun `restore beginning during payment authorization prevents dispatch`() = test {
-        startNodeForTesting()
-        val result = sut.payInvoice("invoice", null, onBeforeSend = {
-            whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-            true
-        })
-        assertIs<WalletBackupRestorePendingError>(result.exceptionOrNull())
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -4188,76 +2892,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `createInvoice should fail when node is not running`() = test {
-        val result = sut.createInvoice(description = "test")
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `createInvoice should succeed when node is running`() = test {
-        startNodeForTesting()
-        val testInvoice = "testInvoice"
-        whenever(
-            lightningService.receive(
-                sat = 100uL,
-                description = "test",
-                expirySecs = 86_400u,
-            )
-        ).thenReturn(testInvoice)
-
-        val result = sut.createInvoice(
-            amountSats = 100uL,
-            description = "test",
-        )
-        assertTrue(result.isSuccess)
-        assertEquals(testInvoice, result.getOrNull())
-    }
-
-    @Test
-    fun `amountless contact endpoint goes to spark when the channel inbound is small`() = test {
-        startNodeForTesting()
-        readyChannelWithInbound(50_000uL)
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-        whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))
-
-        assertEquals("spark", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
-        verify(lightningService, never()).receive(anyOrNull(), any(), any())
-    }
-
-    @Test
-    fun `amountless contact endpoint stays on the node when the channel inbound is large`() = test {
-        startNodeForTesting()
-        readyChannelWithInbound(1_000_000uL)
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-        whenever(lightningService.receive(null, "test", 86_400u)).thenReturn("node")
-
-        assertEquals("node", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
-        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
-    }
-
-    @Test
-    fun `plain amountless invoice stays on the node when a channel has inbound`() = test {
-        startNodeForTesting()
-        readyChannelWithInbound(50_000uL)
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-        whenever(lightningService.receive(null, "test", 86_400u)).thenReturn("node")
-
-        assertEquals("node", sut.createInvoice(description = "test").getOrThrow())
-        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
-    }
-
-    @Test
-    fun `amount invoice stays on the node when the channel inbound covers it`() = test {
-        startNodeForTesting()
-        readyChannelWithInbound(50_000uL)
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-        whenever(lightningService.receive(20_000uL, "test", 86_400u)).thenReturn("node")
-
-        assertEquals("node", sut.createInvoice(20_000uL, "test").getOrThrow())
-        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
-    }
-
-    @Test
     fun `spark invoice is made at once while the node starts`() = test {
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canReceive()).thenReturn(true)
@@ -4266,7 +2900,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
 
         assertEquals(0L, currentTime)
-        verify(lightningService, never()).receive(anyOrNull(), any(), any())
     }
 
     @Test
@@ -4278,13 +2911,13 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals("spark", sut.createInvoiceMsats(222_000uL, "withdraw").getOrThrow())
 
         assertEquals(0L, currentTime)
-        verify(lightningService, never()).receiveMsats(any(), any(), any())
     }
 
     @Test
     fun `spark takes the invoice while the node is down despite channels left in the state`() = test {
         startNodeForTesting()
-        readyChannelWithInbound(1_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
+        sut.syncState()
         sut.setInitNodeLifecycleState()
         assertTrue(sut.lightningState.value.channels.isNotEmpty())
         whenever(sparkRepo.canReceive()).thenReturn(true)
@@ -4292,29 +2925,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
 
-        verify(lightningService, never()).receive(anyOrNull(), any(), any())
-    }
-
-    @Test
-    fun `a node invoice needs replacing only while spark receives in the node's place`() = test {
-        whenever(sparkRepo.madeInvoice("node", "hash")).thenReturn(false)
-        whenever(sparkRepo.madeInvoice("spark", "hash")).thenReturn(true)
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-
-        assertTrue(sut.needsSparkInvoice("node", "hash"))
-        assertFalse(sut.needsSparkInvoice("spark", "hash"))
-
-        startNodeForTesting()
-        assertFalse(sut.needsSparkInvoice("node", "hash"))
-    }
-
-    @Test
-    fun `a sub-sat withdrawal waits for the node while spark can receive`() = test {
-        whenever(sparkRepo.canReceive()).thenReturn(true)
-
-        assertIs<NodeNotRunningError>(sut.createInvoiceMsats(222_500uL, "withdraw").exceptionOrNull())
-
-        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
     @Test
@@ -4332,7 +2942,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.canReceive()).thenReturn(true)
         whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))
 
-        assertEquals("spark", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
+        assertEquals("spark", sut.createInvoice(description = "test").getOrThrow())
     }
 
     @Test
@@ -4343,12 +2953,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertIs<WalletBackupRestorePendingError>(sut.createInvoice(description = "test").exceptionOrNull())
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
-    }
-
-    private fun readyChannelWithInbound(sats: ULong) {
-        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
-        whenever(lightningService.channels).thenReturn(listOf(channel))
-        sut.syncState()
     }
 
     @Test
@@ -4392,67 +2996,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<LnurlPayInvoiceMismatchError>(result.exceptionOrNull())
         verify(coreService).getLnurlInvoiceForPayData(data, 42_000uL, null)
         verify(coreService, never()).decode(any())
-    }
-
-    @Test
-    fun `payInvoice should fail when node is not running`() = test {
-        val result = sut.payInvoice("bolt11", 1000uL)
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `payInvoice should succeed when node is running and channels are usable`() = test {
-        startNodeForTesting()
-        val usableChannel = createChannelDetails().copy(isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(usableChannel))
-        val testPaymentId = "testPaymentId"
-        whenever(lightningService.send("bolt11", 1000uL)).thenReturn(testPaymentId)
-
-        val result = sut.payInvoice("bolt11", 1000uL)
-        assertTrue(result.isSuccess)
-        assertEquals(testPaymentId, result.getOrNull())
-    }
-
-    @Test
-    fun `a node send outside a restore hold leaves the invoice undecoded`() = test {
-        startNodeForTesting()
-        whenever(lightningService.send("bolt11", 1000uL)).thenReturn("payment-id")
-
-        assertEquals("payment-id", sut.payInvoice("bolt11", 1000uL).getOrThrow())
-        verify(coreService, never()).decode(any())
-    }
-
-    @Test
-    fun `payInvoice forwards the payment deadline after final authorization`() = test {
-        startNodeForTesting()
-        val deadline = kotlin.time.Instant.parse("2026-10-06T12:00:00Z")
-        whenever(lightningService.send("bolt11", 1000uL, deadline)).thenReturn("payment-id")
-        var authorized = false
-
-        val result = sut.payInvoice("bolt11", 1000uL, deadline) {
-            authorized = true
-            true
-        }
-
-        assertTrue(authorized)
-        assertEquals("payment-id", result.getOrThrow())
-        verify(lightningService).send("bolt11", 1000uL, deadline)
-    }
-
-    @Test
-    fun `payInvoice should proceed after timeout when channels are not usable`() = test {
-        startNodeForTesting()
-        val testPaymentId = "testPaymentId"
-        whenever(lightningService.send("bolt11", 1000uL)).thenReturn(testPaymentId)
-
-        // Channels are ready but not usable (peer disconnected)
-        val readyButNotUsable = createChannelDetails().copy(isChannelReady = true, isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(readyButNotUsable))
-
-        // payInvoice should wait, timeout, then still attempt to send
-        val result = sut.payInvoice("bolt11", 1000uL)
-        assertTrue(result.isSuccess)
-        assertEquals(testPaymentId, result.getOrNull())
     }
 
     @Test
@@ -4516,29 +3059,12 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `canSend is false when neither the channels nor Spark can send the amount`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.canSend(5_000uL)).thenReturn(false)
-
-        assertFalse(sut.canSend(5_000uL))
-    }
-
-    @Test
-    fun `canSend is true when Spark can send the amount`() = test {
-        startNodeForTesting()
+    fun `canSend and canReceive are what spark can do`() = test {
         whenever(sparkRepo.canSend(5_000uL)).thenReturn(true)
 
         assertTrue(sut.canSend(5_000uL))
-    }
-
-    @Test
-    fun `canSend is true when a channel can send the amount`() = test {
-        val channel = createChannelDetails().copy(isUsable = true, nextOutboundHtlcLimitMsat = 6_000_000uL)
-        whenever(lightningService.channels).thenReturn(listOf(channel))
-        startNodeForTesting()
-        whenever(sparkRepo.canSend(any())).thenReturn(false)
-
-        assertTrue(sut.canSend(5_000uL))
+        assertFalse(sut.canSend(5_001uL))
+        assertFalse(sut.canReceive())
     }
 
     @Test
@@ -4652,30 +3178,9 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `canReceive should return false when node is not running`() = test {
-        assertFalse(sut.canReceive())
-    }
-
-    @Test
     fun `canReceive should return true through spark while the node starts`() = test {
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canReceive()).thenReturn(true)
-
-        assertTrue(sut.canReceive())
-    }
-
-    @Test
-    fun `canReceive should return false when node is running but cannot receive`() = test {
-        startNodeForTesting()
-        whenever(lightningService.canReceive()).thenReturn(false)
-
-        assertFalse(sut.canReceive())
-    }
-
-    @Test
-    fun `canReceive should return true when node can receive`() = test {
-        startNodeForTesting()
-        whenever(lightningService.canReceive()).thenReturn(true)
 
         assertTrue(sut.canReceive())
     }
@@ -4738,260 +3243,6 @@ class LightningRepoTest : BaseUnitTest() {
         sut.syncState()
 
         assertFalse(sut.canSend(1000uL))
-    }
-
-    @Test
-    fun `waitForUsableChannels refreshes received capacity on an already usable channel`() = test {
-        val cached = createChannelDetails().copy(
-            isChannelReady = true,
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 0u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        val received = cached.copy(nextOutboundHtlcLimitMsat = 9_000_000u)
-        whenever(lightningService.channels).thenReturn(listOf(received))
-        clearInvocations(lightningService)
-
-        sut.waitForUsableChannels()
-
-        assertEquals(listOf(received), sut.lightningState.value.channels)
-        assertTrue(sut.canSend(9_000uL))
-        assertFalse(sut.canSend(9_001uL))
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels refreshes reduced capacity on an already usable channel`() = test {
-        val cached = createChannelDetails().copy(
-            isChannelReady = true,
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 9_000_000u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        val reduced = cached.copy(nextOutboundHtlcLimitMsat = 1_000_000u)
-        whenever(lightningService.channels).thenReturn(listOf(reduced))
-        clearInvocations(lightningService)
-
-        sut.waitForUsableChannels()
-
-        assertEquals(listOf(reduced), sut.lightningState.value.channels)
-        assertTrue(sut.canSend(1_000uL))
-        assertFalse(sut.canSend(1_001uL))
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels without awaiting publishes unusable channels and returns`() = test {
-        val cached = createChannelDetails().copy(isChannelReady = true, isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        val unavailable = cached.copy(isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(unavailable))
-
-        val wait = async { sut.waitForUsableChannels(awaitUsable = false) }
-        runCurrent()
-
-        assertTrue(wait.isCompleted)
-        assertEquals(listOf(unavailable), sut.lightningState.value.channels)
-    }
-
-    @Test
-    fun `waitForUsableChannels waits when a cached usable channel becomes unusable`() = test {
-        val cached = createChannelDetails().copy(isChannelReady = true, isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        val unavailable = cached.copy(isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(unavailable))
-        clearInvocations(lightningService)
-
-        val wait = async { sut.waitForUsableChannels() }
-        runCurrent()
-
-        assertFalse(wait.isCompleted)
-        assertEquals(listOf(unavailable), sut.lightningState.value.channels)
-        verify(lightningService, times(1)).channels
-        verify(lightningService, times(1)).peers
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY - 1.milliseconds)
-        assertFalse(wait.isCompleted)
-        verify(lightningService, times(1)).channels
-        testScheduler.advanceTimeBy(1.milliseconds)
-        runCurrent()
-        assertTrue(wait.isCompleted)
-        verify(lightningService, times(2)).channels
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels handles a removed channel without reading balances`() = test {
-        val cached = createChannelDetails().copy(isChannelReady = true, isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(emptyList())
-        clearInvocations(lightningService)
-
-        val wait = async { sut.waitForUsableChannels() }
-        runCurrent()
-
-        assertTrue(sut.lightningState.value.channels.isEmpty())
-        assertFalse(wait.isCompleted)
-        verify(lightningService, never()).balances
-        testScheduler.advanceTimeBy(NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS)
-        runCurrent()
-        assertTrue(wait.isCompleted)
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels rejects cached usable channels when a failed refresh races with stop`() = test {
-        val cached = createChannelDetails().copy(isChannelReady = true, isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        val finishStop = CompletableDeferred<Unit>()
-        whenever(lightningService.stop()).doSuspendableAnswer { finishStop.await() }
-        whenever(lightningService.channels).thenAnswer {
-            launch(start = CoroutineStart.UNDISPATCHED) { sut.stop() }
-            error("Channel read interrupted by node stop")
-        }
-
-        try {
-            val wait = async { sut.waitForUsableChannels() }
-            runCurrent()
-
-            assertEquals(NodeLifecycleState.Stopping, sut.lightningState.value.nodeLifecycleState)
-            assertEquals(listOf(cached), sut.lightningState.value.channels)
-            assertFalse(wait.isCompleted)
-            testScheduler.advanceTimeBy(NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS - 1)
-            assertFalse(wait.isCompleted)
-            testScheduler.advanceTimeBy(1)
-            runCurrent()
-            assertTrue(wait.isCompleted)
-        } finally {
-            finishStop.complete(Unit)
-        }
-        runCurrent()
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
-    }
-
-    @Test
-    fun `waitForUsableChannels keeps the last usable snapshot when refreshing fails`() = test {
-        val cached = createChannelDetails().copy(
-            isChannelReady = true,
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 9_000_000u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(cached))
-        startNodeForTesting()
-        whenever(lightningService.channels).thenThrow(IllegalStateException("read failed"))
-        clearInvocations(lightningService)
-
-        sut.waitForUsableChannels()
-
-        assertEquals(listOf(cached), sut.lightningState.value.channels)
-        assertTrue(sut.canSend(9_000uL))
-        assertFalse(sut.canSend(9_001uL))
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels waits for running state before treating empty channels as absent`() = test {
-        sut.setInitNodeLifecycleState()
-        val channel = createChannelDetails().copy(
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 2_000_000u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(channel))
-
-        val wait = async { sut.waitForUsableChannels() }
-
-        assertFalse(wait.isCompleted)
-
-        startNodeForTesting()
-
-        assertTrue(wait.isCompleted)
-        assertEquals(listOf(channel), sut.lightningState.value.channels)
-    }
-
-    @Test
-    fun `waitForUsableChannels delays before returning when node cannot run`() = test {
-        val wait = async { sut.waitForUsableChannels() }
-
-        assertFalse(wait.isCompleted)
-
-        testScheduler.advanceTimeBy(NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS - 1)
-
-        assertFalse(wait.isCompleted)
-
-        testScheduler.advanceTimeBy(1)
-        testScheduler.runCurrent()
-
-        assertTrue(wait.isCompleted)
-    }
-
-    @Test
-    fun `waitForUsableChannels delays before returning when running node has no channels`() = test {
-        whenever(lightningService.channels).thenReturn(emptyList())
-        startNodeForTesting()
-
-        val wait = async { sut.waitForUsableChannels() }
-
-        assertFalse(wait.isCompleted)
-
-        testScheduler.advanceTimeBy(NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS - 1)
-
-        assertFalse(wait.isCompleted)
-
-        testScheduler.advanceTimeBy(1)
-        testScheduler.runCurrent()
-
-        assertTrue(wait.isCompleted)
-    }
-
-    @Test
-    fun `waitForUsableChannels re-reads a channel that becomes usable without a node event`() = test {
-        val notUsable = createChannelDetails().copy(isChannelReady = true, isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(notUsable))
-        startNodeForTesting()
-        assertFalse(sut.canSend(1000uL))
-        val usable = notUsable.copy(isUsable = true, nextOutboundHtlcLimitMsat = 2_000_000u)
-        whenever(lightningService.channels).thenReturn(listOf(usable))
-        clearInvocations(lightningService)
-
-        val wait = async { sut.waitForUsableChannels() }
-        runCurrent()
-
-        assertTrue(wait.isCompleted)
-        assertTrue(sut.canSend(1000uL))
-        verify(lightningService, never()).balances
-    }
-
-    @Test
-    fun `waitForUsableChannels polls until a channel is usable and stops at the timeout otherwise`() = test {
-        val notUsable = createChannelDetails().copy(isChannelReady = true, isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(notUsable))
-        startNodeForTesting()
-
-        val wait = async { sut.waitForUsableChannels() }
-        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY * 3)
-        assertFalse(wait.isCompleted)
-
-        whenever(lightningService.channels).thenReturn(
-            listOf(notUsable.copy(isUsable = true, nextOutboundHtlcLimitMsat = 2_000_000u)),
-        )
-        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY)
-        testScheduler.runCurrent()
-        assertTrue(wait.isCompleted)
-
-        whenever(lightningService.channels).thenReturn(listOf(notUsable))
-        sut.syncState()
-        val timedOut = async { sut.waitForUsableChannels() }
-        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT - 1.milliseconds)
-        assertFalse(timedOut.isCompleted)
-        testScheduler.advanceTimeBy(1.milliseconds)
-        testScheduler.runCurrent()
-        assertTrue(timedOut.isCompleted)
     }
 
     @Test
@@ -5422,6 +3673,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
         )
@@ -5889,6 +4141,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             profileRemovalStore = profileRemovalStore,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
@@ -6292,6 +4545,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
         )
@@ -6369,6 +4623,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
         )
@@ -6457,6 +4712,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
+            storedPayments = storedPayments,
             nodeStopWork = nodeStopWork,
             onchainStarter = { onchainStarter },
         )
@@ -7589,91 +5845,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertNotNull(result)
         assertEquals(3, result.size)
         assertEquals(mockUtxos, result)
-    }
-
-    @Test
-    fun `estimateRoutingFees should fail when node is not running`() = test {
-        val result = sut.estimateRoutingFees("lnbc1u1p0abcde")
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `a fee estimate spark pays needs no running node`() = test {
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.estimateFeeSats("bolt11", 1_000uL)).thenReturn(Result.success(3uL))
-
-        assertEquals(3uL, sut.estimateRoutingFeesForAmount("bolt11", 1_000uL).getOrThrow())
-        verify(lightningService, never()).estimateRoutingFeesForAmount(any(), any())
-    }
-
-    @Test
-    fun `estimateRoutingFees should succeed when node is running`() = test {
-        startNodeForTesting()
-        val testBolt11 = "lnbc1u1p0abcde"
-        val expectedFeesSats = 50uL
-
-        whenever(lightningService.estimateRoutingFees(testBolt11))
-            .thenReturn(Result.success(expectedFeesSats))
-
-        val result = sut.estimateRoutingFees(testBolt11)
-
-        assertTrue(result.isSuccess)
-        assertEquals(expectedFeesSats, result.getOrNull())
-        verify(lightningService).estimateRoutingFees(testBolt11)
-    }
-
-    @Test
-    fun `estimateRoutingFees should handle service failure`() = test {
-        startNodeForTesting()
-        val testBolt11 = "lnbc1u1p0abcde"
-        val serviceError = RuntimeException("Service error")
-
-        whenever(lightningService.estimateRoutingFees(testBolt11))
-            .thenReturn(Result.failure(serviceError))
-
-        val result = sut.estimateRoutingFees(testBolt11)
-
-        assertTrue(result.isFailure)
-        assertEquals(serviceError, result.exceptionOrNull())
-    }
-
-    @Test
-    fun `estimateRoutingFeesForAmount should fail when node is not running`() = test {
-        val result = sut.estimateRoutingFeesForAmount("lnbc1u1p0abcde", 1000uL)
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `estimateRoutingFeesForAmount should succeed when node is running`() = test {
-        startNodeForTesting()
-        val testBolt11 = "lnbc1u1p0abcde"
-        val testAmount = 1000uL
-        val expectedFeesSats = 25uL
-
-        whenever(lightningService.estimateRoutingFeesForAmount(testBolt11, testAmount))
-            .thenReturn(Result.success(expectedFeesSats))
-
-        val result = sut.estimateRoutingFeesForAmount(testBolt11, testAmount)
-
-        assertTrue(result.isSuccess)
-        assertEquals(expectedFeesSats, result.getOrNull())
-        verify(lightningService).estimateRoutingFeesForAmount(testBolt11, testAmount)
-    }
-
-    @Test
-    fun `estimateRoutingFeesForAmount should handle service failure`() = test {
-        startNodeForTesting()
-        val testBolt11 = "lnbc1u1p0abcde"
-        val testAmount = 1000uL
-        val serviceError = RuntimeException("Service error")
-
-        whenever(lightningService.estimateRoutingFeesForAmount(testBolt11, testAmount))
-            .thenReturn(Result.failure(serviceError))
-
-        val result = sut.estimateRoutingFeesForAmount(testBolt11, testAmount)
-
-        assertTrue(result.isFailure)
-        assertEquals(serviceError, result.exceptionOrNull())
     }
 
     @Test

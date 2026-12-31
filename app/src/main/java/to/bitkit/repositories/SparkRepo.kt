@@ -637,8 +637,8 @@ class SparkRepo @Inject constructor(
             .getOrDefault(false)
 
     /**
-     * Whether this Spark wallet made [bolt11], with [paymentHash] in hex, so it can be paid without the node. Unlike
-     * [isOwnInvoice], an unreadable cache counts as not made here, so a node invoice is never shown as payable.
+     * Whether this Spark wallet made [bolt11], with [paymentHash] in hex, so it can be paid. Unlike [isOwnInvoice],
+     * an unreadable cache counts as not made here, so an invoice of the node is never shown as payable.
      */
     suspend fun madeInvoice(bolt11: String, paymentHash: String): Boolean = withContext(bgDispatcher) {
         val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, clock.now().epochSeconds) }
@@ -687,9 +687,8 @@ class SparkRepo @Inject constructor(
      * watch lists as an open send, until the watch drops it, Spark's list shows that attempt failed, or it is
      * [LinkGuards.OPEN_SEND_HOLD_SECS] old, when one Spark still does not list never reached it. A watch list that
      * cannot be read holds nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
-     * After a restore, a still-valid invoice created before it that the Spark
-     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], under the same rule as the
-     * node's send.
+     * After a restore, a still-valid invoice created before it that the Spark operators can't show unsent fails with
+     * [SparkError.RestoredInvoiceUnverified].
      */
     suspend fun payInvoice(
         bolt11: String,
@@ -731,9 +730,9 @@ class SparkRepo @Inject constructor(
                 // the operators return the transfer it committed, if any.
                 is SparkLightningSend.Found if earlier.status == PaymentStatus.PENDING ->
                     if (!isKeyedHold(paymentHash)) throw PaymentPendingException(paymentHash)
-                // Spark's list, synced or unreadable, can lack a send it made before the restore, as on the node's
-                // path, so the operators decide. Before Spark syncs, its list can lack an earlier attempt they show
-                // failed, so that one is refused too.
+                // Spark's list, synced or unreadable, can lack a send it made before the restore, so the operators
+                // decide. Before Spark syncs, its list can lack an earlier attempt they show failed, so that one is
+                // refused too.
                 else -> refuseUnverifiedRestoredInvoice(
                     bolt11,
                     invoice.timestamp.toEpochSeconds(),
@@ -2762,103 +2761,15 @@ class SparkRepo @Inject constructor(
     }
 
     /**
-     * Spark's pending or paid send of [bolt11], matched by the invoice or its [paymentHash], so the node never pays it
-     * again; a send still inside Spark's send call is pending. Null when Spark's send failed or none is known.
-     * While Spark can't list its payments, a send it started for [paymentHash] counts as pending, since it may be live.
-     * After a restore, an invoice created before it ([invoiceCreatedAt] in epoch seconds, null when unknown) and not
-     * yet expired ([invoiceExpiresAt], null when unknown) that Spark hasn't listed as pending or paid is refused with
-     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, as Spark's list can lack its
-     * sends after a restore.
-     */
-    suspend fun earlierLightningSend(
-        bolt11: String,
-        paymentHash: String?,
-        invoiceCreatedAt: Long? = null,
-        invoiceExpiresAt: Long? = null,
-    ): EarlierSend? =
-        withContext(bgDispatcher) {
-            // A caller asking for the invoice again waits for its outcome, also for a send settled while closed.
-            paymentHash?.lowercase()?.let { holdRestoreMutex.withLock { restoredAtStart.remove(it) } }
-            val recordsBefore = sendRecords.get()
-            val keptUncertain = cacheStore.data.first().sparkUncertainSends.keys
-            val isOfInvoice = { send: Map.Entry<String, String> ->
-                send.value.equals(bolt11, ignoreCase = true) || send.key == paymentHash?.lowercase()
-            }
-            sendsInFlight.entries.firstOrNull(isOfInvoice)?.let { return@withContext EarlierSend.Pending(it.key) }
-            // A retry started, or recorded, while the listing below is read may still be pending, as may a send whose
-            // outcome Spark didn't report until a sync settles it.
-            val retried = {
-                sendsInFlight.entries.firstOrNull(isOfInvoice)?.key
-                    ?: paymentHash?.lowercase()?.takeIf {
-                        it in recordedSince(recordsBefore) || uncertainSends.containsKey(it) || it in keptUncertain
-                    }
-            }
-            val unlisted = unexpiredStartedSends()
-            // Before Spark's first sync its local list can be empty although a restored send is live.
-            val payments = if (sparkService.isSupported && canListPayments()) {
-                runSuspendCatching { listPayments() }
-                    .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
-                    .getOrNull()
-            } else {
-                null
-            }
-            if (payments == null) {
-                startedSend(paymentHash)?.let { return@withContext EarlierSend.Pending(it) }
-                openOnWatch(paymentHash, local = null)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
-                return@withContext null
-            }
-            seedSendHashes(payments)
-            val send = payments
-                .latestSend {
-                    it.invoice.equals(bolt11, ignoreCase = true) ||
-                        it.htlcDetails.paymentHash.equals(paymentHash, ignoreCase = true)
-                }
-            if (send == null) {
-                (retried() ?: paymentHash?.lowercase()?.takeIf { it in unlisted })
-                    ?.let { return@withContext EarlierSend.Pending(it) }
-                openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
-                return@withContext null
-            }
-            if (send.status == PaymentStatus.FAILED) {
-                retried()?.let { return@withContext EarlierSend.Pending(it) }
-                openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
-            }
-            val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
-            when (send.status) {
-                PaymentStatus.PENDING -> EarlierSend.Pending(hash)
-                PaymentStatus.COMPLETED -> EarlierSend.Paid(hash)
-                PaymentStatus.FAILED -> null
-            }
-        }
-
-    /**
-     * The paired watch's open send of [paymentHash] as pending, so the node does not pay an invoice the watch may be
-     * paying under a key Spark does not list yet, as the Spark path refuses it too; null when the watch has none.
-     */
-    private suspend fun openOnWatch(paymentHash: String?, local: List<Payment>?): EarlierSend? {
-        val hash = paymentHash?.takeIf { isOpenOnWatch(it, local) } ?: return null
-        Logger.info("Skipped node send of '$hash', open on the watch", context = TAG)
-        return EarlierSend.Pending(hash.lowercase())
-    }
-
-    /** Whether a node send needs its invoice's times for the checks after a restore in [earlierLightningSend]. */
-    suspend fun holdsRestoredInvoices(): Boolean {
-        return cacheStore.data.first().sparkRestoredAt != null
-    }
-
-    /**
-     * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when
-     * created before the restore and not yet expired, or when its times are unknown, is refused with
+     * The rule after a restore, as Spark's list can lack a send it made before it: [bolt11], when created before the
+     * restore and not yet expired, or when its times are unknown, is refused with
      * [SparkError.RestoredInvoiceUnverified] unless [isUnsentPerOperators].
      */
     private suspend fun refuseUnverifiedRestoredInvoice(
         bolt11: String,
         invoiceCreatedAt: Long?,
         invoiceExpiresAt: Long?,
-        isFailedUnsent: Boolean = true,
+        isFailedUnsent: Boolean,
     ) {
         val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return
         val isHeld = sparkService.isSupported &&
@@ -2875,7 +2786,7 @@ class SparkRepo @Inject constructor(
      * asked. A failed one counts as unsent when [isFailedUnsent], as they show it failed only once every attempt at the
      * hash was returned.
      */
-    private suspend fun isUnsentPerOperators(bolt11: String, isFailedUnsent: Boolean = true): Boolean {
+    private suspend fun isUnsentPerOperators(bolt11: String, isFailedUnsent: Boolean): Boolean {
         if (!sparkService.isConnected) return false
         val status = runSuspendCatching { sparkService.lightningSendStatus(bolt11) }
             .onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
@@ -2894,7 +2805,7 @@ class SparkRepo @Inject constructor(
     /** Whether a Spark send of [paymentHash] is inside its send call, before or after its records are written. */
     fun isSendInFlight(paymentHash: String): Boolean = sendsInFlight.containsKey(paymentHash.lowercase())
 
-    /** The count of sends recorded so far, read before a node send's checks for [hasRecordedSendSince]. */
+    /** The count of sends recorded so far, read before a send's checks for [hasRecordedSendSince]. */
     fun sendRecordMark(): Long = sendRecords.get()
 
     /** Whether a send of [paymentHash] was recorded after [sendRecordMark] read [records]. */
@@ -2911,11 +2822,6 @@ class SparkRepo @Inject constructor(
         return cache.sparkSendHashes.filterTo(mutableSetOf()) { hash ->
             cache.sparkSendExpiries[hash]?.let { it > now } == true
         }
-    }
-
-    private suspend fun startedSend(paymentHash: String?): String? {
-        val hash = paymentHash?.lowercase() ?: return null
-        return hash.takeIf { it in cacheStore.data.first().sparkSendHashes }
     }
 
     private fun List<Payment>.latestSend(paymentHash: String): Payment? =
@@ -2989,7 +2895,7 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
     }
 
-    /** Keeps Spark's pending and paid sends once, from a list read after it synced, so a restart holds the node off. */
+    /** Keeps Spark's pending and paid sends once, from a list read after it synced. */
     private suspend fun seedSendHashes(payments: List<Payment>) {
         if (cacheStore.data.first().sparkHistoryUnseededSince == null) return
         val sends = payments
@@ -3098,8 +3004,8 @@ class SparkRepo @Inject constructor(
             listed = payments.mapNotNullTo(mutableSetOf()) { it.sendHash()?.lowercase() },
             live = live,
         )
-        // A send that failed, also while the app was closed, no longer holds the node off its invoice, unless a
-        // retry of it is still live.
+        // A send that failed, also while the app was closed, no longer holds its invoice, unless a retry of
+        // it is still live.
         val failed = payments.mapNotNull { it.sendHash(PaymentStatus.FAILED) }.distinct()
             .filter { payments.latestSend(it)?.status == PaymentStatus.FAILED }
         if (failed.isEmpty()) return
