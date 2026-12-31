@@ -2490,6 +2490,36 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a prepared attempt with a payment hash is looked up before a reconciliation settles it`() = test {
+        val request = fixtures.paymentRequest()
+        val ids = listOf("paid", "failed", "pending", "may-be-paid", "no-hash", "no-entry")
+        val hashes = ids.take(4).withIndex().associate { (index, id) -> id to "$index".repeat(64) }
+        accountingState = fixtures.accountingState(
+            requiresReconciliation = true,
+            occurrences = ids.map { occurrence(it, PaymentExecutionStatus.PREPARED) },
+        )
+        seedJournal(
+            *ids.dropLast(1).map { journalEntry(it, request, Stage.PREPARED, paymentHash = hashes[it]) }.toTypedArray(),
+        )
+        paymentStates[hashes.getValue("paid")] = PaymentState.SUCCEEDED
+        paymentStates[hashes.getValue("failed")] = PaymentState.FAILED
+        paymentStates[hashes.getValue("pending")] = PaymentState.PENDING
+        whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(false)
+
+        sut.ensureReconciled(identity)
+
+        assertEquals(
+            listOf(
+                PaymentOutcomeReport("paid", PaymentOutcome.SUCCEEDED),
+                PaymentOutcomeReport("failed", PaymentOutcome.FAILED),
+                PaymentOutcomeReport("no-hash", PaymentOutcome.FAILED),
+                PaymentOutcomeReport("no-entry", PaymentOutcome.FAILED),
+            ),
+            reconciliations.single().outcomes,
+        )
+    }
+
+    @Test
     fun `admission uses the injected clock for the monthly window`() = test {
         accountingState = stateNearTheMonthlyCap()
         now = Instant.parse("2026-10-02T12:00:00Z")

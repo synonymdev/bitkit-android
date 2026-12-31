@@ -767,6 +767,25 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no backup is made from a wallet whose local data may be half erased`() = runTest {
+        whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(RuntimeException("storage failed")))
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isFailure)
+
+        verify(onchainWallet).wipe(0)
+        verify(backupRepo, never()).startObservingBackups()
+
+        // The next run stops earlier, on the data the first one left
+        whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
+        val attemptId = assertNotNull(profileRemovalStore.pendingAttempt())
+        val retry = sut.invoke(resetWalletState = {}, onSuccess = {}, expectedPendingAttemptId = attemptId)
+
+        assertTrue(retry.isFailure)
+        verify(onchainWallet).wipe(0)
+        verify(backupRepo, never()).startObservingBackups()
+    }
+
+    @Test
     fun `cancellation while stopping preserves prior recovery scope without arming a fresh wipe`() = test {
         for (pending in listOf(null, UUID.randomUUID().toString())) {
             if (pending != null) profileRemovalStore.withAccess(pending) { profileRemovalStore.begin(pending) }

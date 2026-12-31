@@ -5,11 +5,13 @@ import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.AppDb
@@ -156,13 +158,20 @@ class WipeWalletUseCase @Inject constructor(
                 lightningRepo.setWiping(false)
                 onchainStarter.setWiping(false)
                 backupRepo.setWiping(false)
-                if (!credentialsMayBeErased) backupRepo.startObservingBackups()
+                if (!credentialsMayBeErased && !isLocalCleanupBegun()) backupRepo.startObservingBackups()
             }
             wipeMutex.unlock()
         }
         return result.onFailure {
             Logger.error("Failed to wipe wallet", it, context = TAG)
         }
+    }
+
+    /** Whether this or an earlier run may have erased local data. A backup taken then would replace a whole one. */
+    private suspend fun isLocalCleanupBegun(): Boolean = withContext(NonCancellable) {
+        runSuspendCatching { profileRemovalStore.pendingState() }
+            .map { it.scope != ProfileRemovalScope.PROFILE && it.localCleanupStarted }
+            .getOrDefault(true)
     }
 
     private suspend fun cleanupRemote() {

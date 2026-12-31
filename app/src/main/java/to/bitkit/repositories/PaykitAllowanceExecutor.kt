@@ -187,15 +187,11 @@ class PaykitAllowancePayer @Inject constructor(
     }
 
     /**
-     * Whether a send started at [startedAt] that nothing knows was never made, so its request can be paid again. The
-     * node of an earlier version can have made it unseen when the wallet was restored since, as the backup can lack
-     * it, or when that version kept no hashes of its sends. The payee's next invoice would then pay it once more.
+     * Whether a send started at [startedAt] that nothing knows was never made, so its request can be paid again. When
+     * it would not be on record, the payee's next invoice would pay it once more.
      */
-    suspend fun isUnknownSendUnsent(startedAt: Instant): Boolean = runSuspendCatching {
-        val cache = cacheStore.data.first()
-        val knownSince = cache.sparkRestoredAt ?: if (cache.ldkSendHashesSeeded) 0L else cache.sparkOnlySince
-        knownSince != null && startedAt.epochSeconds > knownSince
-    }.getOrDefault(false)
+    suspend fun isUnknownSendUnsent(startedAt: Instant): Boolean =
+        runSuspendCatching { cacheStore.data.first().recordsSends(startedAt.epochSeconds) }.getOrDefault(false)
 
     /**
      * The state of an outbound payment, null when nothing knows it. Pending while Spark cannot list its payments, so
@@ -604,7 +600,11 @@ class PaykitAllowanceExecutor @Inject constructor(
         attempt: PaymentAttemptRecord,
         journal: Map<String, JournalEntry>,
     ): PaymentOutcome? = when (attempt.status) {
-        PaymentExecutionStatus.PREPARED -> PaymentOutcome.FAILED
+        // A ledger restored from a backup can be older than the send its journal entry has the hash of.
+        PaymentExecutionStatus.PREPARED -> {
+            val entry = journal[attempt.attemptId]?.takeIf { it.paymentHash != null }
+            if (entry == null) PaymentOutcome.FAILED else journalOutcome(entry)
+        }
         PaymentExecutionStatus.SUCCEEDED, PaymentExecutionStatus.FAILED -> null
         PaymentExecutionStatus.SUBMITTED, PaymentExecutionStatus.UNKNOWN -> journal[attempt.attemptId]
             ?.let { journalOutcome(it) }

@@ -2,9 +2,11 @@ package to.bitkit.repositories
 
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
+import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.flow.first
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.services.CoreService
@@ -60,19 +62,19 @@ class StoredLightningPayments @Inject constructor(
     /**
      * What the wallet knows of its send of [paymentHash], with [spark] as Spark's record of it. A row beside a send
      * that Spark lists is of that send, unless it is paid. Pending is anything that can have gone out: also a send
-     * Spark cannot tell of, a kept hash, whether or not its invoice expired, and what cannot be read. On a restored
-     * wallet a failed row alone tells nothing: it can be of an earlier attempt, and the backup can lack the last one.
+     * Spark cannot tell of, a kept hash, whether or not its invoice expired, and what cannot be read. A failed row
+     * alone tells nothing where a later attempt can be missing, see [AppCacheData.isFailedRowFinal].
      */
     suspend fun send(paymentHash: String, spark: SparkLightningSend): LightningSend {
-        val row = row(paymentHash)
-        val stored = row.getOrNull()
+        val activity = sentActivity(paymentHash)
+        val stored = activity.getOrNull().toStored()
         val found = spark as? SparkLightningSend.Found
         val state = when {
             stored is StoredLightningPayment.Paid || found?.status == SparkPaymentStatus.COMPLETED ->
                 PaymentState.SUCCEEDED
-            row.isFailure || spark == SparkLightningSend.Unavailable || isKept(paymentHash) -> PaymentState.PENDING
+            activity.isFailure || spark == SparkLightningSend.Unavailable || isKept(paymentHash) -> PaymentState.PENDING
             found != null -> found.status.toPaymentState()
-            stored == StoredLightningPayment.Failed && isRestored() -> null
+            stored == StoredLightningPayment.Failed && !isFailedRowFinal(activity.getOrNull()) -> null
             else -> stored?.toPaymentState()
         }
         return LightningSend(
@@ -101,7 +103,8 @@ class StoredLightningPayments @Inject constructor(
                     PaymentState.SUCCEEDED
                 hash in kept -> PaymentState.PENDING
                 sparkStatus != null -> sparkStatus.toPaymentState()
-                else -> row?.status?.takeUnless { it == PaymentState.FAILED && cache.sparkRestoredAt != null }
+                row?.status == PaymentState.FAILED && !cache.isFailedRowFinal(row.timestamp.toLong()) -> null
+                else -> row?.status
             }
             // The amount of a failed row is of an attempt that did not pay
             val amountSats = row?.takeIf { it.status != PaymentState.FAILED || sparkStatus != null }?.value
@@ -116,19 +119,16 @@ class StoredLightningPayments @Inject constructor(
     }.onFailure { Logger.warn("Failed to read the received activity of '$paymentHash'", it, context = TAG) }
         .getOrDefault(false)
 
-    private suspend fun row(paymentHash: String): Result<StoredLightningPayment> = runSuspendCatching {
-        val row = (coreService.activity.getActivity(paymentHash.lowercase()) as? Activity.Lightning)?.v1
+    private suspend fun row(paymentHash: String): Result<StoredLightningPayment> =
+        sentActivity(paymentHash).map { it.toStored() }
+
+    private suspend fun sentActivity(paymentHash: String): Result<LightningActivity?> = runSuspendCatching {
+        (coreService.activity.getActivity(paymentHash.lowercase()) as? Activity.Lightning)?.v1
             ?.takeIf { it.txType == PaymentType.SENT }
-        when (row?.status) {
-            null -> StoredLightningPayment.NotKnown
-            PaymentState.SUCCEEDED -> StoredLightningPayment.Paid(row.value, row.fee, row.preimage)
-            PaymentState.PENDING -> StoredLightningPayment.Pending
-            PaymentState.FAILED -> StoredLightningPayment.Failed
-        }
     }.onFailure { Logger.warn("Failed to read the activity of '$paymentHash'", it, context = TAG) }
 
-    private suspend fun isRestored(): Boolean =
-        runSuspendCatching { cacheStore.data.first().sparkRestoredAt != null }.getOrDefault(true)
+    private suspend fun isFailedRowFinal(row: LightningActivity?): Boolean = row != null &&
+        runSuspendCatching { cacheStore.data.first().isFailedRowFinal(row.timestamp.toLong()) }.getOrDefault(false)
 
     private suspend fun isKept(paymentHash: String): Boolean =
         runSuspendCatching { paymentHash.lowercase() in cacheStore.data.first().ldkSendHashes }
@@ -161,6 +161,13 @@ data class LightningSend(
     val amountSats: ULong? = null,
     val preimage: String? = null,
 )
+
+private fun LightningActivity?.toStored(): StoredLightningPayment = when (this?.status) {
+    null -> StoredLightningPayment.NotKnown
+    PaymentState.SUCCEEDED -> StoredLightningPayment.Paid(value, fee, preimage)
+    PaymentState.PENDING -> StoredLightningPayment.Pending
+    PaymentState.FAILED -> StoredLightningPayment.Failed
+}
 
 private fun SparkPaymentStatus.toPaymentState() = when (this) {
     SparkPaymentStatus.COMPLETED -> PaymentState.SUCCEEDED

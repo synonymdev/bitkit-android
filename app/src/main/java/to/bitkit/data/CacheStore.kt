@@ -475,6 +475,22 @@ data class AppCacheData(
      */
     val sparkRestoredAt: Long? = null,
 ) {
+    /**
+     * Whether a send started at [epochSeconds] would be on record here. The node of an earlier version can have made
+     * it unseen when the wallet was restored since, as the backup can lack it, or when that version kept no hashes of
+     * its sends.
+     */
+    fun recordsSends(epochSeconds: Long): Boolean {
+        val knownSince = sparkRestoredAt ?: if (ldkSendHashesSeeded) 0L else sparkOnlySince
+        return knownSince != null && epochSeconds > knownSince
+    }
+
+    /**
+     * Whether a failed activity from [epochSeconds] alone tells that its payment failed. It can be of an earlier
+     * attempt than the last one, which on a restored wallet can be missing whenever the activity was written.
+     */
+    fun isFailedRowFinal(epochSeconds: Long): Boolean = sparkRestoredAt == null && recordsSends(epochSeconds)
+
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
 

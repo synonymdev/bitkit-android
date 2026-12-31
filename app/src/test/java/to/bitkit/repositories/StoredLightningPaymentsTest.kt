@@ -32,6 +32,7 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val coreService = mock<CoreService> { on { activity } doReturn activityService }
     private val cacheData = MutableStateFlow(AppCacheData())
+    private var rowTime = NOW - 1
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val sut = StoredLightningPayments(
         coreService = coreService,
@@ -179,6 +180,23 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed row older than this version tells nothing where no node sends were kept`() = test {
+        store(PaymentState.FAILED, isSeeded = false)
+        assertNull(sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(listOf(LightningSend(HASH, state = null)), sut.sends(emptyMap()))
+        assertEquals(PaymentState.FAILED, sut.send(HASH, sparkFailed).state)
+
+        rowTime = NOW + 1
+        store(PaymentState.FAILED, isSeeded = false)
+        assertEquals(PaymentState.FAILED, sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(PaymentState.FAILED, sut.sends(emptyMap()).single().state)
+
+        // On a restored wallet also a new row can hide an earlier send that the backup lacks
+        store(PaymentState.FAILED, restoredAt = NOW)
+        assertNull(sut.send(HASH, SparkLightningSend.NotFound).state)
+    }
+
+    @Test
     fun `the sends are the stored ones, the kept ones and those of spark, once each`() = test {
         store(PaymentState.SUCCEEDED, kept = listOf("kept"))
 
@@ -241,14 +259,21 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
         kept: List<String> = emptyList(),
         type: PaymentType = PaymentType.SENT,
         restoredAt: Long? = null,
+        isSeeded: Boolean = true,
     ) {
-        cacheData.value = AppCacheData(ldkSendHashes = kept, sparkRestoredAt = restoredAt)
+        cacheData.value = AppCacheData(
+            ldkSendHashes = kept,
+            ldkSendHashesSeeded = isSeeded,
+            sparkOnlySince = NOW,
+            sparkRestoredAt = restoredAt,
+        )
         val activity = row?.let { state ->
             val payment = mock<LightningActivity> {
                 on { id } doReturn HASH
                 on { txType } doReturn type
                 on { status } doReturn state
                 on { value } doReturn 1_000uL
+                on { timestamp } doReturn rowTime.toULong()
                 on { fee } doReturn 2uL
                 on { preimage } doReturn null
             }
