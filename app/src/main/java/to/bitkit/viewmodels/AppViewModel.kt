@@ -343,6 +343,7 @@ import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -6303,7 +6304,7 @@ class AppViewModel @Inject constructor(
             }
         }
         val hardwareCodeInvoice = if (hardwareWalletId != null) decodeBolt11Param(invoice.params) else null
-        val earlier = hardwareCodeInvoice?.earlierSend(asksQuickPay = true)?.getOrNull()
+        val earlier = hardwareCodeInvoice?.earlierSend(forHardware = true)?.getOrNull()
         if (hardwareWalletId != null) requireCurrentPaymentPreparation(walletGeneration)
         requireHardwareSend()
         if (earlier != null) return refuseHardwareSend(session, visit, earlier)
@@ -7970,11 +7971,16 @@ class AppViewModel @Inject constructor(
 
     /**
      * The Lightning payment of the invoice that went through or still can. Fails when that can't be told, also within
-     * [EARLIER_SEND_TIMEOUT]. With [asksQuickPay] one that QuickPay still has open is pending too.
+     * [EARLIER_SEND_TIMEOUT]. For a hardware wallet that pays, [forHardware], one that QuickPay still has open is
+     * pending too, and so is one that the node was given and can't tell the end of, unless it is known to have failed.
      */
-    private suspend fun LightningInvoice.earlierSend(asksQuickPay: Boolean = false): Result<EarlierSend?> {
+    private suspend fun LightningInvoice.earlierSend(forHardware: Boolean = false): Result<EarlierSend?> {
+        val hash = paymentHash.toHex()
+        val isActivityFailed = AtomicBoolean()
         // Left behind at the limit, as the node's list can't be stopped while it is read.
-        val asked = viewModelScope.async(bgDispatcher) { askEarlierSend(asksQuickPay) }
+        val asked = viewModelScope.async(bgDispatcher) {
+            askEarlierSend(asksQuickPay = forHardware, onFailedActivity = { isActivityFailed.set(true) })
+        }
         val told = try {
             withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
                 ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
@@ -7982,8 +7988,11 @@ class AppViewModel @Inject constructor(
             asked.cancel()
         }
         if (told.getOrNull() != null) return told
+        val isNodeSendOpen = forHardware && told.isFailure &&
+            lightningRepo.isNodeSendOpen(hash, wasFailed = failedByEvent[hash] ?: isActivityFailed.get())
         // It can go through, or be found pending, while it is looked for.
-        return recordedSend(paymentHash.toHex())?.let { Result.success(it) } ?: told
+        val known = recordedSend(hash) ?: EarlierSend.Pending(hash).takeIf { isNodeSendOpen }
+        return known?.let { Result.success(it) } ?: told
     }
 
     /** The payment of the invoice with [paymentHash] by what the app itself recorded since it started. */
@@ -7995,7 +8004,10 @@ class AppViewModel @Inject constructor(
     }
 
     /** What the app knows itself comes first, as the rails can take too long to tell. */
-    private suspend fun LightningInvoice.askEarlierSend(asksQuickPay: Boolean): Result<EarlierSend?> {
+    private suspend fun LightningInvoice.askEarlierSend(
+        asksQuickPay: Boolean,
+        onFailedActivity: () -> Unit,
+    ): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
         recordedSend(hash)?.let { return Result.success(it) }
         val activity = activityRepo.getActivity(hash)
@@ -8003,7 +8015,8 @@ class AppViewModel @Inject constructor(
         when (sent?.status) {
             PaymentState.SUCCEEDED -> return Result.success(EarlierSend.Paid(hash))
             PaymentState.PENDING -> return Result.success(EarlierSend.Pending(hash))
-            PaymentState.FAILED, null -> Unit
+            PaymentState.FAILED -> onFailedActivity()
+            null -> Unit
         }
         if (asksQuickPay) {
             val isOpen = runSuspendCatching { hasOpenQuickPay() }
@@ -9568,7 +9581,7 @@ class AppViewModel @Inject constructor(
         val visit = sendVisit
         if (isSendReplaced(session)) return false
         val invoice = _sendUiState.value.hardwareCodeInvoice ?: return true
-        val earlier = invoice.earlierSend(asksQuickPay = true).getOrNull()
+        val earlier = invoice.earlierSend(forHardware = true).getOrNull()
         if (earlier != null) refuseHardwareSend(session, visit, earlier)
         return earlier == null && !isSendOver(session, visit)
     }

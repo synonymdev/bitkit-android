@@ -2696,6 +2696,19 @@ class LightningRepo @Inject constructor(
     /** Whether Spark told the send of [paymentHash] as paid in this launch, which it does before its event. */
     fun isToldPaidBySpark(paymentHash: String): Boolean = sparkRepo.isToldPaid(paymentHash)
 
+    /**
+     * Whether the node was given a send of [paymentHash] that can still go through, or did, by its kept sends. Those
+     * hold a failed one until the node lists it, so one known to have failed, [wasFailed], counts only while in flight.
+     */
+    suspend fun isNodeSendOpen(paymentHash: String, wasFailed: Boolean): Boolean {
+        val key = paymentHash.lowercase()
+        if (ldkSendsInFlight.containsKey(key)) return true
+        if (wasFailed) return false
+        return runSuspendCatching { key in cacheStore.data.first().ldkSendHashes }
+            .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
     /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
     private suspend fun knownSparkSend(bolt11: String, paymentHash: String): EarlierSend? =
         // The address of its code, which is paid instead, doesn't expire with it.

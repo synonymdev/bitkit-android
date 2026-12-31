@@ -4402,6 +4402,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send the node was given is open while kept unless it failed and while in flight`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("h"))))
+        sut = repoWith(store)
+        assertTrue(sut.isNodeSendOpen("H", wasFailed = false))
+        assertFalse(sut.isNodeSendOpen("h", wasFailed = true))
+        assertFalse(sut.isNodeSendOpen("other", wasFailed = false))
+
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        val queued = CompletableDeferred<String>()
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            queued.await()
+        }
+        val retry = launch { sut.payInvoice("h") }
+        runCurrent()
+        assertTrue(sut.isNodeSendOpen("h", wasFailed = true), "The retry is still under way")
+        queued.complete("h")
+        retry.join()
+        assertFalse(sut.isNodeSendOpen("h", wasFailed = true))
+    }
+
+    @Test
     fun `a node send of an invoice spark admitted is refused at submission`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
         sut = repoWith(store)
