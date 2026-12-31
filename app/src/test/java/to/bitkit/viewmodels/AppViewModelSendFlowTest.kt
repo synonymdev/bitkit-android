@@ -7967,6 +7967,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         isPending = false
+        var isToldPaid = false
+        whenever(lightningRepo.isToldPaidBySpark(hash)).thenAnswer { isToldPaid }
+        answer = {
+            isToldPaid = true
+            awaitCancellation()
+        }
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+        assertEquals(EarlierSend.Paid(hash), sut.sendUiState.value.refusedByEarlierSend, "told by Spark")
+        sut.onEarlierSendRead()
+        advanceUntilIdle()
+
+        isToldPaid = false
         answer = {
             val details = NewTransactionSheetDetails(
                 type = NewTransactionSheetType.LIGHTNING,
@@ -7979,7 +7992,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         sut.onScanResult(uri)
         advanceUntilIdle()
-        assertEquals(EarlierSend.Paid(hash), sut.sendUiState.value.refusedByEarlierSend)
+        assertEquals(EarlierSend.Paid(hash), sut.sendUiState.value.refusedByEarlierSend, "told by its screen")
     }
 
     @Test

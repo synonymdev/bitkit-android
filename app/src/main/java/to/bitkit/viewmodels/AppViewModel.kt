@@ -7989,6 +7989,7 @@ class AppViewModel @Inject constructor(
     /** The payment of the invoice with [paymentHash] by what the app itself recorded since it started. */
     private fun recordedSend(paymentHash: String): EarlierSend? = when {
         synchronized(processedPaymentsLock) { paymentHash in processedPayments } -> EarlierSend.Paid(paymentHash)
+        lightningRepo.isToldPaidBySpark(paymentHash) -> EarlierSend.Paid(paymentHash)
         pendingPaymentRepo.isPending(paymentHash) -> EarlierSend.Pending(paymentHash)
         else -> null
     }

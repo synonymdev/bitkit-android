@@ -2693,6 +2693,9 @@ class LightningRepo @Inject constructor(
         Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
     }
 
+    /** Whether Spark told the send of [paymentHash] as paid in this launch, which it does before its event. */
+    fun isToldPaidBySpark(paymentHash: String): Boolean = sparkRepo.isToldPaid(paymentHash)
+
     /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
     private suspend fun knownSparkSend(bolt11: String, paymentHash: String): EarlierSend? =
         // The address of its code, which is paid instead, doesn't expire with it.
