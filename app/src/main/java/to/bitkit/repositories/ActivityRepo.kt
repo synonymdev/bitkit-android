@@ -48,6 +48,8 @@ import to.bitkit.ext.walletId
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainEventPump
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
 import to.bitkit.services.withSettledUsdtDelivery
@@ -55,6 +57,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.TimeoutException
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -69,10 +72,11 @@ class ActivityRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val coreService: CoreService,
     private val lightningRepo: LightningRepo,
-    private val blocktankRepo: BlocktankRepo,
     private val cacheStore: CacheStore,
     private val transferRepo: TransferRepo,
     private val clock: Clock,
+    private val onchainEventPump: Provider<OnchainEventPump>,
+    private val onchainStarter: Provider<OnchainWalletStarter>,
 ) {
     val isSyncingLdkNodePayments = MutableStateFlow(false)
     private val syncMutex = Mutex()
@@ -117,6 +121,16 @@ class ActivityRepo @Inject constructor(
         }.onFailure { Logger.warn("Failed to backfill Paykit activity contacts", it, context = TAG) }
     }
 
+    /** Gives one received on-chain payment its contact, see [backfillPaykitContacts]. */
+    suspend fun attachPaykitContact(txid: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            if (coreService.activity.attachPaykitContact(txid)) notifyActivitiesChanged()
+        }.onFailure { Logger.warn("Failed to attach the contact of payment", it, context = TAG) }
+    }
+
+    /** The on-chain wallet wrote activities itself. */
+    fun onOnchainActivitiesWritten(tagsChanged: Boolean) = notifyActivitiesChanged(tagsChanged)
+
     suspend fun syncActivities(requireFresh: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
         var ownsSync = false
         val sync = syncMutex.withLock {
@@ -134,10 +148,16 @@ class ActivityRepo @Inject constructor(
         var cancellation: CancellationException? = null
         val result = try {
             runSuspendCatching {
-                syncLdkNodePayments().getOrThrow()
-                boostPendingActivities()
-                transferRepo.syncTransferStates().getOrThrow()
-                getAllAvailableTags().getOrNull()
+                val lightning = syncLdkNodePayments()
+                // Without the node its payments are missing, and the on-chain ones still get what is owed to them
+                val rest = runSuspendCatching {
+                    boostPendingActivities(canSyncAgain = lightning.isSuccess)
+                    transferRepo.syncTransferStates().getOrThrow()
+                    getAllAvailableTags().getOrNull()
+                }
+                // The node's failure is the one to tell: what else fails then can follow from it
+                lightning.getOrThrow()
+                rest.getOrThrow()
                 Unit
             }.onFailure { Logger.error("Failed to sync activities", it, context = TAG) }
         } catch (e: CancellationException) {
@@ -164,60 +184,12 @@ class ActivityRepo @Inject constructor(
         runSuspendCatching {
             coreService.activity.syncLdkNodePaymentsToActivities(
                 payments = { lightningRepo.getPayments().getOrThrow() },
-                channelIdsByTxId = ::findChannelsForPayments,
             )
             notifyActivitiesChanged()
         }.onFailure {
             Logger.error("Error syncing LDK payments:", it, context = TAG)
         }
     }
-
-    private suspend fun findChannelsForPayments(
-        payments: List<PaymentDetails>,
-    ): Map<String, String> = withContext(bgDispatcher) {
-        val channelIdsByTxId = mutableMapOf<String, String>()
-
-        payments.filter { it.kind is PaymentKind.Onchain }.forEach { payment ->
-            val kind = payment.kind as? PaymentKind.Onchain ?: return@forEach
-            val channelId = findChannelForTransaction(kind.txid, payment.direction)
-            if (channelId != null) {
-                channelIdsByTxId[kind.txid] = channelId
-            }
-        }
-
-        return@withContext channelIdsByTxId
-    }
-
-    private suspend fun findChannelForTransaction(
-        txid: String,
-        direction: PaymentDirection,
-    ): String? = if (direction == PaymentDirection.OUTBOUND) {
-        findOpenChannelForTransaction(txid)
-    } else {
-        findClosedChannelForTransaction(txid)
-    }
-
-    private fun findOpenChannelForTransaction(txid: String): String? = runCatching {
-        val channels = lightningRepo.lightningState.value.channels
-        if (channels.isEmpty()) return null
-
-        channels.firstOrNull { channel -> channel.fundingTxo?.txid == txid }
-            ?.channelId
-            ?: run {
-                val orders = blocktankRepo.blocktankState.value.orders
-                val matchingOrder = orders.firstOrNull { order ->
-                    order.payment?.onchain?.transactions?.any { it.txId == txid } == true
-                } ?: return null
-
-                val orderChannel = matchingOrder.channel ?: return null
-                channels.firstOrNull { it.fundingTxo?.txid == orderChannel.fundingTx.id }?.channelId
-            }
-    }.onFailure {
-        Logger.warn("Failed to find open channel for transaction: '$txid'", it, context = TAG)
-    }.getOrNull()
-
-    private suspend fun findClosedChannelForTransaction(txid: String): String? =
-        coreService.activity.findClosedChannelForTransaction(txid, null)
 
     suspend fun getOnchainActivityByTxId(
         txid: String,
@@ -480,12 +452,12 @@ class ActivityRepo @Inject constructor(
             var activity = findActivity()
             if (activity == null && retry) {
                 Logger.warn(
-                    "activity with paymentHashOrTxId:'$paymentHashOrTxId' not found, retrying after sync",
+                    "Activity not found, retrying after sync",
                     context = TAG
                 )
 
                 if (walletId == WalletScope.default) {
-                    lightningRepo.sync().onSuccess { Logger.debug("Syncing LN node SUCCESS", context = TAG) }
+                    if (type != ActivityFilter.LIGHTNING) onchainStarter.get().afterOwnTransaction()
                     syncActivities(requireFresh = true).onSuccess {
                         Logger.debug(
                             "Sync success, searching again the activity with paymentHashOrTxId:'$paymentHashOrTxId'",
@@ -502,7 +474,7 @@ class ActivityRepo @Inject constructor(
         }.onFailure {
             Logger.error(
                 "findActivityByPaymentId error " +
-                    "(paymentHashOrTxId:'$paymentHashOrTxId' type:'$type' txType:'$txType' walletId:'$walletId')",
+                    "(type:'$type' txType:'$txType' walletId:'$walletId')",
                 context = TAG,
             )
         }
@@ -555,7 +527,7 @@ class ActivityRepo @Inject constructor(
         runSuspendCatching {
             coreService.activity.getActivity(id, walletId)
         }.onFailure {
-            Logger.error("getActivity error for ID: $id", it, context = TAG)
+            Logger.error("getActivity error", it, context = TAG)
         }
     }
 
@@ -586,15 +558,14 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            if (syncLdkPayments) {
-                syncLdkNodePayments().getOrThrow()
-            }
+            // Without the node the activities that are stored already get their contact all the same
+            if (syncLdkPayments) syncLdkNodePayments()
 
             val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
             if (activity == null) {
                 Logger.warn(
-                    "Skipped setting contact for payment '$forPaymentId' because activity was not found",
+                    "Skipped setting contact for payment because activity was not found",
                     context = TAG,
                 )
                 return@runCatching
@@ -610,7 +581,7 @@ class ActivityRepo @Inject constructor(
             cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = false)
             updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
         }.onFailure {
-            Logger.error("Failed to set contact for payment '$forPaymentId'", it, context = TAG)
+            Logger.error("Failed to set contact for payment", it, context = TAG)
         }
     }
 
@@ -620,14 +591,13 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            if (syncLdkPayments) {
-                syncLdkNodePayments().getOrThrow()
-            }
+            // Without the node the activities that are stored already get their contact all the same
+            if (syncLdkPayments) syncLdkNodePayments()
 
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
             if (activity == null) {
                 Logger.warn(
-                    "Skipped clearing contact for payment '$forPaymentId' because activity was not found",
+                    "Skipped clearing contact for payment because activity was not found",
                     context = TAG,
                 )
                 return@runCatching
@@ -640,7 +610,7 @@ class ActivityRepo @Inject constructor(
             updateActivity(updatedActivity.rawId(), updatedActivity).getOrThrow()
             updateReplacementContactIfNeeded(updatedActivity, null, updatedAt, walletId)
         }.onFailure {
-            Logger.error("Failed to clear contact for payment '$forPaymentId'", it, context = TAG)
+            Logger.error("Failed to clear contact for payment", it, context = TAG)
         }
     }
 
@@ -753,7 +723,7 @@ class ActivityRepo @Inject constructor(
             coreService.activity.update(id, activity)
             notifyActivitiesChanged()
         }.onFailure {
-            Logger.error("updateActivity error for ID: $id", it, context = TAG)
+            Logger.error("updateActivity error", it, context = TAG)
         }
     }
 
@@ -776,20 +746,21 @@ class ActivityRepo @Inject constructor(
             addTagsToActivity(activityId = id, tags = tags)
         }.onFailure {
             Logger.error(
-                "updateActivity error: id:$id, activityIdToDelete:$activityIdToDelete activity:$activity",
+                "Failed to replace an activity",
                 it,
                 context = TAG,
             )
         }
     }
 
-    private suspend fun boostPendingActivities() = withContext(bgDispatcher) {
+    private suspend fun boostPendingActivities(canSyncAgain: Boolean) = withContext(bgDispatcher) {
         cacheStore.data.first().pendingBoostActivities.map { pendingBoostActivity ->
             async {
                 findActivityByPaymentId(
                     paymentHashOrTxId = pendingBoostActivity.txId,
                     type = ActivityFilter.ONCHAIN,
-                    txType = PaymentType.SENT
+                    txType = PaymentType.SENT,
+                    retry = canSyncAgain,
                 ).onSuccess { activityToUpdate ->
                     Logger.debug("boostPendingActivities = Activity found: ${activityToUpdate.rawId()}", context = TAG)
 
@@ -845,7 +816,7 @@ class ActivityRepo @Inject constructor(
             cacheStore.addActivityToDeletedList(id, walletId)
             notifyActivitiesChanged(tagsChanged = true)
         }.onFailure {
-            Logger.error("deleteActivity error for ID: $id", it, context = TAG)
+            Logger.error("deleteActivity error", it, context = TAG)
         }
     }
 
@@ -897,12 +868,12 @@ class ActivityRepo @Inject constructor(
             if (newTags.isNotEmpty()) {
                 coreService.activity.appendTags(activityId, newTags, walletId).getOrThrow()
                 notifyActivitiesChanged(tagsChanged = true)
-                Logger.info("Added ${newTags.size} new tags to activity $activityId", context = TAG)
+                Logger.info("Added ${newTags.size} new tags to activity", context = TAG)
             } else {
-                Logger.info("No new tags to add to activity $activityId", context = TAG)
+                Logger.info("No new tags to add to activity", context = TAG)
             }
         }.onFailure {
-            Logger.error("addTagsToActivity error for activity $activityId", it, context = TAG)
+            Logger.error("addTagsToActivity error for activity", it, context = TAG)
         }
     }
 
@@ -942,9 +913,9 @@ class ActivityRepo @Inject constructor(
 
                 coreService.activity.dropTags(activityId, tags, walletId)
                 notifyActivitiesChanged(tagsChanged = true)
-                Logger.info("Removed ${tags.size} tags from activity $activityId", context = TAG)
+                Logger.info("Removed ${tags.size} tags from activity", context = TAG)
             }.onFailure {
-                Logger.error("removeTagsFromActivity error for activity $activityId", it, context = TAG)
+                Logger.error("removeTagsFromActivity error for activity", it, context = TAG)
             }
         }
 
@@ -958,7 +929,7 @@ class ActivityRepo @Inject constructor(
         runSuspendCatching {
             coreService.activity.tags(activityId, walletId)
         }.onFailure {
-            Logger.error("getActivityTags error for activity $activityId", it, context = TAG)
+            Logger.error("getActivityTags error for activity", it, context = TAG)
         }
     }
 
@@ -1100,8 +1071,13 @@ class ActivityRepo @Inject constructor(
     private suspend fun restore(payload: ActivityBackupV1, onlyMissing: Boolean): Result<Unit> = withContext(
         bgDispatcher
     ) {
+        // A payment the wallet lists between the look, the save and the merge would be there twice
+        onchainEventPump.get().whileNothingIsApplied { restoreInTurn(payload, onlyMissing) }
+    }
+
+    private suspend fun restoreInTurn(payload: ActivityBackupV1, onlyMissing: Boolean): Result<Unit> {
         val activities = runSuspendCatching {
-            val syncedDuplicates = findSyncedOnchainDuplicates(payload.activities)
+            val syncedDuplicates = findOnchainDuplicates(payload.activities)
             if (onlyMissing) {
                 coreService.activity.insertMissing(payload.activities)
             } else {
@@ -1129,14 +1105,14 @@ class ActivityRepo @Inject constructor(
 
         if (failures.size < results.size) notifyActivitiesChanged(tagsChanged = activityTags.isSuccess)
 
-        failures.firstOrNull()?.let { return@withContext Result.failure(it) }
+        failures.firstOrNull()?.let { return Result.failure(it) }
 
         Logger.debug(
             "Restored ${payload.activities.size} activities, ${payload.activityTags.size} activity tags, " +
                 "${payload.closedChannels.size} closed channels",
             context = TAG,
         )
-        return@withContext Result.success(Unit)
+        return Result.success(Unit)
     }
 
     /**
@@ -1205,17 +1181,12 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    private suspend fun findSyncedOnchainDuplicates(activities: List<Activity>): List<SyncedDuplicate> {
-        // A sync still waiting for the node has stored nothing and later finds the restored rows by txid
-        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
-            syncMutex.withLock { activeSync }?.let { withTimeoutOrNull(MS_SYNC_TIMEOUT) { it.await() } }
-        }
-        return activities.filterIsInstance<Activity.Onchain>().map { it.v1 }.mapNotNull { restored ->
+    private suspend fun findOnchainDuplicates(activities: List<Activity>): List<SyncedDuplicate> =
+        activities.filterIsInstance<Activity.Onchain>().map { it.v1 }.mapNotNull { restored ->
             coreService.activity.getOnchainActivityByTxId(restored.txId, restored.walletId)
                 ?.takeIf { it.id != restored.id && it.txType == restored.txType }
                 ?.let { SyncedDuplicate(synced = it, restoredId = restored.id) }
         }
-    }
 
     private suspend fun mergeSyncedOnchainDuplicates(duplicates: List<SyncedDuplicate>) {
         duplicates.forEach { (synced, restoredId) ->

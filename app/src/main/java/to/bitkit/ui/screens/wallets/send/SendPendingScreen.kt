@@ -25,11 +25,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -40,12 +43,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.refusalText
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.PendingPaymentResolution
@@ -170,12 +175,13 @@ fun SendPendingScreen(
             onClose = onClose,
             onViewDetails = onViewDetails,
             canRetry = uiState.canRetry,
-            isRecovering = uiState.isRecovering,
+            isRecovering = uiState.isRecovering || uiState.isFindingRate,
             recoveryError = uiState.abandonErrorMessage() ?: uiState.recoveryErrorMessage(),
             onRetry = onRetry,
             canAbandon = uiState.abandonableAttempt != null,
             isAbandoning = uiState.isAbandoning,
             onAbandon = { showAbandonConfirmation = true },
+            modifier = if (uiState.asksToKeepOpen) Modifier.keepScreenOn() else Modifier,
         )
     }
 }
@@ -230,25 +236,30 @@ private fun OnchainSendAttempt?.abandonNote(): Int = when {
 }
 
 @Composable
-private fun SendPendingUiState.abandonErrorMessage(): String? = abandonError?.let {
-    stringResource(
-        when (it) {
-            AbandonError.MayStillConfirm -> R.string.wallet__send_pending__abandon_refused
-            AbandonError.SyncUnavailable -> R.string.wallet__send_pending__abandon_sync
-            AbandonError.ReleasePending -> R.string.wallet__send_pending__abandon_pending
-        }
-    )
+private fun SendPendingUiState.abandonErrorMessage(): String? = when (abandonError) {
+    null -> null
+    AbandonError.MayStillConfirm -> stringResource(R.string.wallet__send_pending__abandon_refused)
+    AbandonError.SyncUnavailable -> stringResource(R.string.wallet__send_pending__abandon_sync)
+    AbandonError.ReleasePending -> stringResource(R.string.wallet__send_pending__abandon_pending)
+    AbandonError.ScanRunning -> stringResource(R.string.wallet__onchain_cancel_wait)
+    AbandonError.CatchingUp,
+    AbandonError.SavingsUnavailable,
+    AbandonError.SavingsUnavailableStorage,
+    -> LocalContext.current.refusalText("", abandonError.wait)
 }
 
+/** The text asks to keep the app open, so the screen stays on. */
+private val SendPendingUiState.asksToKeepOpen: Boolean
+    get() = listOfNotNull(abandonError?.wait, retryRefusal?.wait).any { it.asksToKeepOpen }
+
 @Composable
-private fun SendPendingUiState.recoveryErrorMessage(): String? = recoveryError?.let {
-    stringResource(
-        if (invalidFeeRate) {
-            R.string.wallet__send_pending__retry_invalid_fee
-        } else {
-            R.string.wallet__send_pending__retry_error
-        }
-    )
+private fun SendPendingUiState.recoveryErrorMessage(): String? = when {
+    retryRefusal != null ->
+        LocalContext.current.refusalText(stringResource(R.string.wallet__send_retry_not_sent), retryRefusal.wait)
+
+    recoveryError == null -> null
+    invalidFeeRate -> stringResource(R.string.wallet__send_pending__retry_invalid_fee)
+    else -> stringResource(R.string.wallet__send_pending__retry_error)
 }
 
 @Composable
@@ -264,6 +275,7 @@ private fun RecoveryAuthorization(
 ) {
     var showFeeApproval by remember { mutableStateOf(false) }
     var feeInput by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val settings = settingsViewModel ?: return
     val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
     val pinForPayments by settings.isPinForPaymentsEnabled.collectAsStateWithLifecycle()
@@ -344,8 +356,10 @@ private fun RecoveryAuthorization(
         }
     }
     content {
-        feeInput = uiState.recoveryAttempt?.feeRateSatsPerVByte?.toString().orEmpty()
-        showFeeApproval = true
+        scope.launch {
+            feeInput = viewModel.findRetryFeeRate()?.toString() ?: return@launch
+            showFeeApproval = true
+        }
     }
 }
 

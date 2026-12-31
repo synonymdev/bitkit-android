@@ -46,7 +46,7 @@ class SparkPayoutChain @Inject constructor(
             check(response.status.isSuccess()) { "status ${response.status.value}" }
             json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("confirmed").jsonPrimitive.boolean
         }.getOrElse {
-            Logger.warn("Failed to look up Spark payout transaction '$txid'", it, context = TAG)
+            Logger.warn("Failed to look up a Spark payout transaction", it, context = TAG)
             null
         }
     }

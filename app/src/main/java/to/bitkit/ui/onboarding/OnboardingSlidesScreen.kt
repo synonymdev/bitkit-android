@@ -58,6 +58,7 @@ fun OnboardingSlidesScreen(
     onRestoreClick: () -> Unit,
     modifier: Modifier = Modifier,
     currentTab: Int = 0,
+    isCreating: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = currentTab, pageCount = { PAGE_COUNT })
@@ -99,6 +100,7 @@ fun OnboardingSlidesScreen(
                 LAST_PAGE_INDEX -> CreateWalletScreen(
                     onCreateClick = onCreateClick,
                     onRestoreClick = onRestoreClick,
+                    isCreating = isCreating,
                     modifier = Modifier.testTag("Slide$LAST_PAGE_INDEX")
                 )
             }

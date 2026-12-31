@@ -3,7 +3,10 @@ package to.bitkit.domain.commands
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
@@ -38,6 +41,8 @@ class NotifyPaymentReceivedHandler @Inject constructor(
     private val receivedNotificationContent: ReceivedNotificationContent,
     private val sparkRepo: SparkRepo,
 ) {
+    // For what goes on when nobody waits for it any more
+    private val scope = appScope(ioDispatcher, TAG)
     private val presentationClaimsLock = Any()
     private val presentationClaims = mutableSetOf<String>()
 
@@ -50,6 +55,12 @@ class NotifyPaymentReceivedHandler @Inject constructor(
             val shouldShow = when (command) {
                 is NotifyPaymentReceived.Command.Lightning -> shouldShowLightning(command)
                 is NotifyPaymentReceived.Command.Onchain -> shouldShowOnchain(command)
+                is NotifyPaymentReceived.Command.OnchainReceived -> {
+                    // The sheet names the contact, but a slow look must not hold it back
+                    val attaching = scope.launch { activityRepo.attachPaykitContact(command.txid) }
+                    withTimeoutOrNull(CONTACT_WAIT) { attaching.join() }
+                    true
+                }
             }
 
             if (!shouldShow) return@runSuspendCatching NotifyPaymentReceived.Result.Skip
@@ -105,6 +116,7 @@ class NotifyPaymentReceivedHandler @Inject constructor(
     private fun presentationKey(command: NotifyPaymentReceived.Command): String? = when (command) {
         is NotifyPaymentReceived.Command.Lightning -> command.event.paymentId?.let { "lightning:$it" }
         is NotifyPaymentReceived.Command.Onchain -> "onchain:${command.txid}"
+        is NotifyPaymentReceived.Command.OnchainReceived -> "onchain:${command.txid}"
     }
 
     private suspend fun shouldShowLightning(command: NotifyPaymentReceived.Command.Lightning): Boolean {
@@ -187,6 +199,9 @@ class NotifyPaymentReceivedHandler @Inject constructor(
             }
 
             is NotifyPaymentReceived.Command.Onchain -> activityRepo.markOnchainActivityAsSeen(command.txid)
+
+            // Marked before it was announced
+            is NotifyPaymentReceived.Command.OnchainReceived -> Unit
         }
     }
 
@@ -201,16 +216,20 @@ class NotifyPaymentReceivedHandler @Inject constructor(
     private fun buildSheetDetails(command: NotifyPaymentReceived.Command) = NewTransactionSheetDetails(
         type = when (command) {
             is NotifyPaymentReceived.Command.Lightning -> NewTransactionSheetType.LIGHTNING
-            is NotifyPaymentReceived.Command.Onchain -> NewTransactionSheetType.ONCHAIN
+            is NotifyPaymentReceived.Command.Onchain,
+            is NotifyPaymentReceived.Command.OnchainReceived,
+            -> NewTransactionSheetType.ONCHAIN
         },
         direction = NewTransactionSheetDirection.RECEIVED,
         paymentHashOrTxId = when (command) {
             is NotifyPaymentReceived.Command.Lightning -> command.event.paymentHash
             is NotifyPaymentReceived.Command.Onchain -> command.txid
+            is NotifyPaymentReceived.Command.OnchainReceived -> command.txid
         },
         sats = when (command) {
             is NotifyPaymentReceived.Command.Lightning -> msatCeilOf(command.event.amountMsat).toLong()
             is NotifyPaymentReceived.Command.Onchain -> command.details.amountSats
+            is NotifyPaymentReceived.Command.OnchainReceived -> command.sats.toLong()
         },
     )
 
@@ -224,6 +243,9 @@ class NotifyPaymentReceivedHandler @Inject constructor(
         private const val DELAY_FOR_ACTIVITY_SYNC_MS = 500L
         private const val RETRY_DELAY_MS = 300L
         private const val MAX_RETRIES = 3
+
+        /** How long the sheet of an on-chain payment waits for the name of its contact. */
+        private val CONTACT_WAIT = 2.seconds
 
         /**
          * Max distance between a confirmed-only transaction's block timestamp and the device clock for it to

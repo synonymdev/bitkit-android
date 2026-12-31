@@ -65,6 +65,19 @@ class SpendingFeeGridTest {
     }
 
     @Test
+    fun `a network fee that is not known shows as a dash, and so does the total`() {
+        setContent(SparkClaimSpeed.Instant, quote = quote.copy(networkFeeSats = null))
+
+        for (tile in listOf("SpendingConfirmNetworkFee", "SpendingConfirmTotal")) {
+            composeRule.onNode(hasText("—") and hasAnyAncestor(hasTestTag(tile)), useUnmergedTree = true).assertExists()
+        }
+        composeRule.onNode(
+            hasText("—") and hasAnyAncestor(hasTestTag("SpendingConfirmAmount")),
+            useUnmergedTree = true,
+        ).assertDoesNotExist()
+    }
+
+    @Test
     fun `the address row shows only when an address is given`() {
         setContent(SparkClaimSpeed.Instant, address = quote.address)
 
@@ -100,7 +113,12 @@ class SpendingFeeGridTest {
         ).assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
     }
 
-    private fun setContent(speed: SparkClaimSpeed, address: String? = null, onClick: (() -> Unit)? = null) {
+    private fun setContent(
+        speed: SparkClaimSpeed,
+        address: String? = null,
+        quote: Quote = this.quote,
+        onClick: (() -> Unit)? = null,
+    ) {
         composeRule.setContent {
             // Inspection mode formats amounts without the currency view model, as previews do.
             CompositionLocalProvider(LocalInspectionMode provides true) {

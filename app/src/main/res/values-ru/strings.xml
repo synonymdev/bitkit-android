@@ -323,6 +323,7 @@
     <string name="lightning__conn_onboarding_title">Включить\nLightning\n&lt;accent&gt;платежи&lt;/accent&gt;</string>
     <string name="migration__description">Пожалуйста, подождите, пока данные вашего старого кошелька переносятся в эту новую версию Bitkit. Обычно это занимает меньше минуты.</string>
     <string name="migration__nav_title">Миграция кошелька</string>
+    <string name="migration__passphrase_unreadable">Ваши биткоины в безопасности, но Bitkit не смог прочитать кодовую фразу вашего старого кошелька. Восстановите кошелёк с помощью фразы восстановления и кодовой фразы.</string>
     <string name="migration__status_error">Статус переноса кошелька недоступен. Повторите попытку, прежде чем продолжить.</string>
     <string name="migration__title">МИГРАЦИЯ
 &lt;accent&gt;КОШЕЛЬКА&lt;/accent&gt;</string>
@@ -338,6 +339,7 @@
     <string name="onboarding__connection_settings">Настройки подключения</string>
     <string name="onboarding__create_new_wallet">Создать Новый Кошелёк</string>
     <string name="onboarding__empty_wallet">Чтобы начать\nработу\n&lt;accent&gt;отправьте\nбиткойны&lt;/accent&gt;\nв ваш\nкошелёк</string>
+    <string name="onboarding__error_wallet_exists">На этом телефоне уже есть кошелёк. Ничего не изменено.</string>
     <string name="onboarding__get_started">Начать</string>
     <string name="onboarding__loading_header">Настройка\n&lt;accent&gt;вашего кошелька&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Предупреждение:&lt;/accent&gt;\nНесколько Устройств</string>
@@ -619,6 +621,7 @@
     <string name="security__wipe_blocked_title">Кошелёк Заблокирован</string>
     <string name="security__wipe_clear_storage_text">Если это повторяется, очистите хранилище Bitkit в настройках Android › Приложения › Bitkit › Хранилище, а затем восстановите кошелёк с помощью фразы восстановления.</string>
     <string name="security__wipe_failed_text">Bitkit не смог завершить удаление данных вашего кошелька и попробует снова. Не закрывайте Bitkit или нажмите «Повторить».</string>
+    <string name="security__wipe_gate_setup_running">Кошелёк ещё настраивается, поэтому ничего не было удалено. Попробуйте ещё раз чуть позже.</string>
     <string name="security__wipe_not_started">Не удалось начать сброс. Ничего не было удалено.</string>
     <string name="security__wipe_running_text">Bitkit удаляет все данные кошелька с этого устройства. Не закрывайте Bitkit, пока процесс не завершится.</string>
     <string name="security__wipe_title">Сброс Bitkit</string>
@@ -1124,6 +1127,11 @@
     <string name="wallet__min_possible_fee_rate">Комиссия ниже минимального лимита</string>
     <string name="wallet__min_possible_fee_rate_msg">Увеличьте заданную комиссию и попробуйте снова.</string>
     <string name="wallet__note">Заметка</string>
+    <string name="wallet__onchain_cancel_wait">Ваши биткоины в безопасности. Bitkit проверяет ваши прошлые платежи. Не закрывайте приложение и отмените этот платёж, когда проверка закончится.</string>
+    <string name="wallet__onchain_catching_up">Ваши биткоины в безопасности. Сбережения ещё синхронизируются. Когда это закончится, вы сможете отправлять из сбережений.</string>
+    <string name="wallet__onchain_keep_open">Bitkit проверяет ваши прошлые платежи. Не закрывайте приложение, пока проверка не закончится.</string>
+    <string name="wallet__onchain_unavailable">Сейчас не удаётся открыть ваши сбережения. Ваши биткоины в безопасности. Перезапустите Bitkit, чтобы попробовать снова.</string>
+    <string name="wallet__onchain_unavailable_storage">Сейчас не удаётся открыть ваши сбережения. Ваши биткоины в безопасности. Освободите место в хранилище и перезапустите Bitkit.</string>
     <string name="wallet__payment_received">Получен Биткоин</string>
     <string name="wallet__payment_restored_invoice">Bitkit не может подтвердить, что этот счёт не был оплачен до восстановления вашего кошелька. Запросите новый счёт.</string>
     <string name="wallet__receipt_failed">Не удалось отправить квитанцию</string>
@@ -1172,6 +1180,9 @@
     <string name="wallet__send_error_tx_failed">Транзакция не удалась</string>
     <string name="wallet__send_fee_and_speed">Скорость и комиссия</string>
     <string name="wallet__send_fee_changed_not_sent">Комиссия сети выше подтверждённой вами, поэтому платёж не был отправлен. Пожалуйста, попробуйте снова.</string>
+    <string name="wallet__send_amount_changed">Из сбережений теперь можно отправить {amount}, а не сумму, показанную сначала. Ничего не отправлено. Проведите ещё раз для подтверждения.</string>
+    <string name="wallet__send_server_unreachable">Bitkit не удалось связаться с сервером. Ничего не отправлено. Пожалуйста, попробуйте снова.</string>
+    <string name="wallet__send_amount_changed_title">Сумма изменилась</string>
     <string name="wallet__send_fee_custom">Установить Пользовательскую Комиссию</string>
     <string name="wallet__send_fee_error">Неверная комиссия</string>
     <string name="wallet__send_fee_error_max">Невозможно увеличить комиссию дальше. Иначе она превысит половину текущего входного баланса.</string>
@@ -1184,11 +1195,12 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_max_still_scanning">Bitkit ещё проверяет ваши прошлые платежи. Если найдутся ещё сбережения, вы сможете отправить их позже.</string>
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
     <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
     <string name="wallet__send_pending__abandon">Отменить просроченный платёж</string>
-    <string name="wallet__send_pending__abandon_checking">Проверка сети. Это может занять до 30 секунд.</string>
+    <string name="wallet__send_pending__abandon_checking">Проверка сети. Это может занять до минуты.</string>
     <string name="wallet__send_pending__abandon_done">Платёж отменён. Монеты вернулись в ваш кошелёк.</string>
     <string name="wallet__send_pending__abandon_exit_note">Этому принудительному переводу этот платёж больше не нужен. Bitkit сначала проверяет сеть, а затем возвращает его монеты в ваш кошелёк, чтобы он никогда не подтвердился. За это взимается сетевая комиссия.</string>
     <string name="wallet__send_pending__abandon_note">Запрос на этот платёж больше не действует. Bitkit сначала проверяет сеть, а затем возвращает монеты этого платежа в ваш кошелёк, чтобы исходный платёж никогда не подтвердился. За это взимается сетевая комиссия.</string>
@@ -1204,6 +1216,7 @@
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Оплата
 &lt;accent&gt;счёта...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Эта попытка не была отправлена. Ваш первый платёж ещё может пройти. Проверьте ещё раз, прежде чем платить другим способом.</string>
     <string name="wallet__send_review">Подтвердить</string>
     <string name="wallet__send_sent">Биткоины отправлены</string>
     <string name="wallet__send_swap_route">Маршрут</string>
@@ -1626,6 +1639,7 @@
     <string name="settings__addr_type__settings_updated">Настройки обновлены</string>
     <string name="settings__addr_type__title">Тип Адреса</string>
     <string name="settings__adv__addr_type_currently_selected">Выбрано сейчас</string>
+    <string name="settings__adv__addr_type_node_starting">Узел Lightning запускается. Повторите попытку чуть позже.</string>
     <string name="settings__bg__intro_button">Включить</string>
     <string name="settings__bg__keep_active_desc">Если Bitkit остаётся активным, платежи проходят надёжнее. Пока эта функция включена, Android может показывать постоянное уведомление.</string>
     <string name="settings__bg__keep_active_title">Держать Bitkit активным в фоне</string>

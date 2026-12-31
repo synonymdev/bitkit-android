@@ -2,7 +2,6 @@ package to.bitkit.onchain
 
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.models.WalletScope
@@ -18,16 +17,23 @@ import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 class LdkOnchainReader @Inject constructor(
     private val lightningService: LightningService,
 ) : OnchainReader {
-    override fun lastSyncTime(nodeStatus: NodeStatus?): ULong? = nodeStatus?.latestOnchainWalletSyncTimestamp
-
-    override fun balanceReading(): OnchainBalanceReading? = lightningService.balances?.toReading()
+    override suspend fun balanceReading(): OnchainBalanceReading =
+        lightningService.balances?.toReading() ?: OnchainBalanceReading()
 
     override suspend fun walletTxids(): Set<String>? =
         onchainPayments()?.mapTo(mutableSetOf()) { it.txid.lowercase() }
 
-    override suspend fun confirmationHeight(txid: String): UInt? =
-        onchainPayments()?.firstOrNull { it.txid.equals(txid, ignoreCase = true) }
-            ?.let { (it.status as? ConfirmationStatus.Confirmed)?.height ?: 0u }
+    override suspend fun confirmationHeights(txids: Collection<String>): Map<String, UInt>? {
+        val listed = onchainPayments() ?: return null
+        return buildMap {
+            txids.forEach { txid ->
+                val payment = listed.firstOrNull { it.txid.equals(txid, ignoreCase = true) } ?: return@forEach
+                put(txid, (payment.status as? ConfirmationStatus.Confirmed)?.height ?: 0u)
+            }
+        }
+    }
+
+    override suspend fun tipHeight(): UInt? = lightningService.status?.currentBestBlock?.height
 
     override suspend fun transactionDetails(txid: String, walletIndex: Int): BitkitCoreTransactionDetails? =
         lightningService.getTransactionDetails(txid, walletIndex)?.toCoreDetails(txid)

@@ -22,11 +22,13 @@ import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
@@ -40,6 +42,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -51,6 +54,7 @@ import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class TransferRepoTest : BaseUnitTest() {
+    private val onchainEventPump = idleOnchainEventPump()
     private lateinit var sut: TransferRepo
 
     private val transferDao = mock<TransferDao>()
@@ -85,6 +89,7 @@ class TransferRepoTest : BaseUnitTest() {
             transferDao = transferDao,
             settingsStore = settingsStore,
             clock = clock,
+            onchainEventPump = { onchainEventPump },
         )
     }
 
@@ -318,6 +323,18 @@ class TransferRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(lightningRepo, never()).getChannels()
+        verifyBlocking(onchainEventPump) { markChannelCloses() }
+    }
+
+    @Test
+    fun `transfers are read when the closes of channels cannot be marked`() = test {
+        whenever(onchainEventPump.markChannelCloses()).thenThrow(RuntimeException("store busy"))
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
+
+        clearInvocations(transferDao)
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+        verify(transferDao).getActiveTransfers()
     }
 
     @Test
@@ -1430,6 +1447,7 @@ class TransferRepoTest : BaseUnitTest() {
             transferDao = transferDao,
             settingsStore = settingsStore,
             clock = clock,
+            onchainEventPump = { onchainEventPump },
         )
 
         testSut.activeTransfers.test {

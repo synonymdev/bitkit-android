@@ -1,12 +1,53 @@
 package to.bitkit.ui.screens.wallets.receive
 
 import org.junit.Test
+import to.bitkit.onchain.OnchainAddressWait
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ReceiveInvoiceUtilsTest {
+
+    @Test
+    fun `only savings show what an address waits for, and offer nothing nearby meanwhile`() {
+        val expected = mapOf(
+            OnchainAddressWait.NONE to ReceiveInvoiceDisplayMode.QR,
+            OnchainAddressWait.LOADING to ReceiveInvoiceDisplayMode.ONCHAIN_LOADING,
+            OnchainAddressWait.FAILED to ReceiveInvoiceDisplayMode.ONCHAIN_ERROR,
+            OnchainAddressWait.OFFLINE to ReceiveInvoiceDisplayMode.ONCHAIN_ERROR,
+        )
+        expected.forEach { (wait, mode) ->
+            assertEquals(mode, getReceiveInvoiceDisplayMode(ReceiveTab.SAVINGS, false, false, false, wait))
+            assertEquals(
+                ReceiveInvoiceDisplayMode.QR,
+                getReceiveInvoiceDisplayMode(ReceiveTab.AUTO, false, false, false, wait),
+            )
+            val request = nearbyReceiveRequest(ReceiveTab.SAVINGS, "bitcoin:", false, false, wait)
+            assertEquals("bitcoin:".takeIf { wait == OnchainAddressWait.NONE }, request)
+        }
+    }
+
+    @Test
+    fun `auto shows the plain invoice while there is no address`() {
+        val invoice = getInvoiceForTab(
+            tab = ReceiveTab.AUTO,
+            bip21 = "bitcoin:?lightning=lnbc1",
+            bolt11 = "lnbc1",
+            canShowBolt11 = true,
+            onchainAddress = "",
+            isWaitingForAddress = true,
+        )
+        assertEquals("lnbc1", invoice)
+    }
+
+    @Test
+    fun `an address counts as shown only where the screen draws it`() {
+        val shown = ReceiveTab.entries.filter { isOnchainAddressShown(it, hasInvoiceError = false, isUpdating = false) }
+        assertEquals(setOf(ReceiveTab.SAVINGS, ReceiveTab.AUTO), shown.toSet())
+        assertEquals(false, isOnchainAddressShown(ReceiveTab.AUTO, hasInvoiceError = false, isUpdating = true))
+        assertEquals(false, isOnchainAddressShown(ReceiveTab.AUTO, hasInvoiceError = true, isUpdating = false))
+    }
 
     @Test
     fun `a spark invoice shows while the node is stopped and a cached node invoice waits`() {

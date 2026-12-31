@@ -18,7 +18,6 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.MockedStatic
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -29,7 +28,6 @@ import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
-import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.test.BaseUnitTest
 import javax.inject.Provider
 import kotlin.test.assertEquals
@@ -58,7 +56,6 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
             cache,
             lightning,
             mock(),
-            LdkOnchainReader(lightning),
             mock(),
             Provider { mock() },
         )
@@ -317,13 +314,13 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `stored details without inputs and outputs count as missing and are fetched`() = coreTest {
+    fun `stored details without inputs and outputs are read as they are, and no node is asked`() = coreTest {
         val empty = TransactionDetails(WalletScope.default, LONG_TXID, 0, emptyList(), emptyList())
         details += empty
 
         assertEquals(empty, sut.getTransactionDetails(LONG_TXID))
 
-        verify(lightning).getTransactionDetails(eq(LONG_TXID), any())
+        verify(lightning, never()).getTransactionDetails(any(), any())
     }
 
     @Test

@@ -24,7 +24,11 @@ import to.bitkit.env.Env
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.OnchainSendChangedError
+import to.bitkit.repositories.SavingsLimit
 import to.bitkit.repositories.SparkExitBackgroundLimits
 import to.bitkit.repositories.SparkExitCancel
 import to.bitkit.repositories.SparkExitCancelUnreadable
@@ -54,6 +58,7 @@ class SparkExitViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sparkExitRepo: SparkExitRepo,
     private val sparkRepo: SparkRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
     companion object {
         /** How often the funding screen looks at the funding address while the user pays from another wallet. */
@@ -226,7 +231,7 @@ class SparkExitViewModel @Inject constructor(
                         )
                     } else if (it !is SparkExitStartCancelled) {
                         // A cancel during the start already said so on progress.
-                        ToastEventBus.send(it)
+                        toastRefusedPayment(it)
                     }
                     // The exit started but paying its fee funding failed: progress shows where to fund it.
                     if (sparkExitRepo.state.value.isExiting) _uiState.update { state -> state.copy(isStarted = true) }
@@ -243,13 +248,13 @@ class SparkExitViewModel @Inject constructor(
     fun loadFeeBump() {
         viewModelScope.launch {
             _uiState.update { it.copy(feeBump = SparkExitFeeBumpUiState(isLoading = true)) }
-            val spendable = sparkExitRepo.spendableSavingsSats().getOrNull()
+            val savings = sparkExitRepo.savingsLimit().getOrNull()
             sparkExitRepo.feeBumpOptions()
                 .onSuccess { priced ->
                     val options = priced.map { it.withFeeFloor(feeBumpFeeFloors[it.rateSatPerVbyte]) }
                     val bump = SparkExitFeeBumpUiState(
                         options = options.toImmutableList(),
-                        spendableSats = spendable,
+                        savings = savings,
                         sharesNodeChain = sharesNodeChain(),
                     )
                     // The fastest rate savings can pay for, or none when it covers no rate.
@@ -291,7 +296,7 @@ class SparkExitViewModel @Inject constructor(
                         loadFeeBump()
                         return@launch
                     }
-                    ToastEventBus.send(it)
+                    toastRefusedPayment(it)
                 }
             _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) }
         }
@@ -360,7 +365,7 @@ class SparkExitViewModel @Inject constructor(
             // Never a price published after the tap: one below a fee refused since is refused before it goes out.
             val retry = shown
             if (state.isSavingsPaymentRefused || retry == null) {
-                sparkExitRepo.retrySavingsPayment().onFailure { ToastEventBus.send(it) }
+                sparkExitRepo.retrySavingsPayment().onFailure { toastRefusedPayment(it) }
             } else {
                 sparkExitRepo.paySavingsRefusal(retry).onFailure {
                     // Savings never pays more than the fee shown: progress shows the higher one to confirm.
@@ -370,13 +375,24 @@ class SparkExitViewModel @Inject constructor(
                             title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
                         )
                     } else {
-                        ToastEventBus.send(it)
+                        toastRefusedPayment(it)
                     }
                 }
                 loadSavingsRetry()
             }
             _uiState.update { it.copy(isRetryingSavingsPayment = false) }
         }
+    }
+
+    /** Says so when savings were not ready to pay. The start and a higher fee can fail for other reasons too. */
+    private suspend fun toastRefusedPayment(error: Throwable) {
+        val wait = onchainReadiness.waitForUser(error)
+        if (wait?.isReason != true) return ToastEventBus.send(error)
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__error_sending_title),
+            description = context.refusalText("", wait),
+        )
     }
 
     fun refreshBackgroundLimits() {
@@ -589,7 +605,7 @@ data class SparkExitFeeBumpUiState(
     val isLeavingLeaves: Boolean = false,
     val options: ImmutableList<SparkExitFeeBumpOption> = persistentListOf(),
     val selected: FeeRate? = null,
-    val spendableSats: ULong? = null,
+    val savings: SavingsLimit? = null,
     /** Spark reads the node's chain, which a savings payment goes out on. */
     val sharesNodeChain: Boolean = false,
     val isPaying: Boolean = false,
@@ -601,7 +617,8 @@ data class SparkExitFeeBumpUiState(
 
     /** Savings covers [option]'s cost on a chain Spark reads, or there is nothing to pay. */
     fun canPay(option: SparkExitFeeBumpOption): Boolean =
-        option.totalSats == 0uL || (sharesNodeChain && (spendableSats ?: 0uL) >= option.totalSats)
+        option.totalSats == 0uL || sharesNodeChain &&
+            savings?.covers(option.extraSats, feeSats = option.totalSats.safe() - option.extraSats.safe()) == true
 }
 
 private fun SparkExitFeeBumpOption.withFeeFloor(floorSats: ULong?): SparkExitFeeBumpOption {

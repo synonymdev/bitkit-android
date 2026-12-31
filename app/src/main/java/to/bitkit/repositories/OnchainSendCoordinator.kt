@@ -1,12 +1,14 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -77,6 +79,7 @@ class OnchainSendCoordinator(
     private val sender: OnchainPreparedSender,
     private val wallet: OnchainSendWallet,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val isCatchingUp: () -> Boolean = { false },
 ) {
     private val mutex = Mutex()
 
@@ -90,10 +93,13 @@ class OnchainSendCoordinator(
      * - A record without an outcome turns a pending attempt into an unknown one.
      * It never removes an attempt and never concludes that nothing was sent. While a send, a retry or a cancel of
      * this process works on the attempt it writes nothing: that operation records its own outcome.
+     * While the wallet catches up it writes nothing either: a wallet that has not looked at its addresses yet does not
+     * list a payment that is on the network.
      */
     suspend fun settle(): OnchainSendAttempt? = withContext(ioDispatcher) {
         if (OnchainSendWork.isRunning) return@withContext null
         val attempt = store.current() ?: return@withContext null
+        if (isCatchingUp()) return@withContext attempt
         // An attempt of a released version may name its transaction without listing it.
         val txids = attempt.candidateTxids.ifEmpty { listOfNotNull(attempt.txid) }
         if (!attempt.isUnresolved || txids.isEmpty()) return@withContext attempt
@@ -157,6 +163,28 @@ class OnchainSendCoordinator(
             prepared.release()
         }
     }
+
+    /**
+     * The lowest whole rate in sat/vB the wallet names when it refuses a retry of [attempt] at [feeRateSatsPerVByte]
+     * for paying too little, else null. Only the wallet knows it: it counts the fee and the size of every version, so
+     * 1 sat/vB more than the last rate can be too little. The retry is built to ask and freed again, and nothing is
+     * written or sent. While another call works on the attempt nothing is asked.
+     */
+    suspend fun namedRetryFeeRate(attempt: OnchainSendAttempt, feeRateSatsPerVByte: ULong): ULong? =
+        withContext(ioDispatcher + NonCancellable) {
+            if (!mutex.tryLock()) return@withContext null
+            try {
+                val current = store.current()
+                if (current?.attemptId != attempt.attemptId || !current.isUnresolved) return@withContext null
+                val refusal = runSuspendCatching {
+                    sender.prepareRecovery(current, feeRateSatsPerVByte, paymentDeadlineAt = null).releaseAndWait()
+                }.exceptionOrNull()
+                val error = refusal?.let { OnchainError.of(it) }
+                (error as? OnchainError.ReplacementFeeTooLow)?.minSatsPerVByte
+            } finally {
+                mutex.unlock()
+            }
+        }
 
     suspend fun retryOriginal(
         attemptId: String,

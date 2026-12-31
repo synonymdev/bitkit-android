@@ -56,7 +56,7 @@ class LdkOnchainBackend @Inject constructor(
 
     override suspend fun addressBalanceSats(address: String): ULong = lightningService.getAddressBalance(address)
 
-    override suspend fun newAddress(account: OnchainAccount?): OnchainAddress {
+    override suspend fun newAddress(account: OnchainAccount?, isForContact: Boolean): OnchainAddress {
         val info = when (account) {
             null -> lightningService.newAddressInfo()
             else -> lightningService.newAddressInfoForType(account.firstAccountType())
@@ -144,6 +144,10 @@ class LdkOnchainBackend @Inject constructor(
     override suspend fun cpfpFeeRate(parentTxid: String): ULong =
         lightningService.calculateCpfpFeeRate(parentTxid, urgent = true).toSatPerVbCeil()
 
+    // The node has rates of its own for a server without an estimate
+    override suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong =
+        cpfpFeeRate(parentTxid)
+
     override suspend fun prepareSend(
         address: String,
         amountSats: ULong,
@@ -187,7 +191,7 @@ class LdkOnchainBackend @Inject constructor(
     override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome =
         OnchainSendOutcome.Accepted(lightningService.bumpFeeByRbf(txid, satsPerVByte))
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome =
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome =
         OnchainSendOutcome.Accepted(lightningService.accelerateByCpfp(txid, satsPerVByte, destination))
 
     /** Accepted when the node knows the only transaction or a confirmed one, with its fee when it can be told. */

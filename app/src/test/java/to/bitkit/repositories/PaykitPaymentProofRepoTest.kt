@@ -120,6 +120,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         private const val EXIT_FUNDING_ADDRESS = "bcrt1qexitfunding"
         private const val ALLOWANCE_ID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
         private val PREIMAGE = "00".repeat(32)
+        private val WINNER = "ab".repeat(32)
     }
 
     @get:Rule
@@ -2118,6 +2119,67 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a payment the chain shows below the asked amount sends no proof and leaves its request unpaid`() = test {
+        val (request, repo) = requestPaidByForeignWinner(paidSats = 999uL)
+        val started = storedProofs.single()
+
+        assertFalse(
+            repo.completeOnchainPayment(
+                request,
+                WINNER,
+                MethodId.P2wpkh.rawValue,
+                "bitkit",
+                OnchainSendOutcome.Accepted(WINNER),
+            )
+        )
+        repo.reconcile()
+
+        assertEquals(listOf(started), storedProofs)
+        assertNull(started.proofData)
+        verify(lightningRepo, never()).finishAcceptedShopActivity(any(), any())
+        verify(lightningRepo, never()).completeAcceptedShopFollowup(any(), any())
+        verify(paykitSdkService, never()).submitPaymentProof(
+            any(), any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
+        )
+    }
+
+    @Test
+    fun `a payment the chain shows with exactly the asked amount sends its proof`() = test {
+        val (request, repo) = requestPaidByForeignWinner(paidSats = 1_000uL)
+
+        repo.reconcile()
+
+        assertTrue(storedProofs.isEmpty())
+        verify(lightningRepo).completeAcceptedShopFollowup(request.id, WINNER)
+        verify(paykitSdkService).submitPaymentProof(
+            eq(request.counterparty), eq(request.paymentRequestId), eq("bitkit"), eq(MethodId.P2wpkh.rawValue),
+            any(), isNull(), isNull(), isNull(), any(),
+        )
+    }
+
+    /** A request of 1,000 sats whose started payment was found as a transaction the journal did not build. */
+    private suspend fun requestPaidByForeignWinner(
+        paidSats: ULong,
+    ): Pair<PaykitPaymentRequest, PaykitPaymentProofRepo> {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        val original = "cd".repeat(32)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        storedProofs = storedProofs.map { it.copy(paymentIdentifier = original) }
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(
+            acceptedAttempt(request, WINNER).copy(
+                payerIdentity = LOCAL_IDENTITY,
+                originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
+                candidateTxids = listOf(original, WINNER),
+                paidAmountSats = paidSats.takeIf { it != request.amount.atomic },
+            ),
+        )
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        return request to repo
+    }
+
+    @Test
     fun `original retry authorization retains payer proof and rejects identity switch`() = test {
         val request = paymentRequest(MethodId.P2wpkh.rawValue)
         val original = "cd".repeat(32)
@@ -3688,6 +3750,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, wallet.broadcasts)
         assertEquals(1, wallet.released)
         assertEquals(1, storedProofs.size)
+        verify(lightningRepo, never()).tellWalletOfCancel()
     }
 
     @Test
@@ -4061,6 +4124,8 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
             assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
             assertEquals(listOf(proof), storedProofs)
+            val isUnknown = outcome("") is OnchainSendOutcome.Unknown
+            verify(lightningRepo, times(if (isUnknown) 1 else 0)).tellWalletOfCancel()
             verify(lightningRepo, never()).abandonUnbroadcastOnchainSend(any(), any())
             verify(allowanceExecutor, never()).onchainSendReleased(any(), any())
 
@@ -4088,6 +4153,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, wallet.prepared)
         assertTrue(storedProofs.isEmpty())
         verify(allowanceExecutor).onchainSendReleased(LOCAL_IDENTITY, requireNotNull(attempt.requestId))
+        verify(lightningRepo).tellWalletOfCancel()
     }
 
     @Test

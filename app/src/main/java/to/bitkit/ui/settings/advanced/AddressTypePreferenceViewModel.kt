@@ -11,12 +11,15 @@ import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.withRequiredNativeSegwitMonitoring
@@ -27,10 +30,15 @@ import to.bitkit.models.Toast
 import to.bitkit.models.addressTypeInfo
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
+import to.bitkit.repositories.AddressTypeChangeRunningError
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStillStartingError
+import to.bitkit.repositories.OnchainHistoryNotCompleteError
 import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.WalletReplacedError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
 import java.util.UUID
 import javax.inject.Inject
 
@@ -46,6 +54,10 @@ class AddressTypePreferenceViewModel @Inject constructor(
     private val walletRepo: WalletRepo,
     private val privatePaykitRepo: PrivatePaykitRepo,
 ) : ViewModel() {
+    private companion object {
+        const val TAG = "AddressTypePreferenceViewModel"
+    }
+
     private val _uiState = MutableStateFlow(AddressTypePreferenceUiState())
     val uiState: StateFlow<AddressTypePreferenceUiState> = _uiState.asStateFlow()
 
@@ -70,11 +82,10 @@ class AddressTypePreferenceViewModel @Inject constructor(
     }
 
     fun updateAddressType(addressType: AddressType) {
-        if (_uiState.value.isLoading) return
         if (_uiState.value.selectedAddressType == addressType) return
+        if (!beginChange()) return
 
-        viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(isLoading = true) }
+        launchChange {
             val toastKey = newAddressTypeToastKey()
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
@@ -108,24 +119,17 @@ class AddressTypePreferenceViewModel @Inject constructor(
                     replaceKey = toastKey,
                 )
             } else {
-                ToastEventBus.send(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.common__error),
-                    description = result.exceptionOrNull()?.message,
-                    replaceKey = toastKey,
-                )
+                tellFailure(result.exceptionOrNull(), toastKey)
             }
         }
     }
 
     fun setMonitoring(addressType: AddressType, enabled: Boolean) {
-        if (_uiState.value.isLoading) return
-
         val isMonitored = addressType.toSettingsString() in _uiState.value.monitoredTypes
         if (isMonitored == enabled) return
+        if (!beginChange()) return
 
-        viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(isLoading = true) }
+        launchChange {
             val toastKey = newAddressTypeToastKey()
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
@@ -149,12 +153,50 @@ class AddressTypePreferenceViewModel @Inject constructor(
                     replaceKey = toastKey,
                 )
             } else {
-                ToastEventBus.send(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.common__error),
-                    description = monitoringErrorMessage(repoResult.exceptionOrNull()?.message),
-                    replaceKey = toastKey,
-                )
+                tellFailure(repoResult.exceptionOrNull(), toastKey)
+            }
+        }
+    }
+
+    /**
+     * Goes on to its end when the user leaves the screen. The change itself always does. Without the rest the app would
+     * go on showing an address of the type before, whose monitoring can be turned off, and the progress toast.
+     */
+    private fun launchChange(block: suspend () -> Unit) =
+        viewModelScope.launch(bgDispatcher) { withContext(NonCancellable) { block() } }
+
+    /** At once with the tap: a second one can come before the screen is disabled. */
+    private fun beginChange(): Boolean = !_uiState.getAndUpdate { it.copy(isLoading = true) }.isLoading
+
+    private suspend fun tellFailure(error: Throwable?, toastKey: String) {
+        if (generateSequence(error) { it.cause }.any { it is WalletReplacedError }) {
+            // A wipe ended the change, so there is nothing to tell. The progress toast goes by itself now.
+            ToastEventBus.send(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.settings__addr_type__applying),
+                replaceKey = toastKey,
+            )
+            return
+        }
+        ToastEventBus.send(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.common__error),
+            description = error?.let(::errorMessage),
+            replaceKey = toastKey,
+        )
+    }
+
+    private fun errorMessage(error: Throwable): String {
+        val causes = generateSequence(error) { it.cause }
+        return when {
+            causes.any { it is NodeStillStartingError } ->
+                context.getString(R.string.settings__adv__addr_type_node_starting)
+            causes.any { it is AddressTypeChangeRunningError } ->
+                context.getString(R.string.settings__addr_type__applying)
+            causes.any { it is OnchainHistoryNotCompleteError } -> context.getString(R.string.wallet__onchain_keep_open)
+            else -> monitoringErrorMessage(error.message) ?: run {
+                Logger.error("Failed to change the address types", error, context = TAG)
+                context.getString(R.string.other__try_again)
             }
         }
     }
@@ -170,7 +212,7 @@ class AddressTypePreferenceViewModel @Inject constructor(
             context.getString(R.string.settings__addr_type__disabled_native_required)
         errorMessage?.contains("currently selected") == true ->
             context.getString(R.string.settings__addr_type__disabled_currently_selected)
-        else -> errorMessage
+        else -> null
     }
 }
 

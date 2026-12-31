@@ -35,6 +35,7 @@ import to.bitkit.services.PaykitResolvedPaymentEndpoint
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Clock
@@ -97,6 +98,7 @@ class PrivatePaykitAllowancePaymentTest : BaseUnitTest(StandardTestDispatcher())
             coreService = coreService,
             clock = clock,
             profileRemovalStore = profileRemovalStore,
+            onchainReadiness = readyOnchainReadiness(),
         )
     }
 

@@ -12,6 +12,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -129,7 +130,7 @@ class SendCoinSelectionViewModel @Inject constructor(
                         }
                     }
                     .onFailure {
-                        Logger.error("Failed to load tags for utxo $txId", it, context = TAG)
+                        Logger.error("Failed to load tags", it, context = TAG)
                     }
             }
         }
@@ -160,6 +161,7 @@ class SendCoinSelectionViewModel @Inject constructor(
             totalSelectedSat >= totalRequiredSat
     }
 
+    /** The amount with its fee, or the amount alone while the fee has no price: the send then prices it itself. */
     private suspend fun calculateTotalRequired(
         address: String,
         amountSats: ULong,
@@ -170,9 +172,14 @@ class SendCoinSelectionViewModel @Inject constructor(
                 amountSats = amountSats,
                 address = address,
                 utxosToSpend = utxosToSpend,
+                allowFallback = false,
             )
             .map { fee -> amountSats + fee }
-            .getOrThrow()
+            .getOrElse {
+                if (it is CancellationException) throw it
+                Logger.warn("Failed to price the picked coins", it, context = TAG)
+                amountSats
+            }
     }
 }
 

@@ -129,6 +129,9 @@ class SparkRepo @Inject constructor(
         /** How long a sent deposit Spark never claimed is kept across relaunches: a mempool drops it after 2 weeks. */
         private val SENT_DEPOSIT_LIFETIME = 14.days
 
+        /** How long an accepted funding waits for its deposit to be saved. */
+        private val DEPOSIT_SAVE_TIMEOUT = 5.seconds
+
         private val SEND_STATUS_PRIORITY = listOf(PaymentStatus.COMPLETED, PaymentStatus.PENDING, PaymentStatus.FAILED)
 
         /** How long the SDK leaves the counter-swap of a leaf swap cut short unclaimed (its 300 s), plus a margin. */
@@ -276,6 +279,15 @@ class SparkRepo @Inject constructor(
 
     private val sentDepositsMutex = Mutex()
 
+    private val depositsLock = Any()
+
+    /**
+     * Stands for the wallet the sent deposits belong to. Another one once a wipe took them, and null for the rest of
+     * that wipe, so a hand-over that waited through it leaves nothing for the next wallet.
+     */
+    @Volatile
+    private var depositsOwner: Any? = Any()
+
     @Volatile
     private var hasRestoredSentDeposits = false
 
@@ -361,7 +373,10 @@ class SparkRepo @Inject constructor(
     }
 
     /** Holds Spark's start off for the whole wallet wipe. */
-    fun setWiping(isWiping: Boolean) = run { sparkService.isWiping = isWiping }
+    fun setWiping(isWiping: Boolean) {
+        sparkService.isWiping = isWiping
+        if (!isWiping) synchronized(depositsLock) { depositsOwner = depositsOwner ?: Any() }
+    }
 
     /**
      * Disconnects Spark and deletes its storage, its emergency exit records and its in-memory state. Spark stays
@@ -373,7 +388,12 @@ class SparkRepo @Inject constructor(
         earlyClaimVouts.clear()
         // Under the lock, so a save already under way can't write the wiped wallet's deposits back after the wipe.
         sentDepositsMutex.withLock {
-            sentDeposits.clear()
+            synchronized(depositsLock) {
+                depositsOwner = if (sparkService.isWiping) null else Any()
+                sentDeposits.clear()
+                broadcastDeposits.clear()
+                _depositClaims.update { emptyMap() }
+            }
             hasRestoredSentDeposits = false
             hasResumedSentDeposits = false
         }
@@ -382,7 +402,6 @@ class SparkRepo @Inject constructor(
         withdrawalFailedAtSecs = null
         keptBeforeExit = null
         withdrewAllAtSecs = null
-        broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
         unsavedPayments.clear()
         sendsInFlight.clear()
@@ -392,7 +411,6 @@ class SparkRepo @Inject constructor(
         hasSyncedActivities = false
         hasMergedRemoteExitState = false
         isLostForExit = false
-        _depositClaims.update { emptyMap() }
         _claimChoices.update { emptyMap() }
         _state.update { SparkState(isSupported = sparkService.isSupported) }
         val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
@@ -1204,7 +1222,7 @@ class SparkRepo @Inject constructor(
                         return@launch
                     }
                     .onFailure {
-                        Logger.warn("Failed to clear the early claim cap of Spark deposit '$txid'", it, context = TAG)
+                        Logger.warn("Failed to clear the early claim cap of a Spark deposit", it, context = TAG)
                     }
                 if (attempt < CLAIM_POLL_ATTEMPTS - 1) delay(CLAIM_POLL_INTERVAL)
             }
@@ -1228,7 +1246,7 @@ class SparkRepo @Inject constructor(
                 if (isClaimStarted(txid)) setDepositClaim(txid, SparkDepositClaim.Adding)
             } else if (_depositClaims.value[txid] != SparkDepositClaim.Adding) {
                 val offer = depositClaimOffer(txid)
-                    .onFailure { Logger.warn("Failed to quote Spark deposit '$txid'", it, context = TAG) }
+                    .onFailure { Logger.warn("Failed to quote a Spark deposit", it, context = TAG) }
                     .getOrNull()
                 if (offer != null) isSeen = true
                 val claim = when (val step = SparkClaimStep.of(offer, ceilingSats)) {
@@ -1246,7 +1264,7 @@ class SparkRepo @Inject constructor(
             delay(CLAIM_POLL_INTERVAL)
         }
         if (_depositClaims.value[txid] == SparkDepositClaim.Adding) return
-        Logger.warn("Stopped looking for the Instant claim of Spark deposit '$txid'", context = TAG)
+        Logger.warn("Stopped looking for the Instant claim of a Spark deposit", context = TAG)
         // Shown at the normal speed from here, so Spark no longer claims it early within the user's ceiling.
         releaseEarlyClaimCap(txid)
         setDepositClaim(txid, if (isSeen) SparkDepositClaim.Unavailable else SparkDepositClaim.NotSeen)
@@ -1281,6 +1299,8 @@ class SparkRepo @Inject constructor(
 
     // Each write saves the claims as they stand then, so the latest state is written last.
     private suspend fun writeSentDeposits() = sentDepositsMutex.withLock {
+        // Before Spark started these are not read yet, and a write would leave the new deposit alone in their place
+        if (!readSentDeposits()) return@withLock
         val claims = _depositClaims.value
         val choices = _claimChoices.value
         val saved = sentDeposits.mapValues { (txid, sent) ->
@@ -1290,16 +1310,25 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
     }
 
-    private suspend fun restoreSentDeposits() = sentDepositsMutex.withLock {
-        if (hasRestoredSentDeposits) return@withLock
+    private suspend fun restoreSentDeposits() = sentDepositsMutex.withLock { readSentDeposits() }
+
+    /** Merges the saved deposits into those of this process, once. False while they cannot be read. */
+    private suspend fun readSentDeposits(): Boolean {
+        if (hasRestoredSentDeposits) return true
+        // What is saved belongs to the wallet that goes
+        if (sparkService.isWiping) return false
         val keptSince = clock.now().epochSeconds - SENT_DEPOSIT_LIFETIME.inWholeSeconds
         val saved = runSuspendCatching { cacheStore.data.first().sparkSentDeposits }
             .onFailure { Logger.warn("Failed to read the sent Spark deposits", it, context = TAG) }
-            .getOrElse { return@withLock }
+            .getOrElse { return false }
         hasRestoredSentDeposits = true
         saved.filterValues { it.sentAt >= keptSince }.forEach { (txid, sent) ->
-            // A deposit sent in this process already follows its own claim.
-            if (sentDeposits.putIfAbsent(txid, sent) != null) return@forEach
+            sentDeposits.putIfAbsent(txid, sent)?.let { own ->
+                // A deposit sent in this process already follows its own claim.
+                if (txid in _depositClaims.value) return@forEach
+                // One handed over before this read keeps the claim that was saved for it
+                sentDeposits[txid] = sent.copy(amountSats = own.amountSats)
+            }
             broadcastDeposits.putIfAbsent(txid, sent.amountSats)
             sent.earlyClaimVout?.let { earlyClaimVouts.putIfAbsent(txid, it) }
             sent.choice?.let { choice -> _claimChoices.update { it + (txid to choice) } }
@@ -1308,6 +1337,7 @@ class SparkRepo @Inject constructor(
         }
         _state.update { it.withBroadcastDeposits() }
         if (saved.size != sentDeposits.size) saveSentDeposits()
+        return true
     }
 
     // Instant claims a relaunch cut short start again at the approved ceiling; caps of those left to 3 confirmations
@@ -1350,11 +1380,11 @@ class SparkRepo @Inject constructor(
             .map { SparkEarlyClaim.from(it) }
             .recoverCatching { if (it is SdkException.DepositClaimInProgress) SparkEarlyClaim.Claimed else throw it }
             .onSuccess {
-                Logger.info("Early claim of Spark deposit '${offer.txid}': '$it'", context = TAG)
+                Logger.info("Early claim of a Spark deposit: '$it'", context = TAG)
                 runSuspendCatching { refresh() }
                     .onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
             }
-            .onFailure { Logger.error("Failed to claim Spark deposit '${offer.txid}' early", it, context = TAG) }
+            .onFailure { Logger.error("Failed to claim a Spark deposit early", it, context = TAG) }
     }
 
     suspend fun depositAddress(): Result<String> = withContext(bgDispatcher) {
@@ -1475,7 +1505,7 @@ class SparkRepo @Inject constructor(
         if (cacheStore.data.first().sentSparkWithdrawals.any { it.txid == txid }) return@withContext true
         if (!_state.value.isReady) return@withContext false
         runSuspendCatching { listPayments() }
-            .onFailure { Logger.warn("Failed to list Spark payments for '$txid'", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to list Spark payments for a withdrawal", it, context = TAG) }
             .getOrDefault(emptyList())
             .any { (it.details as? PaymentDetails.Withdraw)?.txId == txid }
     }
@@ -1970,12 +2000,26 @@ class SparkRepo @Inject constructor(
      * Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
      * minute-long background sync; Spark's own deposit state replaces it once listed.
      */
-    fun onDepositBroadcast(txid: String, amountSats: ULong, walletId: String? = null) {
-        broadcastDeposits[txid] = amountSats
-        // A recovered funding the transfer screen already follows keeps its ceiling and claim.
-        sentDeposits.compute(txid) { _, sent ->
-            sent?.copy(amountSats = amountSats)
-                ?: SparkSentDeposit(amountSats, sentAt = clock.now().epochSeconds, walletId = walletId)
+    fun onDepositBroadcast(txid: String, amountSats: ULong, walletId: String? = null) =
+        takeDeposit(depositsOwner, txid, amountSats, walletId)
+
+    /** Runs [block] while the wallet [owner] stands for is still here, which no wipe can end in between. */
+    private fun ifOwned(owner: Any?, block: () -> Unit): Boolean = synchronized(depositsLock) {
+        (owner != null && owner === depositsOwner).also { if (it) block() }
+    }
+
+    private fun takeDeposit(owner: Any?, txid: String, amountSats: ULong, walletId: String? = null) {
+        val isTaken = ifOwned(owner) {
+            broadcastDeposits[txid] = amountSats
+            // A recovered funding the transfer screen already follows keeps its ceiling and claim.
+            sentDeposits.compute(txid) { _, sent ->
+                sent?.copy(amountSats = amountSats)
+                    ?: SparkSentDeposit(amountSats, sentAt = clock.now().epochSeconds, walletId = walletId)
+            }
+        }
+        if (!isTaken) {
+            Logger.info("Dropped a sent Spark deposit of a wiped wallet", context = TAG)
+            return
         }
         saveSentDeposits()
         _state.update { it.withBroadcastDeposits() }
@@ -1983,7 +2027,35 @@ class SparkRepo @Inject constructor(
             runSuspendCatching {
                 sparkService.syncWallet()
                 refresh()
-            }.onFailure { Logger.warn("Failed to sync Spark after deposit '$txid'", it, context = TAG) }
+            }.onFailure { Logger.warn("Failed to sync Spark after a deposit", it, context = TAG) }
+        }
+    }
+
+    /**
+     * Takes over the accepted funding [txid] and returns once it is saved, so the send that made it can be closed. A
+     * claim that is followed or saved stays, any other is left to 3 confirmations. A save that fails or takes long is
+     * logged and holds nothing up, and the deposit is pending in any case, unless a wipe took the wallet meanwhile.
+     */
+    suspend fun handOverDeposit(txid: String, amountSats: ULong) = withContext(bgDispatcher) {
+        val owner = depositsOwner
+        var isPending = false
+        val isDone = withTimeoutOrNull(DEPOSIT_SAVE_TIMEOUT) {
+            // First, as the claim an earlier process saved for this deposit is kept only when it is known
+            restoreSentDeposits()
+            isPending = true
+            takeDeposit(owner, txid, amountSats)
+            ifOwned(owner) { followShownDeposit(txid) }
+            writeSentDeposits()
+            true
+        } ?: false
+        if (isDone) return@withContext
+        Logger.warn("Saving a sent Spark deposit takes long, going on", context = TAG)
+        if (isPending) return@withContext
+        takeDeposit(owner, txid, amountSats)
+        scope.launch {
+            restoreSentDeposits()
+            ifOwned(owner) { followShownDeposit(txid) }
+            writeSentDeposits()
         }
     }
 
@@ -2223,8 +2295,8 @@ class SparkRepo @Inject constructor(
             txid.lowercase() !in listed && !doesFundingExist(txid, sent.walletId ?: WalletScope.default)
         }.keys
         if (replaced.isEmpty()) return
+        Logger.info("Dropped '${replaced.size}' replaced Spark deposits", context = TAG)
         replaced.forEach { txid ->
-            Logger.info("Dropped the replaced Spark deposit '$txid'", context = TAG)
             sentDeposits.remove(txid)
             broadcastDeposits.remove(txid)
         }
@@ -2253,7 +2325,7 @@ class SparkRepo @Inject constructor(
                         network = Env.network,
                     )
                 }.onFailure {
-                    Logger.warn("Failed to look up Spark withdrawal payout '${withdraw.txId}'", it, context = TAG)
+                    Logger.warn("Failed to look up a Spark withdrawal payout", it, context = TAG)
                 }.getOrNull()
                 // A failed Electrum lookup falls through to the transaction's status, as a missing output does.
                 val payout = outputs?.firstOrNull { it.txid == withdraw.txId && it.vout == withdraw.vout }
@@ -2746,7 +2818,7 @@ class SparkRepo @Inject constructor(
         if (isListed) return isSaved
         // Spark may list a withdrawal it just sent only on a later sync, so an unlisted one stays open for a while.
         if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return isSaved
-        Logger.warn("Dropped Spark withdrawal to '${journal.address}' that Spark never sent", context = TAG)
+        Logger.warn("Dropped a Spark withdrawal that Spark never sent", context = TAG)
         if (clearJournal(journal)) {
             _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, null))
         }
@@ -3044,7 +3116,7 @@ class SparkRepo @Inject constructor(
         )
         // The journal stays until the activity is saved, so a failed save is retried from Spark's list and on refresh.
         val upserted = activityRepo.get().upsertActivity(Activity.Onchain(activity))
-            .onFailure { Logger.warn("Failed to record Spark withdrawal '$txid'", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to record a Spark withdrawal", it, context = TAG) }
         val isDeleted = upserted.exceptionOrNull() is ActivityDeletedError
         val saved = upserted.isSuccess || isDeleted
         if (!saved) {
@@ -3058,7 +3130,7 @@ class SparkRepo @Inject constructor(
             // A failed tag write keeps the journal, so the next refresh tags it again; a deleted activity takes none.
             if (journal.tags.isNotEmpty() && !isDeleted) {
                 activityRepo.get().addTagsToActivity(txid, journal.tags).onFailure {
-                    Logger.warn("Failed to tag Spark withdrawal '$txid'", it, context = TAG)
+                    Logger.warn("Failed to tag a Spark withdrawal", it, context = TAG)
                     unsavedPayments.add(payment.id)
                     return false
                 }

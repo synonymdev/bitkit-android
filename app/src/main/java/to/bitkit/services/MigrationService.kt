@@ -67,6 +67,7 @@ import to.bitkit.models.widget.WeatherPreferences
 import to.bitkit.models.widget.limitedToMax
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.services.core.Bip39Service
+import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.File
@@ -104,8 +105,10 @@ class MigrationService internal constructor(
     private val coreService: CoreService,
     private val rnBackupClient: RNBackupClient,
     private val bip39Service: Bip39Service,
+    private val saveWalletSeed: SaveWalletSeedUseCase,
     private val rnMigrationStore: DataStore<Preferences>,
     private val androidKeyStore: () -> KeyStore = { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } },
+    private val rnKeychain: RNKeychain = RNKeychain(context, androidKeyStore),
 ) {
     companion object {
         private const val TAG = "Migration"
@@ -131,8 +134,6 @@ class MigrationService internal constructor(
         private const val MMKV_ROOT = "persist:root"
         private const val RN_WALLET_NAME = "wallet0"
         private const val MS_PER_SEC = 1000
-        private const val GCM_IV_LENGTH = 12
-        private const val GCM_TAG_LENGTH = 128
     }
 
     private val channelMigrationMutex = Mutex()
@@ -152,6 +153,7 @@ class MigrationService internal constructor(
         coreService: CoreService,
         rnBackupClient: RNBackupClient,
         bip39Service: Bip39Service,
+        saveWalletSeed: SaveWalletSeedUseCase,
     ) : this(
         context,
         keychain,
@@ -162,6 +164,7 @@ class MigrationService internal constructor(
         coreService,
         rnBackupClient,
         bip39Service,
+        saveWalletSeed,
         context.rnMigrationDataStore,
     )
 
@@ -433,98 +436,22 @@ class MigrationService internal constructor(
     fun hasRNLdkData() = File(buildRnLdkAccountPath(), "channel_manager.bin").exists()
     fun hasRNMmkvData() = getRnMmkvPath().exists()
 
-    private suspend fun loadStringFromRNKeychain(key: RNKeychainKey): String? {
-        val datastorePath = File(context.filesDir, "datastore/RN_KEYCHAIN.preferences_pb")
-        if (!datastorePath.exists()) return null
+    /** Null also for a value that cannot be read. Not for the passphrase, see [LegacyPassphraseUnreadable]. */
+    private suspend fun loadStringFromRNKeychain(key: RNKeychainKey): String? =
+        runSuspendCatching { rnKeychain.load(key) }
+            .onFailure { Logger.error("Failed to read '$key' from the old keychain", it, context = TAG) }
+            .getOrNull()
 
-        return runCatching {
-            val preferences = context.rnKeychainDataStore.data.first()
-
-            val passwordKey = stringPreferencesKey("${key.service}:p")
-            val cipherKey = stringPreferencesKey("${key.service}:c")
-
-            val encryptedValue = preferences[passwordKey] ?: return@runCatching null
-            val cipherInfo = preferences[cipherKey]
-
-            val fullEncryptedValue = if (cipherInfo != null && !encryptedValue.contains(":")) {
-                "$cipherInfo:$encryptedValue"
-            } else {
-                encryptedValue
-            }
-            decryptRNKeychainValue(fullEncryptedValue, key.service)
-        }.onFailure {
-            Logger.error("Error reading from RN_KEYCHAIN DataStore: $it", it, context = TAG)
-        }.getOrNull()
-    }
-
-    private fun decryptRNKeychainValue(encryptedValue: String, service: String): String? {
-        if (!encryptedValue.contains(":")) {
-            return runCatching {
-                val encryptedBytes = android.util.Base64.decode(encryptedValue, android.util.Base64.DEFAULT)
-                decryptWithKeystore(encryptedBytes, service)
-            }.onFailure {
-                Logger.error("Failed to decrypt without cipher prefix: $it", it, context = TAG)
-            }.getOrNull()
-        }
-
-        val parts = encryptedValue.split(":", limit = 2)
-        val cipherName = parts[0]
-        val encryptedDataBase64 = parts[1]
-
-        if (!cipherName.contains("KeystoreAESGCM")) {
-            Logger.warn("Unsupported cipher: $cipherName. Only KeystoreAESGCM is supported.", context = TAG)
-            return null
-        }
-
-        return runCatching {
-            val encryptedBytes = android.util.Base64.decode(encryptedDataBase64, android.util.Base64.DEFAULT)
-            decryptWithKeystore(encryptedBytes, service)
-        }.onFailure {
-            Logger.error("Failed to decrypt RN keychain value: $it", it, context = TAG)
-        }.getOrNull()
-    }
-
-    private fun decryptWithKeystore(encryptedBytes: ByteArray, service: String): String? {
-        if (encryptedBytes.size < GCM_IV_LENGTH) {
-            Logger.error("Encrypted data too short: ${encryptedBytes.size} bytes", context = TAG)
-            return null
-        }
-
-        val iv = encryptedBytes.sliceArray(0 until GCM_IV_LENGTH)
-        val ciphertext = encryptedBytes.sliceArray(GCM_IV_LENGTH until encryptedBytes.size)
-
-        return runCatching {
-            val keystore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-            if (!keystore.containsAlias(service)) {
-                Logger.error("Keystore alias '$service' not found", context = TAG)
-                return@runCatching null
-            }
-
-            val secretKey = keystore.getKey(service, null) as javax.crypto.SecretKey
-
-            val transformation = "AES/GCM/NoPadding"
-            val spec = javax.crypto.spec.GCMParameterSpec(GCM_TAG_LENGTH, iv)
-            val cipher = javax.crypto.Cipher.getInstance(transformation).apply {
-                init(javax.crypto.Cipher.DECRYPT_MODE, secretKey, spec)
-            }
-
-            val decryptedBytes = cipher.doFinal(ciphertext)
-            String(decryptedBytes, Charsets.UTF_8)
-        }.onFailure {
-            Logger.error("Failed to decrypt with Keystore: $it", it, context = TAG)
-        }.getOrNull()
-    }
-
-    suspend fun migrateFromReactNative() = runCatching {
+    /** A cancelled import has not failed: it is not marked as done, and the next start tries again. */
+    suspend fun migrateFromReactNative() = runSuspendCatching {
         setShowingMigrationLoading(true)
 
-        val mnemonicMigrated = runCatching { migrateMnemonic() }.map { true }.onFailure {
+        val seedMigrated = runSuspendCatching { migrateSeed() }.map { true }.onFailure {
+            if (it is LegacyPassphraseUnreadable) throw it
             Logger.warn("Could not migrate mnemonic: $it. User will need to manually restore.", context = TAG)
         }.getOrDefault(false)
 
-        if (mnemonicMigrated) {
-            migratePassphrase()
+        if (seedMigrated) {
             migratePin()
 
             if (hasRNLdkData()) {
@@ -554,7 +481,7 @@ class MigrationService internal constructor(
         setShowingMigrationLoading(false)
     }.getOrThrow()
 
-    private suspend fun migrateMnemonic() {
+    private suspend fun migrateSeed() {
         val mnemonic = loadStringFromRNKeychain(RNKeychainKey.MNEMONIC)
 
         if (mnemonic.isNullOrEmpty()) {
@@ -567,13 +494,10 @@ class MigrationService internal constructor(
             )
         }
 
-        keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
-    }
-
-    private suspend fun migratePassphrase() {
-        val passphrase = loadStringFromRNKeychain(RNKeychainKey.PASSPHRASE)
-        if (passphrase.isNullOrEmpty()) return
-        keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, passphrase)
+        // Before anything is written: without its passphrase it would be another, empty wallet
+        val passphrase = runSuspendCatching { rnKeychain.load(RNKeychainKey.PASSPHRASE) }
+            .getOrElse { throw LegacyPassphraseUnreadable(it) }
+        saveWalletSeed.saveExisting(mnemonic, passphrase)
     }
 
     private suspend fun migratePin() {
@@ -1280,6 +1204,8 @@ class MigrationService internal constructor(
         }.onSuccess {
             settingsStore.update { it.copy(backupVerified = true) }
         }.onFailure { e ->
+            // Also when it was cancelled. What comes next, a restore from VSS or none, has no end this flag waits for.
+            setRestoringFromRNRemoteBackup(false)
             Logger.error("RN remote backup restore failed", e, context = TAG)
             throw e
         }
@@ -1680,7 +1606,7 @@ class MigrationService internal constructor(
                     applied++
                 }.onFailure { e ->
                     Logger.error(
-                        "Failed to apply CPFP boost for parent $oldTxId / child $newTxId: $e",
+                        "Failed to apply CPFP boost for a parent and its child: $e",
                         e,
                         context = TAG
                     )
@@ -1701,7 +1627,7 @@ class MigrationService internal constructor(
                     remaining.remove(oldTxId)
                     applied++
                 }.onFailure { e ->
-                    Logger.error("Failed to apply RBF boost for tx $newTxId: $e", e, context = TAG)
+                    Logger.error("Failed to apply an RBF boost: $e", e, context = TAG)
                 }
             }
         }
@@ -1727,7 +1653,7 @@ class MigrationService internal constructor(
                 runCatching {
                     activityRepo.updateActivity(updatedParent.id, Activity.Onchain(updatedParent))
                 }.onFailure { e ->
-                    Logger.error("Failed to mark parent $parentTxId as boosted for CPFP: $e", e, context = TAG)
+                    Logger.error("Failed to mark a parent as boosted for CPFP: $e", e, context = TAG)
                 }
             }
         }
@@ -1826,7 +1752,7 @@ class MigrationService internal constructor(
                         .onSuccess { updatedCount++ }
                         .onFailure { e ->
                             Logger.error(
-                                "Failed to update onchain activity metadata for $txId: $e",
+                                "Failed to update onchain activity metadata: $e",
                                 e,
                                 context = TAG
                             )
@@ -1872,7 +1798,7 @@ class MigrationService internal constructor(
                     }
                     .onFailure { e ->
                         Logger.error(
-                            "Failed to create onchain activity for unsupported address $txId: $e",
+                            "Failed to create onchain activity for an unsupported address: $e",
                             e,
                             context = TAG
                         )
@@ -2171,13 +2097,6 @@ data class BackupPeerEntry(
 )
 
 private val Context.rnMigrationDataStore: DataStore<Preferences> by preferencesDataStore("rn_migration")
-private val Context.rnKeychainDataStore: DataStore<Preferences> by preferencesDataStore("RN_KEYCHAIN")
-
-private enum class RNKeychainKey(val service: String) {
-    MNEMONIC("wallet0"),
-    PASSPHRASE("wallet0passphrase"),
-    PIN("pin"),
-}
 
 @Serializable
 private data class RNWalletState(
@@ -2231,3 +2150,6 @@ private data class RNRemoteBoostedTx(
     val newTxId: String? = null,
     val childTransaction: String? = null,
 )
+
+/** The old app has a passphrase that cannot be read. Its wallet is not imported without it. */
+class LegacyPassphraseUnreadable(cause: Throwable) : AppError("Failed to read the passphrase of the old app", cause)

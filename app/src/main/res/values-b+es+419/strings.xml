@@ -314,6 +314,7 @@
     <string name="lightning__conn_onboarding_title">Habilitar\nLightning\n&lt;accent&gt;pagos&lt;/accent&gt;</string>
     <string name="migration__description">Por favor espera mientras se migran los datos de tu billetera anterior a esta nueva versión de Bitkit. Esto normalmente tarda menos de un minuto.</string>
     <string name="migration__nav_title">Migración de billetera</string>
+    <string name="migration__passphrase_unreadable">Tus bitcoins están seguros, pero Bitkit no pudo leer la frase de acceso de tu billetera anterior. Restaura tu billetera con tu frase de recuperación y tu frase de acceso.</string>
     <string name="migration__status_error">El estado de migración de la billetera no está disponible. Reinténtalo antes de continuar.</string>
     <string name="migration__title">MIGRANDO\n&lt;accent&gt;BILLETERA&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canal de notificación para el servicio en segundo plano del nodo Lightning</string>
@@ -328,6 +329,7 @@
     <string name="onboarding__connection_settings">Configuración de conexión</string>
     <string name="onboarding__create_new_wallet">Crear nueva cartera</string>
     <string name="onboarding__empty_wallet">Para\nempezar\n&lt;accent&gt;envíe\nBitcoin&lt;/accent&gt;\na su\nbilletera</string>
+    <string name="onboarding__error_wallet_exists">Este teléfono ya tiene una billetera. No se cambió nada.</string>
     <string name="onboarding__get_started">Empezar</string>
     <string name="onboarding__loading_header">Configurando\n&lt;accent&gt;su billetera&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Precaución:&lt;/accent&gt;\nmúltiples dispositivos</string>
@@ -607,6 +609,7 @@
     <string name="security__wipe_blocked_title">Billetera bloqueada</string>
     <string name="security__wipe_clear_storage_text">Si esto sigue pasando, borra el almacenamiento de Bitkit en Ajustes de Android › Apps › Bitkit › Almacenamiento y luego restaura tu billetera con tu frase de recuperación.</string>
     <string name="security__wipe_failed_text">Bitkit no pudo terminar de borrar los datos de su billetera y lo intentará de nuevo. Mantenga Bitkit abierto o vuelva a intentarlo.</string>
+    <string name="security__wipe_gate_setup_running">Todavía se está configurando una billetera, por lo que no se eliminó nada. Inténtelo de nuevo en un momento.</string>
     <string name="security__wipe_not_started">No se pudo iniciar el restablecimiento. No se eliminó nada.</string>
     <string name="security__wipe_running_text">Bitkit está borrando todos los datos de la billetera de este dispositivo. Mantenga Bitkit abierto hasta que termine.</string>
     <string name="security__wipe_title">Restableciendo Bitkit</string>
@@ -1111,6 +1114,11 @@
     <string name="wallet__min_possible_fee_rate">Tasa por debajo del límite mínimo</string>
     <string name="wallet__min_possible_fee_rate_msg">Aumente la tasa e inténtelo de nuevo.</string>
     <string name="wallet__note">Nota</string>
+    <string name="wallet__onchain_cancel_wait">Tus bitcoins están seguros. Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta y cancela este pago cuando termine.</string>
+    <string name="wallet__onchain_catching_up">Tus bitcoins están seguros. Tus ahorros aún se están sincronizando. Podrás enviar desde tus ahorros cuando termine.</string>
+    <string name="wallet__onchain_keep_open">Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta hasta que termine.</string>
+    <string name="wallet__onchain_unavailable">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Reinicia Bitkit para volver a intentarlo.</string>
+    <string name="wallet__onchain_unavailable_storage">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Libera espacio de almacenamiento y reinicia Bitkit.</string>
     <string name="wallet__payment_received">Bitcoin recibido</string>
     <string name="wallet__payment_restored_invoice">Bitkit no puede confirmar que esta factura no se pagó antes de que restauraras tu billetera. Solicita una factura nueva.</string>
     <string name="wallet__receipt_failed">Error al enviar el recibo</string>
@@ -1159,6 +1167,9 @@
     <string name="wallet__send_error_tx_failed">Transacción ha fallado</string>
     <string name="wallet__send_fee_and_speed">Velocidad y tarifa</string>
     <string name="wallet__send_fee_changed_not_sent">La comisión de red es más alta que la que confirmó, por lo que el pago no se envió. Por favor, inténtelo de nuevo.</string>
+    <string name="wallet__send_amount_changed">Los ahorros ahora pueden enviar {amount}, no lo mostrado al principio. No se envió nada. Deslice de nuevo para confirmar.</string>
+    <string name="wallet__send_server_unreachable">Bitkit no pudo conectarse con el servidor. No se envió nada. Por favor, inténtelo de nuevo.</string>
+    <string name="wallet__send_amount_changed_title">El monto cambió</string>
     <string name="wallet__send_fee_custom">Fijar tarifa personalizada</string>
     <string name="wallet__send_fee_error">Tarifa inválida</string>
     <string name="wallet__send_fee_error_max">No es posible aumentar más la comisión. De lo contrario, superaría la mitad del saldo de entrada actual.</string>
@@ -1171,11 +1182,12 @@
     <string name="wallet__send_invoice_expiration">Expiración de la factura</string>
     <string name="wallet__send_max_spending__description">La cantidad máxima que se puede gastar es un poco más baja debido al saldo de reserva exigido.</string>
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
+    <string name="wallet__send_max_still_scanning">Bitkit todavía está comprobando tus pagos anteriores. Si encuentra más ahorros, podrás enviarlos más tarde.</string>
     <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
     <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo para gastos aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
     <string name="wallet__send_pending__abandon">Cancelar pago vencido</string>
-    <string name="wallet__send_pending__abandon_checking">Revisando la red. Esto puede tardar hasta 30 segundos.</string>
+    <string name="wallet__send_pending__abandon_checking">Revisando la red. Esto puede tardar hasta un minuto.</string>
     <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas volvieron a tu billetera.</string>
     <string name="wallet__send_pending__abandon_exit_note">Esta transferencia forzada ya no necesita este pago. Bitkit primero revisa la red y luego devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_pending__abandon_note">La solicitud de este pago ya no está activa. Bitkit primero revisa la red y luego devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.</string>
@@ -1190,6 +1202,7 @@
     <string name="wallet__send_pending__nav_title">Pago pendiente</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagando\n&lt;accent&gt;factura...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Este intento no se envió. Tu primer pago todavía puede completarse. Compruébalo de nuevo antes de pagar de otra forma.</string>
     <string name="wallet__send_review">Confirmar</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_swap_route">Ruta</string>
@@ -1613,6 +1626,7 @@
     <string name="settings__addr_type__settings_updated">Ajustes actualizados</string>
     <string name="settings__addr_type__title">Tipo de dirección</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionado actualmente</string>
+    <string name="settings__adv__addr_type_node_starting">El nodo Lightning se está iniciando. Inténtelo de nuevo en un momento.</string>
     <string name="settings__bg__intro_button">Activar</string>
     <string name="settings__bg__keep_active_desc">Mantener Bitkit activo hace que los pagos sean más confiables. Android puede mostrar una notificación persistente mientras esto esté activado.</string>
     <string name="settings__bg__keep_active_title">Mantener Bitkit activo en segundo plano</string>

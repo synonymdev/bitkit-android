@@ -307,6 +307,7 @@
     <string name="lightning__conn_onboarding_title">Ενεργοποίηση\nLightning\n&lt;accent&gt;πληρωμών&lt;/accent&gt;</string>
     <string name="migration__description">Περίμενε όσο τα παλιά δεδομένα του πορτοφολιού μεταφέρονται σε αυτή τη νέα έκδοση του Bitkit. Αυτό συνήθως διαρκεί λιγότερο από ένα λεπτό.</string>
     <string name="migration__nav_title">Μετάβαση πορτοφολιού</string>
+    <string name="migration__passphrase_unreadable">Τα bitcoin σου είναι ασφαλή, αλλά το Bitkit δεν μπόρεσε να διαβάσει την κωδική φράση του παλιού σου πορτοφολιού. Επανάφερε το πορτοφόλι σου με τη φράση ανάκτησης και την κωδική φράση σου.</string>
     <string name="migration__status_error">Η κατάσταση μεταφοράς του πορτοφολιού δεν είναι διαθέσιμη. Δοκιμάστε ξανά πριν συνεχίσετε.</string>
     <string name="migration__title">ΜΕΤΑΒΑΣΗ\n&lt;accent&gt;ΠΟΡΤΟΦΟΛΙΟΥ&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Κανάλι ειδοποιήσεων για υπηρεσία προσκηνίου κόμβου Lightning</string>
@@ -321,6 +322,7 @@
     <string name="onboarding__connection_settings">Ρυθμίσεις σύνδεσης</string>
     <string name="onboarding__create_new_wallet">Δημιουργία νέου πορτοφολιού</string>
     <string name="onboarding__empty_wallet">Για να\nξεκινήσεις\n&lt;accent&gt;στείλε\nBitcoin&lt;/accent&gt;\nστο\nπορτοφόλι σου</string>
+    <string name="onboarding__error_wallet_exists">Αυτό το τηλέφωνο έχει ήδη πορτοφόλι. Δεν άλλαξε τίποτα.</string>
     <string name="onboarding__get_started">Ξεκίνα</string>
     <string name="onboarding__loading_header">Ρύθμιση\n&lt;accent&gt;του πορτοφολιού σου&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Προσοχή:&lt;/accent&gt;\nπολλαπλές συσκευές</string>
@@ -586,6 +588,7 @@
     <string name="security__wipe_blocked_title">Το πορτοφόλι κλειδώθηκε</string>
     <string name="security__wipe_clear_storage_text">Αν αυτό συνεχίζει να συμβαίνει, διαγράψτε τον αποθηκευτικό χώρο του Bitkit στις Ρυθμίσεις Android › Εφαρμογές › Bitkit › Αποθηκευτικός χώρος και, στη συνέχεια, επαναφέρετε το πορτοφόλι σας με τη φράση ανάκτησης.</string>
     <string name="security__wipe_failed_text">Το Bitkit δεν μπόρεσε να ολοκληρώσει τη διαγραφή των δεδομένων του πορτοφολιού σου και θα προσπαθήσει ξανά. Κράτησε το Bitkit ανοιχτό ή πάτησε Δοκιμάστε Ξανά.</string>
+    <string name="security__wipe_gate_setup_running">Ένα πορτοφόλι ρυθμίζεται ακόμη, γι\' αυτό δεν διαγράφηκε τίποτα. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="security__wipe_not_started">Η επαναφορά δεν μπόρεσε να ξεκινήσει. Δεν διαγράφηκε τίποτα.</string>
     <string name="security__wipe_running_text">Το Bitkit διαγράφει όλα τα δεδομένα πορτοφολιού από αυτή τη συσκευή. Κράτησε το Bitkit ανοιχτό μέχρι να ολοκληρωθεί.</string>
     <string name="security__wipe_title">Επαναφορά του Bitkit</string>
@@ -1086,6 +1089,11 @@
     <string name="wallet__min_possible_fee_rate">Τέλος κάτω από το ελάχιστο όριο</string>
     <string name="wallet__min_possible_fee_rate_msg">Αύξησε το προσαρμοσμένο τέλος και δοκίμασε ξανά.</string>
     <string name="wallet__note">Σημείωση</string>
+    <string name="wallet__onchain_cancel_wait">Τα bitcoin σου είναι ασφαλή. Το Bitkit ελέγχει τις προηγούμενες πληρωμές σου. Κράτησε την εφαρμογή ανοιχτή και ακύρωσε αυτή την πληρωμή όταν ολοκληρωθεί ο έλεγχος.</string>
+    <string name="wallet__onchain_catching_up">Τα bitcoin σου είναι ασφαλή. Οι αποταμιεύσεις σου συγχρονίζονται ακόμη. Θα μπορείς να στείλεις από τις αποταμιεύσεις όταν ολοκληρωθεί.</string>
+    <string name="wallet__onchain_keep_open">Το Bitkit ελέγχει τις προηγούμενες πληρωμές σου. Κράτησε την εφαρμογή ανοιχτή μέχρι να ολοκληρωθεί.</string>
+    <string name="wallet__onchain_unavailable">Οι αποταμιεύσεις σου δεν μπορούν να ανοίξουν αυτή τη στιγμή. Τα bitcoin σου είναι ασφαλή. Επανεκκίνησε το Bitkit για να δοκιμάσεις ξανά.</string>
+    <string name="wallet__onchain_unavailable_storage">Οι αποταμιεύσεις σου δεν μπορούν να ανοίξουν αυτή τη στιγμή. Τα bitcoin σου είναι ασφαλή. Ελευθέρωσε χώρο αποθήκευσης και επανεκκίνησε το Bitkit.</string>
     <string name="wallet__payment_received">Ελήφθησαν Bitcoin</string>
     <string name="wallet__payment_restored_invoice">Το Bitkit δεν μπορεί να επιβεβαιώσει ότι αυτό το τιμολόγιο δεν πληρώθηκε πριν επαναφέρεις το πορτοφόλι σου. Ζήτησε νέο τιμολόγιο.</string>
     <string name="wallet__receipt_failed">Η αποστολή της απόδειξης απέτυχε</string>
@@ -1133,6 +1141,9 @@
     <string name="wallet__send_error_tx_failed">Αποτυχία συναλλαγής</string>
     <string name="wallet__send_fee_and_speed">Ταχύτητα και τέλος</string>
     <string name="wallet__send_fee_changed_not_sent">Το τέλος δικτύου είναι υψηλότερο από αυτό που επιβεβαίωσες, οπότε η πληρωμή δεν στάλθηκε. Δοκίμασε ξανά.</string>
+    <string name="wallet__send_amount_changed">Οι αποταμιεύσεις μπορούν τώρα να στείλουν {amount}, όχι το ποσό που εμφανίστηκε αρχικά. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.</string>
+    <string name="wallet__send_server_unreachable">Το Bitkit δεν μπόρεσε να συνδεθεί με τον διακομιστή. Δεν στάλθηκε τίποτα. Δοκίμασε ξανά.</string>
+    <string name="wallet__send_amount_changed_title">Το ποσό άλλαξε</string>
     <string name="wallet__send_fee_custom">Ορισμός προσαρμοσμένου τέλους</string>
     <string name="wallet__send_fee_error">Μη έγκυρο τέλος</string>
     <string name="wallet__send_fee_error_max">Δεν είναι δυνατή η περαιτέρω αύξηση του τέλους. Διαφορετικά θα υπερβεί το μισό του τρέχοντος υπολοίπου εισόδου.</string>
@@ -1145,11 +1156,12 @@
     <string name="wallet__send_invoice_expiration">Λήξη τιμολογίου</string>
     <string name="wallet__send_max_spending__description">Το μέγιστο δαπανήσιμο ποσό είναι λίγο χαμηλότερο λόγω απαιτούμενου αποθεματικού υπολοίπου.</string>
     <string name="wallet__send_max_spending__title">Αποθεματικό υπόλοιπο</string>
+    <string name="wallet__send_max_still_scanning">Το Bitkit ελέγχει ακόμη τις προηγούμενες πληρωμές σου. Αν βρει περισσότερες αποταμιεύσεις, θα μπορείς να τις στείλεις αργότερα.</string>
     <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
     <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>
     <string name="wallet__send_pending__abandon">Ακύρωση πληρωμής που έληξε</string>
-    <string name="wallet__send_pending__abandon_checking">Γίνεται έλεγχος του δικτύου. Μπορεί να διαρκέσει έως 30 δευτερόλεπτα.</string>
+    <string name="wallet__send_pending__abandon_checking">Γίνεται έλεγχος του δικτύου. Μπορεί να διαρκέσει έως ένα λεπτό.</string>
     <string name="wallet__send_pending__abandon_done">Η πληρωμή ακυρώθηκε. Τα νομίσματά της είναι ξανά στο πορτοφόλι σας.</string>
     <string name="wallet__send_pending__abandon_exit_note">Αυτή η αναγκαστική μεταφορά δεν χρειάζεται πλέον αυτή την πληρωμή. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματά της στο πορτοφόλι σας, ώστε να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_pending__abandon_note">Το αίτημα για αυτή την πληρωμή δεν είναι πλέον ενεργό. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα της πληρωμής στο πορτοφόλι σας, ώστε η αρχική πληρωμή να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
@@ -1162,6 +1174,7 @@
     <string name="wallet__send_pending__abandon_transfer_note">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι πλέον διαθέσιμες. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα αυτής της μεταφοράς στο πορτοφόλι σας, ώστε η αρχική μεταφορά να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Πληρωμή\n&lt;accent&gt;τιμολογίου...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Αυτή η προσπάθεια δεν στάλθηκε. Η πρώτη σου πληρωμή μπορεί ακόμη να ολοκληρωθεί. Έλεγξε ξανά πριν πληρώσεις με άλλον τρόπο.</string>
     <string name="wallet__send_review">Επιβεβαίωση</string>
     <string name="wallet__send_sent">Τα Bitcoin στάλθηκαν</string>
     <string name="wallet__send_swap_route">Διαδρομή</string>
@@ -1602,6 +1615,7 @@
     <string name="settings__addr_type__settings_updated">Οι ρυθμίσεις ενημερώθηκαν</string>
     <string name="settings__addr_type__title">Τύπος διεύθυνσης</string>
     <string name="settings__adv__addr_type_currently_selected">Τρέχουσα επιλογή</string>
+    <string name="settings__adv__addr_type_node_starting">Ο κόμβος Lightning ξεκινά. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="settings__bg__intro_button">Ενεργοποίηση</string>
     <string name="settings__bg__keep_active_desc">Η διατήρηση του Bitkit ενεργού κάνει τις πληρωμές πιο αξιόπιστες. Το Android μπορεί να εμφανίζει μόνιμη ειδοποίηση όσο είναι ενεργό.</string>
     <string name="settings__bg__keep_active_title">Διατήρηση του Bitkit ενεργού στο παρασκήνιο</string>

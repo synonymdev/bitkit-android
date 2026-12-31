@@ -172,7 +172,6 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         cacheStore = cacheStore,
         lightningService = lightningService,
         onchainBackend = mock(),
-        onchainReader = mock(),
         settingsStore = mock(),
         privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
     )

@@ -3,6 +3,7 @@ package to.bitkit.onchain
 import com.synonym.bitkitcore.OnchainBroadcastKind
 import com.synonym.bitkitcore.OnchainBroadcastState
 import com.synonym.bitkitcore.OnchainFeeRate
+import com.synonym.bitkitcore.OnchainKeychainKind
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
 import com.synonym.bitkitcore.OnchainSendResult
@@ -10,6 +11,7 @@ import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletTransaction
 import com.synonym.bitkitcore.PreparedOnchainSendInterface
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -85,13 +87,20 @@ internal class OnchainCoreSend(
         )
         // The coins are freed once: by the broadcast that sent nothing, or by a release.
         val isFreed = AtomicBoolean(false)
+        val freed = CompletableDeferred<Unit>()
         suspend fun freeOnce() {
-            if (isFreed.compareAndSet(false, true)) withContext(NonCancellable) { free(prepared) }
+            if (!isFreed.compareAndSet(false, true)) return
+            try {
+                withContext(NonCancellable) { free(prepared) }
+            } finally {
+                freed.complete(Unit)
+            }
         }
         val wrapped = PreparedOnchainSend(
             receipt = receipt,
             isCurrent = open.isOpen,
             discard = { scope.launch { freeOnce() } },
+            awaitFreed = { freed.await() },
         ) { beforeDispatch ->
             runSuspendCatching {
                 if (!open.isOpen()) throw OnchainWalletNotOpen()
@@ -115,6 +124,7 @@ internal class OnchainCoreSend(
                 // freed its coins.
                 is OnchainSendResult.Rejected -> {
                     isFreed.set(true)
+                    freed.complete(Unit)
                     throw PreparedOnchainSendRefused(OnchainSendRefusedByServer(result.reason.toString()))
                 }
             }
@@ -179,14 +189,13 @@ internal class OnchainCoreSend(
     /**
      * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. When
      * it tracks none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
-     * the wallet does not list yet get one [sync] and a second try.
+     * the wallet does not list are refused as they are: it waits for no sync, and the attempt stays.
      */
     suspend fun prepareRetry(
         open: OnchainOpenWallet,
         attempt: OnchainSendAttempt,
         satsPerVByte: ULong,
         deadline: Instant?,
-        sync: suspend () -> Unit,
     ): PreparedOnchainSend {
         ensureDeadline(deadline)
         val view = WalletView.read(open.wallet)
@@ -196,26 +205,22 @@ internal class OnchainCoreSend(
             return wrap(open, bump, attempt.address, deadline)
         }
         val coins = requireNotNull(attempt.originalInputs).map { it.toCore() }
-        suspend fun sameCoins() = open.wallet.prepareSendToAddress(
+        val prepared = open.wallet.prepareSendToAddress(
             address = attempt.address,
             amountSats = attempt.amountSats,
             feeRate = satsPerVByte.toFeeRate(),
             utxosToSpend = coins,
         )
-        val prepared = runSuspendCatching { sameCoins() }.getOrElse {
-            if (it !is OnchainWalletException.UtxoNotSpendable) throw it
-            sync()
-            sameCoins()
-        }
         return wrap(open, prepared, attempt.address, deadline)
     }
 
     /**
      * A send of everything the original coins hold to one own address, so it conflicts with every transaction of
-     * [attempt]. It must pay more than each of them. bitkit-core never raises a rate by itself: when it names the
-     * lowest rate that replaces what a node may still hold, the cancel is built again at that rate; when the coins
-     * are not worth the fee, once more at the lowest rate that still pays more. The rounds are bounded, and a rate
-     * that was not worth the fee is never asked for again.
+     * [attempt]. The address is a [newAddress], or the one of an original coin while the wallet hands out none. It
+     * must pay more than each of them. bitkit-core never raises a rate by itself: when it names the lowest rate that
+     * replaces what a node may still hold, the cancel is built again at that rate; when the coins are not worth the
+     * fee, once more at the lowest rate that still pays more. The rounds are bounded, and a rate that was not worth
+     * the fee is never asked for again.
      */
     suspend fun prepareCancel(
         open: OnchainOpenWallet,
@@ -227,7 +232,11 @@ internal class OnchainCoreSend(
         cancelAddresses.keys.retainAll(setOf(attempt.attemptId))
         // Two cancels at once may each take an address; both use the one that was stored first.
         val address = cancelAddresses[attempt.attemptId]
-            ?: newAddress().let { cancelAddresses.putIfAbsent(attempt.attemptId, it) ?: it }
+            ?: ownAddress(open.wallet, original, newAddress).let {
+                // The new address is asked of the wallet that is open by then: one of another wallet is never kept.
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+                cancelAddresses.putIfAbsent(attempt.attemptId, it) ?: it
+            }
         val highestRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL)
         // The lowest rate still worth asking: above every transaction of the attempt, then what the wallet names.
         var floor = highestRate.toFeeRate().satPerKwu + 1uL
@@ -275,6 +284,23 @@ internal class OnchainCoreSend(
             rate = next
         }
         throw lastError
+    }
+
+    /**
+     * An address of the wallet that nobody else was given to pay to, as far as there is one: a new one, else the one
+     * of a coin in [coins], a change coin first. Such an address is revealed and the wallet's own by definition. A
+     * coin that is not listed cannot be spent by the cancel either, and that is the error then.
+     */
+    private suspend fun ownAddress(
+        wallet: OnchainWalletInterface,
+        coins: Set<OnchainOutpoint>,
+        newAddress: suspend () -> String,
+    ): String = runSuspendCatching { newAddress() }.getOrElse { error ->
+        if (error !is OnchainWalletScanOwed && error !is OnchainReservedIndexesUnreadable) throw error
+        wallet.listSpendableOutputs()
+            .filter { OnchainOutpoint(it.txid, it.vout) in coins }
+            .minByOrNull { if (it.keychain == OnchainKeychainKind.INTERNAL) 0 else 1 }
+            ?.address ?: throw OnchainWalletException.UtxoNotSpendable()
     }
 
     /** Broadcasts a prepared bump or child at once. An outcome that cannot be told is `Unknown` with its txid. */
@@ -367,7 +393,10 @@ internal class OnchainCoreSend(
      * none. A child whose inputs were not stored yet is left for a later call.
      */
     suspend fun cpfpLinks(wallet: OnchainWalletInterface): List<Pair<String, String>> =
-        wallet.listPendingBroadcasts().filter { it.kind == OnchainBroadcastKind.CPFP }.flatMap { child ->
+        wallet.listPendingBroadcasts().filter {
+            // One that was dropped pays for nothing
+            it.kind == OnchainBroadcastKind.CPFP && it.state != OnchainBroadcastState.DROPPED
+        }.flatMap { child ->
             val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return@flatMap emptyList()
             val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull()
             listOfNotNull(parent?.let { it to child.txid.lowercase() })

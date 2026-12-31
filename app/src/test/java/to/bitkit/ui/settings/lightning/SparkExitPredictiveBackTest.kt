@@ -30,6 +30,7 @@ import to.bitkit.repositories.SparkExitSavingsFunding
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.theme.AppThemeSurface
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -68,7 +69,7 @@ class SparkExitPredictiveBackTest {
             exitState.value = exitState.value.copy(fundingSeenSats = seen, fundingSeenCount = if (isPaid) 1 else 0)
             Result.success(seen)
         }
-        val viewModel = SparkExitViewModel(mock<Context>(), repo, sparkRepo)
+        val viewModel = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
         viewModel.loadQuote()
         composeRule.setContent {
             dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher

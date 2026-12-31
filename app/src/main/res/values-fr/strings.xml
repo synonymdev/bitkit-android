@@ -313,6 +313,7 @@
     <string name="lightning__conn_onboarding_title">Activer les\n&lt;accent&gt;paiements&lt;/accent&gt;\nLightning</string>
     <string name="migration__description">Veuillez patienter pendant la migration de vos anciennes données vers cette nouvelle version de Bitkit. Cela prend généralement moins d\'une minute.</string>
     <string name="migration__nav_title">Migration du portefeuille</string>
+    <string name="migration__passphrase_unreadable">Vos bitcoins sont en sécurité, mais Bitkit n’a pas pu lire la phrase secrète de votre ancien portefeuille. Restaurez votre portefeuille avec votre phrase de récupération et votre phrase secrète.</string>
     <string name="migration__status_error">Le statut de migration du portefeuille est indisponible. Réessayez avant de continuer.</string>
     <string name="migration__title">MIGRATION\n&lt;accent&gt;DU PORTEFEUILLE&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canal de notification pour le service de nœud Lightning en arrière-plan</string>
@@ -323,6 +324,7 @@
     <string name="notification__service__stop">Arrêter l\'application</string>
     <string name="onboarding__connection_saved">Enregistré. Réessayez pour poursuivre la restauration.</string>
     <string name="onboarding__connection_settings">Paramètres de connexion</string>
+    <string name="onboarding__error_wallet_exists">Ce téléphone contient déjà un portefeuille. Rien n\'a été modifié.</string>
     <string name="onboarding__restore_incomplete_text">Votre portefeuille et votre solde sont de retour, mais Bitkit n\'a pas pu restaurer : %1$s.</string>
     <string name="onboarding__tos_header">Bitkit \n&lt;accent&gt;Conditions d\'utilisation&lt;/accent&gt;</string>
     <string name="onboarding__tos_checkbox">Conditions d\'utilisation</string>
@@ -595,6 +597,7 @@
     <string name="security__wipe_blocked_title">Portefeuille verrouillé</string>
     <string name="security__wipe_clear_storage_text">Si le problème persiste, effacez le stockage de Bitkit dans Paramètres Android › Applications › Bitkit › Stockage, puis restaurez votre portefeuille avec votre phrase de récupération.</string>
     <string name="security__wipe_failed_text">Bitkit n\'a pas pu terminer la suppression des données de votre portefeuille et va réessayer. Gardez Bitkit ouvert, ou touchez Réessayer.</string>
+    <string name="security__wipe_gate_setup_running">Un portefeuille est encore en cours de configuration, donc rien n\'a été supprimé. Veuillez réessayer dans un instant.</string>
     <string name="security__wipe_not_started">La réinitialisation n\'a pas pu démarrer. Rien n\'a été supprimé.</string>
     <string name="security__wipe_running_text">Bitkit supprime toutes les données du portefeuille de cet appareil. Gardez Bitkit ouvert jusqu\'à la fin.</string>
     <string name="security__wipe_title">Réinitialisation de Bitkit</string>
@@ -999,6 +1002,11 @@
     <string name="wallet__drawer__settings">Config</string>
     <string name="wallet__drawer__status">Statut de l\'application</string>
     <string name="wallet__drawer__support">Assistance</string>
+    <string name="wallet__onchain_cancel_wait">Vos bitcoins sont en sécurité. Bitkit vérifie vos paiements précédents. Gardez l’application ouverte et annulez ce paiement une fois la vérification terminée.</string>
+    <string name="wallet__onchain_catching_up">Vos bitcoins sont en sécurité. Votre épargne est encore en cours de synchronisation. Vous pourrez envoyer depuis votre épargne une fois celle-ci terminée.</string>
+    <string name="wallet__onchain_keep_open">Bitkit vérifie vos paiements précédents. Gardez l’application ouverte jusqu’à la fin.</string>
+    <string name="wallet__onchain_unavailable">Votre épargne ne peut pas être ouverte pour le moment. Vos bitcoins sont en sécurité. Redémarrez Bitkit pour réessayer.</string>
+    <string name="wallet__onchain_unavailable_storage">Votre épargne ne peut pas être ouverte pour le moment. Vos bitcoins sont en sécurité. Libérez de l’espace de stockage et redémarrez Bitkit.</string>
     <string name="wallet__payment_restored_invoice">Bitkit ne peut pas confirmer que cette facture n\'a pas été payée avant la restauration de votre portefeuille. Veuillez demander une nouvelle facture.</string>
     <string name="wallet__receipt_failed">Échec de l\'envoi du reçu</string>
     <string name="wallet__receipt_sending">Envoi du reçu</string>
@@ -1007,11 +1015,12 @@
     <string name="wallet__send">Envoyer</string>
     <string name="wallet__receive">Recevoir</string>
     <string name="wallet__send_bitcoin">Envoyer des bitcoins</string>
+    <string name="wallet__send_max_still_scanning">Bitkit vérifie encore vos paiements précédents. Si d’autres fonds d’épargne sont trouvés, vous pourrez les envoyer plus tard.</string>
     <string name="wallet__send_paykit_no_route__description">Ce contact n\'a aucun moyen de paiement que Bitkit peut utiliser pour le moment.</string>
     <string name="wallet__send_paykit_no_route__title">Impossible de payer ce contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retrait précédent de votre solde dépenses est encore en cours de règlement. Réessayez une fois terminé.</string>
     <string name="wallet__send_pending__abandon">Annuler le paiement expiré</string>
-    <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à 30 secondes.</string>
+    <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à une minute.</string>
     <string name="wallet__send_pending__abandon_done">Paiement annulé. Les pièces sont de retour dans votre portefeuille.</string>
     <string name="wallet__send_pending__abandon_exit_note">Ce transfert forcé n\'a plus besoin de ce paiement. Bitkit vérifie d\'abord le réseau, puis renvoie ses pièces vers votre portefeuille afin qu\'il ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_pending__abandon_note">La demande pour ce paiement n\'est plus active. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce paiement vers votre portefeuille afin que le paiement d\'origine ne soit jamais confirmé. Cela entraîne des frais de réseau.</string>
@@ -1022,6 +1031,7 @@
     <string name="wallet__send_pending__abandon_spent_note">Une autre transaction confirmée a dépensé les pièces de ce paiement, qui ne pourra donc jamais être confirmé. Le retirer n\'envoie rien et ne coûte aucuns frais.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit n\'a pas pu se synchroniser avec le réseau. Vérifiez votre connexion et réessayez.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferts vers le solde de dépenses ne sont plus disponibles. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce transfert vers votre portefeuille afin que le transfert d\'origine ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
+    <string name="wallet__send_retry_not_sent">Cette tentative n’a pas été envoyée. Votre premier paiement peut encore aboutir. Vérifiez à nouveau avant de payer autrement.</string>
     <string name="wallet__send_to">Pour</string>
     <string name="wallet__recipient_contact">Contact</string>
     <string name="wallet__recipient_invoice">Coller la facture</string>
@@ -1068,6 +1078,9 @@
     <string name="wallet__send_fee_error_min">Impossible de réduire davantage le montant des frais de réseaux</string>
     <string name="wallet__send_fee_error_max">Impossible d\'augmenter davantage les frais. Sinon, cela dépasserait la moitié du solde d\'entrée actuel.</string>
     <string name="wallet__send_fee_changed_not_sent">Les frais de réseau sont plus élevés que ceux que vous avez confirmés, le paiement n\'a donc pas été envoyé. Veuillez réessayer.</string>
+    <string name="wallet__send_amount_changed">L\'épargne peut maintenant envoyer {amount}, et non le montant affiché au départ. Rien n\'a été envoyé. Glissez à nouveau pour confirmer.</string>
+    <string name="wallet__send_server_unreachable">Bitkit n\'a pas pu joindre le serveur. Rien n\'a été envoyé. Veuillez réessayer.</string>
+    <string name="wallet__send_amount_changed_title">Montant modifié</string>
     <string name="wallet__send_fee_custom">Fixer des frais personnalisés</string>
     <string name="wallet__send_fee_total">₿ {feeSats} pour cette transaction</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} pour cette transaction ({fiatSymbol}{fiatFormatted} )</string>
@@ -1608,6 +1621,7 @@
     <string name="settings__addr_type__settings_updated">Paramètres mis à jour</string>
     <string name="settings__addr_type__title">Type d\'adresse</string>
     <string name="settings__adv__addr_type_currently_selected">Actuellement sélectionné</string>
+    <string name="settings__adv__addr_type_node_starting">Le nœud Lightning démarre. Veuillez réessayer dans un instant.</string>
     <string name="settings__bg__intro_button">Activer</string>
     <string name="settings__bg__keep_active_desc">Garder Bitkit actif rend les paiements plus fiables. Android peut afficher une notification permanente tant que cette option est activée.</string>
     <string name="settings__bg__keep_active_title">Garder Bitkit actif en arrière-plan</string>

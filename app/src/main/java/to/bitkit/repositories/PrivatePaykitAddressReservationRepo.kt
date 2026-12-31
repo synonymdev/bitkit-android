@@ -30,6 +30,7 @@ import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
 import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainReservedIndexesUnreadable
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -63,6 +64,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private val mutex = Mutex()
     private val allocationMutex = Mutex()
+
+    /** Counts the calls of [clear], so an address of the wallet before it is not written into the next one's ledger. */
+    @Volatile
+    private var clears = 0
 
     @Volatile
     internal var attributionVersion = 0L
@@ -138,7 +143,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             requireReadableLedger()
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
-            val snapshot = locked { reservationCeilings(it) }
+            val snapshot = locked { it.receiveIndexCeilings() }
             snapshot.takeIf { it.isNotEmpty() }
         }
     }
@@ -163,7 +168,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         val restored = highestReservedReceiveIndexByAddressType
                             ?.filterValues { it >= 0 }
                             .orEmpty()
-                        val previous = reservationCeilings(current)
+                        val previous = current.receiveIndexCeilings()
                         val ceilings = (restored.keys + previous.keys).associateWith {
                             maxOf(restored[it] ?: -1, previous[it] ?: -1)
                         }
@@ -231,7 +236,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 val current = locked { it.contactAssignments[assignmentKey] }
                 if (current != null && isAddressTypeMonitored(current.addressType)) {
                     val address = resolvedAddress(current).getOrThrow()
-                    if (!isQuarantinedPublicAddress(address) && !isReservedAddressUsed(address)) {
+                    if (!isQuarantinedPublicAddress(address) && !isReservedAddressUsed(address, current)) {
                         return@runSuspendCatching address
                     }
                 } else if (current != null) {
@@ -258,7 +263,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 val current = locked { it.publicAssignments[assignmentKey] }
                 if (current != null && isAddressTypeMonitored(current.addressType)) {
                     val address = resolvedAddress(current).getOrThrow()
-                    if (!isReservedAddressUsed(address)) return@runSuspendCatching address
+                    if (!isReservedAddressUsed(address, current)) return@runSuspendCatching address
                 }
                 allocateAddress(assignmentKey, isPublic = true).getOrThrow()
             }
@@ -270,7 +275,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             ensurePublicAddressRestoreComplete()
             val current = locked { it.publicAssignments[normalizedPublicKey(publicKey)] }
                 ?: return@runSuspendCatching false
-            !isAddressTypeMonitored(current.addressType) || isReservedAddressUsed(resolvedAddress(current).getOrThrow())
+            !isAddressTypeMonitored(current.addressType) ||
+                isReservedAddressUsed(resolvedAddress(current).getOrThrow(), current)
         }
     }
 
@@ -297,8 +303,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 runSuspendCatching {
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
+                    val clearsBefore = clears
                     val issued = nextAvailableAddress(addressType)
                     locked { current ->
+                        if (clears != clearsBefore) throw PrivatePaykitAddressReservationError.AddressReservationFailed
                         val next = current.copy(
                             lastReusableReceive = PrivatePaykitStoredAssignmentData(
                                 addressType = addressType.toSettingsString(),
@@ -318,7 +326,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun reconcileReservedIndexesWithLdk(): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            locked { reservationCeilings(it) }.forEach { (addressTypeKey, highestReserved) ->
+            locked { it.receiveIndexCeilings() }.forEach { (addressTypeKey, highestReserved) ->
                 val addressType = addressTypeKey.toAddressType() ?: return@forEach
                 if (!isAddressTypeMonitored(addressTypeKey)) return@forEach
                 reconcileAddressTypeWithLdk(addressType, highestReserved).getOrThrow()
@@ -410,13 +418,14 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         val assignments = locked { it.contactAssignments.map { entry -> entry.key to entry.value } }
         val addresses = assignments.mapNotNull { (publicKey, assignment) ->
             val address = resolvedAddress(assignment).getOrNull() ?: return@mapNotNull null
-            publicKey to address
+            Triple(publicKey, address, assignment)
         }
         if (addresses.isEmpty()) return@withContext emptyList()
+        val watched = lightningRepo.watchedReceiveIndexes()
         val coreUsage = coreService.getAddressUsage(addresses.map { it.second })
-        addresses.mapNotNull { (publicKey, address) ->
+        addresses.mapNotNull { (publicKey, address, assignment) ->
             val isUsed = runSuspendCatching {
-                coreUsage.getValue(address).getOrThrow() || hasAddressBalance(address)
+                coreUsage.getValue(address).getOrThrow() || hasUnseenPayment(address, assignment, watched)
             }
                 .onFailure {
                     Logger.warn(
@@ -431,14 +440,26 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }.distinct()
     }
 
-    private suspend fun isReservedAddressUsed(address: String): Boolean {
+    private suspend fun isReservedAddressUsed(address: String, assignment: PrivatePaykitStoredAssignmentData): Boolean {
+        // Read before the stored transactions, so that they hold all that the wallet saw by then
+        val watched = lightningRepo.watchedReceiveIndexes()
         if (coreService.isAddressUsed(address)) return true
-        return hasAddressBalance(address)
+        return hasUnseenPayment(address, assignment, watched)
     }
 
-    private suspend fun hasAddressBalance(address: String): Boolean {
-        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return false
-        return lightningRepo.getAddressBalance(address).getOrDefault(0u) > 0u
+    /**
+     * Whether an address without a stored payment was paid. For one the wallet watches the stored payments are all
+     * there are. The server is asked only for the others: bitkit-core has no call for several addresses at once.
+     * Without an answer it is not known, and the address is not given out again on a guess.
+     */
+    private suspend fun hasUnseenPayment(
+        address: String,
+        assignment: PrivatePaykitStoredAssignmentData,
+        watched: Map<AddressType, UInt>,
+    ): Boolean {
+        val watchedTo = assignment.addressType.toAddressType()?.let { watched[it] }
+        if (watchedTo != null && assignment.receiveIndex.toUInt() <= watchedTo) return false
+        return lightningRepo.getAddressBalance(address).getOrThrow() > 0u
     }
 
     suspend fun clearContactAssignments(
@@ -485,6 +506,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun clear() = withContext(ioDispatcher) {
         locked {
+            clears++
             ledger = null
             reservationStore.reset()
             ledger = PrivatePaykitReservationData()
@@ -501,7 +523,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             val addressTypeKey = addressType.toSettingsString()
 
             val ordinaryAddress = if (isPublic) cacheStore.data.first().onchainAddress else null
-            val addressInfo = nextAvailableAddress(addressType, ordinaryAddress)
+            val clearsBefore = clears
+            val addressInfo = nextAvailableAddress(addressType, ordinaryAddress, isForContact = true)
             val receiveIndex = addressInfo.index.toInt()
             val assignment = PrivatePaykitStoredAssignmentData(
                 addressType = addressTypeKey,
@@ -509,6 +532,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 address = addressInfo.address,
             )
             locked { current ->
+                if (clears != clearsBefore) throw PrivatePaykitAddressReservationError.AddressReservationFailed
                 val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + receiveIndex
                 val history = current.contactAssignmentHistory[assignmentKey].orEmpty()
                     .let { if (assignment in it) it else it + assignment }
@@ -597,13 +621,14 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun nextAvailableAddress(
         addressType: AddressType,
         ordinaryAddress: String? = null,
+        isForContact: Boolean = false,
     ): OnchainAddress {
         requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
         val addressTypeKey = addressType.toSettingsString()
         var previousIndex = -1
         while (true) {
-            val candidate = lightningRepo.newAddressInfoForType(addressType).getOrThrow()
+            val candidate = lightningRepo.newAddressInfoForType(addressType, isForContact).getOrThrow()
             val candidateIndex = candidate.index.toInt()
             if (candidateIndex <= previousIndex || isUnavailableForReusableReceive(candidateIndex, addressTypeKey)) {
                 throw PrivatePaykitAddressReservationError.AddressReservationFailed
@@ -650,7 +675,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun prepareReusableReceive(addressType: AddressType): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             val addressTypeKey = addressType.toSettingsString()
-            val highestReserved = locked { reservationCeilings(it)[addressTypeKey] }
+            val highestReserved = locked { it.receiveIndexCeilings()[addressTypeKey] }
                 ?: return@runCatching
             reconcileAddressTypeWithLdk(addressType, highestReserved).getOrThrow()
         }
@@ -704,27 +729,13 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     /** An unreadable ledger may hold reserved or quarantined addresses: fail closed until a reset replaces it. */
     private suspend fun requireReadableLedger() = locked {
-        check(it.receiptSourceReadable) { "Address reservation ledger is unreadable" }
+        if (!it.receiptSourceReadable) {
+            throw OnchainReservedIndexesUnreadable(IllegalStateException("Address reservation ledger is unreadable"))
+        }
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {
         reservationStore.update { data }
-    }
-
-    private fun reservationCeilings(
-        ledger: PrivatePaykitReservationData,
-    ): Map<String, Int> {
-        val reserved = ledger.reservedReceiveIndexesByAddressType
-            .mapValues { (_, indexes) -> indexes.maxOrNull() ?: -1 }
-            .filterValues { it >= 0 }
-        return (reserved.keys + ledger.restoredReservedReceiveIndexCeilingsByAddressType.keys)
-            .associateWith {
-                maxOf(
-                    reserved[it] ?: -1,
-                    ledger.restoredReservedReceiveIndexCeilingsByAddressType[it] ?: -1,
-                )
-            }
-            .filterValues { it >= 0 }
     }
 
     private fun notifyBackupStateChanged() {

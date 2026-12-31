@@ -314,6 +314,7 @@
     <string name="lightning__conn_onboarding_title">Povolit\nLightning\n&lt;accent&gt;platby&lt;/accent&gt;</string>
     <string name="migration__description">Počkejte prosím, než budou vaše stará data peněženky migrována do této nové verze Bitkit. Obvykle to trvá méně než minutu.</string>
     <string name="migration__nav_title">Migrace peněženky</string>
+    <string name="migration__passphrase_unreadable">Vaše bitcoiny jsou v bezpečí, ale Bitkit nedokázal přečíst přístupovou frázi (passphrase) vaší staré peněženky. Obnovte peněženku pomocí obnovovací fráze a přístupové fráze (passphrase).</string>
     <string name="migration__status_error">Stav migrace peněženky není dostupný. Před pokračováním to zkuste znovu.</string>
     <string name="migration__title">MIGRACE\n<accent>PENĚŽENKY</accent></string>
     <string name="notification__channel_node__body">Notifikační kanál pro službu Lightning uzlu na pozadí</string>
@@ -328,6 +329,7 @@
     <string name="onboarding__connection_settings">Nastavení připojení</string>
     <string name="onboarding__create_new_wallet">Vytvořit novou peněženku</string>
     <string name="onboarding__empty_wallet">Chcete-li\nzačít\n&lt;accent&gt;pošlete\nbitcoin&lt;/accent&gt;\ndo vaší\npeněženky</string>
+    <string name="onboarding__error_wallet_exists">V tomto telefonu už peněženka je. Nic se nezměnilo.</string>
     <string name="onboarding__get_started">Začít</string>
     <string name="onboarding__loading_header">Nastavování\n&lt;accent&gt;vaší peněženky&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Upozornění:&lt;/accent&gt;\nvíce zařízení</string>
@@ -606,6 +608,7 @@
     <string name="security__wipe_blocked_title">Peněženka uzamčena</string>
     <string name="security__wipe_clear_storage_text">Pokud se to opakuje, vymažte úložiště aplikace Bitkit v Nastavení Androidu › Aplikace › Bitkit › Úložiště a poté obnovte peněženku pomocí fráze pro obnovení.</string>
     <string name="security__wipe_failed_text">Bitkit nedokázal dokončit mazání dat vaší peněženky a zkusí to znovu. Nechte Bitkit otevřený, nebo klepněte na Opakovat.</string>
+    <string name="security__wipe_gate_setup_running">Peněženka se ještě nastavuje, proto nebylo nic smazáno. Zkuste to prosím za chvíli znovu.</string>
     <string name="security__wipe_not_started">Resetování se nepodařilo spustit. Nic nebylo smazáno.</string>
     <string name="security__wipe_running_text">Bitkit maže všechna data peněženky z tohoto zařízení. Nechte Bitkit otevřený, dokud to nedokončí.</string>
     <string name="security__wipe_title">Resetování Bitkitu</string>
@@ -1109,6 +1112,11 @@
     <string name="wallet__min_possible_fee_rate">Poplatek pod minimální hranicí</string>
     <string name="wallet__min_possible_fee_rate_msg">Zvyšte vlastní poplatek a zkuste to znovu.</string>
     <string name="wallet__note">Poznámka</string>
+    <string name="wallet__onchain_cancel_wait">Vaše bitcoiny jsou v bezpečí. Bitkit kontroluje vaše dřívější platby. Nechte aplikaci otevřenou a zrušte tuto platbu, až kontrola skončí.</string>
+    <string name="wallet__onchain_catching_up">Vaše bitcoiny jsou v bezpečí. Vaše úspory se stále synchronizují. Až synchronizace skončí, můžete z úspor odesílat.</string>
+    <string name="wallet__onchain_keep_open">Bitkit kontroluje vaše dřívější platby. Nechte aplikaci otevřenou, dokud kontrola neskončí.</string>
+    <string name="wallet__onchain_unavailable">Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Restartujte Bitkit a zkuste to znovu.</string>
+    <string name="wallet__onchain_unavailable_storage">Vaše úspory teď nelze otevřít. Vaše bitcoiny jsou v bezpečí. Uvolněte místo v úložišti a restartujte Bitkit.</string>
     <string name="wallet__payment_received">bitcoin přijatý</string>
     <string name="wallet__payment_restored_invoice">Bitkit nemůže potvrdit, že tato faktura nebyla zaplacena před obnovením vaší peněženky. Požádejte prosím o novou fakturu.</string>
     <string name="wallet__receipt_failed">Odeslání potvrzení selhalo</string>
@@ -1157,6 +1165,9 @@
     <string name="wallet__send_error_tx_failed">Transakce selhala</string>
     <string name="wallet__send_fee_and_speed">Rychlost a poplatek</string>
     <string name="wallet__send_fee_changed_not_sent">Síťový poplatek je vyšší než ten, který jste potvrdili, takže platba nebyla odeslána. Zkuste to prosím znovu.</string>
+    <string name="wallet__send_amount_changed">Z úspor lze nyní odeslat {amount}, ne částku, která byla původně zobrazena. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.</string>
+    <string name="wallet__send_server_unreachable">Bitkit se nemohl spojit se serverem. Nic nebylo odesláno. Zkuste to prosím znovu.</string>
+    <string name="wallet__send_amount_changed_title">Částka se změnila</string>
     <string name="wallet__send_fee_custom">Nastavit vlastní poplatek</string>
     <string name="wallet__send_fee_error">Neplatný poplatek</string>
     <string name="wallet__send_fee_error_max">Poplatek nelze dále zvýšit. Jinak by přesáhl polovinu aktuálního vstupního zůstatku.</string>
@@ -1169,11 +1180,12 @@
     <string name="wallet__send_invoice_expiration">Expirace faktury</string>
     <string name="wallet__send_max_spending__description">Maximální částka, kterou lze utratit, je o něco nižší kvůli požadovanému zůstatku rezervy.</string>
     <string name="wallet__send_max_spending__title">Zůstatek rezervy</string>
+    <string name="wallet__send_max_still_scanning">Bitkit stále kontroluje vaše dřívější platby. Pokud najde další úspory, můžete je odeslat později.</string>
     <string name="wallet__send_paykit_no_route__description">Tento kontakt nemá žádnou platební metodu, kterou by Bitkit mohl nyní použít.</string>
     <string name="wallet__send_paykit_no_route__title">Tomuto kontaktu nelze zaplatit</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Dřívější výběr z vašeho zůstatku pro výdaje se stále vypořádává. Zkuste to znovu, až se dokončí.</string>
     <string name="wallet__send_pending__abandon">Zrušit platbu po vypršení platnosti</string>
-    <string name="wallet__send_pending__abandon_checking">Probíhá kontrola sítě. Může to trvat až 30 sekund.</string>
+    <string name="wallet__send_pending__abandon_checking">Probíhá kontrola sítě. Může to trvat až minutu.</string>
     <string name="wallet__send_pending__abandon_done">Platba byla zrušena. Mince z této platby jsou zpět ve vaší peněžence.</string>
     <string name="wallet__send_pending__abandon_exit_note">Tento vynucený převod už tuto platbu nepotřebuje. Bitkit nejprve zkontroluje síť a pak vrátí její mince do vaší peněženky, aby se nikdy nepotvrdila. Stojí to síťový poplatek.</string>
     <string name="wallet__send_pending__abandon_note">Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.</string>
@@ -1188,6 +1200,7 @@
     <string name="wallet__send_pending__nav_title">Platba čeká na vyřízení</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Placení\n&lt;accent&gt;faktury...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jiným způsobem, zkontrolujte to znovu.</string>
     <string name="wallet__send_review">Potvrdit</string>
     <string name="wallet__send_sent">bitcoin odeslán</string>
     <string name="wallet__send_swap_route">Trasa</string>
@@ -1613,6 +1626,7 @@
     <string name="settings__addr_type__settings_updated">Nastavení aktualizováno</string>
     <string name="settings__addr_type__title">Typ adresy</string>
     <string name="settings__adv__addr_type_currently_selected">Aktuálně vybráno</string>
+    <string name="settings__adv__addr_type_node_starting">Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.</string>
     <string name="settings__bg__intro_button">Povolit</string>
     <string name="settings__bg__keep_active_desc">Udržování Bitkitu aktivního vede ke spolehlivějším platbám. Android může při zapnutí této funkce zobrazovat trvalé oznámení.</string>
     <string name="settings__bg__keep_active_title">Udržovat Bitkit aktivní na pozadí</string>

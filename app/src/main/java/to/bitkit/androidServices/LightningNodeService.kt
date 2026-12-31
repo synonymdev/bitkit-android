@@ -93,7 +93,7 @@ class LightningNodeService : Service() {
                 eventHandler = nodeEventHandler,
             ).onSuccess {
                 walletRepo.setWalletExistsState()
-                walletRepo.refreshBip21()
+                walletRepo.refreshBip21IfShown()
                 walletRepo.syncBalances()
             }.onFailure {
                 // The start gave way to a stop, so the next start command starts the node again.

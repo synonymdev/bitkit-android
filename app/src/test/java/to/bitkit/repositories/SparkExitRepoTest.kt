@@ -49,6 +49,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -63,6 +64,7 @@ import to.bitkit.ext.create
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransferType
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.SparkExitRecord.Phase
 import to.bitkit.services.CoreService
@@ -1624,6 +1626,28 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `savings that hold coins worth less than their fee do not cover the funding with them`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.loadQuote().getOrThrow()
+        whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(300uL))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
+        suspend fun canPay(maximum: Result<OnchainSendAllQuote>): Boolean {
+            whenever(lightning.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true))).thenReturn(maximum)
+            return sut.savingsFundingFee().getOrThrow().canPay
+        }
+
+        // The funding is 20,000
+        assertFalse(canPay(Result.success(OnchainSendAllQuote(500uL, 19_999uL, leftOutInputs = 9u, leftOutSats = 1uL))))
+        assertTrue(canPay(Result.success(OnchainSendAllQuote(500uL, 20_000uL, leftOutInputs = 9u, leftOutSats = 1uL))))
+        // Without a known maximum the spendable balance decides
+        assertTrue(canPay(Result.failure(IllegalStateException("too many unconfirmed ancestors"))))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(20_299uL)))
+        assertFalse(canPay(Result.failure(IllegalStateException("too many unconfirmed ancestors"))))
+    }
+
+    @Test
     fun `pay from savings sends at the rate its fee was priced at`() = test {
         stubFunding { Result.success(OnchainSendOutcome.Accepted("paid")) }
         val rates = FeeRates(fast = 7u, mid = 4u, slow = 1u)
@@ -1635,7 +1659,8 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
         // A placeholder fee would confirm a total savings can't pay: any pricing error fails instead.
-        verify(lightning).calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), eq(rates), eq(false))
+        // No coins are named, so a wallet too large for one transaction still pays it.
+        verify(lightning).calculateTotalFee(any(), anyOrNull(), anyOrNull(), isNull(), eq(rates), eq(false))
 
         sut.start(fundFromSavings = true).getOrThrow()
         sut.onAppBackgrounded()
@@ -1705,6 +1730,8 @@ class SparkExitRepoTest : BaseUnitTest() {
         val retry = sut.priceSavingsRefusal().getOrThrow()
         assertEquals(650uL, retry.feeSats, "at least the fee the start was refused for")
         assertEquals(20_650uL, retry.totalSats)
+        verify(lightning, times(2))
+            .calculateTotalFee(eq(20_000uL), anyOrNull(), anyOrNull(), isNull(), anyOrNull(), eq(false))
         sut.paySavingsRefusal(retry).getOrThrow()
         sut.onAppBackgrounded()
 
@@ -1757,6 +1784,37 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
         )
+    }
+
+    @Test
+    fun `a savings retry is payable only up to the maximum savings can send`() = test {
+        stubFunding {
+            Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 650uL)))
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.loadQuote().getOrThrow()
+        whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(420uL))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
+        sut.savingsFundingFee().getOrThrow()
+        assertTrue(sut.start(fundFromSavings = true).isFailure)
+        // Ends the ticks of the running exit, which the test would wait for
+        sut.onAppBackgrounded()
+        suspend fun canPay(maximum: Result<OnchainSendAllQuote>): Boolean {
+            whenever(lightning.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true))).thenReturn(maximum)
+            return sut.priceSavingsRefusal().getOrThrow().canPay
+        }
+
+        // The refused payment is 20,000 at a fee of 650. The spendable balance alone would cover it each time.
+        assertFalse(canPay(Result.success(OnchainSendAllQuote(700uL, 19_999uL, leftOutInputs = 9u, leftOutSats = 1uL))))
+        assertTrue(canPay(Result.success(OnchainSendAllQuote(700uL, 20_000uL, leftOutInputs = 9u, leftOutSats = 1uL))))
+        // The maximum with its fee is all that can go out, so the fee of the refusal must fit in it too
+        assertFalse(canPay(Result.success(OnchainSendAllQuote(649uL, 20_000uL, leftOutInputs = 9u, leftOutSats = 1uL))))
+        // Without a known maximum the spendable balance decides
+        assertTrue(canPay(Result.failure(IllegalStateException("too many unconfirmed ancestors"))))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(20_649uL)))
+        assertFalse(canPay(Result.failure(IllegalStateException("too many unconfirmed ancestors"))))
     }
 
     @Test
@@ -2731,6 +2789,10 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(rates))
 
         assertTrue(sut.feeBumpOptions().getOrThrow().all { it.feeRates == rates })
+        // More funding is priced at those rates, with no coins named and no guessed fee
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), isNull(), eq(rates), eq(false)))
+            .thenReturn(Result.success(400uL))
+        assertEquals(6_400uL, sut.feeBumpOption(FeeRate.FAST, 9uL, 6_000uL, funding, rates).totalSats)
 
         sut.payHigherFee(SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 6_000uL, 6_400uL, rates)).getOrThrow()
         advanceUntilIdle()
@@ -2759,6 +2821,46 @@ class SparkExitRepoTest : BaseUnitTest() {
         val priced = runCatching { sut.feeBumpOption(FeeRate.FAST, 9uL, 6_000uL, funding, rates) }
 
         assertTrue(priced.isFailure)
+    }
+
+    @Test
+    fun `an exit funding whose fee has no price is not offered at a placeholder fee`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.loadQuote().getOrThrow()
+        stubUnpricedFee()
+
+        assertEquals("no quote", sut.savingsFundingFee().exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun `a refused savings payment whose fee has no price is not offered again at a placeholder fee`() = test {
+        stubFunding {
+            Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 650uL)))
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.loadQuote().getOrThrow()
+        whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(420uL))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
+        sut.savingsFundingFee().getOrThrow()
+        assertTrue(sut.start(fundFromSavings = true).isFailure)
+        stubUnpricedFee()
+
+        val refused = sut.priceSavingsRefusal()
+        // Ends the exit's own clock, which the test would wait for
+        sut.onAppBackgrounded()
+        assertEquals("no quote", refused.exceptionOrNull()?.message)
+    }
+
+    /** The fee helper's placeholder once it cannot price, and the failure it reports without it. */
+    private suspend fun stubUnpricedFee() {
+        whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), eq(true)))
+            .thenReturn(Result.success(1_000uL))
+        whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), eq(false)))
+            .thenReturn(Result.failure(SparkExitError("no quote")))
     }
 
     @Test

@@ -42,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
@@ -50,6 +51,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -2483,6 +2485,161 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("txid", deposit.txid)
         assertEquals(false, deposit.isClaimed)
         assertEquals(2_500uL, sut.state.value.pendingDepositSats)
+    }
+
+    private val savedDeposit = SparkSentDeposit(
+        amountSats = 50_000uL,
+        sentAt = now.epochSeconds,
+        ceilingSats = 500uL,
+        step = SparkSentDeposit.Step.Looking,
+    )
+
+    @Test
+    fun `a funding handed over before spark starts keeps the deposits saved earlier and their claims`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("earlier" to savedDeposit))
+        val sut = createSut()
+
+        sut.handOverDeposit("txid", 2_500uL)
+
+        val saved = cacheData.value.sparkSentDeposits
+        assertEquals(savedDeposit, saved["earlier"])
+        assertEquals(2_500uL, saved["txid"]?.amountSats)
+        assertEquals(SparkSentDeposit.Step.Later, saved["txid"]?.step)
+        assertEquals(52_500uL, sut.state.value.pendingDepositSats)
+        assertEquals(SparkDepositClaim.Looking, sut.depositClaims.value["earlier"])
+        assertEquals(SparkDepositClaim.Later, sut.depositClaims.value["txid"])
+    }
+
+    @Test
+    fun `a funding handed over again after a death keeps the claim approved for it`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to savedDeposit))
+        val sut = createSut()
+
+        sut.handOverDeposit("txid", 50_000uL)
+
+        assertEquals(mapOf("txid" to savedDeposit), cacheData.value.sparkSentDeposits)
+        assertEquals(SparkDepositClaim.Looking, sut.depositClaims.value["txid"])
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+    }
+
+    @Test
+    fun `a funding handed over while the saved deposits are slow to read is pending and joins them later`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("earlier" to savedDeposit, "txid" to savedDeposit))
+        val isReadable = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                isReadable.await()
+                emit(cacheData.value)
+            }
+        )
+        val sut = createSut()
+        try {
+            sut.handOverDeposit("txid", 50_000uL)
+
+            assertEquals(5_000L, currentTime)
+            assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+        } finally {
+            isReadable.complete(Unit)
+        }
+        // Suspends, as what waited for the read runs only once this body lets go
+        delay(1.milliseconds)
+
+        // The claim approved before the app ended stays, and so does the other deposit
+        assertEquals(mapOf("earlier" to savedDeposit, "txid" to savedDeposit), cacheData.value.sparkSentDeposits)
+        assertEquals(SparkDepositClaim.Looking, sut.depositClaims.value["txid"])
+        assertEquals(100_000uL, sut.state.value.pendingDepositSats)
+    }
+
+    @Test
+    fun `a funding whose hand-over waits when a wipe begins is not left for the next wallet`() = test {
+        val isReadable = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                isReadable.await()
+                emit(cacheData.value)
+            }
+        )
+        val sut = createSut()
+        val handOver = launch { sut.handOverDeposit("old", 50_000uL) }
+        runCurrent()
+        whenever(sparkService.isWiping).thenReturn(true)
+        sut.setWiping(true)
+        val wipe = launch { sut.wipe(0) }
+        handOver.join()
+        wipe.join()
+        // One that ends late in the wipe leaves nothing either
+        sut.handOverDeposit("late", 40_000uL)
+
+        whenever(sparkService.isWiping).thenReturn(false)
+        sut.setWiping(false)
+        isReadable.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(0uL, sut.state.value.pendingDepositSats)
+        assertEquals(emptyMap(), sut.depositClaims.value)
+
+        sut.handOverDeposit("next", 2_500uL)
+        assertEquals(setOf("next"), cacheData.value.sparkSentDeposits.keys)
+        assertEquals(2_500uL, sut.state.value.pendingDepositSats)
+    }
+
+    @Test
+    fun `a funding handed over while a wipe that is then refused begins stays pending`() = test {
+        val sut = createSut()
+        whenever(sparkService.isWiping).thenReturn(true)
+        sut.setWiping(true)
+
+        sut.handOverDeposit("txid", 50_000uL)
+        whenever(sparkService.isWiping).thenReturn(false)
+        sut.setWiping(false)
+
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+        assertEquals(SparkDepositClaim.Later, sut.depositClaims.value["txid"])
+    }
+
+    @Test
+    fun `saved deposits that cannot be read are not written over`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("earlier" to savedDeposit))
+        whenever(cacheStore.data).thenReturn(flow { error("unreadable") })
+        val sut = createSut()
+
+        sut.handOverDeposit("txid", 2_500uL)
+        assertEquals(setOf("earlier"), cacheData.value.sparkSentDeposits.keys)
+
+        whenever(cacheStore.data).thenReturn(cacheData)
+        sut.handOverDeposit("txid", 2_500uL)
+        assertEquals(setOf("earlier", "txid"), cacheData.value.sparkSentDeposits.keys)
+    }
+
+    @Test
+    fun `a write during a wipe does not bring the deposits of the old wallet back`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("earlier" to savedDeposit))
+        whenever(sparkService.isWiping).thenReturn(true)
+        val sut = createSut()
+
+        sut.handOverDeposit("txid", 2_500uL)
+
+        assertFalse("earlier" in sut.depositClaims.value)
+        assertEquals(setOf("earlier"), cacheData.value.sparkSentDeposits.keys)
+    }
+
+    @Test
+    fun `a hand-over whose write fails or hangs ends, and the deposit stays pending`() = test {
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer { throw IOException("disk full") }
+        val failing = createSut()
+        failing.handOverDeposit("txid", 2_500uL)
+        assertEquals(0L, currentTime)
+        assertEquals(2_500uL, failing.state.value.pendingDepositSats)
+
+        val written = CompletableDeferred<Unit>()
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer { written.await() }
+        val hanging = createSut()
+        try {
+            hanging.handOverDeposit("txid", 2_500uL)
+            assertEquals(5_000L, currentTime)
+            assertEquals(2_500uL, hanging.state.value.pendingDepositSats)
+        } finally {
+            written.complete(Unit)
+        }
     }
 
     @Test

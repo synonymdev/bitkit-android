@@ -72,6 +72,7 @@ fun ReceiveSheet(
     editInvoiceAmountViewModel: AmountInputViewModel = hiltViewModel(),
     paymentRequestAmountViewModel: AmountInputViewModel = hiltViewModel(key = "PaymentRequestAmount"),
     hwReceiveViewModel: HwReceiveViewModel = hiltViewModel(),
+    onchainReceiveViewModel: OnchainReceiveViewModel = hiltViewModel(),
 ) {
     val wallet = requireNotNull(walletViewModel)
     val navController = rememberNavController()
@@ -100,6 +101,9 @@ fun ReceiveSheet(
     val hardwareWallets by hwReceiveViewModel.wallets.collectAsStateWithLifecycle()
     val hwReceiveState by hwReceiveViewModel.uiState.collectAsStateWithLifecycle()
     val selectedHardwareWalletId = hardwareWalletId ?: hardwareWallets.singleOrNull()?.id
+
+    val addressWait by onchainReceiveViewModel.addressWait.collectAsStateWithLifecycle()
+    LaunchedEffect(onchainReceiveViewModel) { onchainReceiveViewModel.awaitAddress() }
 
     DisposableEffect(hwReceiveViewModel) {
         onDispose(hwReceiveViewModel::cancel)
@@ -169,6 +173,14 @@ fun ReceiveSheet(
                         onLoadHardwareAddress = hwReceiveViewModel::loadAddress,
                         onRetryHardwareAddress = hwReceiveViewModel::retryAddress,
                         onRetryInvoice = { wallet.retryReceiveInvoice() },
+                        addressWait = addressWait,
+                        onRetryOnchainAddress = onchainReceiveViewModel::retry,
+                        onShowOnchainAddress = { address ->
+                            onchainReceiveViewModel.showAddress(
+                                shown = address,
+                                onReceived = appViewModel::onOnchainReceivedAtShownAddress,
+                            )
+                        },
                         onVerifyHardwareAddress = hwReceiveViewModel::verifyAddress,
                         showPaymentRequestContacts = paymentRequestTargets.isNotEmpty(),
                         onClickPaymentRequestContacts = {

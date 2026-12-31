@@ -115,8 +115,77 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         assertFalse(floors.isScanOwed(SEGWIT))
         assertFalse(floors.isScanOwed(TAPROOT))
         assertEquals(floors, floors.scanned(20u, listOf(SEGWIT)))
-        assertEquals(floors, floors.requestGap(null))
-        assertEquals(200u, floors.requestGap(200u).requestGap(20u).requestedGap)
+    }
+
+    @Test
+    fun `a raise to a known index owes a sync and keeps every other fact`() = test {
+        val floors = OnchainWalletFloors(nodeIndexCurrent = true, completeOnce = true)
+            .requireGap(1_000u)
+            .indexed(TAPROOT)
+            .scanned(1_000u, listOf(SEGWIT))
+
+        val raised = floors.reserved(SEGWIT, 5u).reserved(TAPROOT, 6u)
+
+        assertEquals(floors.raise(SEGWIT, 5u).raise(TAPROOT, 6u), raised.copy(syncOwed = emptySet()))
+        assertFalse(raised.mayHandOut(SEGWIT))
+        assertFalse(raised.mayHandOut(TAPROOT))
+        val synced = raised.synced(listOf(SEGWIT))
+        assertTrue(synced.mayHandOut(SEGWIT))
+        assertFalse(synced.mayHandOut(TAPROOT))
+        // Nothing at or below the floor, and a lost store takes back no owed sync
+        assertEquals(synced, synced.reserved(SEGWIT, 5u))
+        assertTrue(synced.withLostStore().isSyncOwed(TAPROOT))
+    }
+
+    @Test
+    fun `an account hands out an address after its scan, or from the last index of ldk-node`() = test {
+        val owing = OnchainWalletFloors(nodeIndexCurrent = true).requireGap(1_000u)
+
+        assertFalse(owing.mayHandOut(SEGWIT))
+        assertTrue(owing.scanned(1_000u, listOf(SEGWIT)).mayHandOut(SEGWIT))
+        assertTrue(owing.indexed(SEGWIT).mayHandOut(SEGWIT))
+        assertFalse(owing.indexed(SEGWIT).mayHandOut(TAPROOT))
+        assertFalse(owing.copy(nodeIndexCurrent = false).indexed(SEGWIT).mayHandOut(SEGWIT))
+        assertTrue(OnchainWalletFloors().mayHandOut(SEGWIT))
+    }
+
+    @Test
+    fun `a lost store takes back everything the record knew about the wallet's view`() = test {
+        val known = OnchainWalletFloors(nodeIndexCurrent = true, syncedOnce = true, completeOnce = true).indexed(SEGWIT)
+
+        val lost = known.withLostStore()
+
+        assertEquals(OnchainWalletFloors().withLostStore(), lost)
+        assertFalse(lost.syncedOnce || lost.completeOnce || lost.nodeIndexCurrent || lost.mayHandOut(SEGWIT))
+        val restored = OnchainWalletFloors(restored = true, completeOnce = true, requiredGap = 1_000u)
+            .indexed(SEGWIT)
+            .handedOut(SEGWIT, 3u)
+            .reached(100u)
+        assertEquals(OnchainWalletFloors().withLostStore(), restored.withLostStore())
+    }
+
+    @Test
+    fun `an account of a restored wallet hands out 20 addresses before its scan once the view is complete`() = test {
+        val waiting = OnchainWalletFloors(restored = true, requiredGap = 1_000u).indexed(SEGWIT)
+        assertFalse(waiting.mayHandOut(SEGWIT))
+        val known = waiting.copy(completeOnce = true)
+        assertTrue(known.mayHandOut(SEGWIT, 20u))
+        assertFalse(known.mayHandOut(SEGWIT, 21u))
+        assertFalse(known.mayHandOut(TAPROOT))
+        assertFalse(known.indexed(SERVER_ACCOUNT).mayHandOut(SERVER_ACCOUNT))
+        assertFalse(known.reserved(SEGWIT, 5u).mayHandOut(SEGWIT))
+        assertTrue(known.handedOut(SEGWIT, 19u).mayHandOut(SEGWIT))
+        val usedUp = known.handedOut(SEGWIT, 20u)
+        assertFalse(usedUp.mayHandOut(SEGWIT))
+        assertTrue(usedUp.scanned(1_000u, listOf(SEGWIT)).mayHandOut(SEGWIT, 100u))
+        assertTrue(known.isEarly(SEGWIT))
+        assertFalse(known.isEarly(TAPROOT))
+        assertFalse(known.scanned(1_000u, listOf(SEGWIT)).isEarly(SEGWIT))
+        // No limit where ldk-node's index is the last one, and nothing is counted behind the scan
+        val updated = OnchainWalletFloors(nodeIndexCurrent = true, requiredGap = 1_000u).indexed(SEGWIT)
+        assertTrue(updated.handedOut(SEGWIT, 30u).mayHandOut(SEGWIT, 30u))
+        assertFalse(updated.isEarly(SEGWIT))
+        assertEquals(OnchainWalletFloors(), OnchainWalletFloors().handedOut(SEGWIT, 1u))
     }
 
     @Test
@@ -127,7 +196,9 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
                     .raise(SEGWIT, 7u)
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
-                    .requestGap(200u),
+                    .copy(requestedGap = 200u, nodeIndexCurrent = true, syncedOnce = true, completeOnce = true)
+                    .copy(restored = true, nodeStarted = true, earlyAddresses = mapOf(SEGWIT.floorKey() to 4u))
+                    .indexed(SEGWIT),
                 "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
             )
         )
@@ -136,6 +207,19 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(bytes))
 
         assertEquals(written, read)
+    }
+
+    @Test
+    fun `the mark of unread scan events is in a record only while it is set`() = test {
+        suspend fun bytesOf(floors: OnchainWalletFloors) = ByteArrayOutputStream()
+            .also { OnchainRevealFloorSerializer.writeTo(OnchainRevealFloorData(mapOf("0" to floors)), it) }
+            .toByteArray()
+        val marked = OnchainWalletFloors(scanEventsUnread = true)
+
+        assertFalse("scanEventsUnread" in bytesOf(OnchainWalletFloors()).decodeToString())
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(bytesOf(marked)))
+        assertEquals(marked, read.wallets["0"])
+        assertFalse(marked.withLostStore().scanEventsUnread)
     }
 
     @Test
@@ -212,6 +296,39 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         // Records from before the import existed: with a gap they owe it
         assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u, importOwed = true), store.load(0))
         assertEquals(OnchainWalletFloors(requiredGap = 200u, importOwed = true), store.load(1))
+    }
+
+    @Test
+    fun `the scan of a restore is owed until every loaded account is covered, and never after the look`() {
+        val loaded = listOf(SEGWIT, TAPROOT)
+        val restored = OnchainWalletFloors(restored = true).requireGap(1_000u)
+        val scanned = restored.scanned(1_000u, loaded)
+        val looked = scanned.copy(unlistedHidden = true)
+
+        assertTrue(restored.isRestoreScanOwed(loaded))
+        assertTrue(restored.reached(100u).isRestoreScanOwed(loaded), "after the first sync")
+        assertTrue(restored.scanned(20u, loaded).isRestoreScanOwed(loaded), "after a scan that is too narrow")
+        assertTrue(restored.scanned(1_000u, listOf(SEGWIT)).isRestoreScanOwed(loaded), "one of two")
+        assertFalse(scanned.isRestoreScanOwed(loaded))
+        assertFalse(scanned.isRestoreScanOwed(loaded + SERVER_ACCOUNT), "a watch-only account")
+        assertTrue(looked.unscanned(SEGWIT).isScanOwed(SEGWIT))
+        assertFalse(looked.unscanned(SEGWIT).isRestoreScanOwed(loaded), "a later scan")
+        assertFalse(looked.isRestoreScanOwed(loaded + SERVER_ACCOUNT), "an account added after the look")
+        assertFalse(restored.copy(restored = false).isRestoreScanOwed(loaded), "not restored")
+        assertFalse(OnchainWalletFloors(restored = true).isRestoreScanOwed(loaded), "owes no scan")
+        assertFalse(restored.withLostStore().isRestoreScanOwed(loaded), "lost store")
+    }
+
+    @Test
+    fun `a record of a restored wallet from before its tip was kept can be read`() = test {
+        val stored = """{"wallets":{"0":{"restored":true,"syncedOnce":true},"1":{"syncedOnce":true}}}"""
+
+        val wallets = OnchainRevealFloorSerializer.readFrom(stored.byteInputStream()).wallets
+
+        assertEquals(UInt.MAX_VALUE, wallets["0"]?.historyUpTo())
+        assertEquals(100u, wallets["0"]?.reached(100u)?.reached(105u)?.historyUpTo())
+        assertEquals(wallets["1"], wallets["1"]?.reached(100u))
+        assertNull(wallets["1"]?.historyUpTo())
     }
 
     @Test

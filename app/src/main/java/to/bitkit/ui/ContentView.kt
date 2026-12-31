@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -224,6 +225,7 @@ import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
 import to.bitkit.ui.sheets.QuickPayIntroSheet
+import to.bitkit.ui.sheets.SavingsWaitSheet
 import to.bitkit.ui.sheets.SendSheet
 import to.bitkit.ui.sheets.TransferUnavailableSheet
 import to.bitkit.ui.sheets.UpdateSheet
@@ -253,6 +255,7 @@ import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.CurrencyViewModel
 import to.bitkit.viewmodels.MainScreenEffect
 import to.bitkit.viewmodels.RestoreState
+import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SettingsViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
@@ -429,7 +432,7 @@ fun ContentView(
         }
     }
 
-    var walletIsInitializing by remember { mutableStateOf(nodeLifecycleState == NodeLifecycleState.Initializing) }
+    var walletIsInitializing by remember { mutableStateOf(lightningState.isSettingUpWallet) }
     val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
     val isRestoringFromRNRemoteBackup by walletViewModel.isRestoringFromRNRemoteBackup.collectAsStateWithLifecycle()
     val walletInitShouldFinish = shouldFinishWalletInitialization(
@@ -438,9 +441,8 @@ fun ContentView(
         isRestoringFromRNRemoteBackup,
     )
 
-    // React to nodeLifecycleState changes
-    LaunchedEffect(nodeLifecycleState) {
-        if (nodeLifecycleState == NodeLifecycleState.Initializing) {
+    LaunchedEffect(lightningState.isSettingUpWallet) {
+        if (lightningState.isSettingUpWallet) {
             walletIsInitializing = true
         }
     }
@@ -540,6 +542,8 @@ fun ContentView(
         LocalCurrencies provides currencies,
     ) {
         AutoReadClipboardHandler()
+        val isSavingsCatchingUp by appViewModel.isSavingsCatchingUp.collectAsStateWithLifecycle()
+        if (isSavingsCatchingUp) Box(modifier = Modifier.keepScreenOn())
         if (appViewModel.showUsdtEnablePrompt) {
             AppAlertDialog(
                 title = stringResource(R.string.usdt__enable_title),
@@ -719,6 +723,14 @@ fun ContentView(
                         Sheet.TransferUnavailable -> TransferUnavailableSheet(
                             onContinue = { appViewModel.hideSheet() },
                         )
+
+                        Sheet.SavingsWait -> {
+                            val savingsWait by appViewModel.savingsWait.collectAsStateWithLifecycle()
+                            SavingsWaitSheet(
+                                isLong = savingsWait == SavingsWait.LONG,
+                                onClose = { appViewModel.hideSheet() },
+                            )
+                        }
 
                         is Sheet.BTCPayConnection -> BTCPayConnectionSheet(sheet, appViewModel)
                         is Sheet.QrScanner -> QrScanningSheet(sheet, appViewModel)
@@ -1169,6 +1181,7 @@ private fun RootNavHost(
                     canFundWithSpark = sparkState.isUsable,
                     canFundOnChain = canFundOnChain,
                     onTransfer = { navController.navigateToTransferSpendingStart(hasSeenSpendingIntro) },
+                    onSavingsEmpty = appViewModel::tellSavingsWait,
                     onFund = {
                         scope.launch {
                             navController.navigateToHome()
@@ -1350,8 +1363,10 @@ private fun NavGraphBuilder.home(
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
         val onchainActivities by activityListViewModel.onchainActivities.collectAsStateWithLifecycle()
         val forceCloseRemainingDuration by appViewModel.forceCloseRemainingDuration.collectAsStateWithLifecycle()
+        val isSyncing by appViewModel.isSavingsSyncing.collectAsStateWithLifecycle()
 
         SavingsWalletScreen(
+            isSyncing = isSyncing,
             onchainActivities = onchainActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
             onActivityItemClick = {

@@ -18,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -40,13 +41,16 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
+import to.bitkit.ext.rawId
 import to.bitkit.models.ActivityBackupV1
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainEventPump
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
+import to.bitkit.test.idleOnchainEventPump
+import to.bitkit.test.idleOnchainStarter
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -59,10 +63,11 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class ActivityRepoTest : BaseUnitTest() {
+    private val onchainEventPump = idleOnchainEventPump()
+    private val onchainStarter = idleOnchainStarter()
 
     private val coreService = mock<CoreService>()
     private val lightningRepo = mock<LightningRepo>()
-    private val blocktankRepo = mock<BlocktankRepo>()
     private val transferRepo = mock<TransferRepo>()
     private val cacheStore = mock<CacheStore>()
     private val clock = mock<Clock>()
@@ -151,20 +156,22 @@ class ActivityRepoTest : BaseUnitTest() {
         mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { transferRepo.getChannelIdsByFundingTxId() }.thenReturn(Result.success(emptyMap()))
 
-        sut = ActivityRepo(
-            bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
-            coreService = coreService,
-            lightningRepo = lightningRepo,
-            blocktankRepo = blocktankRepo,
-            cacheStore = cacheStore,
-            transferRepo = transferRepo,
-            clock = clock,
-        )
+        sut = createSut()
     }
+
+    private fun createSut(pump: OnchainEventPump = onchainEventPump) = ActivityRepo(
+        bgDispatcher = testDispatcher,
+        ioDispatcher = testDispatcher,
+        coreService = coreService,
+        lightningRepo = lightningRepo,
+        cacheStore = cacheStore,
+        transferRepo = transferRepo,
+        clock = clock,
+        onchainEventPump = { pump },
+        onchainStarter = { onchainStarter },
+    )
 
     @Test
     fun `RBF publishes only a complete replacement and resolves stale rows across repeated boosts`() = test {
@@ -301,12 +308,10 @@ class ActivityRepoTest : BaseUnitTest() {
 
     private fun mockPaymentImport() {
         whenever {
-            coreService.activity.syncLdkNodePaymentsToActivities(any(), eq(false), any())
+            coreService.activity.syncLdkNodePaymentsToActivities(any())
         }.doSuspendableAnswer { invocation ->
             val fetch = invocation.getArgument<suspend () -> List<PaymentDetails>>(0)
             val payments = fetch()
-            val channels = invocation.getArgument<suspend (List<PaymentDetails>) -> Map<String, String>>(2)
-            channels(payments)
             importedPaymentLists.add(payments)
             Unit
         }
@@ -513,7 +518,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(lightningRepo).getPayments()
-        verify(coreService.activity).syncLdkNodePaymentsToActivities(any(), any(), any())
+        verify(coreService.activity).syncLdkNodePaymentsToActivities(any())
         assertFalse(sut.isSyncingLdkNodePayments.value)
     }
 
@@ -941,6 +946,29 @@ class ActivityRepoTest : BaseUnitTest() {
         verify(
             coreService.activity
         ).update(eq("replacement"), argThat { this is Activity.Onchain && v1.contact == contact })
+    }
+
+    @Test
+    fun `a contact is set and cleared, and the rest of a sync is done, while the node does not answer`() = test {
+        val failure = Exception("Node stopped")
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.failure(failure))
+        val stored = createOnchainActivity(id = "id", txId = "txid")
+        whenever(coreService.activity.getActivity("id", WalletScope.default)).thenReturn(stored)
+        val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        assertTrue(sut.setContact(contact, "id").isSuccess)
+        verify(coreService.activity).update(eq("id"), argThat { (this as Activity.Onchain).v1.contact == contact })
+
+        whenever(coreService.activity.getActivity("id", WalletScope.default))
+            .thenReturn(Activity.Onchain(stored.v1.copy(contact = contact)))
+        assertTrue(sut.clearContact("id").isSuccess)
+        verify(coreService.activity).update(eq("id"), argThat { (this as Activity.Onchain).v1.contact == null })
+
+        assertEquals(failure, sut.syncActivities().exceptionOrNull())
+        verify(transferRepo).syncTransferStates()
+        verify(coreService.activity).allPossibleTags()
+
+        assertTrue(sut.setContact(contact, "unknown").isFailure, "a payment only the node knows")
     }
 
     @Test
@@ -1542,6 +1570,85 @@ class ActivityRepoTest : BaseUnitTest() {
         }
     }
 
+    /** Stands in for the rows of the database; a look by txid finds the oldest, as bitkit-core's index does. */
+    private suspend fun keepRows(vararg activities: OnchainActivity): LinkedHashMap<String, OnchainActivity> {
+        val rows = linkedMapOf<String, OnchainActivity>()
+        activities.forEach { rows[it.id] = it }
+        val activity = coreService.activity
+        whenever(activity.getOnchainActivityByTxId(any(), any())).doSuspendableAnswer { call ->
+            rows.values.firstOrNull { it.txId == call.getArgument<String>(0) }
+        }
+        whenever(activity.upsertList(any())).doSuspendableAnswer { call ->
+            call.getArgument<List<Activity>>(0).forEach { rows[it.rawId()] = (it as Activity.Onchain).v1 }
+            Unit
+        }
+        whenever(activity.delete(any(), any())).doSuspendableAnswer { rows.remove(it.getArgument<String>(0)) != null }
+        return rows
+    }
+
+    @Test
+    fun `a restore looks, saves and merges in one turn of the event pump`() = test {
+        val pump = OnchainEventPump(
+            activities = mock(),
+            failureStore = mock(),
+            shownAddresses = mock(),
+            clock = clock,
+            elapsed = testScheduler.timeSource,
+        )
+        val synced = createOnchainActivity(id = "synced", txId = "txid").v1
+        val restored = createOnchainActivity(id = "txid", txId = "txid")
+        val rows = keepRows(synced)
+        whenever(coreService.activity.tags(any(), any())).thenReturn(emptyList())
+        val saving = CompletableDeferred<Unit>()
+        whenever(coreService.activity.upsertClosedChannelList(any())).doSuspendableAnswer { saving.await() }
+        val sut = createSut(pump)
+        val applying = CompletableDeferred<Unit>()
+        val earlier = launch { pump.whileNothingIsApplied { applying.await() } }
+        runCurrent()
+
+        val restore = async { sut.restoreFromBackup(backupPayload().copy(activities = listOf(restored))) }
+        try {
+            runCurrent()
+            // Events that are being applied end first
+            assertEquals(setOf("synced"), rows.keys.toSet())
+            applying.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("synced", "txid"), rows.keys.toSet())
+
+            // The next ones meet the rows only once they are merged
+            val rowsMet = async { pump.whileNothingIsApplied { rows.keys.toSet() } }
+            runCurrent()
+            assertFalse(rowsMet.isCompleted)
+            saving.complete(Unit)
+            assertEquals(setOf("txid"), rowsMet.await())
+        } finally {
+            applying.complete(Unit)
+            saving.complete(Unit)
+        }
+        assertTrue(restore.await().isSuccess)
+        earlier.join()
+    }
+
+    @Test
+    fun `a restore that dies between the save and the merge is repaired by the next one`() = test {
+        val synced = createOnchainActivity(id = "synced", txId = "txid").v1
+        val restored = createOnchainActivity(id = "txid", txId = "txid")
+        val payload = backupPayload().copy(activities = listOf(restored))
+        val rows = keepRows(synced)
+        whenever(coreService.activity.tags(synced.id, synced.walletId)).thenReturn(listOf("synced-tag"))
+        whenever(coreService.activity.appendTags(any(), any(), any()))
+            .doSuspendableAnswer { throw CancellationException("died") }
+
+        assertFailsWith<CancellationException> { sut.restoreFromBackup(payload) }
+        assertEquals(setOf("synced", "txid"), rows.keys.toSet())
+
+        whenever(coreService.activity.appendTags(any(), any(), any())).thenReturn(Result.success(Unit))
+        assertTrue(sut.restoreFromBackup(payload).isSuccess)
+
+        assertEquals(setOf("txid"), rows.keys.toSet())
+        verify(coreService.activity, times(2)).appendTags("txid", listOf("synced-tag"), synced.walletId)
+    }
+
     @Test
     fun `restoreFromBackup does not wait for a sync blocked on node start`() = test {
         val response = CompletableDeferred<Result<List<PaymentDetails>>>()
@@ -1555,26 +1662,6 @@ class ActivityRepoTest : BaseUnitTest() {
         assertEquals(0L, currentTime)
         assertTrue(sync.isActive)
         sync.cancel()
-    }
-
-    @Test
-    fun `restoreFromBackup waits for a sync while the node runs`() = test {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
-        val sync = async { sut.syncActivities() }
-        runCurrent()
-
-        val payload = backupPayload().copy(activities = listOf(createOnchainActivity()))
-        val restore = async { sut.restoreFromBackup(payload) }
-        runCurrent()
-
-        assertFalse(restore.isCompleted)
-        verify(coreService.activity, never()).upsertList(any())
-        response.complete(Result.success(emptyList()))
-        sync.await()
-        assertTrue(restore.await().isSuccess)
     }
 
     @Test

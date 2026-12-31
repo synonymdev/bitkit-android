@@ -4,9 +4,9 @@
 # ///
 """Fund an address on Spark's regtest chain from the shared test wallet.
 
-Use it on a dev build running on Spark's chain (see `spark-regtest-esplora.py`): fund the Savings
-address to test Savings to Spending and the deposit claim, or Spark's deposit address on the Spark
-screen to fund Spending directly. It spends from the wallet behind the SPARK_REGTEST_MNEMONIC
+Fund Spark's deposit address, shown on the Spark screen, to fill Spending and test the deposit claim.
+Do not fund a Savings address: Savings is on another chain and never sees the coins. It spends from
+the wallet behind the SPARK_REGTEST_MNEMONIC
 secret (BIP84 m/84'/1'/0'/0/0, one P2WPKH address for receive and change) and broadcasts through
 Lightspark's regtest mempool API. Lightspark mines about once a minute.
 

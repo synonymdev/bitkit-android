@@ -28,6 +28,7 @@ import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toNetwork
 import to.bitkit.nfc.isAddresslessRequest
 import to.bitkit.nfc.reachesLnurlFallback
+import to.bitkit.onchain.isOnchainWalletWaiting
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
@@ -607,26 +608,28 @@ class PublicPaykitRepo @Inject constructor(
         val includeLightning = isLightningPaymentOptionEnabled(settings)
         val includeOnchain = isOnchainPaymentOptionEnabled(settings)
 
-        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address,
-        // whose balance check needs it, or a Lightning invoice Spark can't make.
-        if (refresh && (includeOnchain || includeLightning && !lightningRepo.canReceiveWithSpark())) {
-            lightningRepo.executeWhenNodeRunning(
-                operationName = "sync public Paykit endpoints",
-            ) {
+        // Only an invoice Spark can't make needs the node. Savings are published without it, and a later refresh adds
+        // the invoice.
+        val isNodeMissing = refresh && includeLightning && !lightningRepo.canReceiveWithSpark() &&
+            lightningRepo.executeWhenNodeRunning(operationName = "sync public Paykit endpoints") {
                 Result.success(Unit)
-            }.getOrThrow()
-        }
+            }.onFailure { if (!includeOnchain) throw it }.isFailure
         val endpoints = mutableListOf<Endpoint>()
-        if (includeLightning) {
+        if (includeLightning && !isNodeMissing) {
             buildPublicBolt11Endpoint(forceRefreshLightning, lightningRefresh)?.let { endpoints += it }
-        } else {
+        } else if (!includeLightning) {
             clearPublicBolt11Metadata()
         }
 
-        if (includeOnchain) {
+        val onchainAddress = if (includeOnchain) {
             if (!isAutomaticPublicationAllowed(canPublish)) return emptyList()
-            val onchainAddress = addressReservationRepo.currentOrRotatedPublicAddress(publicKey)
-                .getOrThrow()
+            addressReservationRepo.currentOrRotatedPublicAddress(publicKey)
+                // Lightning is published without savings that cannot give an address yet; a later refresh adds it
+                .getOrElse { if (endpoints.isNotEmpty() && it.isOnchainWalletWaiting()) null else throw it }
+        } else {
+            null
+        }
+        if (onchainAddress != null) {
             // A prior acknowledgement may have cleared repair while this reservation was being delivered.
             withContext(NonCancellable) {
                 markPublicationPending(canPublish)

@@ -815,6 +815,11 @@ class PaykitPaymentProofRepo @Inject constructor(
             // The cancel is work on the attempt: until it ends, nothing the wallet tells is written, so the
             // transaction it replaces is never taken for the payment.
             OnchainSendWork.run { releaseCoins(attempt, wallet, approveRelease) }
+        }.also { result ->
+            // Once the work is over the wallet's events can be written. Null when the coins were spent elsewhere.
+            if (result.isSuccess || result.exceptionOrNull() is OnchainSendAbandonPendingError) {
+                lightningRepo.tellWalletOfCancel()
+            }
         }
     }
 
@@ -870,7 +875,7 @@ class PaykitPaymentProofRepo @Inject constructor(
         if (!lightningRepo.closeOnchainSendSpentElsewhere(attempt, removeOriginalProof)) {
             throw OnchainSendBlockedError(attempt)
         }
-        Logger.info("Ended on-chain payment '${attempt.txid}': another transaction spent its coins", context = TAG)
+        Logger.info("Ended on-chain payment: another transaction spent its coins", context = TAG)
     }
 
     /** Removes the original proof, then the attempt, once its release reached the network. */
@@ -884,7 +889,7 @@ class PaykitPaymentProofRepo @Inject constructor(
             throw OnchainSendBlockedError(attempt)
         }
         Logger.info(
-            "Released on-chain payment '${attempt.txid}' through '${attempt.releaseTxid}' after its request ended",
+            "Released on-chain payment after its request ended",
             context = TAG,
         )
     }

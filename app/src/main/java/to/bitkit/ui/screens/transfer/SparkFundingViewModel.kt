@@ -7,8 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.FeeRates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -32,7 +34,10 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.formatMoney
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -42,11 +47,13 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.OnchainSendPendingError
+import to.bitkit.repositories.SavingsLimit
 import to.bitkit.repositories.SparkClaimChoice
 import to.bitkit.repositories.SparkClaimSpeed
 import to.bitkit.repositories.SparkDepositClaim
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.savingsLimit
 import to.bitkit.repositories.shownUnit
 import to.bitkit.ui.screens.transfer.SparkFundingContract.Quote
 import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
@@ -56,6 +63,7 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.math.roundToLong
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Transfer to Spending through Spark: sends savings to the Spark deposit address at the speed the user picks, then
@@ -70,6 +78,7 @@ class SparkFundingViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val hwWalletRepo: HwWalletRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SparkFundingViewModel"
@@ -79,6 +88,9 @@ class SparkFundingViewModel @Inject constructor(
 
         /** Fast, so the deposit confirms soon whichever claim speed the user picks. */
         private val SPEED = TransactionSpeed.Fast
+
+        /** How long the amount screen waits before it asks again for a maximum that got no quote. */
+        private val MAX_RETRY_INTERVAL = 15.seconds
     }
 
     private val _uiState = MutableStateFlow(UiState())
@@ -103,13 +115,10 @@ class SparkFundingViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            lightningRepo.lightningState.map { it.nodeStatus?.isRunning ?: false }.distinctUntilChanged()
-                .collect { isRunning -> _uiState.update { it.copy(isNodeRunning = isRunning) } }
-        }
-        viewModelScope.launch {
-            walletRepo.balanceState.map { it.maxSendOnchainSats }.distinctUntilChanged().collectLatest {
-                refreshMax()
-            }
+            val maxSendable = walletRepo.balanceState.map { it.maxSendOnchainSats }
+            // Nothing can be sent before savings are ready, whatever the balance says by then
+            combine(maxSendable, onchainReadiness.state.map { it.canSend }, ::Pair).distinctUntilChanged()
+                .collectLatest { refreshMax() }
         }
         viewModelScope.launch {
             combine(sparkRepo.depositClaims, sparkRepo.claimChoices) { claims, choices -> claims to choices }
@@ -166,6 +175,7 @@ class SparkFundingViewModel @Inject constructor(
         maxJob?.cancel()
         maxJob = viewModelScope.launch {
             var retainedRetrySats: Long? = null
+            var isMaxKnown = true
             val max = runSuspendCatching {
                 val address = sparkRepo.depositAddress().getOrThrow()
                 // Read before today's fee, so pricing today failing never hides the retry.
@@ -179,28 +189,49 @@ class SparkFundingViewModel @Inject constructor(
                         satsPerVByte = feeRates.satsPerVByte(),
                     ).getOrThrow().toLong()
                 }
-                val spendable = spendableSats()
-                if (spendable == 0uL) return@runSuspendCatching 0L
-                val fee = lightningRepo.estimateSendAllFee(address = address, speed = SPEED, feeRates = feeRates)
-                    .getOrThrow()
-                (spendable.safe() - fee.safe()).toLong()
+                lightningRepo.quoteMaxSend(address = address, speed = SPEED, feeRates = feeRates, isTransfer = true)
+                    .getOrThrow().recipientAmountSats.toLong()
             }.getOrElse {
                 Logger.warn("Failed to estimate the most Spark funding can send", it, context = TAG)
-                if (_uiState.value.hwWalletId != null) 0L else walletRepo.balanceState.value.maxSendOnchainSats.toLong()
+                if (_uiState.value.hwWalletId != null || !onchainReadiness.state.value.canSend) {
+                    0L
+                } else {
+                    // An entered amount needs no maximum: its own price decides
+                    isMaxKnown = false
+                    runSuspendCatching { spendableSats() }
+                        .getOrElse { walletRepo.balanceState.value.maxSendOnchainSats }
+                        .toLong()
+                }
             }
-            _uiState.update { it.copy(maxSats = max, isMaxLoading = false, retainedRetrySats = retainedRetrySats) }
+            _uiState.update {
+                it.copy(
+                    maxSats = max,
+                    isMaxKnown = isMaxKnown,
+                    isMaxLoading = false,
+                    retainedRetrySats = retainedRetrySats,
+                )
+            }
+        }
+    }
+
+    /** Asks again for the maximum while it has no quote. Runs until cancelled, as when the amount screen leaves. */
+    suspend fun retryUnknownMax() = _uiState.map { it.isMaxKnown }.distinctUntilChanged().collectLatest { isKnown ->
+        while (!isKnown) {
+            delay(MAX_RETRY_INTERVAL)
+            refreshMax()
+            maxJob?.join()
         }
     }
 
     fun onAmountChange(sats: Long) {
         val state = _uiState.value
-        val isNewTransfer = sats != state.amountSats || (sats > 0 && sats == state.maxSats) != state.isMax
+        val isNewTransfer = sats != state.amountSats || state.isMaximum(sats) != state.isMax
         if (isNewTransfer) fixedFeeFloorSats = null
         _uiState.update {
             // A funding followed for the earlier amount never stands in for this one's.
             it.copy(
                 amountSats = sats,
-                isMax = sats > 0 && sats == it.maxSats,
+                isMax = it.isMaximum(sats),
                 txid = it.txid.takeUnless { isNewTransfer },
             )
         }
@@ -208,7 +239,20 @@ class SparkFundingViewModel @Inject constructor(
 
     fun quarterSats(): Long = _uiState.value.maxSats.let { max -> minOf((max * QUARTER).roundToLong(), max) }
 
+    /** Savings that are not ready have nothing to move, and the amount screen says why. */
+    fun onAmountAppear() {
+        tellSavingsWait()
+    }
+
+    private fun tellSavingsWait(): Boolean {
+        if (_uiState.value.hwWalletId != null) return false
+        val wait = onchainReadiness.waitForUser()?.takeIf { it.isReason } ?: return false
+        toast(title = R.string.wallet__error_sending_title, description = context.refusalText("", wait))
+        return true
+    }
+
     fun onMaxExceeded() {
+        if (tellSavingsWait()) return
         toast(
             title = R.string.lightning__spending_amount__error_max__title,
             description = context.getString(R.string.lightning__spending_amount__error_max__description)
@@ -225,7 +269,8 @@ class SparkFundingViewModel @Inject constructor(
     /** Prices the transfer and moves on to the confirm screen when Savings can cover it and Spark can add it. */
     fun onAmountContinue() {
         if (_uiState.value.isLoading) return
-        _uiState.update { it.copy(isLoading = true) }
+        // The maximum can have lost its quote since the amount was entered
+        _uiState.update { it.copy(isLoading = true, isMax = it.isMax && it.isMaxKnown) }
         amountJob = viewModelScope.launch {
             val quote = quote().getOrElse {
                 Logger.error("Failed to price Spark funding", it, context = TAG)
@@ -235,7 +280,7 @@ class SparkFundingViewModel @Inject constructor(
             }
             _uiState.update { it.copy(isLoading = false) }
             when {
-                !quote.isCovered -> toast(
+                !quote.isCovered -> toastSavingsRefused(
                     title = R.string.lightning__spending_amount__error_balance__title,
                     description = context.getString(R.string.lightning__spending_amount__error_balance__description),
                 )
@@ -302,7 +347,7 @@ class SparkFundingViewModel @Inject constructor(
             showQuote(quote)
             if (!quote.isCovered) {
                 Logger.info("Refused transfer that savings no longer cover", context = TAG)
-                toast(
+                toastSavingsRefused(
                     title = R.string.lightning__spending_amount__error_balance__title,
                     description = context.getString(R.string.lightning__spending_amount__error_balance__description),
                 )
@@ -360,7 +405,7 @@ class SparkFundingViewModel @Inject constructor(
                 sparkRepo.onDepositBroadcast(txid, amountSats, walletId = state.hwWalletId)
                 sparkRepo.followDepositClaim(txid, state.speed, quote.instantFeeSats.toULong())
             }
-            Logger.info("Funded Spark from a hardware wallet with '$amountSats' sats in '$txid'", context = TAG)
+            Logger.info("Funded Spark from a hardware wallet with '$amountSats' sats", context = TAG)
             _uiState.update {
                 it.copy(
                     txid = txid,
@@ -384,12 +429,13 @@ class SparkFundingViewModel @Inject constructor(
                 isTransfer = true,
                 isMaxAmount = state.isMax,
                 // Savings never pay more than the Total the user confirmed, so a higher fee asks for another swipe.
-                approvedMiningFeeSats = quote.networkFeeSats.toULong(),
+                approvedMiningFeeSats = quote.networkFeeSats?.toULong() ?: 0uL,
             ).getOrThrow()
             if (outcome !is OnchainSendOutcome.Accepted) {
-                Logger.warn("Spark funding was not accepted: '$outcome'", context = TAG)
+                val name = outcome::class.simpleName
+                Logger.warn("Spark funding was not accepted: '$name'", context = TAG)
                 if (showRetainedFunding(quote, isThisSwipes = true)) return@runSuspendCatching
-                error("Spark funding was not accepted: '$outcome'")
+                error("Spark funding was not accepted: '$name'")
             }
             withContext(NonCancellable) {
                 runSuspendCatching {
@@ -406,7 +452,11 @@ class SparkFundingViewModel @Inject constructor(
                 if (!state.isMax) fixedFeeFloorSats = changed.preparedFeeSats
                 quote().onSuccess { repriced ->
                     showQuote(repriced)
-                    toastFeesChanged(repriced.increaseOver(quote, state.speed))
+                    if (changed.newAmountSats != null) {
+                        toastMaxChanged(repriced.toSpendingSats(state.speed))
+                    } else {
+                        toastFeesChanged(repriced.increaseOver(quote, state.speed))
+                    }
                 }.onFailure { toastQuoteError() }
                 return@onFailure
             }
@@ -414,9 +464,10 @@ class SparkFundingViewModel @Inject constructor(
             // Its dispatch started but its outcome is unknown, so it may already be on the network.
             if (it is OnchainSendPendingError && showRetainedFunding(quote, isThisSwipes = true)) return@onFailure
             if (it is OnchainSendBlockedError && showRetainedFunding(quote, isThisSwipes = false)) return@onFailure
-            toast(
+            toastSavingsRefused(
                 title = R.string.lightning__close_error,
                 description = context.getString(R.string.wallet__send_error_create_tx),
+                error = it,
             )
         }
         _uiState.update { it.copy(isSending = false) }
@@ -434,7 +485,7 @@ class SparkFundingViewModel @Inject constructor(
             sparkRepo.onDepositBroadcast(txid, amountSats)
             sparkRepo.followDepositClaim(txid, speed, ceilingSats)
         }
-        Logger.info("Funded Spark with '$amountSats' sats in '$txid'", context = TAG)
+        Logger.info("Funded Spark with '$amountSats' sats", context = TAG)
         _uiState.update {
             it.copy(
                 txid = txid,
@@ -475,7 +526,7 @@ class SparkFundingViewModel @Inject constructor(
                     it.attemptId == retained.attemptId && it.address == quote.address &&
                         it.hasPositiveEvidence && it.localFollowupComplete && it.txid != null
                 }
-            onFundingAccepted(requireNotNull(completed.txid), completed.amountSats, quote, ceilingSats)
+            onFundingAccepted(requireNotNull(completed.txid), completed.paidSats, quote, ceilingSats)
         }
     }
 
@@ -498,29 +549,47 @@ class SparkFundingViewModel @Inject constructor(
         val address = sparkRepo.depositAddress().getOrThrow()
         state.hwWalletId?.let { return@runSuspendCatching hwQuote(it, address) }
         val feeRates = lightningRepo.getFeeRates().getOrThrow()
-        val spendable = spendableSats()
-        val networkFee = if (state.isMax) {
-            lightningRepo.estimateSendAllFee(address = address, speed = SPEED, feeRates = feeRates).getOrThrow()
+        val max = if (state.isMax) {
+            lightningRepo.quoteMaxSend(address = address, speed = SPEED, feeRates = feeRates, isTransfer = true)
+                .getOrThrow()
         } else {
-            lightningRepo.calculateTotalFee(
-                amountSats = state.amountSats.toULong(),
-                address = address,
-                speed = SPEED,
-                feeRates = feeRates,
-            ).getOrThrow().coerceAtLeast(fixedFeeFloorSats ?: 0uL)
+            null
         }
-        val amount = if (state.isMax) (spendable.safe() - networkFee.safe()) else state.amountSats.toULong()
+        val networkFee = max?.feeSats ?: fixedNetworkFeeSats(state.amountSats.toULong(), address, feeRates)
+        val amount = max?.recipientAmountSats ?: state.amountSats.toULong()
+        val limit = max?.let { SavingsLimit(it.recipientAmountSats.safe() + it.feeSats.safe()) }
+            ?: lightningRepo.savingsLimit(address, SPEED, feeRates)
         val instantFee = sparkRepo.estimateDepositClaimFeeSats(amount).getOrThrow()
         val laterFee = sparkRepo.estimateMatureClaimFeeSats().getOrThrow()
         quotedFeeRates = feeRates
         Quote(
             address = address,
             amountSats = amount.toLong(),
-            networkFeeSats = networkFee.toLong(),
+            networkFeeSats = networkFee?.toLong(),
             instantFeeSats = instantFee.toLong(),
             laterFeeSats = laterFee.toLong(),
-            spendableSats = spendable.toLong(),
+            spendableSats = limit.spendableSats.toLong(),
+            maxAmountSats = limit.maxAmountSats?.toLong(),
         )
+    }
+
+    /**
+     * The fee of a fixed amount, null while it is not known: a guess could refuse an amount savings can pay. The swipe
+     * then approves no fee, so the prepared one is shown for the next swipe.
+     */
+    private suspend fun fixedNetworkFeeSats(amountSats: ULong, address: String, feeRates: FeeRates): ULong? {
+        val fee = lightningRepo.calculateTotalFee(
+            amountSats = amountSats,
+            address = address,
+            speed = SPEED,
+            feeRates = feeRates,
+            allowFallback = false,
+        ).getOrElse {
+            if (it is CancellationException) throw it
+            Logger.warn("Failed to price the network fee of Spark funding", it, context = TAG)
+            null
+        }
+        return listOfNotNull(fee, fixedFeeFloorSats).maxOrNull()
     }
 
     private suspend fun hwQuote(walletId: String, address: String): Quote {
@@ -594,10 +663,19 @@ class SparkFundingViewModel @Inject constructor(
         type = Toast.ToastType.INFO,
     )
 
-    private fun toastQuoteError() = toast(
+    private fun toastQuoteError() = toastSavingsRefused(
         title = R.string.lightning__spending_confirm__quote_error_title,
         description = context.getString(R.string.lightning__spending_confirm__quote_error_text),
     )
+
+    /** Adds what savings that are not ready wait for. A hardware wallet does not wait for them. */
+    private fun toastSavingsRefused(title: Int, description: String, error: Throwable? = null) {
+        val wait = if (_uiState.value.hwWalletId == null) onchainReadiness.waitForUser(error) else null
+        toast(
+            title = if (wait?.isReason == true) R.string.wallet__error_sending_title else title,
+            description = context.refusalText(description, wait),
+        )
+    }
 
     private fun toast(title: Int, description: String, type: Toast.ToastType = Toast.ToastType.WARNING) {
         viewModelScope.launch {
@@ -623,12 +701,13 @@ class SparkFundingViewModel @Inject constructor(
 interface SparkFundingContract {
     @Immutable
     data class UiState(
-        val isNodeRunning: Boolean = false,
         /** The hardware wallet the transfer sends from, or null for Savings. */
         val hwWalletId: String? = null,
         val isLoading: Boolean = false,
         val isMaxLoading: Boolean = true,
+        /** The maximum, or all that savings can spend while [isMaxKnown] is false. */
         val maxSats: Long = 0,
+        val isMaxKnown: Boolean = true,
         val amountSats: Long = 0,
         val isMax: Boolean = false,
         val speed: SparkClaimSpeed = SparkClaimSpeed.Instant,
@@ -649,6 +728,8 @@ interface SparkFundingContract {
         /** The most the number pad takes: today's maximum, or a retained amount above it, fundable when signed. */
         val inputCapSats: Long get() = maxOf(maxSats, retainedRetrySats ?: 0L)
 
+        fun isMaximum(sats: Long): Boolean = isMaxKnown && sats > 0 && sats == maxSats
+
         /** Whether Continue takes [sats]: up to today's maximum, or exactly the retained amount a Retry sends again. */
         fun acceptsAmount(sats: Long): Boolean = sats > 0 && (sats <= maxSats || sats == retainedRetrySats)
     }
@@ -658,18 +739,24 @@ interface SparkFundingContract {
     data class Quote(
         val address: String,
         val amountSats: Long,
-        val networkFeeSats: Long,
+        /** Null while it is not known. A swipe then approves none, and the prepared fee is shown for the next one. */
+        val networkFeeSats: Long?,
         /** The most an Instant claim may cost: the ceiling the user accepts. */
         val instantFeeSats: Long,
         /** What the claim at 3 confirmations costs at the current half-hour fee rate. */
         val laterFeeSats: Long,
         val spendableSats: Long,
+        /** The most savings can send to this address, or null while it is not known. */
+        val maxAmountSats: Long? = null,
         /** The fee rate of the retained bytes a Retry sends again, or null for a transfer signed anew. */
         val retainedFeeRate: ULong? = null,
     ) {
         val isRetainedRetry: Boolean get() = retainedFeeRate != null
 
-        val totalSats: Long get() = amountSats + networkFeeSats
+        /** Null while the network fee is not known. */
+        val totalSats: Long? get() = networkFeeSats?.let { amountSats + it }
+
+        private val leastTotalSats: Long get() = totalSats ?: amountSats
 
         /**
          * Whether the transfer stays below the claim minimum. A Retry passed that check when it was signed, and sending
@@ -679,10 +766,11 @@ interface SparkFundingContract {
 
         /** How much more this asks than [approved]: the larger rise in the total or fall in what reaches spending. */
         fun increaseOver(approved: Quote, speed: SparkClaimSpeed): Long =
-            maxOf(totalSats - approved.totalSats, approved.toSpendingSats(speed) - toSpendingSats(speed))
+            maxOf(leastTotalSats - approved.leastTotalSats, approved.toSpendingSats(speed) - toSpendingSats(speed))
 
-        /** Whether Savings can pay the amount and its network fee. */
-        val isCovered: Boolean get() = totalSats <= spendableSats
+        /** Whether Savings can pay the amount and its network fee, or the amount alone while the fee is not known. */
+        val isCovered: Boolean
+            get() = leastTotalSats <= spendableSats && (maxAmountSats == null || amountSats <= maxAmountSats)
 
         fun claimFeeSats(speed: SparkClaimSpeed): Long = when (speed) {
             SparkClaimSpeed.Instant -> instantFeeSats

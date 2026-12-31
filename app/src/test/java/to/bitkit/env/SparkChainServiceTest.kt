@@ -43,9 +43,9 @@ class SparkChainServiceTest {
     }
 
     @Test
-    fun `on-chain spark funding needs the spark regtest chain on regtest`() {
+    fun `hosted regtest shares no chain with savings, also when the node reads its esplora`() {
         assertFalse(Env.sparkSharesNodeChain(Network.REGTEST, regtestEsploraUrl = null, null, nodeElectrumUrl = null))
-        assertTrue(Env.sparkSharesNodeChain(Network.REGTEST, "http://10.0.2.2:3999", null, nodeElectrumUrl = null))
+        assertFalse(Env.sparkSharesNodeChain(Network.REGTEST, "http://10.0.2.2:3999", null, nodeElectrumUrl = null))
         assertTrue(Env.sparkSharesNodeChain(Network.BITCOIN, regtestEsploraUrl = null, null, nodeElectrumUrl = null))
     }
 

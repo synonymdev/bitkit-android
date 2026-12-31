@@ -10,6 +10,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.services.ActivityService
@@ -778,5 +779,20 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
             PreActivityMetadataMerge(rowsChanged = rows.isNotEmpty(), tagsApplied = false)
         }
         return written
+    }
+
+    @Test
+    fun `tags of a wallet that is gone are not written`() = test {
+        val row = mock<PreActivityMetadata>()
+
+        assertTrue(sut.addPreActivityMetadata(row) { false }.isFailure)
+        assertTrue(sut.addPreActivityMetadataTags("payment-123", listOf("tag")) { false }.isFailure)
+        verify(activityService, never()).addPreActivityMetadata(any())
+        verify(activityService, never()).addPreActivityMetadataTags(any(), any())
+
+        assertTrue(sut.addPreActivityMetadata(row) { true }.isSuccess)
+        assertTrue(sut.addPreActivityMetadataTags("payment-123", listOf("tag")) { true }.isSuccess)
+        verify(activityService).addPreActivityMetadata(row)
+        verify(activityService).addPreActivityMetadataTags("payment-123", listOf("tag"))
     }
 }

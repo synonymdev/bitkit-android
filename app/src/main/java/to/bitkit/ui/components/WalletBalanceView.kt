@@ -48,6 +48,7 @@ fun RowScope.WalletBalanceView(
     icon: Painter,
     modifier: Modifier = Modifier,
     currencies: CurrencyState = LocalCurrencies.current,
+    isSyncing: Boolean = false,
     titleTrailing: @Composable RowScope.() -> Unit = {},
 ) {
     val isPreview = LocalInspectionMode.current
@@ -67,6 +68,7 @@ fun RowScope.WalletBalanceView(
             primaryDisplay = PrimaryDisplay.BITCOIN,
             displayUnit = BitcoinDisplayUnit.MODERN,
             hideBalance = false,
+            isSyncing = isSyncing,
             titleTrailing = titleTrailing,
         )
     }
@@ -88,6 +90,7 @@ fun RowScope.WalletBalanceView(
         primaryDisplay = primaryDisplay,
         displayUnit = displayUnit,
         hideBalance = hideBalance,
+        isSyncing = isSyncing,
         titleTrailing = titleTrailing,
     )
 }
@@ -101,6 +104,7 @@ private fun RowScope.Content(
     primaryDisplay: PrimaryDisplay,
     displayUnit: BitcoinDisplayUnit,
     hideBalance: Boolean,
+    isSyncing: Boolean,
     titleTrailing: @Composable RowScope.() -> Unit = {},
 ) {
     WalletBalanceContent(
@@ -154,6 +158,7 @@ private fun RowScope.Content(
                 }
             }
         }
+        if (isSyncing) SavingsSyncingMark()
     }
 }
 

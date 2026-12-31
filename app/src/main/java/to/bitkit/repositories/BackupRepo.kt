@@ -115,6 +115,7 @@ import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
 import to.bitkit.models.tagRowIds
 import to.bitkit.models.toNetwork
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
@@ -195,6 +196,7 @@ class BackupRepo @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val vssClients: VssClientCoordinator,
     private val walletRepo: Provider<WalletRepo>,
+    private val onchainStarter: Provider<OnchainWalletStarter>,
 ) {
     private val walletBackupMutex = Mutex()
     private val importedAllowanceHistory = PaykitImportedAllowanceHistory(keychain)
@@ -1381,24 +1383,26 @@ class BackupRepo @Inject constructor(
         // Cleared before the ceilings are saved, so a merge cut short between the two never leaves a reserved address
         // cached. Receive waits until they are saved, so it takes no address under the old ones.
         val window = Any()
+        val reservations = privatePaykitAddressReservationRepo.get()
+        val isRaised: Boolean
         reservationImports.update { it + window }
         try {
             cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
             walletRepo.get().clearReceiveAddress()
-            val reservations = privatePaykitAddressReservationRepo.get()
-            if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
-                reservations.reconcileReservedIndexesWithLdk()
-            }
+            isRaised = reservations.mergeBackup(ceilings, addresses).getOrThrow()
         } finally {
             reservationImports.update { it - window }
         }
         // Once the ceilings are saved, Receive gets a new address, also when nothing was raised here. A failed or
         // cancelled merge leaves the address cleared for the next refresh, rather than taking one under the old
-        // ceilings. Outside the wallet backup lock this merge runs under, which the receive state may wait on. A
-        // wipe, restore or stop cancels it.
+        // ceilings. Outside the wallet backup lock this merge runs under, which the receive state may wait on, and
+        // so may a restore that the on-chain wallet's open waits for. A wipe, restore or stop cancels it.
         currentCoroutineContext().ensureActive()
         receiveAddressJob?.cancel()
-        receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        receiveAddressJob = scope.launch {
+            if (isRaised) reservations.reconcileReservedIndexesWithLdk()
+            walletRepo.get().replaceReusableReceiveAddress()
+        }
     }
 
     /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
@@ -2073,6 +2077,7 @@ class BackupRepo @Inject constructor(
         // Mutated only by the sequential restore steps below, inside this single coroutine.
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
         val failedCategories = mutableSetOf<BackupCategory>()
+        var restoredAttempt: OnchainSendAttempt? = null
 
         val result = try {
             runSuspendCatching {
@@ -2152,14 +2157,14 @@ class BackupRepo @Inject constructor(
                     var didRestoreWalletBackup = false
                     performRestore(BackupCategory.WALLET) { dataBytes ->
                         didRestoreWalletBackup = true
-                        restoreWalletBackup(dataBytes)
+                        restoreWalletBackup(dataBytes) { restoredAttempt = it }
                     }.getOrThrow()
                     if (!didRestoreWalletBackup) {
                         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
                     }
                 } else {
                     val retained = retainedWalletBackup.toByteArray()
-                    val createdAt = restoreWalletBackup(retained)
+                    val createdAt = restoreWalletBackup(retained) { restoredAttempt = it }
                     // The retained copy is the stored one as read, so the first upload doesn't merge it back in. Its
                     // version is unknown: the digest is what tells the client the copy is held here.
                     vssBackupClient.markSeen(BackupCategory.WALLET.name, retained)
@@ -2190,8 +2195,16 @@ class BackupRepo @Inject constructor(
             }
         } finally {
             _isRestoring.update { false }
+            followRestoreOnchain()
         }
-
+        restoredAttempt?.let { attempt ->
+            scope.launch {
+                // This can ask the on-chain wallet, which opens only once nothing is left of the restore: the caller
+                // ends the announced restore after this call
+                restoreInProgress.first { !it }
+                followUpRestoredSend(attempt)
+            }
+        }
         if (result.isSuccess) {
             rewriteMigratedBackups(categoriesNeedingRewrite)
         }
@@ -2215,7 +2228,16 @@ class BackupRepo @Inject constructor(
                 prepareUsdtRecoveryRestore()
                 restoreUsdtRecovery(retainWallet = false)
             }
+            followRestoreOnchain()
         }
+    }
+
+    /**
+     * The on-chain wallet can be open since before the restore read an account, an address type or the server. Also
+     * after one that failed, which may have written some of them. Beside it, as the wallet can be busy for long.
+     */
+    private fun followRestoreOnchain() {
+        scope.launch { onchainStarter.get().reconcileWithSettings() }
     }
 
     private suspend fun prepareUsdtRecoveryRestore() {
@@ -2345,12 +2367,18 @@ class BackupRepo @Inject constructor(
         return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed)
     }
 
-    private suspend fun restoreWalletBackup(dataBytes: ByteArray): Long {
+    /**
+     * Writes a WALLET backup. It never calls the on-chain wallet, whose open waits for the end of the restore: that
+     * wallet takes over the reserved indexes when it opens, and [followRestoreOnchain] gives them to an open one.
+     */
+    private suspend fun restoreWalletBackup(
+        dataBytes: ByteArray,
+        onSendRestored: (OnchainSendAttempt) -> Unit,
+    ): Long {
         // Automatic allowance payments wait for the user to resume them before any restored state is written.
         paykitAllowanceStore.pauseAfterRestore()
         keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, String(dataBytes))
         val parsed = json.decodeFromString<WalletBackupV1>(String(dataBytes))
-        var restoredAttempt: OnchainSendAttempt? = null
         parsed.paykitPaymentState?.let {
             // Validate every proof before writing a guard or replacing existing payment state.
             it.pendingProofs.forEach { proof -> proof.restored() }
@@ -2376,7 +2404,7 @@ class BackupRepo @Inject constructor(
                 }
                 check(backupWalletIndex() == walletIndex) { "Backup wallet changed during restore" }
                 onchainSendAttemptStore.restoreActive(attempt)
-                restoredAttempt = attempt
+                onSendRestored(attempt)
                 check(backupWalletIndex() == walletIndex) { "Backup wallet changed during restore" }
             }
             paykitPaymentRequestRepo.get().clear()
@@ -2391,7 +2419,6 @@ class BackupRepo @Inject constructor(
             parsed.watchOnlyAccounts.orEmpty(),
             parsed.watchOnlyAccountAllocationState,
         )
-        lightningService.reconcileWatchOnlyAccounts()
         val addressReservationRepo = privatePaykitAddressReservationRepo.get()
         addressReservationRepo.restoreBackup(
             parsed.privatePaykitHighestReservedReceiveIndexByAddressType,
@@ -2400,31 +2427,29 @@ class BackupRepo @Inject constructor(
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         val privateRepo = privatePaykitRepo.get()
         privateRepo.restoreBackup(parsed.paykitSdkBackupState).getOrThrow()
-        addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         if (parsed.paykitPaymentState != null) {
             pubkyRepo.publicKey.value?.let { paykitPaymentRequestRepo.get().activate(it) }
         }
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
-        // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
-        restoredAttempt?.let { restored ->
-            onchainSendAttemptStore.current()?.takeIf {
-                it.attemptId == restored.attemptId && it.walletIndex == restored.walletIndex
-            }
-        }?.takeIf { it.hasPositiveEvidence }?.let { attempt ->
-            if (attempt.requestId != null && !attempt.localFollowupComplete) {
-                runSuspendCatching { paykitPaymentProofRepo.get().reconcile() }.onFailure {
-                    Logger.warn("Restored accepted Shop payment remains pending local follow-up", it, context = TAG)
-                }
-            } else if (attempt.requestId == null && !attempt.localFollowupComplete) {
-                runSuspendCatching {
-                    lightningRepo.get().completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
-                }.onFailure {
-                    Logger.warn("Restored accepted payment remains pending local follow-up", it, context = TAG)
-                }
-            }
-        }
         Logger.debug("Restored ${parsed.transfers.size} transfers", context = TAG)
         return parsed.createdAt
+    }
+
+    /** Restore can finish while the node is already Running: no new lifecycle/event is guaranteed. */
+    private suspend fun followUpRestoredSend(restored: OnchainSendAttempt) {
+        // The end of the restore lets the wallet open too, and the follow-up asks it for the fee
+        onchainStarter.get().ensureOpen(restored.walletIndex)
+        val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull()?.takeIf {
+            it.attemptId == restored.attemptId && it.walletIndex == restored.walletIndex
+        } ?: return
+        if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete) return
+        runSuspendCatching {
+            if (attempt.requestId != null) {
+                paykitPaymentProofRepo.get().reconcile()
+            } else {
+                lightningRepo.get().completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
+            }
+        }.onFailure { Logger.warn("Restored accepted payment remains pending local follow-up", it, context = TAG) }
     }
 
     // Match the actual custom VSS namespace selected by Keychain, then verify its derived binding.
@@ -2821,6 +2846,8 @@ private fun isVssRequestSendFailure(details: String, pathSuffixes: Set<String>? 
 internal fun AppCacheData.withoutPaymentDetails() = copy(
     cachedRates = emptyList(),
     onchainAddress = "",
+    lastShownOnchainAddress = "",
+    toldOnchainReceipts = emptyList(),
     bolt11 = "",
     bolt11PaymentHash = "",
     bip21 = "",

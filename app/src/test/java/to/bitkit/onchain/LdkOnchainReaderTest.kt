@@ -3,7 +3,6 @@ package to.bitkit.onchain
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -11,11 +10,9 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxInput
 import org.lightningdevkit.ldknode.TxOutput
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
@@ -30,7 +27,7 @@ class LdkOnchainReaderTest : BaseUnitTest() {
     private val sut = LdkOnchainReader(lightningService)
 
     @Test
-    fun `a reading takes the on-chain and the Lightning numbers from one look at the node`() {
+    fun `a reading takes the on-chain and the Lightning numbers from one look at the node`() = test {
         val node = BalanceDetails(
             totalOnchainBalanceSats = 120_000uL,
             spendableOnchainBalanceSats = 95_000uL,
@@ -47,22 +44,10 @@ class LdkOnchainReaderTest : BaseUnitTest() {
 
     @Test
     fun `nothing is read without a node`() = test {
-        assertNull(sut.balanceReading())
-        assertNull(sut.lastSyncTime(null))
+        assertEquals(OnchainBalanceReading(node = null, onchain = null), sut.balanceReading())
         assertNull(sut.walletTxids())
-        assertNull(sut.confirmationHeight("aa"))
+        assertNull(sut.confirmationHeights(listOf("aa")))
         assertNull(sut.transactionDetails("aa", 0))
-    }
-
-    @Test
-    fun `the last sync time is that of the node's on-chain wallet`() {
-        val status = mock<NodeStatus> {
-            on { latestOnchainWalletSyncTimestamp } doReturn 5uL
-            on { latestLightningWalletSyncTimestamp } doReturn 9uL
-        }
-
-        assertEquals(5uL, sut.lastSyncTime(status))
-        verifyNoInteractions(lightningService)
     }
 
     @Test
@@ -76,9 +61,20 @@ class LdkOnchainReaderTest : BaseUnitTest() {
         )
 
         assertEquals(setOf("aabb", "dd"), sut.walletTxids())
-        assertEquals(0u, sut.confirmationHeight("aabb"))
-        assertEquals(100u, sut.confirmationHeight("DD"))
-        assertNull(sut.confirmationHeight("cc"))
+    }
+
+    @Test
+    fun `the heights of many transactions come from one list, without what is not in it`() = test {
+        whenever(lightningService.listPayments()).thenReturn(
+            listOf(
+                payment(PaymentKind.Onchain("AABB", ConfirmationStatus.Unconfirmed)),
+                payment(PaymentKind.Bolt11("cc", null, null, null, null)),
+                payment(PaymentKind.Onchain("dd", ConfirmationStatus.Confirmed("hash", 100u, 0uL))),
+            ),
+        )
+
+        assertEquals(mapOf("aabb" to 0u, "DD" to 100u), sut.confirmationHeights(listOf("aabb", "DD", "cc", "ee")))
+        verify(lightningService, times(1)).listPayments()
     }
 
     @Test

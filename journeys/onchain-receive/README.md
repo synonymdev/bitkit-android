@@ -2,30 +2,30 @@
 
 These journeys cover the received sheet and notification for onchain deposits (issue #797).
 
-ldk-node emits `OnchainTransactionReceived` when the wallet sync finds a transaction in the mempool
-and `OnchainTransactionConfirmed` when it confirms. A transaction that is mined before any sync sees
-it in the mempool produces only the confirmed event. Both events go through
-`NotifyPaymentReceivedHandler`, from `AppViewModel` in the foreground and `LightningNodeService` in
-the background.
+Savings run on the on-chain wallet of bitkit-core. When a sync of that wallet finds a payment, in the
+mempool or already in a block, the wallet decides once whether the user is told, stores that, and hands it
+to `OnchainEffectsRouter`. With the app in front it shows the received sheet, otherwise a notification.
 
-A confirmed-only receive is shown only when its block timestamp is within one hour of the device
-clock and no restore or migration is running. A seed restore sets
-`pendingRestoreActivitySeen` as it starts, which holds every onchain received sheet and notification until the
-first onchain sync completes; that sync marks all unseen activities as seen and clears the flag, so
-the transactions it discovered stay silent when they later confirm while new deposits notify again.
-The same rule ships on iOS in bitkit-ios#588. A full scan after a restore also replays old
-confirmations, which the one-hour window keeps silent. Because LDK events are handled concurrently, a
-replayed confirmation can reach the handler after the hold is lifted, so that sync also records its
-chain tip and confirmed-only receives at or below it stay silent (#1342). The restore journey needs a
-throwaway emulator, since it wipes the app and restores a public test seed.
+A payment first seen in a block is told only when that block is less than one hour old by the device
+clock. What the full scan after a restore or an update finds stays silent, however new it is (#1342),
+while a payment that arrives later is told again. A restored wallet whose last index the old Lightning node
+stored shows an address after its first sync, 20 at most before that scan ended; any other restored wallet
+shows one after the scan. The restore journey needs a throwaway emulator, since it
+wipes the app and restores a public test seed.
+
+The Lightning node still syncs a wallet of its own on the same seed. Its `LDK event fired` lines with
+`OnchainTransactionReceived` and `OnchainTransactionConfirmed` say nothing about what Savings saw or
+showed, so do not judge these journeys by them.
 
 ## Preconditions
 
-- Onboarded regtest wallet with the node running. Fund and mine with the `lsp` helper at the repo root.
-- Wallet sync runs every 10s. For the confirmed-only journeys, run the deposit and the mine in one
-  shell command, then check the log: an `OnchainTransactionReceived` line for the txid means the
-  sync saw the mempool first and the run tested the other path.
+- Onboarded regtest wallet that finished its first sync. Fund and mine with the `lsp` helper at the repo root.
+- With the app in front, the next sync starts 10s after the last one ended. In the background the wallet
+  syncs only while the "Bitkit is running in background" service runs, 120s after the last sync ended.
+- For the confirmed-only journeys, run the deposit and the mine in one shell command. The app logs no line
+  that tells a payment found in the mempool from one found in a block. When the sheet shows before the mine
+  command returned, the run tested the other path; repeat with a new address.
 - The background journey needs background payments enabled (Settings > Notifications).
-- Every event the node emits is logged by `LightningService` as `LDK event fired: <json>` under the
-  `APP` logcat tag, so `adb logcat -d -s APP:V` is enough to tell the two paths apart.
+- The app logs under the `APP` logcat tag, so `adb logcat -d -s APP:V` is enough to read `Opened on-chain
+  wallet` and `Ran full scan`.
 - The Receive sheet's tabs carry no test tag; select the Savings tab by its label.

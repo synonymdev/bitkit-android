@@ -13,12 +13,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NewTransactionSheetDirection
+import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -43,6 +47,26 @@ class CacheStoreTest : BaseUnitTest() {
         assertTrue(sut.hasSparkOwnInvoice("AB12", now = 1_999))
         assertFalse(sut.hasSparkOwnInvoice("ab12", now = 2_000))
         assertFalse(sut.hasSparkOwnInvoice("cd34", now = 1_000))
+    }
+
+    @Test
+    fun `a payment that waits for its sheet is replaced by a later one, which is not cleared with it`() = test {
+        val first = NewTransactionSheetDetails(
+            type = NewTransactionSheetType.ONCHAIN,
+            direction = NewTransactionSheetDirection.RECEIVED,
+            paymentHashOrTxId = "first",
+            sats = 1_000L,
+        )
+        val second = first.copy(paymentHashOrTxId = "second")
+
+        sut.setBackgroundReceive(first)
+        sut.setBackgroundReceive(second)
+        assertEquals(second, sut.data.first().backgroundReceive)
+
+        sut.clearBackgroundReceive(first)
+        assertEquals(second, sut.data.first().backgroundReceive)
+        sut.clearBackgroundReceive(second)
+        assertNull(sut.data.first().backgroundReceive)
     }
 
     @Test

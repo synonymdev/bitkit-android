@@ -307,6 +307,7 @@
     <string name="lightning__conn_onboarding_title">تفعيل\nLightning\n&lt;accent&gt;المدفوعات&lt;/accent&gt;</string>
     <string name="migration__description">يرجى الانتظار أثناء ترحيل بيانات محفظتك القديمة إلى إصدار Bitkit الجديد. عادةً ما يستغرق هذا أقل من دقيقة.</string>
     <string name="migration__nav_title">ترحيل المحفظة</string>
+    <string name="migration__passphrase_unreadable">عملات البيتكوين الخاصة بك آمنة، لكن تعذّر على Bitkit قراءة عبارة المرور لمحفظتك القديمة. استعد محفظتك باستخدام عبارة الاسترداد وعبارة المرور.</string>
     <string name="migration__status_error">حالة ترحيل المحفظة غير متاحة. أعد المحاولة قبل المتابعة.</string>
     <string name="migration__title">جارٍ ترحيل\n&lt;accent&gt;المحفظة&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">قناة الإشعارات لخدمة عقدة Lightning في المقدمة</string>
@@ -321,6 +322,7 @@
     <string name="onboarding__connection_settings">إعدادات الاتصال</string>
     <string name="onboarding__create_new_wallet">إنشاء محفظة جديدة</string>
     <string name="onboarding__empty_wallet">للبدء\n&lt;accent&gt;أرسل\nBitcoin&lt;/accent&gt;\nإلى\nمحفظتك</string>
+    <string name="onboarding__error_wallet_exists">توجد محفظة على هذا الهاتف بالفعل. لم يتغير شيء.</string>
     <string name="onboarding__get_started">ابدأ</string>
     <string name="onboarding__loading_header">جارٍ إعداد\n&lt;accent&gt;محفظتك&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;تحذير:&lt;/accent&gt;\nأجهزة متعددة</string>
@@ -586,6 +588,7 @@
     <string name="security__wipe_blocked_title">المحفظة مقفلة</string>
     <string name="security__wipe_clear_storage_text">إذا استمر حدوث ذلك، امسح تخزين Bitkit من إعدادات Android › التطبيقات › Bitkit › التخزين، ثم استعد محفظتك باستخدام عبارة الاسترداد.</string>
     <string name="security__wipe_failed_text">تعذر على Bitkit إكمال حذف بيانات محفظتك وسيحاول مرة أخرى. أبقِ Bitkit مفتوحًا، أو اضغط على «إعادة المحاولة».</string>
+    <string name="security__wipe_gate_setup_running">لا يزال إعداد محفظة جاريًا، لذلك لم يُحذف شيء. يرجى المحاولة مرة أخرى بعد قليل.</string>
     <string name="security__wipe_not_started">تعذر بدء إعادة التعيين. لم يُحذف أي شيء.</string>
     <string name="security__wipe_running_text">يحذف Bitkit جميع بيانات المحفظة من هذا الجهاز. أبقِ Bitkit مفتوحًا حتى تنتهي العملية.</string>
     <string name="security__wipe_title">جارٍ إعادة تعيين Bitkit</string>
@@ -1081,6 +1084,11 @@
     <string name="wallet__min_possible_fee_rate">الرسوم أقل من الحد الأدنى</string>
     <string name="wallet__min_possible_fee_rate_msg">زِد الرسوم المخصصة وحاول مرة أخرى.</string>
     <string name="wallet__note">ملاحظة</string>
+    <string name="wallet__onchain_cancel_wait">عملات البيتكوين الخاصة بك آمنة. يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا وألغِ هذه الدفعة عند انتهاء ذلك.</string>
+    <string name="wallet__onchain_catching_up">عملات البيتكوين الخاصة بك آمنة. لا تزال مدخراتك قيد المزامنة. يمكنك الإرسال من المدخرات عند انتهاء ذلك.</string>
+    <string name="wallet__onchain_keep_open">يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا حتى ينتهي ذلك.</string>
+    <string name="wallet__onchain_unavailable">لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. أعد تشغيل Bitkit للمحاولة مرة أخرى.</string>
+    <string name="wallet__onchain_unavailable_storage">لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. وفّر مساحة تخزين ثم أعد تشغيل Bitkit.</string>
     <string name="wallet__payment_received">تم استلام Bitcoin</string>
     <string name="wallet__payment_restored_invoice">لا يستطيع Bitkit التأكد من أن هذه الفاتورة لم تُدفع قبل استعادة محفظتك. يرجى طلب فاتورة جديدة.</string>
     <string name="wallet__receipt_failed">فشل إرسال الإيصال</string>
@@ -1128,6 +1136,9 @@
     <string name="wallet__send_error_tx_failed">فشلت المعاملة</string>
     <string name="wallet__send_fee_and_speed">السرعة والرسوم</string>
     <string name="wallet__send_fee_changed_not_sent">رسوم الشبكة أعلى من الرسوم التي أكدتها، لذلك لم يتم إرسال الدفعة. يرجى المحاولة مرة أخرى.</string>
+    <string name="wallet__send_amount_changed">يمكن للمدخرات الآن إرسال {amount}، وليس ما عُرض أولاً. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.</string>
+    <string name="wallet__send_server_unreachable">تعذر على Bitkit الوصول إلى الخادم. لم يُرسل شيء. يرجى المحاولة مرة أخرى.</string>
+    <string name="wallet__send_amount_changed_title">تغيّر المبلغ</string>
     <string name="wallet__send_fee_custom">تعيين رسوم مخصصة</string>
     <string name="wallet__send_fee_error">الرسوم غير صالحة</string>
     <string name="wallet__send_fee_error_max">تعذر زيادة الرسوم أكثر. وإلا ستتجاوز نصف رصيد الإدخال الحالي.</string>
@@ -1140,11 +1151,12 @@
     <string name="wallet__send_invoice_expiration">انتهاء صلاحية الفاتورة</string>
     <string name="wallet__send_max_spending__description">الحد الأقصى القابل للإنفاق أقل قليلاً بسبب الرصيد الاحتياطي المطلوب.</string>
     <string name="wallet__send_max_spending__title">الرصيد الاحتياطي</string>
+    <string name="wallet__send_max_still_scanning">لا يزال Bitkit يتحقق من مدفوعاتك السابقة. إذا عثر على مدخرات أخرى، يمكنك إرسالها لاحقًا.</string>
     <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>
     <string name="wallet__send_paykit_no_route__title">لا يمكن الدفع لجهة الاتصال هذه</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">لا يزال سحب سابق من رصيد الإنفاق قيد التسوية. حاول مرة أخرى بعد اكتماله.</string>
     <string name="wallet__send_pending__abandon">إلغاء الدفعة منتهية الصلاحية</string>
-    <string name="wallet__send_pending__abandon_checking">جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى 30 ثانية.</string>
+    <string name="wallet__send_pending__abandon_checking">جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى دقيقة.</string>
     <string name="wallet__send_pending__abandon_done">أُلغيت الدفعة. عادت عملاتها إلى محفظتك.</string>
     <string name="wallet__send_pending__abandon_exit_note">لم يعد هذا التحويل القسري بحاجة إلى هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملاتها إلى محفظتك حتى لا تتأكد أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_pending__abandon_note">لم يعد طلب هذه الدفعة نشطًا. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.</string>
@@ -1157,6 +1169,7 @@
     <string name="wallet__send_pending__abandon_transfer_note">لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">جارٍ دفع\n&lt;accent&gt;الفاتورة...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">لم يتم إرسال هذه المحاولة. قد تكتمل دفعتك الأولى رغم ذلك. تحقق مرة أخرى قبل أن تدفع بطريقة أخرى.</string>
     <string name="wallet__send_review">تأكيد</string>
     <string name="wallet__send_sent">تم إرسال Bitcoin</string>
     <string name="wallet__send_swap_route">المسار</string>
@@ -1600,6 +1613,7 @@
     <string name="settings__addr_type__settings_updated">تم تحديث الإعدادات</string>
     <string name="settings__addr_type__title">نوع العنوان</string>
     <string name="settings__adv__addr_type_currently_selected">محدد حاليًا</string>
+    <string name="settings__adv__addr_type_node_starting">عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.</string>
     <string name="settings__bg__intro_button">تفعيل</string>
     <string name="settings__bg__keep_active_desc">يؤدي إبقاء Bitkit نشطًا إلى مدفوعات أكثر موثوقية. قد يعرض Android إشعارًا دائمًا أثناء تفعيل هذا الخيار.</string>
     <string name="settings__bg__keep_active_title">إبقاء Bitkit نشطًا في الخلفية</string>

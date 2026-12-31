@@ -502,6 +502,7 @@
     <string name="migration__nav_title">Wallet Migration</string>
     <string name="migration__network_required_msg">Please ensure you have a stable internet connection. Data may show incorrectly while trying to connect.</string>
     <string name="migration__network_required_title">Network Issues Detected</string>
+    <string name="migration__passphrase_unreadable">Your bitcoin is safe, but Bitkit could not read the passphrase of your old wallet. Restore your wallet with your recovery phrase and your passphrase.</string>
     <string name="migration__status_error">Wallet migration status is unavailable. Retry before continuing.</string>
     <string name="migration__title">MIGRATING\n&lt;accent&gt;WALLET&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notification channel for Lightning node foreground service</string>
@@ -516,6 +517,7 @@
     <string name="onboarding__connection_settings">Connection settings</string>
     <string name="onboarding__create_new_wallet">Create New Wallet</string>
     <string name="onboarding__empty_wallet">To get\nstarted\n&lt;accent&gt;send\nBitcoin&lt;/accent&gt;\nto your\nwallet</string>
+    <string name="onboarding__error_wallet_exists">This phone already has a wallet. Nothing was changed.</string>
     <string name="onboarding__get_started">Get Started</string>
     <string name="onboarding__loading_header">Setting up\n&lt;accent&gt;your wallet&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Caution:&lt;/accent&gt;\nmultiple devices</string>
@@ -933,6 +935,7 @@
     <string name="security__wipe_blocked_title">Wallet Locked</string>
     <string name="security__wipe_clear_storage_text">If this keeps happening, clear Bitkit\'s storage in Android Settings › Apps › Bitkit › Storage, then restore your wallet with your recovery phrase.</string>
     <string name="security__wipe_failed_text">Bitkit could not finish deleting your wallet data and will try again. Keep Bitkit open, or tap Retry.</string>
+    <string name="security__wipe_gate_setup_running">A wallet is still being set up, so nothing was deleted. Please try again in a moment.</string>
     <string name="security__wipe_not_started">Reset could not start. Nothing was deleted.</string>
     <string name="security__wipe_running_text">Bitkit is deleting all wallet data from this device. Keep Bitkit open until it finishes.</string>
     <string name="security__wipe_title">Resetting Bitkit</string>
@@ -965,6 +968,7 @@
     <string name="settings__addr_type__settings_updated">Settings updated</string>
     <string name="settings__addr_type__title">Address Type</string>
     <string name="settings__adv__addr_type_currently_selected">Currently selected</string>
+    <string name="settings__adv__addr_type_node_starting">The Lightning node is starting. Please try again in a moment.</string>
     <string name="settings__adv__address_viewer">Address Viewer</string>
     <string name="settings__adv__coin_selection">Coin Selection</string>
     <string name="settings__adv__cs_auto">Autopilot</string>
@@ -1606,6 +1610,11 @@
     <string name="wallet__min_possible_fee_rate">Fee Below Minimum Limit</string>
     <string name="wallet__min_possible_fee_rate_msg">Increase the custom fee and try again.</string>
     <string name="wallet__note">Note</string>
+    <string name="wallet__onchain_cancel_wait">Your bitcoin is safe. Bitkit is checking your earlier payments. Keep the app open and cancel this payment when that is done.</string>
+    <string name="wallet__onchain_catching_up">Your bitcoin is safe. Your savings are still syncing. You can send from savings when this is done.</string>
+    <string name="wallet__onchain_keep_open">Bitkit is checking your earlier payments. Keep the app open until this is done.</string>
+    <string name="wallet__onchain_unavailable">Your savings cannot be opened right now. Your bitcoin is safe. Restart Bitkit to try again.</string>
+    <string name="wallet__onchain_unavailable_storage">Your savings cannot be opened right now. Your bitcoin is safe. Free up some storage and restart Bitkit.</string>
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
@@ -1739,6 +1748,9 @@
     <string name="wallet__send_error_tx_failed">Transaction Failed</string>
     <string name="wallet__send_fee_and_speed">Speed and fee</string>
     <string name="wallet__send_fee_changed_not_sent">The network fee is higher than the one you confirmed, so the payment was not sent. Please try again.</string>
+    <string name="wallet__send_amount_changed">Savings can now send {amount}, not what was first shown. Nothing was sent. Swipe again to confirm.</string>
+    <string name="wallet__send_server_unreachable">Bitkit could not reach the server. Nothing was sent. Please try again.</string>
+    <string name="wallet__send_amount_changed_title">Amount changed</string>
     <string name="wallet__send_fee_custom">Set Custom Fee</string>
     <string name="wallet__send_fee_error">Fee Invalid</string>
     <string name="wallet__send_fee_error_max">Unable to increase the fee any further. Otherwise, it will exceed half the current input balance.</string>
@@ -1752,11 +1764,12 @@
     <string name="wallet__send_invoice_expiration">Invoice expiration</string>
     <string name="wallet__send_max_spending__description">The maximum spendable amount is a bit lower due to a required reserve balance.</string>
     <string name="wallet__send_max_spending__title">Reserve Balance</string>
+    <string name="wallet__send_max_still_scanning">Bitkit is still checking your earlier payments. If it finds more savings, you can send them later.</string>
     <string name="wallet__send_paykit_no_route__description">This contact has no payment method Bitkit can use right now.</string>
     <string name="wallet__send_paykit_no_route__title">Can\'t pay this contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">An earlier withdrawal from your spending balance is still settling. Try again once it completes.</string>
     <string name="wallet__send_pending__abandon">Cancel expired payment</string>
-    <string name="wallet__send_pending__abandon_checking">Checking the network. This can take up to 30 seconds.</string>
+    <string name="wallet__send_pending__abandon_checking">Checking the network. This can take up to a minute.</string>
     <string name="wallet__send_pending__abandon_done">Payment cancelled. Its coins are back in your wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">This force transfer no longer needs this payment. Bitkit first checks the network, then sends its coins back to your wallet so it can never confirm. This costs a network fee.</string>
     <string name="wallet__send_pending__abandon_note">This payment\'s request has ended. Bitkit first checks the network, then sends the payment\'s coins back to your wallet so the original payment can never confirm. This costs a network fee.</string>
@@ -1782,6 +1795,7 @@
     <string name="wallet__send_quickpay__currency_conversion">Currency conversion failed</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Paying\n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">This try was not sent. Your first payment may still go through. Check again before you pay in another way.</string>
     <string name="wallet__send_review">Confirm</string>
     <string name="wallet__send_sent">Bitcoin Sent</string>
     <string name="wallet__send_swap_route">Route</string>

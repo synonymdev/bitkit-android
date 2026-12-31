@@ -42,6 +42,7 @@ fun FundingScreen(
     canFundWithSpark: Boolean = false,
     canFundOnChain: Boolean = true,
     onTransfer: () -> Unit = {},
+    onSavingsEmpty: () -> Boolean = { false },
     onFund: () -> Unit = {},
     onHardware: () -> Unit = {},
     onBackClick: () -> Unit = {},
@@ -84,7 +85,10 @@ fun FundingScreen(
                     R.drawable.ic_transfer,
                     20.dp,
                     "FundTransfer",
-                    { if (hasSavings) onTransfer() else showNoFundsAlert = true }.takeIf { canFundOnChain },
+                    {
+                        // Savings that are not ready look empty, and what they wait for is told instead
+                        if (hasSavings) onTransfer() else showNoFundsAlert = !onSavingsEmpty()
+                    }.takeIf { canFundOnChain },
                 )
                 FundingOption(
                     R.string.lightning__funding__button_hw,

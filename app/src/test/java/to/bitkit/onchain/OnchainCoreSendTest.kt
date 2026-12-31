@@ -149,6 +149,24 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed broadcast is not known to have sent nothing when the wallet closes during the reads after it`() =
+        test {
+            val failure = OnchainWalletException.Connection("refused")
+            for (closedDuring in listOf("rows", "listed")) {
+                isOpen = true
+                // Both lists are empty, read before the close
+                wallet.onRead = { if (it == closedDuring) isOpen = false }
+                val core = prepared { throw failure }
+                val send = sut.wrap(open, core, ADDRESS, deadline = null)
+                val error = runCatching { send.broadcast() }.exceptionOrNull()
+
+                assertFalse(isOpen, closedDuring)
+                assertSame(failure, error, closedDuring)
+                verify(core, never()).cancel()
+            }
+        }
+
+    @Test
     fun `another call still handing the transaction over is never read as nothing sent`() = test {
         val failure = OnchainWalletException.PreparedSendAlreadyBroadcast()
         val core = prepared { throw failure }
@@ -244,7 +262,7 @@ class OnchainCoreSendTest : BaseUnitTest() {
         wallet.listed = listOf(coreTx(SECOND))
         wallet.bump = { txid, _ -> prepared(txid = "ee".repeat(32)) }
 
-        val retry = sut.prepareRetry(open, attempt(listOf(FIRST, SECOND.uppercase())), 5uL, null) { error("no sync") }
+        val retry = sut.prepareRetry(open, attempt(listOf(FIRST, SECOND.uppercase())), 5uL, null)
 
         assertEquals(listOf("bump ${SECOND.uppercase()} 1250"), wallet.built)
         assertEquals(ADDRESS, retry.receipt.address)
@@ -258,36 +276,23 @@ class OnchainCoreSendTest : BaseUnitTest() {
             prepared(txid = SECOND)
         }
 
-        sut.prepareRetry(open, attempt(), 5uL, null) { error("no sync") }
+        sut.prepareRetry(open, attempt(), 5uL, null)
 
         assertEquals(listOf("send $ADDRESS 1000 1250 1"), wallet.built)
         assertEquals(listOf(OnchainOutPoint(COIN.txid, COIN.vout)), coins)
     }
 
     @Test
-    fun `coins the wallet does not list yet get one sync and a second try`() = test {
-        var syncs = 0
-        var builds = 0
-        wallet.send = { _, _, _ ->
-            if (builds++ == 0) throw OnchainWalletException.UtxoNotSpendable()
-            prepared(txid = SECOND)
-        }
-        sut.prepareRetry(open, attempt(), 5uL, null) { syncs++ }
-        assertEquals(1, syncs)
-        assertEquals(2, builds)
+    fun `a retry whose coins the wallet does not list is refused as it is`() = test {
+        val errors = listOf(OnchainWalletException.UtxoNotSpendable(), OnchainWalletException.InsufficientFunds())
+        errors.forEach { error ->
+            wallet.built.clear()
+            wallet.send = { _, _, _ -> throw error }
 
-        wallet.send = { _, _, _ -> throw OnchainWalletException.UtxoNotSpendable() }
-        builds = 0
-        assertFailsWith<OnchainWalletException.UtxoNotSpendable> {
-            sut.prepareRetry(open, attempt(), 5uL, null) { syncs++ }
-        }
-        assertEquals(2, syncs)
+            assertSame(error, assertFailsWith<OnchainWalletException> { sut.prepareRetry(open, attempt(), 5uL, null) })
 
-        wallet.send = { _, _, _ -> throw OnchainWalletException.InsufficientFunds() }
-        assertFailsWith<OnchainWalletException.InsufficientFunds> {
-            sut.prepareRetry(open, attempt(), 5uL, null) { syncs++ }
+            assertEquals(1, wallet.built.size)
         }
-        assertEquals(2, syncs)
     }
 
     // endregion
@@ -322,6 +327,71 @@ class OnchainCoreSendTest : BaseUnitTest() {
         assertEquals(2, addresses)
         sut.prepareCancel(open, attempt) { "$OWN${addresses++}" }
         assertEquals(3, addresses)
+    }
+
+    @Test
+    fun `a cancel keeps no address that another wallet handed out while it was replaced`() = test {
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
+
+        // The service asks whatever wallet is open by then, which is another one here.
+        assertFailsWith<OnchainWalletNotOpen> {
+            sut.prepareCancel(open, attempt()) { "bcrt1qother".also { isOpen = false } }
+        }
+        assertEquals(emptyList(), wallet.built)
+
+        isOpen = true
+        assertEquals(OWN, sut.prepareCancel(open, attempt()) { OWN }.receipt.address)
+        assertEquals(listOf("all $OWN 1250 1"), wallet.built)
+    }
+
+    @Test
+    fun `a cancel while no address is handed out goes to one of its own coins, a change coin first`() = test {
+        wallet.sendAll = { _, kwu, inputs ->
+            cancelAt(kwu, inputs = inputs.orEmpty().map { OnchainOutpoint(it.txid, it.vout) })
+        }
+        val received = OnchainOutpoint("a1".repeat(32), 0u)
+        val change = OnchainOutpoint("a2".repeat(32), 1u)
+        val foreign = OnchainOutpoint("a3".repeat(32), 0u)
+        wallet.spendable = listOf(foreign, received, change)
+        wallet.change = setOf(foreign, change)
+        val attempt = attempt().copy(originalInputs = listOf(received, change))
+        var asked = 0
+
+        val cancel = sut.prepareCancel(open, attempt) {
+            asked++
+            throw OnchainWalletScanOwed()
+        }
+        // The same address when the cancel is asked for again, also once a new one could be had
+        sut.prepareCancel(open, attempt) { "new".also { asked++ } }
+
+        assertEquals("address of a2:1", cancel.receipt.address)
+        assertEquals(2, wallet.built.size)
+        assertTrue(wallet.built.all { it.startsWith("all address of a2:1 ") })
+        assertEquals(1, asked)
+
+        sut.prepareCancel(open, attempt.copy(attemptId = "later", originalInputs = listOf(received))) {
+            throw OnchainWalletScanOwed()
+        }
+        assertTrue(wallet.built.last().startsWith("all address of a1:0 "))
+    }
+
+    @Test
+    fun `a cancel whose coins are not listed is refused, and only a withheld address is replaced`() = test {
+        wallet.spendable = listOf(OnchainOutpoint("a3".repeat(32), 0u))
+        assertFailsWith<OnchainWalletException.UtxoNotSpendable> {
+            sut.prepareCancel(open, attempt()) { throw OnchainWalletScanOwed() }
+        }
+        wallet.spendable = listOf(COIN)
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
+        val cancel = sut.prepareCancel(open, attempt().copy(attemptId = "no ledger")) {
+            throw OnchainReservedIndexesUnreadable(OnchainWalletException.Persistence("disk full"))
+        }
+        assertTrue(cancel.receipt.address.startsWith("address of "))
+        wallet.built.clear()
+        assertFailsWith<OnchainWalletException.Persistence> {
+            sut.prepareCancel(open, attempt()) { throw OnchainWalletException.Persistence("disk full") }
+        }
+        assertTrue(wallet.built.isEmpty())
     }
 
     @Test
@@ -698,16 +768,19 @@ class OnchainCoreSendTest : BaseUnitTest() {
         val child = "c1".repeat(32)
         val unreadable = "c2".repeat(32)
         val mixed = "c3".repeat(32)
+        val dropped = "c4".repeat(32)
         wallet.rows = listOf(
             coreRow(child.uppercase(), OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
             coreRow(unreadable, OnchainBroadcastState.UNKNOWN, kind = OnchainBroadcastKind.CPFP),
             coreRow(mixed, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
+            coreRow(dropped, OnchainBroadcastState.DROPPED, kind = OnchainBroadcastKind.CPFP),
             coreRow(SECOND, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.SEND),
         )
         storedDetails[child] = OnchainStoredTransaction(
             inputs = listOf(COIN, OnchainOutpoint(COIN.txid, 1u)),
             outputs = emptyList(),
         )
+        storedDetails[dropped] = OnchainStoredTransaction(inputs = listOf(OTHER_COIN), outputs = emptyList())
         // bitkit-core builds a child from one parent's outputs: one with inputs of several is linked to none.
         storedDetails[mixed] = OnchainStoredTransaction(inputs = listOf(COIN, OTHER_COIN), outputs = emptyList())
         stored(SECOND, COIN)

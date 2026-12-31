@@ -509,7 +509,7 @@ class SparkExitDriver(
         val address = record.funding.firstOrNull()?.address ?: return record
         val utxos = runSuspendCatching { chain.utxos(address) }.getOrNull() ?: return record
         if (utxos.none { it.txid == txid && it.status.confirmed }) return record
-        Logger.info("Spark exit savings payment '$txid' confirmed short, asking for the rest", context = TAG)
+        Logger.info("Spark exit savings payment confirmed short, asking for the rest", context = TAG)
         return record.copy(
             fundingPaymentTxid = null,
             fundingPaymentSeenAtHeight = null,
@@ -592,7 +592,7 @@ class SparkExitDriver(
                 val sent = broadcastReady(updated)
                 val stuck = sent.stuckStep
                 if (stuck != null && !sent.isStalled) {
-                    Logger.warn("Rebuilding Spark exit over step '${stuck.txid}' that keeps failing", context = TAG)
+                    Logger.warn("Rebuilding Spark exit over a step that keeps failing", context = TAG)
                     return stallRebuild(sent, sdk)
                 }
                 if (sent.isFeeBumpPending && tip != null && sent.feeBumpBuiltAtHeight != tip) {
@@ -1054,7 +1054,7 @@ class SparkExitDriver(
             ?: return record
         if (utxos.isEmpty()) return landed
         val height = tip ?: return record
-        Logger.info("Spark exit leftover sweep '$txid' confirmed with more funding left to sweep", context = TAG)
+        Logger.info("Spark exit leftover sweep confirmed with more funding left to sweep", context = TAG)
         val total = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
         return record.copy(
             sweptLeftover = record.sweptLeftover + SparkExitRecord.SweptLeftover(txid, sweep.valueSats),
@@ -1143,7 +1143,7 @@ class SparkExitDriver(
             SparkExitSweep.Input(it.prevTxid, it.vout, values["${it.prevTxid}:${it.vout}"] ?: return null)
         } ?: return null
         // Every input kept: a replacement must pay more in all than the sweep it replaces.
-        Logger.info("Replacing Spark exit leftover sweep '${old.txid}' at '$rate' sat/vB", context = TAG)
+        Logger.info("Replacing Spark exit leftover sweep at '$rate' sat/vB", context = TAG)
         // A sweep a node accepted may still confirm, so its txid is kept to look for.
         val replaced = old.replacedTxids + listOfNotNull(old.txid.takeIf { old.isAccepted })
         return buildSweep(record, inputs, rate, replaced)
@@ -1197,7 +1197,7 @@ class SparkExitDriver(
         hex: String,
     ): SparkExitRecord {
         val outcome = chain.broadcastHex(hex)
-        Logger.info("Broadcast Spark exit leftover sweep '${sweep.txid}': '${outcome.summary}'", context = TAG)
+        Logger.info("Broadcast Spark exit leftover sweep: '${outcome.summary}'", context = TAG)
         return when (outcome) {
             SparkExitBroadcastOutcome.Accepted -> record.copy(
                 leftoverSweep = sweep.copy(
@@ -1348,7 +1348,7 @@ class SparkExitDriver(
         // A sweep still out there settles first; then the payment goes in a sweep of its own.
         if (sweep?.txHex != null && !sweep.isConfirmed && sweep.rejection == null) return record
         Logger.info(
-            "Adding Spark exit payment '$txid' that arrived after the exit ended to its leftover",
+            "Adding a Spark exit payment that arrived after the exit ended to its leftover",
             context = TAG
         )
         val swept = sweep?.takeIf { it.isConfirmed && it.txid != null }
@@ -1416,7 +1416,7 @@ class SparkExitDriver(
         val isInputSpent = parentsConfirmed && outcome is SparkExitBroadcastOutcome.InputsMissing
         val isUnpaid = SparkExitBroadcastClassifier.isUnpaid(outcome)
         val isStuck = parentsConfirmed && (isUnpaid || outcome is SparkExitBroadcastOutcome.InputsMissing)
-        Logger.info("Broadcast Spark exit '${tx.kind}' '${tx.txid}': '${outcome.summary}'", context = TAG)
+        Logger.info("Broadcast Spark exit '${tx.kind}': '${outcome.summary}'", context = TAG)
         val isAccepted = outcome == SparkExitBroadcastOutcome.Accepted
         // An unpaid step is a broken fee chain, and a fee under the network's floor an underpriced exit: neither is a
         // rejection a rebuild could fix.

@@ -307,7 +307,9 @@ fun ActivityDetailScreen(
                                 app.toast(
                                     type = Toast.ToastType.ERROR,
                                     title = resources.getString(R.string.wallet__boost_error_title),
-                                    description = resources.getString(R.string.wallet__boost_error_msg),
+                                    description = app.savingsRefusalText(
+                                        resources.getString(R.string.wallet__boost_error_msg)
+                                    ),
                                     testTag = "BoostFailureToast"
                                 )
                                 detailViewModel.onDismissBoostSheet()

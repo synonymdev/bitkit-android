@@ -23,10 +23,13 @@ import to.bitkit.async.appScope
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.env.Env
 import to.bitkit.models.Network
+import to.bitkit.onchain.OnchainEffectsRouter
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.security.WipeCoordinator
+import to.bitkit.services.AppForeground
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.services.RustlsInit
@@ -56,6 +59,13 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var wipeCoordinator: WipeCoordinator
 
+    /** Resolved at startup: it tells the rest of the app what the on-chain wallet finds. */
+    @Inject
+    lateinit var onchainEffects: OnchainEffectsRouter
+
+    @Inject
+    lateinit var onchainStarter: OnchainWalletStarter
+
     @Inject
     lateinit var sparkExitWork: SparkExitWork
 
@@ -70,6 +80,9 @@ internal open class App : Application(), Configuration.Provider {
     /** Resolved only on mainnet, to wait until the watch link is on there. */
     @Inject
     lateinit var watchLinkGate: Lazy<WatchLinkGate>
+
+    @Inject
+    lateinit var appForeground: AppForeground
 
     override val workManagerConfiguration
         get() = Configuration.Builder()
@@ -86,8 +99,16 @@ internal open class App : Application(), Configuration.Provider {
         installUncaughtExceptionLogger()
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
+        // After the wipe raised its gate, and before anything can ask for the wallet to open
+        onchainStarter.start(onchainEffects.effects)
         SingletonImageLoader.setSafe { imageLoader }
-        currentActivity = CurrentActivity(wipeCoordinator::retry).also { registerActivityLifecycleCallbacks(it) }
+        currentActivity = CurrentActivity(
+            onForeground = {
+                appForeground.set(true)
+                wipeCoordinator.retry()
+            },
+            onBackground = { appForeground.set(false) },
+        ).also { registerActivityLifecycleCallbacks(it) }
         appWidgetRefreshScheduler.runInBackground { ensureScheduled(AppWidgetRefreshReason.APP_START) }
         sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
@@ -138,7 +159,10 @@ internal open class App : Application(), Configuration.Provider {
     }
 }
 
-class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifecycleCallbacks {
+class CurrentActivity(
+    private val onBackground: () -> Unit = {},
+    private val onForeground: () -> Unit = {},
+) : ActivityLifecycleCallbacks {
     var value: Activity? = null
         private set
 
@@ -159,7 +183,8 @@ class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifec
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
     override fun onActivityStopped(activity: Activity) = run {
-        startedCount.updateAndGet { maxOf(0, it - 1) }
+        val before = startedCount.getAndUpdate { maxOf(0, it - 1) }
+        if (before == 1) onBackground()
         clearIfCurrent(activity)
     }
     override fun onActivitySaveInstanceState(activity: Activity, bundle: Bundle) = Unit

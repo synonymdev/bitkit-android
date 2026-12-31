@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -39,6 +40,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -61,6 +63,7 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
@@ -71,6 +74,8 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -110,6 +115,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class WipeWalletUseCaseTest : BaseUnitTest() {
@@ -160,6 +166,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val watchLinkRepo = mock<WatchLinkRepo>()
+    private val onchainWallet = mock<OnchainWalletService>()
+    private val onchainStarter = mock<OnchainWalletStarter>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -239,6 +247,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
+        onchainWallet = onchainWallet,
+        onchainStarter = onchainStarter,
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -282,7 +292,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                 }
             }
         }
-        entered.await()
+        // Blocks, so that the test does not go on in the thread of the receipt, which it waits for below
+        runBlocking { entered.await() }
         val wipe = async {
             sut.invoke(
                 resetWalletState = { onWipeCalled = true },
@@ -295,9 +306,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo, never()).stop()
         assertFalse(wipe.isCompleted)
         release.complete(Unit)
+        // The receipt ends on a real thread. The clock of the test must not run on to the limit of the wipe meanwhile.
+        val deadline = TimeSource.Monotonic.markNow() + 30.seconds
+        while (!receipt.isCompleted && deadline.hasNotPassedNow()) {
+            Thread.sleep(1)
+            runCurrent()
+        }
         assertTrue(rejected.await())
-        receipt.join()
-        assertTrue(wipe.await().isSuccess)
+        wipe.await().getOrThrow()
         assertFalse(receiptWritten)
         verify(keychain).wipe(retainedKeys)
         assertTrue(onWipeCalled)
@@ -413,7 +429,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             keychain,
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2WPKH), any())).thenReturn(
             Result.success(OnchainAddress("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1u, OnchainKeychain.RECEIVE)),
         )
         assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)
@@ -622,9 +638,12 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             watchLinkRepo,
             firebaseMessaging,
             firebaseInstallations,
+            onchainWallet,
+            onchainStarter,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
+        inOrder.verify(onchainStarter).setWiping(true)
         inOrder.verify(backupRepo).reset()
         inOrder.verify(lightningRepo).stop()
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
@@ -632,6 +651,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(firebaseMessaging).unregister()
         inOrder.verify(firebaseInstallations).delete()
+        inOrder.verify(onchainWallet).wipe(0)
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
@@ -661,7 +681,30 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
         inOrder.verify(lightningRepo).setWiping(false)
+        inOrder.verify(onchainStarter).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a wipe whose on-chain wallet cannot be deleted deletes nothing else and can be run again`() = runTest {
+        doSuspendableAnswer { throw WalletChangeStillRunning() }.whenever(onchainWallet).wipe(0)
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertEquals(WipeStep.ONCHAIN_WALLET, assertIs<WipeStepFailed>(result.exceptionOrNull()).step)
+        verify(lightningRepo, never()).wipeStorage(any())
+        verify(keychain, never()).wipe(any())
+        verify(coreService, never()).wipeData()
+        verify(keychain, never()).deleteWipePending()
+        verify(onchainStarter).setWiping(false)
+
+        reset(onchainWallet)
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        // The remote clean-up is done, so the second run goes on without it
+        verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
+        verify(wakeRepo).unregister()
+        verify(keychain).wipe(any())
+        verify(keychain).deleteWipePending()
     }
 
     @Test
@@ -1093,6 +1136,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     fun `invoke resumed after each step completes`() = runTest {
         val killPoints = listOf(
             killPoint("profile cleanup") { doThrow(it).whenever(privatePaykitRepo).finishProfileRemoval(any()) },
+            killPoint("on-chain wallet") { doThrow(it).whenever(onchainWallet).wipe(0) },
             killPoint("LDK storage") { doThrow(it).whenever(lightningRepo).wipeStorage(0) },
             killPoint("keychain") { doThrow(it).whenever(keychain).wipe(retainedKeys) },
             killPoint("core data") { doThrow(it).whenever(coreService).wipeData() },
@@ -1117,6 +1161,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                     pubkyRepo,
                     lightningRepo,
                     privatePaykitRepo,
+                    onchainWallet,
                 )
                 setUp()
                 whenever { keychain.delete(Keychain.Key.PIN.name) }.doSuspendableAnswer { isPinPresent = false }
@@ -1477,6 +1522,29 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo, never()).stop()
         verify(keychain, never()).wipe(any())
         verify(coreService, never()).wipeData()
+    }
+
+    @Test
+    fun `a wipe beside a restore that does not stop deletes nothing, and the next one runs`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val restore = launch {
+            runCatching { connectionRecovery.withIdentityChange { withContext(NonCancellable) { release.await() } } }
+        }
+        runCurrent()
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertIs<WalletChangeStillRunning>(result.exceptionOrNull())
+        verify(lightningRepo, never()).stop()
+        verify(onchainWallet, never()).wipe(any())
+        verify(lightningRepo, never()).wipeStorage(any())
+        verify(keychain, never()).wipe(any())
+        verify(keychain, never()).deleteWipePending()
+
+        release.complete(Unit)
+        restore.join()
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        verify(keychain).wipe(retainedKeys)
     }
 
     @Test

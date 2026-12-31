@@ -15,10 +15,12 @@ import to.bitkit.env.Env
 import to.bitkit.ext.DatePattern
 import to.bitkit.ext.fromBase64
 import to.bitkit.ext.getEnumValueOf
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toBase64
 import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.utils.BatterySettingsSnapshot
 import to.bitkit.utils.LogSource
 import to.bitkit.utils.Logger
@@ -144,13 +146,17 @@ class LogsRepo @Inject constructor(
                 allLogs.take(limit)
             }
 
-            return@runCatching createZipBase64(logsToZip, maxEncodedBytes, ::createSupportSnapshot)
+            // A node that stops meanwhile cannot say them, and the logs are wanted all the more then
+            val balances = runSuspendCatching { lightningRepo.getSupportBalances() }
+                .onFailure { Logger.warn("Could not read the balances for the support log", it, context = TAG) }
+                .getOrNull()
+            return@runCatching createZipBase64(logsToZip, maxEncodedBytes) { createSupportSnapshot(balances) }
         }.onFailure {
             Logger.error("Failed to zip logs", it, context = TAG)
         }
     }
 
-    private fun createSupportSnapshot(): String {
+    private fun createSupportSnapshot(balances: OnchainBalanceReading?): String {
         val state = lightningRepo.lightningState.value
         val snapshot = SupportSnapshot(
             generatedAt = currentLogTimestamp(),
@@ -186,14 +192,14 @@ class LogsRepo @Inject constructor(
                     inboundCapacityMsat = it.inboundCapacityMsat.toString(),
                 )
             },
-            balances = state.balances?.let {
+            balances = balances?.let {
                 SupportBalanceSnapshot(
-                    totalOnchainBalanceSats = it.onchain.totalSats.toString(),
-                    spendableOnchainBalanceSats = it.onchain.spendableSats.toString(),
-                    totalAnchorChannelsReserveSats = it.node.totalAnchorChannelsReserveSats.toString(),
-                    totalLightningBalanceSats = it.node.totalLightningBalanceSats.toString(),
-                    lightningBalancesCount = it.node.lightningBalances.size,
-                    pendingChannelClosureBalancesCount = it.node.pendingBalancesFromChannelClosures.size,
+                    totalOnchainBalanceSats = it.onchain?.totalSats.toString(),
+                    spendableOnchainBalanceSats = it.onchain?.spendableSats.toString(),
+                    totalAnchorChannelsReserveSats = it.node?.totalAnchorChannelsReserveSats.toString(),
+                    totalLightningBalanceSats = it.node?.totalLightningBalanceSats.toString(),
+                    lightningBalancesCount = it.node?.lightningBalances.orEmpty().size,
+                    pendingChannelClosureBalancesCount = it.node?.pendingBalancesFromChannelClosures.orEmpty().size,
                 )
             },
         )

@@ -1,10 +1,10 @@
 <journey name="mempool-first onchain receive shows one sheet after confirmation">
   <description>
-    Covers issue #797. Confirmed events now reach the received-payment handler, so a deposit seen
-    in the mempool first must not show a second sheet when it confirms. The handler dedupes on the
-    txid and on the persisted seen state.
+    Covers issue #797. A deposit seen in the mempool first must not show a second sheet when it
+    confirms. The on-chain wallet stores that a payment was told before it tells it.
 
-    Precondition: onboarded regtest wallet, node running, app in the foreground on the home screen.
+    Precondition: onboarded regtest wallet, synced, app in the foreground on the home screen. Not run
+    since Savings moved to bitkit-core.
   </description>
   <actions>
     <action>Tap Receive (testTag "Receive") and verify the Receive sheet opens (testTag "ReceiveScreen")</action>
@@ -15,8 +15,8 @@
     <action>Verify the coin artwork is scaled to the sheet with the amount readable above it and the confirmation button fully visible; some coins may sit behind the button as in the design</action>
     <action>Tap the sheet button (testTag "ReceivedTransactionButton")</action>
     <action>Run: ./lsp POST /regtest/chain/mine '{"count":1}'</action>
-    <action>Run: adb logcat -d -s APP:V | grep &lt;txid&gt; and wait until an "LDK event fired" line shows OnchainTransactionConfirmed</action>
-    <action>Wait 30s after that event and verify the received sheet does not appear again</action>
+    <action>Tap the first activity item on the home screen (testTag "ActivityShort-0") and wait up to 30s until its status reads confirmed (testTag "StatusConfirmed")</action>
+    <action>Go back to the home screen, wait 30s and verify the received sheet does not appear again</action>
     <action>Verify no "Payment Received" notification is posted: adb shell dumpsys notification --noredact | grep "Payment Received"</action>
   </actions>
 </journey>

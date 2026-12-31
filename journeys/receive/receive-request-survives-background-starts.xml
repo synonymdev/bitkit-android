@@ -1,0 +1,28 @@
+<journey name="receive request survives background starts">
+  <description>
+    Verifies that starts of the app without a screen leave the saved Receive request alone. Each process
+    opens the on-chain wallet by itself, and none may take a new address, replace the invoice or drop the
+    tags of the request the user shared.
+
+    The saved request is read from the app's cache file, because opening Receive starts a new request and
+    ends the tags of the old one. Do not open Receive between the steps.
+
+    Precondition: onboarded dev build (`to.bitkit.dev`, debuggable, for `run-as`) with Spark connected, no
+    Lightning channels, background payments off (Settings, Notifications), so that the app can be killed in
+    the background, and the APK that is installed at hand. Installing it again sends the app its update
+    broadcast, which starts a process with no screen. Not run yet.
+  </description>
+  <actions>
+    <action>Launch Bitkit, tap Receive (testTag "Receive"), select the Auto tab, tap Edit (testTag "SpecifyInvoiceButton") and tap the add tag button (testTag "TagsAdd")</action>
+    <action>Type "rent" (testTag "TagInputReceive"), tap Add (testTag "ReceiveTagsSubmit"), then tap QR Code (testTag "ShowQrReceive") and wait for the QR code (testTag "QRCode") to finish loading</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME` with the sheet still open, and wait 15 seconds</action>
+    <action>Run `adb exec-out run-as to.bitkit.dev cat files/datastore/app_cache.json | jq '{onchainAddress, bolt11, bip21}'`, verify onchainAddress and bolt11 are not empty, and keep the output</action>
+    <action>Run `adb logcat -c`, then `adb shell am kill to.bitkit.dev`, and verify `adb shell pidof to.bitkit.dev` prints nothing</action>
+    <action>Run `adb install -r &lt;the installed apk&gt;`, wait 60 seconds and verify `adb logcat -d -s APP:V` holds a line "Opened on-chain wallet '0'" and Bitkit is not on screen, so a process with no screen opened the wallet</action>
+    <action>Repeat the last two steps two more times</action>
+    <action>Read the cache file again as above and verify onchainAddress, bolt11 and bip21 are the same as in the kept output</action>
+    <action>Run `./lsp POST /regtest/chain/deposit '{"address":"&lt;onchainAddress&gt;","amountSat":12345}'`, then run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity`</action>
+    <action>Wait up to 60 seconds, verify the received sheet (testTag "ReceivedTransaction") shows 12 345 sats and tap its button (testTag "ReceivedTransactionButton")</action>
+    <action>Tap the first activity item (testTag "ActivityShort-0") and verify its tags (testTag "ActivityTags") hold "rent" (testTag "Tag-rent")</action>
+  </actions>
+</journey>

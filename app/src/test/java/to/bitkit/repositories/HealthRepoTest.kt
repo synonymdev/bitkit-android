@@ -17,6 +17,7 @@ import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
@@ -25,6 +26,7 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalTime::class)
 class HealthRepoTest : BaseUnitTest() {
+    private val onchainReadiness = readyOnchainReadiness()
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val sparkRepo = mock<SparkRepo>()
@@ -55,6 +57,7 @@ class HealthRepoTest : BaseUnitTest() {
             sparkExitRepo = sparkExitRepo,
             cacheStore = cacheStore,
             clock = clock,
+            onchainReadiness = onchainReadiness,
         )
     }
 
@@ -617,6 +620,37 @@ class HealthRepoTest : BaseUnitTest() {
         sut.healthState.test {
             val state = awaitItem()
             assertEquals(HealthState.ERROR, state.electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum follows the savings while the node is stopped`() = test {
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        sut = createSut()
+
+        sut.healthState.test {
+            assertEquals(HealthState.ERROR, awaitItem().electrum)
+            onchainReadiness.update { it.copy(lastSyncAt = fixedTime) }
+            assertEquals(HealthState.READY, awaitItem().electrum)
+            onchainReadiness.update { it.copy(isLastSyncFailed = true) }
+            assertEquals(HealthState.ERROR, awaitItem().electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum is error when savings cannot sync beside a node that can`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Running,
+            lastSuccessfulSyncAt = System.currentTimeMillis(),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
+        sut = createSut()
+
+        sut.healthState.test {
+            assertEquals(HealthState.ERROR, awaitItem().electrum)
             cancelAndIgnoreRemainingEvents()
         }
     }

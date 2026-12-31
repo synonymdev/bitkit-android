@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +48,7 @@ import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.EmptyStateView
 import to.bitkit.ui.components.IncomingTransfer
+import to.bitkit.ui.components.SavingsSyncingMark
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.StatusBarSpacer
 import to.bitkit.ui.components.TabBar
@@ -71,6 +73,7 @@ fun SavingsWalletScreen(
     onTransferToSpendingClick: () -> Unit,
     onBackClick: () -> Unit,
     forceCloseRemainingDuration: String? = null,
+    isSyncing: Boolean = false,
     balances: BalanceState = LocalBalances.current,
 ) {
     val showEmptyState by remember(balances.totalOnchainSats, onchainActivities.size) {
@@ -142,6 +145,7 @@ fun SavingsWalletScreen(
                     ) {
                         SavingsWalletHeader(
                             balances = balances,
+                            isSyncing = isSyncing,
                             forceCloseRemainingDuration = forceCloseRemainingDuration,
                         )
                     }
@@ -163,6 +167,7 @@ fun SavingsWalletScreen(
                 item {
                     SavingsWalletHeader(
                         balances = balances,
+                        isSyncing = isSyncing,
                         forceCloseRemainingDuration = forceCloseRemainingDuration,
                     )
                 }
@@ -203,17 +208,21 @@ fun SavingsWalletScreen(
 @Composable
 private fun SavingsWalletHeader(
     balances: BalanceState,
+    isSyncing: Boolean,
     forceCloseRemainingDuration: String?,
 ) {
     StatusBarSpacer()
     TopBarSpacer()
-    BalanceHeaderView(
-        sats = balances.totalOnchainSats.toLong(),
-        testTag = "TotalBalance",
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("TotalBalance")
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        BalanceHeaderView(
+            sats = balances.totalOnchainSats.toLong(),
+            testTag = "TotalBalance",
+            modifier = Modifier
+                .weight(1f)
+                .testTag("TotalBalance")
+        )
+        if (isSyncing) SavingsSyncingMark()
+    }
 
     if (balances.balanceInTransferToSavings > 0u) {
         IncomingTransfer(

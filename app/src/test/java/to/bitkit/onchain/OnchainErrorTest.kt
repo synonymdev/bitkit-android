@@ -6,6 +6,7 @@ import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -42,6 +43,7 @@ class OnchainErrorTest {
         )
         assertEquals(OnchainError.NotReady, OnchainError.of(ServiceError.NodeNotSetup()))
         assertEquals(OnchainError.NotReady, OnchainError.of(OnchainWalletNotOpen()))
+        assertEquals(OnchainError.NotReady, OnchainError.of(OnchainReservedIndexesUnreadable(IOException("disk"))))
         assertEquals(OnchainError.Refused("conflict"), OnchainError.of(OnchainSendRefusedByServer("conflict")))
     }
 

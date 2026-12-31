@@ -20,8 +20,9 @@ behaviour added on `fix/block-input-over-max`. The same `AmountInputViewModel.se
      `./lsp POST /regtest/chain/deposit '{"address":"<addr>","amountSat":100000}'`
      then `./lsp POST /regtest/chain/mine '{"count":3}'` and wait for the balance to sync.
 2. **Transfer→Spending needs Spark connected** so the most Savings can send to the Spark deposit
-   address can be priced. On regtest it also needs a build with `ESPLORA_URL` on Spark's regtest chain
-   (`scripts/spark-regtest-esplora.py`); without it the Transfer Unavailable sheet opens. The number pad is disabled until that max loads — **wait for it** before
+   address can be priced. On regtest it also needs bitkit-docker's local `./spark` stack
+   (see the spark-regtest skill), and Savings funded there with `./spark send` instead of step 1's `lsp`; on any other
+   setup the Transfer Unavailable sheet opens. The number pad is disabled until that max loads — **wait for it** before
    typing.
 
 ## Gotchas

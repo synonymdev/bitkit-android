@@ -163,7 +163,7 @@ class SparkExitRepo @Inject constructor(
         entry ?: return
         runCatching { earlierAddressStore.add(entry) }
             .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
-            .onFailure { Logger.warn("Failed to keep the Spark exit address '${entry.address}'", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to keep a Spark exit address", it, context = TAG) }
     }
 
     private val chain: SparkExitChain?
@@ -626,10 +626,16 @@ class SparkExitRepo @Inject constructor(
         }
     }
 
-    /** What savings can spend now, for the fee bump's rows. */
-    suspend fun spendableSavingsSats(): Result<ULong> = withContext(bgDispatcher) {
-        runSuspendCatching { lightningRepo.getOnchainBalance().getOrThrow().spendableSats }
+    /** What savings can pay to the funding address now, for the fee bump's rows. */
+    suspend fun savingsLimit(): Result<SavingsLimit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val address = requireNotNull(_state.value.record?.funding?.firstOrNull()?.address) { "No funding address" }
+            savingsLimit(address, lightningRepo.getFeeRates().getOrThrow())
+        }
     }
+
+    private suspend fun savingsLimit(address: String, feeRates: FeeRates): SavingsLimit =
+        lightningRepo.savingsLimit(address, TransactionSpeed.Fast, feeRates)
 
     /**
      * Moves the running exit to [option]'s rate: pays what its funding address still needs from savings, like the
@@ -766,14 +772,14 @@ class SparkExitRepo @Inject constructor(
                 _state.update {
                     it.copy(pending = it.pending?.copy(savingsFeeRates = feeRates, savingsFeeSats = feeSats))
                 }
-                val spendable = lightningRepo.getOnchainBalance().getOrThrow().spendableSats
+                val limit = savingsLimit(address, feeRates)
                 SparkExitSavingsFunding(
                     feeSats = feeSats,
                     canPay = SparkExitMath.canFundFromSavings(
-                        spendable,
+                        limit,
                         fundingSats,
                         feeSats,
-                        Env.sparkSharesNodeChain,
+                        sharesNodeChain(),
                     ),
                 )
             }
@@ -1022,7 +1028,7 @@ class SparkExitRepo @Inject constructor(
         val record = _state.value.record ?: return
         val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
         runCatching { saveRecord(paid) }
-            .onFailure { Logger.error("Failed to save the Spark exit funding payment '$txid'", it, context = TAG) }
+            .onFailure { Logger.error("Failed to save the Spark exit funding payment", it, context = TAG) }
         _state.update {
             it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null))
         }
@@ -1097,12 +1103,12 @@ class SparkExitRepo @Inject constructor(
                 allowFallback = false,
             ).getOrThrow()
             val feeSats = maxOf(estimateSats, refusal.feeSats)
-            val spendable = lightningRepo.getOnchainBalance().getOrThrow().spendableSats
+            val limit = savingsLimit(address, feeRates)
             SparkExitSavingsRetry(
                 sats = refusal.sats,
                 feeSats = feeSats,
                 feeRates = feeRates,
-                canPay = SparkExitMath.canFundFromSavings(spendable, refusal.sats, feeSats, sharesNodeChain()),
+                canPay = SparkExitMath.canFundFromSavings(limit, refusal.sats, feeSats, sharesNodeChain()),
             )
         }
     }
@@ -1227,11 +1233,11 @@ class SparkExitRepo @Inject constructor(
             }
             return record
         }
-        Logger.warn("Keeping the Spark exit funding '$txid' the record lost", context = TAG)
+        Logger.warn("Keeping a Spark exit funding the record lost", context = TAG)
         val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
         // Kept as paid even when the save fails, as after the payment; a later tick saves it.
         runCatching { saveRecord(paid) }
-            .onFailure { Logger.error("Failed to save the Spark exit funding payment '$txid'", it, context = TAG) }
+            .onFailure { Logger.error("Failed to save the Spark exit funding payment", it, context = TAG) }
         _state.update { it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null)) }
         return paid
     }
@@ -1353,12 +1359,12 @@ class SparkExitRepo @Inject constructor(
         // A send no host confirmed may still go out: it counts as paid, so the exit keeps watching its address and
         // cannot be cancelled. The own-payment wait forgets it if no host ever sees it.
         if (outcome is OnchainSendOutcome.Unknown) {
-            Logger.warn("Spark exit funding '${outcome.txid}' went out with an unknown result", context = TAG)
+            Logger.warn("Spark exit funding went out with an unknown result", context = TAG)
             return outcome.txid
         }
         runSuspendCatching { lightningRepo.completeAcceptedOrdinaryFollowup(outcome.txid) }
             .onFailure { Logger.warn("Failed to finish the Spark exit funding locally", it, context = TAG) }
-        Logger.info("Funded the Spark exit with '$sats' sats in '${outcome.txid}'", context = TAG)
+        Logger.info("Funded the Spark exit with '$sats' sats", context = TAG)
         return outcome.txid
     }
 

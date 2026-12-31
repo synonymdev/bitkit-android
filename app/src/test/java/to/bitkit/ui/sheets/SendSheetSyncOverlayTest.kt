@@ -2,8 +2,6 @@ package to.bitkit.ui.sheets
 
 import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
-import to.bitkit.models.NodeLifecycleState
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
@@ -40,15 +38,11 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `a wallet synced on an earlier run has savings history before this run syncs`() {
-        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-
-        assertTrue(running.copy(lastOnchainSyncTime = 1uL).hasSavingsHistory)
-        assertFalse(running.copy(lastOnchainSyncTime = 1uL).hasSyncedSavings)
-        assertFalse(running.copy(lastOnchainSyncTime = null).hasSavingsHistory)
-        assertFalse(running.hasSavingsHistory)
-        assertTrue(running.copy(lastOnchainSyncTime = null, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
-        assertFalse(LightningState(lastOnchainSyncTime = 1uL).hasSavingsHistory)
+    fun `a payment from savings never waits for the node`() {
+        for (hasUsableChannels in listOf(true, false)) {
+            assertFalse(waitsForNode(false, true, hasUsableChannels, sparkCanPay = false, paysFromSavings = true))
+        }
+        assertTrue(waitsForNode(false, true, hasUsableChannels = false, sparkCanPay = false))
     }
 
     @Test

@@ -28,6 +28,23 @@ class CurrentActivityTest {
     }
 
     @Test
+    fun `background callback runs once the last activity is gone`() {
+        var stops = 0
+        val tracker = CurrentActivity(onBackground = { stops++ })
+        val other = mock<Activity>()
+
+        tracker.onActivityStarted(activity)
+        tracker.onActivityStarted(other)
+        tracker.onActivityStopped(activity)
+        assertEquals(0, stops)
+        tracker.onActivityStopped(other)
+        assertEquals(1, stops)
+        // Android does not send this; it must not count as another time
+        tracker.onActivityStopped(other)
+        assertEquals(1, stops)
+    }
+
+    @Test
     fun `has no started activity before any start`() {
         assertFalse(sut.hasStartedActivity)
     }

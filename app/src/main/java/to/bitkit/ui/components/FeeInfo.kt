@@ -17,10 +17,11 @@ import to.bitkit.repositories.shownUnit
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.theme.Colors
 
+/** A fee or an amount under its [label]. A null [amount] is not known and shows as a dash. */
 @Composable
 fun RowScope.FeeInfo(
     label: String,
-    amount: Long,
+    amount: Long?,
     modifier: Modifier = Modifier,
     prefix: String? = null,
     isLoading: Boolean = false,
@@ -46,6 +47,8 @@ fun RowScope.FeeInfo(
                         .padding(vertical = 2.dp)
                         .size(16.dp),
                 )
+            } else if (amount == null) {
+                BodySSB(text = "—")
             } else {
                 MoneySSB(sats = amount, unit = LocalCurrencies.current.shownUnit, showSymbol = true)
             }

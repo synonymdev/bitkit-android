@@ -21,6 +21,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
@@ -60,11 +61,11 @@ class SendFeeViewModel @Inject constructor(
 
     fun init(sendUiState: SendUiState) {
         this.sendUiState = sendUiState
-        this.maxFee = getFeeLimit()
         val selected = sendUiState.onchainFeeUi.rate
         val fees = sendUiState.onchainFeeUi.estimates
 
         viewModelScope.launch {
+            maxFee = getFeeLimit()
             val custom = when (val speed = sendUiState.speed) {
                 is TransactionSpeed.Custom -> speed
                 else -> {
@@ -92,11 +93,13 @@ class SendFeeViewModel @Inject constructor(
         }
     }
 
-    private fun getFeeLimit(): ULong {
+    /** Coins the user picked pay amount and fee alone. Those picked automatically are picked again for a new speed. */
+    private suspend fun getFeeLimit(): ULong {
         val totalBalance = walletRepo.balanceState.value.totalOnchainSats
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
-        val remainingFunds = maxOf(0u, totalBalance - sendUiState.amount)
-        return minOf(halfBalance, remainingFunds)
+        val picked = sendUiState.selectedUtxos?.takeUnless { settingsStore.data.first().coinSelectAuto }
+        val payingSats = picked?.sumOf { it.valueSats } ?: totalBalance
+        return minOf(halfBalance, payingSats.safe() - sendUiState.amount.safe())
     }
 
     fun onKeyPress(key: String) {
@@ -150,7 +153,11 @@ class SendFeeViewModel @Inject constructor(
     private fun updateTotalFeeText() {
         viewModelScope.launch {
             val satsPerVByte = _uiState.value.custom?.satsPerVByte ?: 0u
-            val totalFee = if (satsPerVByte > 0u) calculateTotalFee(satsPerVByte).toLong() else 0L
+            val totalFee = if (satsPerVByte > 0u) calculateTotalFee(satsPerVByte)?.toLong() else 0L
+            if (totalFee == null) {
+                _uiState.update { it.copy(totalFeeText = "") }
+                return@launch
+            }
             val fiat = if (totalFee != 0L) currencyRepo.convertSatsToFiat(totalFee).getOrNull() else null
 
             val totalFeeText = fiat?.let {
@@ -168,6 +175,7 @@ class SendFeeViewModel @Inject constructor(
         }
     }
 
+    /** Without a known fee no rate is refused here: a guess would turn off rates the balance can pay. */
     private fun calculateMaxSatPerVByte() {
         viewModelScope.launch {
             val feeFor1SatPerVByte = lightningRepo.calculateTotalFee(
@@ -176,6 +184,7 @@ class SendFeeViewModel @Inject constructor(
                 speed = TransactionSpeed.Custom(1u),
                 utxosToSpend = sendUiState.selectedUtxos,
                 feeRates = sendUiState.feeRates,
+                allowFallback = false,
             ).getOrDefault(0uL)
 
             maxSatsPerVByte = if (feeFor1SatPerVByte > 0uL) {
@@ -186,14 +195,15 @@ class SendFeeViewModel @Inject constructor(
         }
     }
 
-    suspend fun calculateTotalFee(satsPerVByte: UInt): ULong {
+    private suspend fun calculateTotalFee(satsPerVByte: UInt): ULong? {
         return lightningRepo.calculateTotalFee(
             amountSats = sendUiState.amount,
             address = sendUiState.address.takeIf { it.isNotEmpty() },
             speed = TransactionSpeed.Custom(satsPerVByte),
             utxosToSpend = sendUiState.selectedUtxos,
             feeRates = sendUiState.feeRates,
-        ).getOrDefault(0u)
+            allowFallback = false,
+        ).getOrNull()
     }
 }
 

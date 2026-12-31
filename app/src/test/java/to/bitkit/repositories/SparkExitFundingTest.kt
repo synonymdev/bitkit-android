@@ -428,14 +428,16 @@ class SparkExitFundingTest {
 
     @Test
     fun `savings must cover the funding and its fee`() {
-        assertTrue(SparkExitMath.canFundFromSavings(10_500uL, 10_000uL, 500uL, sharesNodeChain = true))
-        assertFalse(SparkExitMath.canFundFromSavings(10_499uL, 10_000uL, 500uL, sharesNodeChain = true))
-        assertFalse(SparkExitMath.canFundFromSavings(10_000uL, 0uL, 0uL, sharesNodeChain = true))
+        assertTrue(SparkExitMath.canFundFromSavings(SavingsLimit(10_500uL), 10_000uL, 500uL, sharesNodeChain = true))
+        assertFalse(SparkExitMath.canFundFromSavings(SavingsLimit(10_499uL), 10_000uL, 500uL, sharesNodeChain = true))
+        assertFalse(SparkExitMath.canFundFromSavings(SavingsLimit(10_000uL), 0uL, 0uL, sharesNodeChain = true))
+        val limit = SavingsLimit(10_500uL, maxAmountSats = 9_999uL)
+        assertFalse(SparkExitMath.canFundFromSavings(limit, 10_000uL, 500uL, sharesNodeChain = true))
     }
 
     @Test
     fun `savings cannot fund an exit on a chain spark does not read`() {
-        assertFalse(SparkExitMath.canFundFromSavings(10_500uL, 10_000uL, 500uL, sharesNodeChain = false))
+        assertFalse(SparkExitMath.canFundFromSavings(SavingsLimit(10_500uL), 10_000uL, 500uL, sharesNodeChain = false))
     }
 
     @Test

@@ -1,27 +1,37 @@
 package to.bitkit.ui.settings.advanced
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.bitkitcore.AddressType
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.Toast
+import to.bitkit.repositories.AddressTypeChangeRunningError
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.WalletReplacedError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -70,6 +80,7 @@ class AddressTypePreferenceViewModelTest : BaseUnitTest() {
         whenever(
             context.getString(R.string.settings__addr_type__disabled_currently_selected)
         ).thenReturn(disabledCurrentlySelected)
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(settingsStore.data).thenReturn(
             flowOf(
                 SettingsData(
@@ -83,10 +94,10 @@ class AddressTypePreferenceViewModelTest : BaseUnitTest() {
             .thenReturn(Result.success(Unit))
     }
 
-    private fun createSut(): AddressTypePreferenceViewModel =
+    private fun createSut(dispatcher: CoroutineDispatcher = testDispatcher): AddressTypePreferenceViewModel =
         AddressTypePreferenceViewModel(
             context = context,
-            bgDispatcher = testDispatcher,
+            bgDispatcher = dispatcher,
             settingsStore = settingsStore,
             lightningRepo = lightningRepo,
             walletRepo = walletRepo,
@@ -273,7 +284,8 @@ class AddressTypePreferenceViewModelTest : BaseUnitTest() {
         assertTrue(toasts.isNotEmpty())
         assertEquals(Toast.ToastType.WARNING, toasts.last().type)
         assertEquals(errorTitle, toasts.last().title)
-        assertEquals("Update failed", toasts.last().description)
+        // Not the raw English text of the error
+        assertEquals("Please try again.", toasts.last().description)
         verify(walletRepo, times(0)).refreshReceiveAddressAfterTypeChange()
         collectJob.cancel()
     }
@@ -324,5 +336,79 @@ class AddressTypePreferenceViewModelTest : BaseUnitTest() {
         assertTrue(toasts.isEmpty(), "No toast should be sent for no-op")
         verify(lightningRepo, never()).setMonitoring(any(), any())
         collectJob.cancel()
+    }
+
+    @Test
+    fun `a second type tapped before the first change begins is left alone`() = test {
+        whenever(lightningRepo.setMonitoring(any(), any())).thenReturn(Result.success(Unit))
+        sut = createSut(StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+
+        sut.setMonitoring(AddressType.P2TR, true)
+        sut.setMonitoring(AddressType.P2SH, true)
+        sut.updateAddressType(AddressType.P2TR)
+        advanceUntilIdle()
+
+        verify(lightningRepo).setMonitoring(AddressType.P2TR, true)
+        verify(lightningRepo, never()).setMonitoring(AddressType.P2SH, true)
+        verify(lightningRepo, never()).updateAddressType(any(), any())
+    }
+
+    @Test
+    fun `a change refused beside another one says that changes are applied, and one a wipe ended says no error`() =
+        test {
+            sut = createSut()
+            advanceUntilIdle()
+            val toasts = mutableListOf<Toast>()
+            val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+            whenever(lightningRepo.setMonitoring(any(), any()))
+                .thenReturn(Result.failure(AddressTypeChangeRunningError()))
+            sut.setMonitoring(AddressType.P2TR, true)
+            advanceUntilIdle()
+            assertEquals(Toast.ToastType.WARNING, toasts.last().type)
+            assertEquals(applyingChanges, toasts.last().description)
+
+            whenever(lightningRepo.setMonitoring(any(), any())).thenReturn(Result.failure(WalletReplacedError()))
+            sut.setMonitoring(AddressType.P2TR, true)
+            advanceUntilIdle()
+            assertEquals(Toast.ToastType.INFO, toasts.last().type)
+            assertTrue(toasts.last().autoHide)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `a change goes on to its end when the user leaves the screen`() = test {
+        val changes = listOf<(AddressTypePreferenceViewModel) -> Unit>(
+            { it.updateAddressType(AddressType.P2TR) },
+            { it.setMonitoring(AddressType.P2TR, true) },
+        )
+        for (change in changes) {
+            val changed = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                changed.await()
+                Result.success(Unit)
+            }.whenever(lightningRepo).updateAddressType(any(), any())
+            doSuspendableAnswer {
+                changed.await()
+                Result.success(Unit)
+            }.whenever(lightningRepo).setMonitoring(any(), any())
+            clearInvocations(privatePaykitRepo)
+            sut = createSut()
+            advanceUntilIdle()
+            val toasts = mutableListOf<Toast>()
+            val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+            change(sut)
+            advanceUntilIdle()
+            sut.viewModelScope.cancel()
+            changed.complete(Unit)
+            advanceUntilIdle()
+
+            verifyBlocking(privatePaykitRepo) { refreshKnownSavedContactEndpoints(any(), any(), any(), anyOrNull()) }
+            assertEquals(Toast.ToastType.SUCCESS, toasts.last().type)
+            collectJob.cancel()
+        }
+        verify(walletRepo).refreshReceiveAddressAfterTypeChange()
     }
 }

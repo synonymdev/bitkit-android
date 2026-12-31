@@ -106,6 +106,7 @@ import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -174,7 +175,8 @@ internal fun canSendWithoutWaiting(
     isHardwareWallet: Boolean,
     sparkCanPay: Boolean,
     isSubmitted: Boolean = false,
-): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
+    paysFromSavings: Boolean = false,
+): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted || paysFromSavings
 
 /**
  * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
@@ -187,7 +189,9 @@ internal fun waitsForNode(
     hasUsableChannels: Boolean,
     sparkCanPay: Boolean,
     destination: NavDestination? = null,
+    paysFromSavings: Boolean = false,
 ): Boolean {
+    if (paysFromSavings) return false
     if (destination?.hasRoute<SendRoute.Pending>() == true ||
         destination?.hasRoute<SendRoute.Success>() == true ||
         destination?.hasRoute<SendRoute.Error>() == true
@@ -200,7 +204,7 @@ internal fun waitsForNode(
 }
 
 /**
- * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
+ * Savings Confirm has no coins or fee to approve before the wallet's first sync, so it waits behind the overlay.
  * Confirm stays open when the payer can pick another funding source there, as for a contact payment or with a funded
  * hardware wallet; its swipe waits instead.
  */
@@ -211,6 +215,10 @@ internal fun waitsForSavingsSync(
     canSwitchFundingSource: Boolean,
 ): Boolean =
     isConfirmStep && awaitsSavingsSync && !isContactPayment && !canSwitchFundingSource
+
+/** Whether the sheet shows a payment's wait for savings. A request that is prepared has its own progress at first. */
+internal fun showsSavingsWait(wait: SavingsWait, isPreparingRequest: Boolean, isPastSubmission: Boolean): Boolean =
+    !isPastSubmission && (wait == SavingsWait.LONG || wait == SavingsWait.STARTED && !isPreparingRequest)
 
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
@@ -431,7 +439,9 @@ fun SendSheet(
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
     val hasAnyChannels = lightningState.channels.isNotEmpty()
-    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(lightningState.hasSavingsHistory)
+    val hasSavingsHistory by appViewModel.hasSavingsHistory.collectAsStateWithLifecycle()
+    val paysFromSavings = sendUiState.payMethod == SendMethod.ONCHAIN
+    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(hasSavingsHistory)
     val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
     val invoiceSats = sendUiState.decodedInvoice?.amountSatoshis
     val sparkCanPay = sparkCanPayInvoice(
@@ -495,8 +505,15 @@ fun SendSheet(
         hasUsableChannels = lightningState.channels.any { it.isUsable },
         sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         destination = entry?.destination,
+        paysFromSavings = paysFromSavings,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
+    val savingsWait by appViewModel.savingsWait.collectAsStateWithLifecycle()
+    val showsSavingsWait = showsSavingsWait(
+        wait = savingsWait,
+        isPreparingRequest = preparingRequest != null,
+        isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
+    )
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
         SyncNodeVariant.LIGHTNING
     } else {
@@ -791,9 +808,10 @@ fun SendSheet(
                     }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
-                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
-                    // wallet does
-                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
+                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as savings and a
+                    // hardware wallet do
+                    val isWithoutNode = uiState.payMethod == SendMethod.ONCHAIN || uiState.hardwareWalletId != null ||
+                        sparkTakesAmount || sparkTakesWithdraw
                     SendAmountScreen(
                         uiState = uiState,
                         nodeLifecycleState = if (isWithoutNode) {
@@ -917,6 +935,7 @@ fun SendSheet(
                         appViewModel.applyRetainedSendStatus(walletId, uiState.address, uiState.amount, status)
                     }
 
+                    val isSavingsScanOwed by appViewModel.isSavingsScanOwed.collectAsStateWithLifecycle()
                     // Leaving the review of a prepared fee cancels that send instead of editing it
                     BackHandler(enabled = uiState.isPreparedFeeReview) { appViewModel.hideSheet() }
                     SendConfirmScreen(
@@ -927,9 +946,11 @@ fun SendSheet(
                             isHardwareWallet = uiState.hardwareWalletId != null,
                             sparkCanPay = sparkCanPay,
                             isSubmitted = isSendSwipeRunning,
+                            paysFromSavings = uiState.payMethod == SendMethod.ONCHAIN,
                         ),
                         canAutoStart = !isOffline && !shouldShowSyncOverlay && !awaitsSavingsSync,
                         isAwaitingSavingsSync = awaitsSavingsSync,
+                        isSavingsScanOwed = isSavingsScanOwed,
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {
@@ -1319,6 +1340,14 @@ fun SendSheet(
                         .weight(1f)
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = showsSavingsWait && !isOffline,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            SavingsWaitSheet(isLong = savingsWait == SavingsWait.LONG, onClose = { appViewModel.hideSheet() })
         }
     }
 }

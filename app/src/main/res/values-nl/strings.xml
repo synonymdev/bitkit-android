@@ -311,6 +311,7 @@
     <string name="lightning__conn_onboarding_title">Lightning\n&lt;accent&gt;betalingen&lt;/accent&gt;\ninschakelen</string>
     <string name="migration__description">Even geduld terwijl je oude wallet-gegevens migreren naar deze nieuwe Bitkit-versie. Dit duurt meestal minder dan een minuut.</string>
     <string name="migration__nav_title">Wallet-migratie</string>
+    <string name="migration__passphrase_unreadable">Je bitcoin is veilig, maar Bitkit kon de wachtwoordzin van je oude wallet niet lezen. Herstel je wallet met je herstelzin en je wachtwoordzin.</string>
     <string name="migration__status_error">De migratiestatus van de wallet is niet beschikbaar. Probeer het opnieuw voordat je doorgaat.</string>
     <string name="migration__title">WALLET\n&lt;accent&gt;MIGREREN&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notificatiekanaal voor Lightning node voorgrondservice</string>
@@ -325,6 +326,7 @@
     <string name="onboarding__connection_settings">Verbindingsinstellingen</string>
     <string name="onboarding__create_new_wallet">Nieuwe wallet aanmaken</string>
     <string name="onboarding__empty_wallet">Om te beginnen\n&lt;accent&gt;stuur\nBitcoin&lt;/accent&gt;\nnaar je\nwallet</string>
+    <string name="onboarding__error_wallet_exists">Deze telefoon heeft al een wallet. Er is niets gewijzigd.</string>
     <string name="onboarding__get_started">Aan de slag</string>
     <string name="onboarding__loading_header">Je wallet\n&lt;accent&gt;instellen&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Let op:&lt;/accent&gt;\nmeerdere apparaten</string>
@@ -601,6 +603,7 @@
     <string name="security__wipe_blocked_title">Wallet vergrendeld</string>
     <string name="security__wipe_clear_storage_text">Blijft dit gebeuren, wis dan de opslag van Bitkit via Android-instellingen › Apps › Bitkit › Opslag en herstel daarna uw wallet met uw herstelzin.</string>
     <string name="security__wipe_failed_text">Bitkit kon het verwijderen van je walletgegevens niet voltooien en probeert het opnieuw. Houd Bitkit open of tik op Opnieuw proberen.</string>
+    <string name="security__wipe_gate_setup_running">Er wordt nog een wallet ingesteld, dus er is niets verwijderd. Probeer het zo meteen opnieuw.</string>
     <string name="security__wipe_not_started">Resetten kon niet worden gestart. Er is niets verwijderd.</string>
     <string name="security__wipe_running_text">Bitkit verwijdert alle walletgegevens van dit apparaat. Houd Bitkit open tot dit is voltooid.</string>
     <string name="security__wipe_title">Bitkit wordt gereset</string>
@@ -1102,6 +1105,11 @@
     <string name="wallet__min_possible_fee_rate">Vergoeding onder minimumlimiet</string>
     <string name="wallet__min_possible_fee_rate_msg">Verhoog de aangepaste vergoeding en probeer het opnieuw.</string>
     <string name="wallet__note">Notitie</string>
+    <string name="wallet__onchain_cancel_wait">Je bitcoin is veilig. Bitkit controleert je eerdere betalingen. Houd de app open en annuleer deze betaling als dat klaar is.</string>
+    <string name="wallet__onchain_catching_up">Je bitcoin is veilig. Je spaargeld wordt nog gesynchroniseerd. Daarna kun je vanuit je spaargeld verzenden.</string>
+    <string name="wallet__onchain_keep_open">Bitkit controleert je eerdere betalingen. Houd de app open tot dit klaar is.</string>
+    <string name="wallet__onchain_unavailable">Je spaargeld kan nu niet worden geopend. Je bitcoin is veilig. Start Bitkit opnieuw om het nog eens te proberen.</string>
+    <string name="wallet__onchain_unavailable_storage">Je spaargeld kan nu niet worden geopend. Je bitcoin is veilig. Maak opslagruimte vrij en start Bitkit opnieuw.</string>
     <string name="wallet__payment_received">Bitcoin ontvangen</string>
     <string name="wallet__payment_restored_invoice">Bitkit kan niet bevestigen dat deze factuur niet is betaald voordat je je wallet herstelde. Vraag een nieuwe factuur aan.</string>
     <string name="wallet__receipt_failed">Ontvangstbewijs verzenden mislukt</string>
@@ -1150,6 +1158,9 @@
     <string name="wallet__send_error_tx_failed">Transactie mislukt</string>
     <string name="wallet__send_fee_and_speed">Snelheid en vergoeding</string>
     <string name="wallet__send_fee_changed_not_sent">De netwerkvergoeding is hoger dan de vergoeding die je hebt bevestigd, dus de betaling is niet verzonden. Probeer het opnieuw.</string>
+    <string name="wallet__send_amount_changed">Vanuit spaargeld kan nu {amount} worden verzonden, niet het bedrag dat eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.</string>
+    <string name="wallet__send_server_unreachable">Bitkit kon de server niet bereiken. Er is niets verzonden. Probeer het opnieuw.</string>
+    <string name="wallet__send_amount_changed_title">Bedrag gewijzigd</string>
     <string name="wallet__send_fee_custom">Aangepaste vergoeding instellen</string>
     <string name="wallet__send_fee_error">Vergoeding ongeldig</string>
     <string name="wallet__send_fee_error_max">Kan de vergoeding niet verder verhogen. Anders overschrijdt het de helft van het huidige invoersaldo.</string>
@@ -1162,11 +1173,12 @@
     <string name="wallet__send_invoice_expiration">Factuutvervaldatum</string>
     <string name="wallet__send_max_spending__description">Het maximaal te besteden bedrag is iets lager vanwege een vereist reservesaldo.</string>
     <string name="wallet__send_max_spending__title">Reservesaldo</string>
+    <string name="wallet__send_max_still_scanning">Bitkit controleert nog je eerdere betalingen. Als er meer spaargeld wordt gevonden, kun je dat later verzenden.</string>
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
     <string name="wallet__send_pending__abandon">Verlopen betaling annuleren</string>
-    <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.</string>
+    <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot een minuut duren.</string>
     <string name="wallet__send_pending__abandon_done">Betaling geannuleerd. De munten staan weer in je wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.</string>
     <string name="wallet__send_pending__abandon_note">Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
@@ -1181,6 +1193,7 @@
     <string name="wallet__send_pending__nav_title">Betaling Onderweg</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Factuur\n&lt;accent&gt;betalen...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Deze poging is niet verzonden. Je eerste betaling kan nog steeds doorgaan. Controleer het opnieuw voordat je op een andere manier betaalt.</string>
     <string name="wallet__send_review">Bevestigen</string>
     <string name="wallet__send_sent">Bitcoin verzonden</string>
     <string name="wallet__send_swap_route">Route</string>
@@ -1608,6 +1621,7 @@
     <string name="settings__addr_type__settings_updated">Instellingen bijgewerkt</string>
     <string name="settings__addr_type__title">Adrestype</string>
     <string name="settings__adv__addr_type_currently_selected">Momenteel geselecteerd</string>
+    <string name="settings__adv__addr_type_node_starting">De Lightning-node wordt gestart. Probeer het zo opnieuw.</string>
     <string name="settings__bg__intro_button">Inschakelen</string>
     <string name="settings__bg__keep_active_desc">Bitkit actief houden zorgt voor betrouwbaardere betalingen. Android kan een permanente melding tonen zolang dit is ingeschakeld.</string>
     <string name="settings__bg__keep_active_title">Bitkit actief houden op de achtergrond</string>

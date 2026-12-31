@@ -18,6 +18,7 @@ import to.bitkit.models.FxRate
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -72,8 +73,9 @@ class CacheStore internal constructor(
         store.updateData(transform)
     }
 
-    suspend fun setOnchainAddress(address: String) {
-        store.updateData { it.copy(onchainAddress = address) }
+    /** [isCurrent] is asked inside the write, so an address of a wallet that was wiped meanwhile is not kept. */
+    suspend fun setOnchainAddress(address: String, isCurrent: () -> Boolean = { true }) {
+        store.updateData { if (isCurrent()) it.copy(onchainAddress = address) else it }
     }
 
     suspend fun setActivityContactDetached(activityId: String, walletId: String, detached: Boolean) {
@@ -88,8 +90,8 @@ class CacheStore internal constructor(
         store.updateData { it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash) }
     }
 
-    suspend fun setBip21(bip21: String) {
-        store.updateData { it.copy(bip21 = bip21) }
+    suspend fun setBip21(bip21: String, isCurrent: () -> Boolean = { true }) {
+        store.updateData { if (isCurrent()) it.copy(bip21 = bip21) else it }
     }
 
     suspend fun invalidateReceiveLightningInvoice(expectedBolt11: String): Boolean {
@@ -116,10 +118,6 @@ class CacheStore internal constructor(
             }
         }
         return invalidated
-    }
-
-    suspend fun cacheBalance(balanceState: BalanceState) {
-        store.updateData { it.copy(balance = balanceState) }
     }
 
     suspend fun updateBackupStatus(category: BackupCategory, transform: (BackupItemStatus) -> BackupItemStatus) {
@@ -403,12 +401,14 @@ class CacheStore internal constructor(
         }
     }
 
+    /** Keeps a payment until its sheet can show. It replaces one that waits, which is in the activity list. */
     suspend fun setBackgroundReceive(details: NewTransactionSheetDetails) = store.updateData {
         it.copy(backgroundReceive = details)
     }
 
-    suspend fun clearBackgroundReceive() {
-        store.updateData { it.copy(backgroundReceive = null) }
+    /** Drops the payment that waits, unless another one replaced [shown] meanwhile. */
+    suspend fun clearBackgroundReceive(shown: NewTransactionSheetDetails) {
+        store.updateData { if (it.backgroundReceive == shown) it.copy(backgroundReceive = null) else it }
     }
 
     suspend fun reset() {
@@ -421,6 +421,10 @@ class CacheStore internal constructor(
 data class AppCacheData(
     val cachedRates: List<FxRate> = listOf(),
     val onchainAddress: String = "",
+    /** The on-chain address the receive screen showed last. It stays when [onchainAddress] moves on. */
+    val lastShownOnchainAddress: String = "",
+    /** What the receive screen told about money at an address before the wallet listed the payment. */
+    val toldOnchainReceipts: List<OnchainToldReceipt> = emptyList(),
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -530,15 +534,18 @@ data class AppCacheData(
 
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
-     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
-     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
-     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * schedule no upload: rates, balances, the receive invoice and its sheet, what the receive screen showed, backup
+     * statuses, restore markers and the deposits this install sent. The receive address stays, since a restore keeps
+     * it out of reuse, and so does the Spark withdrawal in flight, which a restored install needs to record and
+     * settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
         bolt11 = "",
         bolt11PaymentHash = "",
         bip21 = "",
+        lastShownOnchainAddress = "",
+        toldOnchainReceipts = emptyList(),
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),
@@ -554,6 +561,9 @@ data class AppCacheData(
     fun invalidateReceiveLightningInvoice() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "")
 
     fun invalidateReceiveOnchainAddress() = copy(bip21 = "", onchainAddress = "")
+
+    /** Whether the receive screen told the user of money at [address], which the wallet may not list yet. */
+    fun isToldPaid(address: String) = toldOnchainReceipts.any { it.address == address }
 }
 
 /**

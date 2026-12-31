@@ -42,6 +42,7 @@ import to.bitkit.repositories.OnchainSendCoordinator
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.services.LightningService
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.RECOVERY_PIN_CHECK_RESULT_KEY
@@ -102,7 +103,14 @@ class SendPendingPinTest {
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))
-        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, proofRepo)
+        viewModel = SendPendingViewModel(
+            PendingPaymentRepo(),
+            activityRepo,
+            lightningRepo,
+            proofRepo,
+            readyOnchainReadiness(),
+            { mock() },
+        )
     }
 
     @After

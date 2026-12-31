@@ -107,6 +107,7 @@ class PreparedOnchainSend(
     val receipt: OnchainPreparedReceipt,
     private val isCurrent: () -> Boolean = { true },
     private val discard: () -> Unit = {},
+    private val awaitFreed: suspend () -> Unit = {},
     private val submit: suspend (beforeDispatch: suspend () -> Unit) -> OnchainSendOutcome,
 ) {
     private val mutex = Mutex()
@@ -133,6 +134,12 @@ class PreparedOnchainSend(
         if (isReleased || !neverSent) return
         isReleased = true
         discard()
+    }
+
+    /** [release], and waits until the wallet has freed the coins, so that they can be prepared again. */
+    suspend fun releaseAndWait() {
+        release()
+        if (isReleased) awaitFreed()
     }
 
     suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
@@ -195,8 +202,17 @@ interface OnchainBackend : OnchainSendWallet {
     /** Asks the Electrum server, so it also answers for addresses the wallet does not hold. */
     suspend fun addressBalanceSats(address: String): ULong
 
-    /** A new receive address of [account], or of the primary address type when it is null. */
-    suspend fun newAddress(account: OnchainAccount? = null): OnchainAddress
+    /**
+     * The highest receive index of each address type up to which the wallet's last sync asked for every address.
+     * Empty when it owes a sync or a scan, so that what it knows may be incomplete.
+     */
+    suspend fun watchedReceiveIndexes(): Map<AddressType, UInt> = emptyMap()
+
+    /**
+     * A new receive address of [account], or of the primary address type when it is null. One that [isForContact] is
+     * refused while it is the last one the wallet has to give before a scan.
+     */
+    suspend fun newAddress(account: OnchainAccount? = null, isForContact: Boolean = false): OnchainAddress
     suspend fun addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt): OnchainAddress
     suspend fun addresses(
         account: OnchainAccount,
@@ -231,9 +247,15 @@ interface OnchainBackend : OnchainSendWallet {
     /** The fee rate in sat/vB, rounded up, that a child of [parentTxid] must pay for both to confirm soon. */
     suspend fun cpfpFeeRate(parentTxid: String): ULong
 
+    /** [cpfpFeeRate] for both to pay [targetSatsPerVByte] together, without a question to the server. */
+    suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong
+
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
     suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome
 
-    /** Spends an output of [txid] to [destination] at a fee that pays for both. Throws when nothing was sent. */
-    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome
+    /**
+     * Spends an output of [txid] at a fee that pays for both, to [destination], or to a change address of the wallet
+     * when null. Throws when nothing was sent.
+     */
+    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome
 }

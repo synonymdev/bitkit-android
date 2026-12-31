@@ -282,6 +282,7 @@ class LdkOnchainBackendTest : BaseUnitTest() {
         whenever(lightningService.bumpFeeByRbf(any(), any())).thenAnswer { throw failure }
         whenever(lightningService.accelerateByCpfp(any(), anyOrNull(), anyOrNull())).thenAnswer { throw failure }
         whenever(lightningService.newAddressInfo()).thenAnswer { throw failure }
+        whenever(lightningService.revealReceiveAddresses(any(), any())).thenAnswer { throw failure }
         whenever(lightningService.getBalanceForAddressType(any())).thenAnswer { throw failure }
         whenever(lightningService.getAddressBalance(any())).thenAnswer { throw failure }
         whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw failure }
@@ -294,6 +295,8 @@ class LdkOnchainBackendTest : BaseUnitTest() {
 
             val calls = listOf<suspend () -> Any>(
                 { sut.spendableOutputs() },
+                // A restore passes over two errors of the core wallet here and over none of the node's
+                { sut.revealReceiveAddresses(OnchainAccount(AddressType.P2WPKH), 5u) },
                 { sut.selectUtxos(1uL, 1uL, OnchainCoinSelection.LARGEST_FIRST, null) },
                 { sut.totalFee("bcrt1qto", 1uL, 1uL, null) },
                 { sut.quoteSendAll("bcrt1qto", 1uL, null) },

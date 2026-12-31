@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -26,6 +27,7 @@ import to.bitkit.models.MAX_VALID_PORT
 import to.bitkit.models.Network
 import to.bitkit.models.Toast
 import to.bitkit.models.getDefaultPort
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -37,6 +39,7 @@ class ElectrumConfigViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsStore: SettingsStore,
     private val lightningRepo: LightningRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
 
     companion object {
@@ -64,12 +67,13 @@ class ElectrumConfigViewModel @Inject constructor(
 
     private fun observeState() {
         viewModelScope.launch(bgDispatcher) {
-            lightningRepo.lightningState.collect { lightningState ->
+            combine(lightningRepo.lightningState, onchainReadiness.state, ::Pair).collect { (lightningState, onchain) ->
                 val isNodeRunning = lightningState.nodeStatus?.isRunning == true
-                val hasSyncError = lightningState.lastSyncError != null
+                // Savings use the server on their own, in every state of the node
+                val hasSyncError = onchain.isLastSyncFailed || isNodeRunning && lightningState.lastSyncError != null
                 _uiState.update { currentState ->
                     currentState.copy(
-                        isConnected = isNodeRunning && !hasSyncError,
+                        isConnected = (isNodeRunning || onchain.lastSyncAt != null) && !hasSyncError,
                     )
                 }
             }

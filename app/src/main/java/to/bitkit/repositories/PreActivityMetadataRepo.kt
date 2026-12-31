@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import to.bitkit.async.ServiceQueue
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
@@ -14,6 +15,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.PreActivityMetadataMerge
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -118,6 +120,29 @@ class PreActivityMetadataRepo @Inject constructor(
         }
     }
 
+    /** Fails and writes nothing when [isCurrent] says no, see [writeIfCurrent]. */
+    suspend fun addPreActivityMetadata(metadata: PreActivityMetadata, isCurrent: () -> Boolean): Result<Unit> =
+        writeIfCurrent(isCurrent) { coreService.activity.addPreActivityMetadata(metadata) }
+
+    /** Fails and writes nothing when [isCurrent] says no, see [writeIfCurrent]. */
+    suspend fun addPreActivityMetadataTags(
+        paymentId: String,
+        tags: List<String>,
+        isCurrent: () -> Boolean,
+    ): Result<Unit> = writeIfCurrent(isCurrent) { coreService.activity.addPreActivityMetadataTags(paymentId, tags) }
+
+    /** Asks on the queue of the write, where the wipe of the core data runs too, so none comes in between. */
+    private suspend fun writeIfCurrent(isCurrent: () -> Boolean, write: suspend () -> Unit): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                ServiceQueue.CORE.background {
+                    if (!isCurrent()) throw AppError("The wallet of this receive request is gone")
+                    write()
+                }
+                notifyChanged()
+            }.onFailure { Logger.error("Failed to save the tags of a receive request", it, context = TAG) }
+        }
+
     suspend fun addPreActivityMetadataTags(
         paymentId: String,
         tags: List<String>,
@@ -127,7 +152,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Added tags to pre-activity metadata: paymentId=$paymentId, tags=$tags", context = TAG)
         }.onFailure { e ->
-            Logger.error("addPreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("addPreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -140,7 +165,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Removed tags from pre-activity metadata: paymentId=$paymentId, tags=$tags", context = TAG)
         }.onFailure { e ->
-            Logger.error("removePreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("removePreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -150,7 +175,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Reset tags for pre-activity metadata: paymentId=$paymentId", context = TAG)
         }.onFailure { e ->
-            Logger.error("resetPreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("resetPreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -162,7 +187,7 @@ class PreActivityMetadataRepo @Inject constructor(
             coreService.activity.getPreActivityMetadata(searchKey, searchByAddress)
         }.onFailure { e ->
             Logger.error(
-                "getPreActivityMetadata error for searchKey: $searchKey, searchByAddress: $searchByAddress",
+                "getPreActivityMetadata error, searchByAddress: $searchByAddress",
                 e,
                 context = TAG
             )
@@ -190,7 +215,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Deleted pre-activity metadata: paymentId=$paymentId", context = TAG)
         }.onFailure { e ->
-            Logger.error("deletePreActivityMetadata error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("deletePreActivityMetadata error", e, context = TAG)
         }
     }
 

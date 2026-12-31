@@ -28,11 +28,14 @@ import to.bitkit.models.TransferType
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
+import to.bitkit.onchain.OnchainEventPump
+import to.bitkit.onchain.redacted
 import to.bitkit.services.CoreService
 import to.bitkit.utils.BlockTimeHelpers
 import to.bitkit.utils.Logger
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -47,6 +50,7 @@ class TransferRepo @Inject constructor(
     private val transferDao: TransferDao,
     private val settingsStore: SettingsStore,
     private val clock: Clock,
+    private val onchainEventPump: Provider<OnchainEventPump>,
     private val sparkExitTip: SparkExitTip = SparkExitTip(),
 ) {
     val activeTransfers: Flow<List<TransferEntity>> = transferDao.getActiveTransfers()
@@ -135,7 +139,7 @@ class TransferRepo @Inject constructor(
         runSuspendCatching {
             transferDao.getByFundingTxId(fundingTxId)?.lspOrderId
         }.onFailure {
-            Logger.warn("Failed to find transfer by funding txid '$fundingTxId'", it, context = TAG)
+            Logger.warn("Failed to find a transfer by its funding: ${redacted(it)}", context = TAG)
         }
     }
 
@@ -163,6 +167,9 @@ class TransferRepo @Inject constructor(
     }
 
     suspend fun syncTransferStates(): Result<Unit> = withContext(bgDispatcher) {
+        // Also without an active transfer: a peer that closes a channel makes none while the app is closed
+        runSuspendCatching { onchainEventPump.get().markChannelCloses() }
+            .onFailure { Logger.warn("Failed to mark the closes of channels: ${redacted(it)}", context = TAG) }
         runSuspendCatching {
             val activeTransfers = transferDao.getActiveTransfers().first()
             if (activeTransfers.isEmpty()) return@runSuspendCatching

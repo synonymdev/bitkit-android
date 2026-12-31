@@ -15,6 +15,9 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainReadinessState
+import to.bitkit.onchain.OnchainWalletPhase
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -31,6 +34,7 @@ class HealthRepo @Inject constructor(
     private val sparkExitRepo: SparkExitRepo,
     private val cacheStore: CacheStore,
     private val clock: Clock,
+    private val onchainReadiness: OnchainReadiness,
 ) {
     companion object {
         private const val TAG = "HealthRepo"
@@ -52,11 +56,12 @@ class HealthRepo @Inject constructor(
         repoScope.launch {
             combine(
                 internetHealthState,
-                lightningRepo.lightningState,
+                combine(lightningRepo.lightningState, onchainReadiness.state, ::Pair),
                 sparkRepo.state,
                 sparkExitRepo.state.map { it.record?.isActive == true },
-            ) { internetHealth, lightningState, sparkState, isSparkExiting ->
-                computeHealthState(internetHealth, lightningState, sparkState).copy(isSparkExiting = isSparkExiting)
+            ) { internetHealth, (lightningState, onchain), sparkState, isSparkExiting ->
+                computeHealthState(internetHealth, lightningState, onchain, sparkState)
+                    .copy(isSparkExiting = isSparkExiting)
             }.collect { newHealthState ->
                 updateState {
                     it.copy(
@@ -75,6 +80,7 @@ class HealthRepo @Inject constructor(
     private fun computeHealthState(
         internetHealth: HealthState,
         lightningState: LightningState,
+        onchain: OnchainReadinessState,
         sparkState: SparkState,
     ): AppHealthState {
         val isOnline = internetHealth == HealthState.READY
@@ -84,9 +90,11 @@ class HealthRepo @Inject constructor(
 
         val electrumHealth = when {
             !isOnline -> HealthState.ERROR
+            // In every state of the node: savings use the server on their own
+            onchain.isLastSyncFailed && onchain.phase !is OnchainWalletPhase.Unavailable -> HealthState.ERROR
             isSyncing -> HealthState.PENDING
             hasSyncError && nodeLifecycleState.isRunning() -> HealthState.ERROR
-            nodeLifecycleState.isRunning() -> HealthState.READY
+            nodeLifecycleState.isRunning() || onchain.lastSyncAt != null -> HealthState.READY
             lightningState.isConnectingChainSource -> HealthState.PENDING
             // A node being built has not contacted Electrum yet, so its last start speaks for it.
             nodeLifecycleState.canRun() && lightningState.hasChainSourceConnected -> HealthState.READY

@@ -311,6 +311,7 @@
     <string name="lightning__conn_onboarding_title">Habilitar\nLightning\n&lt;accent&gt;pagaments&lt;/accent&gt;</string>
     <string name="migration__description">Si us plau, espera mentre les dades de la teva antiga cartera es migren a aquesta nova versió de Bitkit. Normalment triga menys d\'un minut.</string>
     <string name="migration__nav_title">Migració de cartera</string>
+    <string name="migration__passphrase_unreadable">Els teus bitcoins estan segurs, però Bitkit no ha pogut llegir la frase de pas de la teva cartera antiga. Restaura la cartera amb la frase de recuperació i la frase de pas.</string>
     <string name="migration__status_error">L’estat de la migració de la cartera no està disponible. Torna-ho a provar abans de continuar.</string>
     <string name="migration__title">MIGRANT\n&lt;accent&gt;CARTERA&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canal de notificació per al servei en primer pla del node Lightning</string>
@@ -325,6 +326,7 @@
     <string name="onboarding__connection_settings">Configuració de connexió</string>
     <string name="onboarding__create_new_wallet">Crear una nova cartera</string>
     <string name="onboarding__empty_wallet">Per començar\n&lt;accent&gt;envia\nBitcoin&lt;/accent&gt;\na la teva\ncartera</string>
+    <string name="onboarding__error_wallet_exists">Aquest telèfon ja té una cartera. No s\'ha canviat res.</string>
     <string name="onboarding__get_started">Començar</string>
     <string name="onboarding__loading_header">Configurant\n&lt;accent&gt;la teva cartera&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Atenció:&lt;/accent&gt;\nmúltiples dispositius</string>
@@ -601,6 +603,7 @@
     <string name="security__wipe_blocked_title">Cartera bloquejada</string>
     <string name="security__wipe_clear_storage_text">Si continua passant, esborra l\'emmagatzematge de Bitkit a Configuració d\'Android › Aplicacions › Bitkit › Emmagatzematge i després restaura el teu moneder amb la frase de recuperació.</string>
     <string name="security__wipe_failed_text">Bitkit no ha pogut acabar d\'esborrar les dades de la teva cartera i ho tornarà a intentar. Mantén Bitkit obert o toca Reintentar.</string>
+    <string name="security__wipe_gate_setup_running">Encara s\'està configurant una cartera, així que no s\'ha eliminat res. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="security__wipe_not_started">No s\'ha pogut iniciar el restabliment. No s\'ha eliminat res.</string>
     <string name="security__wipe_running_text">Bitkit està esborrant totes les dades de la cartera d\'aquest dispositiu. Mantén Bitkit obert fins que acabi.</string>
     <string name="security__wipe_title">Restablint Bitkit</string>
@@ -1105,6 +1108,11 @@
     <string name="wallet__min_possible_fee_rate">Tarifa per sota del límit mínim</string>
     <string name="wallet__min_possible_fee_rate_msg">Augmenta la tarifa personalitzada i torna-ho a provar.</string>
     <string name="wallet__note">Nota</string>
+    <string name="wallet__onchain_cancel_wait">Els teus bitcoins estan segurs. Bitkit està comprovant els teus pagaments anteriors. Mantén l’aplicació oberta i cancel·la aquest pagament quan acabi.</string>
+    <string name="wallet__onchain_catching_up">Els teus bitcoins estan segurs. Els teus estalvis encara s’estan sincronitzant. Podràs enviar des dels estalvis quan acabi.</string>
+    <string name="wallet__onchain_keep_open">Bitkit està comprovant els teus pagaments anteriors. Mantén l’aplicació oberta fins que acabi.</string>
+    <string name="wallet__onchain_unavailable">Ara mateix no es poden obrir els teus estalvis. Els teus bitcoins estan segurs. Reinicia Bitkit per tornar-ho a provar.</string>
+    <string name="wallet__onchain_unavailable_storage">Ara mateix no es poden obrir els teus estalvis. Els teus bitcoins estan segurs. Allibera espai d’emmagatzematge i reinicia Bitkit.</string>
     <string name="wallet__payment_received">Rebut Bitcoin</string>
     <string name="wallet__payment_restored_invoice">Bitkit no pot confirmar que aquesta factura no es va pagar abans que restauressis la cartera. Sol·licita una factura nova.</string>
     <string name="wallet__receipt_failed">No s\'ha pogut enviar el rebut</string>
@@ -1153,6 +1161,9 @@
     <string name="wallet__send_error_tx_failed">Transacció fallida</string>
     <string name="wallet__send_fee_and_speed">Velocitat i comissió</string>
     <string name="wallet__send_fee_changed_not_sent">La comissió de xarxa és més alta que la que has confirmat, així que el pagament no s\'ha enviat. Si us plau, torna-ho a provar.</string>
+    <string name="wallet__send_amount_changed">Els estalvis ara poden enviar {amount}, no el que es va mostrar inicialment. No s\'ha enviat res. Torna a desplaçar per confirmar.</string>
+    <string name="wallet__send_server_unreachable">Bitkit no ha pogut connectar amb el servidor. No s\'ha enviat res. Si us plau, torna-ho a provar.</string>
+    <string name="wallet__send_amount_changed_title">L\'import ha canviat</string>
     <string name="wallet__send_fee_custom">Estableix una tarifa personalitzada</string>
     <string name="wallet__send_fee_error">Comissió no vàlida</string>
     <string name="wallet__send_fee_error_max">No es pot augmentar més la tarifa. Altrament, superarà la meitat del saldo d\'entrada actual.</string>
@@ -1165,11 +1176,12 @@
     <string name="wallet__send_invoice_expiration">Caducitat de la factura</string>
     <string name="wallet__send_max_spending__description">L\'import màxim gastable és una mica inferior a causa d\'un saldo de reserva requerit.</string>
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
+    <string name="wallet__send_max_still_scanning">Bitkit encara està comprovant els teus pagaments anteriors. Si troba més estalvis, els podràs enviar més tard.</string>
     <string name="wallet__send_paykit_no_route__description">Aquest contacte no té cap mètode de pagament que Bitkit pugui fer servir ara.</string>
     <string name="wallet__send_paykit_no_route__title">No es pot pagar aquest contacte</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Una retirada anterior del teu saldo de despesa encara s\'està liquidant. Torna-ho a provar quan es completi.</string>
     <string name="wallet__send_pending__abandon">Cancel·la el pagament caducat</string>
-    <string name="wallet__send_pending__abandon_checking">S\'està comprovant la xarxa. Això pot trigar fins a 30 segons.</string>
+    <string name="wallet__send_pending__abandon_checking">S\'està comprovant la xarxa. Això pot trigar fins a un minut.</string>
     <string name="wallet__send_pending__abandon_done">S\'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.</string>
     <string name="wallet__send_pending__abandon_exit_note">Aquesta transferència forçosa ja no necessita aquest pagament. Bitkit primer comprova la xarxa i després retorna les seves monedes a la teva cartera perquè no es pugui confirmar mai. Això té una comissió de xarxa.</string>
     <string name="wallet__send_pending__abandon_note">La sol·licitud d\'aquest pagament ja no està activa. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.</string>
@@ -1183,6 +1195,7 @@
     <string name="wallet__send_pending__nav_title">Pagament pendent</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagant\n&lt;accent&gt;factura...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Aquest intent no s’ha enviat. El teu primer pagament encara es pot completar. Torna-ho a comprovar abans de pagar d’una altra manera.</string>
     <string name="wallet__send_review">Confirmar</string>
     <string name="wallet__send_sent">Bitcoin enviat</string>
     <string name="wallet__send_swap_route">Ruta</string>
@@ -1610,6 +1623,7 @@
     <string name="settings__addr_type__settings_updated">Configuració actualitzada</string>
     <string name="settings__addr_type__title">Tipus d\'adreça</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionat actualment</string>
+    <string name="settings__adv__addr_type_node_starting">El node Lightning s\'està iniciant. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="settings__bg__intro_button">Activar</string>
     <string name="settings__bg__keep_active_desc">Mantenir Bitkit actiu fa que els pagaments siguin més fiables. Android pot mostrar una notificació persistent mentre això estigui activat.</string>
     <string name="settings__bg__keep_active_title">Mantenir Bitkit actiu en segon pla</string>

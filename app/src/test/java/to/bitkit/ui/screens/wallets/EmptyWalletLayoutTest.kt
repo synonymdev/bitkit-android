@@ -3,6 +3,9 @@ package to.bitkit.ui.screens.wallets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.SemanticsActions
@@ -67,6 +70,32 @@ class EmptyWalletLayoutTest {
                 "TransferFromSavings button (bottom=${transferButtonBounds.bottom})",
         )
         assertFalse(hasMidWordWrap(headlineLayout.layoutInput.text.text, headlineLayout))
+    }
+
+    @Test
+    fun `the mark beside savings shows only while they sync`() {
+        var isSyncing by mutableStateOf(true)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            AppThemeSurface {
+                SavingsWalletScreen(
+                    onchainActivities = persistentListOf(),
+                    onAllActivityButtonClick = {},
+                    onEmptyActivityRowClick = {},
+                    onActivityItemClick = {},
+                    onTransferToSpendingClick = {},
+                    onBackClick = {},
+                    isSyncing = isSyncing,
+                    balances = BalanceState(),
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(100)
+        composeRule.onNodeWithTag("SavingsSyncing").assertExists()
+
+        isSyncing = false
+        composeRule.mainClock.advanceTimeBy(100)
+        composeRule.onNodeWithTag("SavingsSyncing").assertDoesNotExist()
     }
 
     @Test

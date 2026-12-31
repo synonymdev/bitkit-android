@@ -159,8 +159,9 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] = days }
     }
 
-    suspend fun addLastUsedTag(newTag: String) {
+    suspend fun addLastUsedTag(newTag: String, isCurrent: () -> Boolean = { true }) {
         store.updateData { currentSettings ->
+            if (!isCurrent()) return@updateData currentSettings
             val combinedTags = (listOf(newTag) + currentSettings.lastUsedTags).distinct()
             val limitedTags = combinedTags.take(MAX_LAST_USED_TAGS)
             currentSettings.copy(lastUsedTags = limitedTags)

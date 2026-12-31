@@ -98,7 +98,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.SyncType
 import to.bitkit.App
 import to.bitkit.BuildConfig
 import to.bitkit.R
@@ -187,14 +186,24 @@ import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
-import to.bitkit.onchain.LdkOnchainEventAdapter
-import to.bitkit.onchain.OnchainEventEffects
+import to.bitkit.onchain.OnchainAddressWait
+import to.bitkit.onchain.OnchainEffectsRouter
 import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUtxo
-import to.bitkit.onchain.toListedTransaction
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.addressWait
+import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.wait
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -215,6 +224,7 @@ import to.bitkit.repositories.NodeEventUpdate
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.OnchainSendReviewEndedError
@@ -271,6 +281,7 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.incomingPaymentRequestFailureReason
+import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
@@ -402,7 +413,25 @@ class AppViewModel @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
+    private val onchainReadiness: OnchainReadiness,
+    private val onchainEffects: OnchainEffectsRouter,
+    private val onchainStarter: OnchainWalletStarter,
 ) : ViewModel() {
+    /** Whether the wallet synced once, in this run or an earlier one, so that its coins and fees can be shown. */
+    val hasSavingsHistory: StateFlow<Boolean> = onchainReadiness.state.map { it.syncedOnce }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), onchainReadiness.state.value.syncedOnce)
+
+    /** Whether a review of all savings says that a scan can still find more. */
+    val isSavingsScanOwed: StateFlow<Boolean> = onchainReadiness.state.map { it.scanOwed }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** The savings amount is not final yet. */
+    val isSavingsSyncing: StateFlow<Boolean> = onchainReadiness.state.map { it.isSyncing }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isSavingsCatchingUp: StateFlow<Boolean> = onchainReadiness.state.map { it.isCatchingUp }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val healthState = healthRepo.healthState
 
     val isOnline = connectivityRepo.isOnline
@@ -459,6 +488,11 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    private val _savingsWait = MutableStateFlow(SavingsWait.NONE)
+
+    /** The wait of a payment for savings that catch up. The user can close it. */
+    val savingsWait = _savingsWait.asStateFlow()
+
     /**
      * Runs [wait] counted in [isSendWaitingForNode], since the recipient steps have no overlay of their own. Outside
      * the Send sheet nothing reads the count, so a deeplink or home-scanner payment that waits past
@@ -469,7 +503,7 @@ class AppViewModel @Inject constructor(
         // Shown and dismissed in one coroutine, so a wait ending as the toast appears cannot leave it behind
         val toastJob = viewModelScope.launch {
             delay(NODE_WAIT_TOAST_DELAY)
-            if (_currentSheet.value is Sheet.Send) return@launch
+            if (_currentSheet.value is Sheet.Send || _currentSheet.value is Sheet.SavingsWait) return@launch
             val waitToast = Toast(
                 type = Toast.ToastType.INFO,
                 title = context.getString(R.string.lightning__sync_connecting).removeAccentTags().replace('\n', ' '),
@@ -492,6 +526,46 @@ class AppViewModel @Inject constructor(
             withContext(NonCancellable) { toastJob.cancelAndJoin() }
             _isSendWaitingForNode.update { it - 1 }
         }
+    }
+
+    /** As [showingNodeWait], for a wait without a limit: outside the Send sheet it has a sheet that can be closed. */
+    private suspend fun showingSavingsWait(wait: suspend () -> Unit) {
+        _savingsWait.update { SavingsWait.STARTED }
+        val showing = viewModelScope.launch {
+            delay(NODE_WAIT_TOAST_DELAY)
+            if (!isSendSheetShownOrPending() && _currentSheet.value !is Sheet.SavingsWait) {
+                showSheet(Sheet.SavingsWait) { _savingsWait.value != SavingsWait.NONE }
+            }
+            delay(SAVINGS_SYNC_WAIT - NODE_WAIT_TOAST_DELAY)
+            _savingsWait.update { SavingsWait.LONG }
+        }
+        try {
+            wait()
+        } finally {
+            withContext(NonCancellable) { showing.cancelAndJoin() }
+            _savingsWait.update { SavingsWait.NONE }
+        }
+    }
+
+    /** Drops the payment that waits for savings, unless its own scan asks. It opens nothing later. */
+    private fun cancelSavingsWait() {
+        if (!isSavingsWaiting() || isRunningScan.get() == true) return
+        Logger.info("Dropping the payment that waits for savings", context = TAG)
+        scheduledScan?.job?.cancel()
+    }
+
+    /** The sheet can outlast the wait until the payment opens Send. */
+    private fun isSavingsWaiting() = _savingsWait.value != SavingsWait.NONE || _currentSheet.value is Sheet.SavingsWait
+
+    /** Send takes the place of the sheet itself. */
+    private fun endSavingsWaitSheet() {
+        if (isSendSheetShownOrPending()) return
+        closeSavingsWaitSheet()
+        if (_currentSheet.value == null && sheetTransitionJob?.isActive != true) showQueuedSheet()
+    }
+
+    private fun closeSavingsWaitSheet() {
+        if (_savingsWait.value == SavingsWait.NONE) _currentSheet.update { if (it is Sheet.SavingsWait) null else it }
     }
 
     /**
@@ -661,6 +735,7 @@ class AppViewModel @Inject constructor(
     private var transitionSheet: Sheet? = null
     private var paymentRequestSheetTransitionJob: Job? = null
     private var queuedPairingCodeRequestId: Long? = null
+    private var isConnectionClosedQueued = false
     private var receiveSheetContext: ReceiveSheetContext? = null
 
     private data class ReceiveSheetContext(
@@ -684,15 +759,12 @@ class AppViewModel @Inject constructor(
             is PaymentEvent.Received ->
                 update.settledReceiveInvoice?.bolt11 in bolt11s || event.paymentHash in paymentHashes
 
-            is LdkNodeEvent -> {
-                val listed = event.event.toListedTransaction()
-                listed != null && !listed.isConfirmed && (
-                    update.settledReceiveAddress?.address in onchainAddresses ||
-                        listed.outputAddresses.any { it in onchainAddresses }
-                    )
-            }
-
             else -> false
+        }
+
+        fun isPaidBy(transactions: List<OnchainListedTransaction>): Boolean = transactions.any { transaction ->
+            !transaction.isHistory && !transaction.isConfirmed &&
+                transaction.outputAddresses.any { it in onchainAddresses }
         }
     }
 
@@ -853,17 +925,6 @@ class AppViewModel @Inject constructor(
         registerSheet(watchInstallSheet)
     }
     private var isCompletingMigration = false
-    private var isCompletingRestoreHold = false
-
-    /** The height each on-chain sync pass reported since the node started: the extra wallets sync apart. */
-    private val onchainSyncedSinceStart = mutableMapOf<SyncType, UInt>()
-    private val ldkOnchainEvents = LdkOnchainEventAdapter(
-        activityRepo = activityRepo,
-        walletRepo = walletRepo,
-        privatePaykitRepo = privatePaykitRepo,
-        notifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
-        receivedSheet = { command -> prepareReceivedSheet(command) { true } },
-    )
     private var addressValidationJob: Job? = null
 
     /**
@@ -906,6 +967,9 @@ class AppViewModel @Inject constructor(
 
     fun setIsAuthenticated(value: Boolean) {
         if (value && wipeState.value.isGateUp) return
+        // Before the unlock, which lets the payment that waits go on
+        val replacesWait = value && hasDeferredScan() && isSavingsWaiting()
+        if (replacesWait) cancelSavingsWait()
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
@@ -916,7 +980,7 @@ class AppViewModel @Inject constructor(
         markDeferredScanUnlocked()
 
         val sheet = _currentSheet.value
-        if (sheet != null && hasDeferredScan() && canCloseSheetForDeferredScan(sheet)) {
+        if (sheet != null && hasDeferredScan() && (replacesWait || canCloseSheetForDeferredScan(sheet))) {
             Logger.info("Closing '${sheet::class.simpleName}' to flush scan deferred while locked", context = TAG)
             hideSheet()
             return
@@ -967,18 +1031,50 @@ class AppViewModel @Inject constructor(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    // Every property with a value stands above init: what init launches runs at once and can reach all of them
+
+    private val _resolvedHardwarePayments = MutableStateFlow<
+        ImmutableMap<Pair<String, String>, PaykitOnchainPaymentProofResolution>
+        >(persistentMapOf())
+    val resolvedHardwarePayments = _resolvedHardwarePayments.asStateFlow()
+
+    private val _isSparkExitRequested = MutableStateFlow(false)
+
+    /** An emergency exit notification was tapped; kept until the UI opens the exit, so a cold start keeps it. */
+    val isSparkExitRequested = _isSparkExitRequested.asStateFlow()
+
+    /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
+    val isSparkExiting: StateFlow<Boolean> = sparkExitRepo.state.map { it.isExiting }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val transactionSheetsEnabled = MutableStateFlow(true)
+    private val deferredLightningReceiptMutex = Mutex()
+    private val deferredLightningReceiptIds = mutableSetOf<Pair<Long, String>>()
+
+    private val _successSendUiState = MutableStateFlow(
+        NewTransactionSheetDetails(
+            type = NewTransactionSheetType.LIGHTNING,
+            direction = NewTransactionSheetDirection.SENT,
+        )
+    )
+
+    val successSendUiState = _successSendUiState.asStateFlow()
+
+    private val backgroundReceiveMutex = Mutex()
+
+    // Hidden at display time, not enqueue time, so a toast raised together with a dev mode change follows the new state
+    val currentToast: StateFlow<Toast?> = combine(toastManager.currentToast, areToastsDisabled) { toast, disabled ->
+        toast.takeUnless { disabled }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
-        viewModelScope.launch {
-            // Cleared again on Starting: a sync from a stopping node can land after the stop cleared it.
-            lightningRepo.lightningState.map { it.nodeLifecycleState }.distinctUntilChanged().collect {
-                if (!it.isRunning()) onchainSyncedSinceStart.clear()
-            }
-        }
+        viewModelScope.launch { tellSavingsUnavailable() }
         viewModelScope.launch {
             // The fee estimated before the wallet's first sync is a placeholder, since it had no coins yet. One from
             // the coins of an earlier run can be out of date once this run has synced.
-            lightningRepo.lightningState.map { it.hasSavingsHistory to it.hasSyncedSavings }
-                .distinctUntilChanged()
+            combine(onchainReadiness.state, walletRepo.savingsSyncedAt) { state, syncedAt ->
+                state.syncedOnce to (syncedAt != null)
+            }.distinctUntilChanged()
                 .filter { (hasSavingsHistory, _) -> hasSavingsHistory }
                 .collectLatest { refreshSendAfterSavingsSync() }
         }
@@ -1008,7 +1104,11 @@ class AppViewModel @Inject constructor(
             wipeState.collect {
                 if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
                 when {
-                    it.isGateUp -> setIsAuthenticated(false)
+                    it.isGateUp -> {
+                        isConnectionClosedQueued = false
+                        cancelSavingsWait()
+                        setIsAuthenticated(false)
+                    }
                     // A gate that drops without a wipe, e.g. once an unreadable intent reads as none, leaves the
                     // launch auth state stale
                     wasGateUp -> resetIsAuthenticatedStateInternal()
@@ -1133,6 +1233,7 @@ class AppViewModel @Inject constructor(
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
+        observeOnchainWallet()
         observeLightningUsableChannels()
         observeSparkReady()
         observePublicPaykitEndpoints()
@@ -1179,6 +1280,53 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             lightningRepo.nodeEventUpdates.collect { handleLdkEvent(it) }
         }
+    }
+
+    private fun observeOnchainWallet() {
+        // The only collector: a received payment waits in the router until it is shown here
+        viewModelScope.launch { onchainEffects.notices.collect { showOnchainNotice(it) } }
+        viewModelScope.launch { onchainEffects.listed.collect { followListedTransactions(it) } }
+        viewModelScope.launch {
+            // Paykit publishes without savings while the wallet gives no address. Before the scan of a restored wallet
+            // it can be refused one while the receive screen is not, so the end of the scan counts too
+            onchainReadiness.state.map { (it.addressWait() == OnchainAddressWait.NONE) to it.scanOwed }
+                .distinctUntilChanged()
+                .drop(1)
+                .filter { (hasAddress, _) -> hasAddress }
+                .collect {
+                    if (!isPaykitEnabled.value) return@collect
+                    refreshPublicPaykitEndpointsIfEnabled()
+                    // Also a contact in the batch that runs: it can have been refused an address already
+                    refreshPrivatePaykitEndpointsIfEnabled("savings address available", requeueActive = true)
+                }
+        }
+        viewModelScope.launch {
+            combine(
+                onchainReadiness.state,
+                lightningRepo.lightningState,
+                migrationService.isShowingMigrationLoading,
+                migrationService.isRestoringFromRNRemoteBackup,
+            ) { state, lightning, isShowingLoading, isRestoringRemote ->
+                listOf(
+                    state.isFirstSyncOver,
+                    state.syncedOnce,
+                    lightning.nodeLifecycleState.isRunning(),
+                    isShowingLoading,
+                    isRestoringRemote,
+                )
+            }.distinctUntilChanged().collect { completeMigrationAfterFirstSync() }
+        }
+        viewModelScope.launch {
+            combine(onchainReadiness.state, settingsStore.data) { state, settings ->
+                state.isHistoryComplete && settings.pendingRestoreAddressTypePrune
+            }.distinctUntilChanged().collectLatest { isDue -> if (isDue) pruneAddressTypesAfterRestore() }
+        }
+    }
+
+    private suspend fun followListedTransactions(transactions: List<OnchainListedTransaction>) {
+        receiveSheetContext?.takeIf { it.isPaidBy(transactions) }?.let(::closeSettledReceiveSheet)
+        runSuspendCatching { schedulePublicPaykitRefreshAfterActivitySync(publicPaykitPublicationAdmission()) }
+            .onFailure { Logger.error("Failed to follow listed transactions", it, context = TAG) }
     }
 
     private fun observeReceiveSheetInvoice() {
@@ -1536,11 +1684,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private val _resolvedHardwarePayments = MutableStateFlow<
-        ImmutableMap<Pair<String, String>, PaykitOnchainPaymentProofResolution>
-        >(persistentMapOf())
-    val resolvedHardwarePayments = _resolvedHardwarePayments.asStateFlow()
-
     fun resolvedHardwarePaymentFor(walletId: String, transactionId: String): PaykitOnchainPaymentProofResolution? =
         _resolvedHardwarePayments.value[walletId to transactionId.lowercase()]?.takeIf {
             PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, it.identity)
@@ -1649,7 +1792,7 @@ class AppViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             if (resolution.walletId == WalletScope.default) {
-                lightningRepo.sync()
+                onchainStarter.afterOwnTransaction()
                 activityRepo.syncActivities(requireFresh = true)
             }
             activityRepo.setContact(
@@ -1880,16 +2023,7 @@ class AppViewModel @Inject constructor(
     private fun isAutomaticPaykitWorkPaused(): Boolean =
         isPaymentRequestPollingStopped.value || privatePaykitRepo.isProfileDeletionInProgress.value
 
-    private val _isSparkExitRequested = MutableStateFlow(false)
-
-    /** An emergency exit notification was tapped; kept until the UI opens the exit, so a cold start keeps it. */
-    val isSparkExitRequested = _isSparkExitRequested.asStateFlow()
-
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
-
-    /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
-    val isSparkExiting: StateFlow<Boolean> = sparkExitRepo.state.map { it.isExiting }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     /** Opens the running emergency exit's progress, the way its notification does. */
     fun onSparkExitBannerTapped() = _isSparkExitRequested.update { true }
@@ -2959,7 +3093,7 @@ class AppViewModel @Inject constructor(
                         isPaykitIdentityCurrent,
                     )
                     is PaymentEvent.Successful -> handlePaymentSuccessful(event)
-                    is LdkNodeEvent -> handleLdkNodeEvent(event, receiveSheetToClose, publicPaykitAdmission)
+                    is LdkNodeEvent -> handleLdkNodeEvent(event, publicPaykitAdmission)
                 }
             }.onFailure { e ->
                 if (e is CancellationException) throw e
@@ -2970,7 +3104,6 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handleLdkNodeEvent(
         nodeEvent: LdkNodeEvent,
-        receiveSheetToClose: ReceiveSheetContext?,
         publicPaykitAdmission: () -> Boolean,
     ) {
         when (val event = nodeEvent.event) {
@@ -2978,11 +3111,9 @@ class AppViewModel @Inject constructor(
             is Event.ChannelClosed -> handleChannelClosed(event)
             is Event.ChannelPending -> handleChannelPending()
             is Event.ChannelReady -> handleChannelReady()
-            is Event.SyncCompleted -> handleSyncCompleted(event, publicPaykitAdmission)
-            else -> {
-                closeSettledReceiveSheet(receiveSheetToClose)
-                ldkOnchainEvents.handle(event, onchainEventEffects(publicPaykitAdmission))
-            }
+            is Event.SyncCompleted -> handleSyncCompleted(publicPaykitAdmission)
+            // The on-chain wallet tells of its transactions itself
+            else -> Unit
         }
     }
 
@@ -3019,7 +3150,7 @@ class AppViewModel @Inject constructor(
             val (isCounterpartyClose, isForceClose) = classifyClosureReason(reason)
             if (isCounterpartyClose) {
                 createTransferForCounterpartyClose(event.channelId, isForceClose)
-                showSheet(Sheet.ConnectionClosed)
+                if (isSavingsWaiting()) isConnectionClosedQueued = true else showSheet(Sheet.ConnectionClosed)
             }
         }
         transferRepo.syncTransferStates()
@@ -3073,42 +3204,17 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun handleSyncCompleted(event: Event.SyncCompleted, canPublish: () -> Boolean) {
-        val onActivitiesSynced: suspend () -> Unit = {
-            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
-        }
-        // Recorded before suspending, so a node restart that follows clears it.
-        recordOnchainSync(event)
-        val settings = settingsStore.data.first()
-        val isNeeded = settings.pendingRestoreAddressTypePrune || settings.pendingRestoreActivitySeen ||
-            migrationService.isShowingMigrationLoading.value || migrationService.isRestoringFromRNRemoteBackup.value ||
-            migrationService.needsPostMigrationSync()
-        val allWalletsSyncedHeight = if (isNeeded && isOnchainSync(event)) allOnchainWalletsSyncedHeight() else null
-        allWalletsSyncedHeight?.let { completePendingRestoreActivitySeen(it) }
-
-        // Read after the suspensions above, which another sync's handler may have spent finishing this work.
-        val pendingPrune = settingsStore.data.first().pendingRestoreAddressTypePrune
-        val isShowingLoading = migrationService.isShowingMigrationLoading.value
-        val isRestoringRemote = migrationService.isRestoringFromRNRemoteBackup.value
-        val needsPostMigrationSync = migrationService.needsPostMigrationSync()
-        val isMigrating = isShowingLoading || needsPostMigrationSync || isRestoringRemote
-
+    private suspend fun handleSyncCompleted(canPublish: () -> Boolean) {
+        val isMigrating = isMigrationPending()
         when {
-            isMigrating && allWalletsSyncedHeight == null -> Unit
-            (isShowingLoading || needsPostMigrationSync) && !isCompletingMigration -> completeMigration()
-            isRestoringRemote && !isCompletingMigration -> completeRNRemoteBackupRestore()
-            pendingPrune && allWalletsSyncedHeight != null -> {
-                settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
-                delay(POST_RESTORE_PRUNE_DELAY_MS)
-                lightningRepo.pruneEmptyAddressTypesAfterRestore()
-                walletRepo.debounceSyncByEvent(onActivitiesSynced)
-            }
-
-            !isShowingLoading && !needsPostMigrationSync && !isCompletingMigration -> {
+            isMigrating -> completeMigrationAfterFirstSync()
+            isCompletingMigration -> Unit
+            else -> {
                 retryPendingMigrationData()
-                walletRepo.debounceSyncByEvent(onActivitiesSynced)
+                walletRepo.debounceSyncByEvent {
+                    viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
+                }
             }
-            else -> Unit
         }
 
         privatePaykitRepo.reconcileReceivedPayments()
@@ -3121,26 +3227,42 @@ class AppViewModel @Inject constructor(
             }
     }
 
-    private fun isOnchainSync(event: Event.SyncCompleted) =
-        event.syncType == SyncType.ONCHAIN_WALLET || event.syncType == SyncType.ADDITIONAL_ONCHAIN_WALLETS
+    private suspend fun isMigrationPending(): Boolean = migrationService.isShowingMigrationLoading.value ||
+        migrationService.isRestoringFromRNRemoteBackup.value || migrationService.needsPostMigrationSync()
 
-    private fun recordOnchainSync(event: Event.SyncCompleted) {
-        if (isOnchainSync(event)) onchainSyncedSinceStart[event.syncType] = event.syncedBlockHeight
+    /**
+     * What an import still has to do once the savings synced and the node, which takes the channel data, runs. When the
+     * first sync failed only the import screen ends: the rest stays noted and follows the first sync that succeeds.
+     */
+    private suspend fun completeMigrationAfterFirstSync() {
+        val needsPostMigrationSync = migrationService.needsPostMigrationSync()
+        val isShowingLoading = migrationService.isShowingMigrationLoading.value
+        val state = onchainReadiness.state.value
+        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        when {
+            isCompletingMigration -> Unit
+            state.syncedOnce && isNodeRunning -> when {
+                isShowingLoading || needsPostMigrationSync -> completeMigration()
+                migrationService.isRestoringFromRNRemoteBackup.value -> completeRNRemoteBackupRestore()
+            }
+            isShowingLoading && state.isFirstSyncOver && !state.syncedOnce -> {
+                Logger.warn("Ended the import screen after the first sync failed", context = TAG)
+                migrationService.setShowingMigrationLoading(false)
+            }
+        }
+        consumePaymentReceivedInBackground()
     }
 
-    private suspend fun allOnchainWalletsSyncedHeight(): UInt? {
-        if (onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] == null) return null
-        // Unknown wallets wait for the next sync rather than count as none.
-        val hasAdditionalWallets = lightningRepo.hasAdditionalWallets().getOrNull() ?: return null
-        // Read after the suspension: a node restart meanwhile clears the heights.
-        val primary = onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] ?: return null
-        if (!hasAdditionalWallets) {
-            // Drop a height left by extra wallets since removed, so adding one back waits for its sync.
-            onchainSyncedSinceStart.remove(SyncType.ADDITIONAL_ONCHAIN_WALLETS)
-            return primary
+    /** Runs until the address types without a balance were looked at once with the whole history known. */
+    private suspend fun pruneAddressTypesAfterRestore() {
+        do {
+            delay(POST_RESTORE_PRUNE_DELAY_MS)
+            val canPrune = !isMigrationPending() && !isCompletingMigration
+        } while (!canPrune || !lightningRepo.pruneEmptyAddressTypesAfterRestore())
+        withContext(NonCancellable) {
+            settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
+            walletRepo.debounceSyncByEvent {}
         }
-        val additional = onchainSyncedSinceStart[SyncType.ADDITIONAL_ONCHAIN_WALLETS] ?: return null
-        return minOf(primary, additional)
     }
 
     private suspend fun retryPendingMigrationData() {
@@ -3151,30 +3273,6 @@ class AppViewModel @Inject constructor(
             if (migrationService.canCleanupAfterMigration) migrationService.cleanupAfterMigration()
         } finally {
             isCompletingMigration = false
-        }
-    }
-
-    private suspend fun completePendingRestoreActivitySeen(syncedBlockHeight: UInt) {
-        // Claimed before the first suspension, so a later sync completing while this sweep runs cannot record its
-        // higher tip and silence a new receive confirmed in between.
-        if (isCompletingRestoreHold) return
-        isCompletingRestoreHold = true
-        try {
-            val restoreStartedAt = settingsStore.data.first().pendingRestoreActivitySeenSince
-            if (restoreStartedAt <= 0) return
-            Logger.info("Marking activities replayed by the first sync after restore as seen", context = TAG)
-            // Bounded by the restore start so a payment arriving mid-restore keeps its unseen state.
-            activityRepo.markAllUnseenActivitiesAsSeen(startedBefore = restoreStartedAt.toULong()).onSuccess {
-                settingsStore.update { settings ->
-                    if (!settings.pendingRestoreActivitySeen) return@update settings
-                    settings.copy(
-                        pendingRestoreActivitySeenSince = 0,
-                        restoreSyncedBlockHeight = syncedBlockHeight.toLong(),
-                    )
-                }
-            }
-        } finally {
-            isCompletingRestoreHold = false
         }
     }
 
@@ -3324,46 +3422,34 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    /** What the app does when the on-chain wallet's transactions change. None of them waits. */
-    private fun onchainEventEffects(canPublish: () -> Boolean) = OnchainEventEffects(
-        listed = { transactions -> transactions.forEach { followListedTransaction(it, canPublish) } },
-        notice = ::showOnchainNotice,
-        activitiesChanged = { reconcilePaykitReceipts() },
-    )
-
-    private fun followListedTransaction(transaction: OnchainListedTransaction, canPublish: () -> Boolean) {
-        // Starts at once, so the private Paykit address is asked for before anything the event only launched
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            runSuspendCatching {
-                if (!transaction.isConfirmed) {
-                    privatePaykitRepo.handleOnchainActivity(transaction.outputAddresses).onFailure {
-                        Logger.warn(
-                            "Failed to rotate private Paykit address for '${transaction.txid}'",
-                            it,
-                            context = TAG,
-                        )
-                    }
-                }
-                schedulePublicPaykitRefreshAfterActivitySync(canPublish)
-            }.onFailure { Logger.error("LDK event handler error", it, context = TAG) }
-        }
-    }
-
-    private fun showOnchainNotice(notice: OnchainEventNotice) {
+    private suspend fun showOnchainNotice(notice: OnchainEventNotice) {
         when (notice) {
-            is OnchainEventNotice.Received -> showTransactionSheet(
-                NewTransactionSheetDetails(
+            is OnchainEventNotice.Received -> {
+                val details = NewTransactionSheetDetails(
                     type = NewTransactionSheetType.ONCHAIN,
                     direction = NewTransactionSheetDirection.RECEIVED,
                     paymentHashOrTxId = notice.txid,
                     sats = notice.sats.toLong(),
-                ),
-            )
+                )
+                // The wallet marked it as told, so it is kept until the import ended
+                if (isMigrationPending()) cacheStore.setBackgroundReceive(details) else showTransactionSheet(details)
+            }
             is OnchainEventNotice.ReceivedReplaced -> notifyReceivedTransactionReplaced()
             is OnchainEventNotice.SentReplaced -> notifySentTransactionReplaced()
             is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
             is OnchainEventNotice.Removed -> notifyTransactionRemoved()
         }
+    }
+
+    /** The receive screen saw [sats] at its address before the wallet lists the payment, so there is no txid yet. */
+    fun onOnchainReceivedAtShownAddress(sats: ULong) {
+        showTransactionSheet(
+            NewTransactionSheetDetails(
+                type = NewTransactionSheetType.ONCHAIN,
+                direction = NewTransactionSheetDirection.RECEIVED,
+                sats = sats.toLong(),
+            ),
+        )
     }
 
     private suspend fun schedulePublicPaykitRefreshAfterActivitySync(canPublish: () -> Boolean) {
@@ -3753,6 +3839,7 @@ class AppViewModel @Inject constructor(
 
                         is SendEvent.AmountChange -> onAmountChange(it.amount)
                         is SendEvent.AmountMax -> onAmountMax(it.amount)
+                        SendEvent.AmountMaxAskAgain -> askMaxAgain()
                         SendEvent.AmountReset -> resetAmountInput()
                         SendEvent.AmountContinue -> try {
                             onAmountContinue()
@@ -4006,7 +4093,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun validateOnChainAddress(invoice: OnChainInvoice) {
-        val validatedAddress = runCatching { coreService.validateBitcoinAddress(invoice.address) }
+        val validatedAddress = runSuspendCatching { coreService.validateBitcoinAddress(invoice.address) }
             .getOrElse {
                 showAddressValidationError(
                     titleRes = R.string.other__scan_err_decoding,
@@ -4046,7 +4133,7 @@ class AppViewModel @Inject constructor(
         // navigates for an amount, a payment request or a zero cached estimate; otherwise it follows on Amount.
         val selectedMaxSendOnchain = hardwareWalletId?.let {
             hardwareEstimatedAvailable(it, _sendUiState.value.speed)
-        } ?: walletRepo.balanceState.value.maxSendOnchainSats
+        } ?: walletRepo.balanceState.value.onchainAmountCapSats
         var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
             hardwareWalletId,
@@ -4063,17 +4150,10 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync. Once synced,
-        // the published balance can still lag the node's, so a refusal reads the node's balances first.
+        // Savings not synced in this run can predate a deposit, and ones that catch up can spend nothing yet: Continue
+        // checks them after the sync.
         val isCachedSavings = hardwareWalletId == null &&
-            (!hasSyncedSavings() || lightningRepo.lightningState.value.isSyncingWallet)
-        val refusesSavings = maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain
-        if (hardwareWalletId == null && refusesSavings && !isCachedSavings) {
-            walletRepo.syncBalances()
-            // syncBalances swallows a cancellation, such as the input being cleared meanwhile
-            currentCoroutineContext().ensureActive()
-            maxSendOnchain = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
-        }
+            (walletRepo.savingsSyncedAt.value == null || onchainReadiness.state.value.isCatchingUp)
         if (maxSendOnchain == 0uL) {
             if (hardwareWalletId == null && hasOwnLightningInvoice(invoice.params)) {
                 showAddressValidationError(
@@ -4089,6 +4169,7 @@ class AppViewModel @Inject constructor(
                 titleRes = R.string.other__pay_insufficient_savings,
                 descriptionRes = R.string.other__pay_insufficient_savings_description,
                 testTag = "InsufficientSavingsToast",
+                wait = savingsWait(hardwareWalletId),
             )
             return
         }
@@ -4100,6 +4181,7 @@ class AppViewModel @Inject constructor(
                 descriptionRes = R.string.other__pay_insufficient_savings_amount_description,
                 descriptionArgs = mapOf("amount" to formatMoneyValue(shortfall)),
                 testTag = "InsufficientSavingsToast",
+                wait = savingsWait(hardwareWalletId),
             )
             return
         }
@@ -4181,7 +4263,7 @@ class AppViewModel @Inject constructor(
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
                     val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
-                    if (nodeState is NodeLifecycleState.Stopped) {
+                    if (nodeState is NodeLifecycleState.Stopped && !savingsCover(lnInv.amountSatoshis)) {
                         Logger.debug(
                             "Node stopped, optimistically including LN invoice in unified QR",
                             context = TAG,
@@ -4195,6 +4277,9 @@ class AppViewModel @Inject constructor(
                 }
                 return@takeIf canSend
             }
+
+    private fun savingsCover(amountSats: ULong): Boolean =
+        walletRepo.balanceState.value.onchainAmountCapSats >= amountSats.coerceAtLeast(1u)
 
     /**
      * Whether this wallet created the invoice: the node is its payee, or it pays the wallet's Spark balance, which
@@ -4234,6 +4319,7 @@ class AppViewModel @Inject constructor(
         @StringRes descriptionRes: Int,
         descriptionArgs: Map<String, String> = emptyMap(),
         testTag: String? = null,
+        wait: OnchainWait? = null,
     ) {
         _sendUiState.update { it.copy(isAddressInputValid = false) }
         var description = context.getString(descriptionRes)
@@ -4242,9 +4328,72 @@ class AppViewModel @Inject constructor(
         }
         toast(
             type = Toast.ToastType.ERROR,
-            title = context.getString(titleRes),
-            description = description,
+            title = context.getString(
+                if (wait?.isReason == true) sendErrorTitle(wait) else titleRes
+            ),
+            description = context.refusalText(description, wait),
             testTag = testTag,
+        )
+    }
+
+    /** What a refused payment from savings waits for. A hardware wallet does not wait for the savings. */
+    private fun savingsWait(hardwareWalletId: String?, error: Throwable? = null): OnchainWait? =
+        if (hardwareWalletId == null) onchainReadiness.waitForUser(error) else null
+
+    /** Savings that catch up are no error. */
+    private fun sendErrorTitle(wait: OnchainWait?) =
+        if (wait == OnchainWait.CATCHING_UP) R.string.wallet__savings__title else R.string.wallet__error_sending_title
+
+    /** [text] for a refused boost, with what the user has to know of savings that are not ready. */
+    fun savingsRefusalText(text: String): String = context.refusalText(text, savingsWait(hardwareWalletId = null))
+
+    /** Tells why nothing can be moved out of savings now. False when they are ready, so that they are really empty. */
+    fun tellSavingsWait(): Boolean {
+        val wait = savingsWait(hardwareWalletId = null)?.takeIf { it.isReason } ?: return false
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(sendErrorTitle(wait)),
+            description = context.refusalText("", wait),
+            testTag = "SavingsWaitToast",
+        )
+        return true
+    }
+
+    private suspend fun toastInsufficientSavings(hardwareWalletId: String?, shortfall: ULong? = null) {
+        val wait = savingsWait(hardwareWalletId)
+        val text = if (shortfall == null) {
+            context.getString(R.string.other__pay_insufficient_savings_description)
+        } else {
+            context.getString(R.string.other__pay_insufficient_savings_amount_description)
+                .replace("{amount}", formatMoneyValue(shortfall))
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(
+                if (wait?.isReason == true) {
+                    sendErrorTitle(wait)
+                } else {
+                    R.string.other__pay_insufficient_savings
+                }
+            ),
+            description = context.refusalText(text, wait),
+            testTag = "InsufficientSavingsToast",
+        )
+    }
+
+    /** Tells once per start of the app that the savings could not be opened, after a few more tries. */
+    private suspend fun tellSavingsUnavailable() {
+        var unavailable: OnchainWalletPhase.Unavailable? = null
+        while (unavailable == null) {
+            onchainReadiness.state.first { it.phase is OnchainWalletPhase.Unavailable }
+            delay(SAVINGS_UNAVAILABLE_DELAY)
+            unavailable = onchainReadiness.state.value.phase as? OnchainWalletPhase.Unavailable
+        }
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.wallet__savings__title),
+            description = context.refusalText("", unavailable.wait),
+            testTag = "SavingsUnavailableToast",
         )
     }
 
@@ -4315,7 +4464,7 @@ class AppViewModel @Inject constructor(
             return null
         }
 
-        if (scheduled?.job?.isActive == true && scheduled.mustComplete) {
+        if (scheduled?.job?.isActive == true && scheduled.mustComplete && _savingsWait.value == SavingsWait.NONE) {
             enqueueDeferredScan(deferrable)
             admission.start()
             return null
@@ -4366,7 +4515,11 @@ class AppViewModel @Inject constructor(
         scheduledScan = nextScheduledScan
         nextJob.invokeOnCompletion {
             admission.cancel()
-            if (scheduledScan === nextScheduledScan) scheduledScan = null
+            if (scheduledScan === nextScheduledScan) {
+                scheduledScan = null
+                // The sheet stays for a scan that replaced this one
+                endSavingsWaitSheet()
+            }
             if (nextJob.isCancelled) return@invokeOnCompletion clearCancelledContactContext(contactPaymentContext)
             viewModelScope.launch {
                 flushDeferredScan()
@@ -4803,7 +4956,7 @@ class AppViewModel @Inject constructor(
         val canUseLightning = canFundPaykitLightning(invoice, lnurl)
         requireCurrentPaymentPreparation(walletGeneration)
         val canUseOnchain = address.isNotEmpty() &&
-            walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
+            walletRepo.balanceState.value.onchainAmountCapSats > Defaults.dustLimit.toULong()
         val useUsdt = recipient != null && prefersUsdt(payment, hasBitcoinEndpoint, canUseLightning || canUseOnchain)
         // The Spark leg stays offered beside USDT, so switching such a contact to Spending can still route through it.
         val offersSparkLeg = offersSparkLeg(payment, address)
@@ -4927,7 +5080,7 @@ class AppViewModel @Inject constructor(
     private fun preferSparkWhenSavingsShort(route: PaykitRouteUi) {
         val state = _sendUiState.value
         if (!route.offersSparkLeg || state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null) return
-        if (walletRepo.balanceState.value.maxSendOnchainSats >= state.amount) return
+        if (walletRepo.balanceState.value.onchainAmountCapSats >= state.amount) return
         _sendUiState.update { it.copy(payMethod = SendMethod.LIGHTNING) }
     }
 
@@ -5063,6 +5216,14 @@ class AppViewModel @Inject constructor(
         updateCanSwitchWallet()
     }
 
+    private var maxQuoteJob: Job? = null
+
+    /** Reads the balance with the quote of its maximum again. Typed amounts go on meanwhile. */
+    private fun askMaxAgain() {
+        if (maxQuoteJob?.isActive == true) return
+        maxQuoteJob = viewModelScope.launch { walletRepo.syncBalances() }
+    }
+
     private suspend fun onAmountMax(amount: ULong) {
         onAmountChange(amount)
         _sendUiState.update {
@@ -5113,7 +5274,8 @@ class AppViewModel @Inject constructor(
                 true -> {
                     val currentSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(previous.speed)
                     val newSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(speed)
-                    currentSatsPerVByte != newSatsPerVByte
+                    // Unknown rates can differ, and the coins of the old one may lack the fee of the new one
+                    currentSatsPerVByte == null || currentSatsPerVByte != newSatsPerVByte
                 }
 
                 else -> false
@@ -5148,7 +5310,7 @@ class AppViewModel @Inject constructor(
             val amount = state.amount
             val balance = walletRepo.balanceState.value
             amount > Defaults.dustLimit.toULong() &&
-                amount <= balance.maxSendOnchainSats &&
+                amount <= balance.onchainAmountCapSats &&
                 amount <= balance.maxSendLightningSats
         }
         _sendUiState.update {
@@ -5576,7 +5738,7 @@ class AppViewModel @Inject constructor(
         val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext } ?: return null
         val methodId = route.endpoints.lastOrNull { it.isOnchain() }?.methodId
             ?.let { MethodId.fromRawValue(it) }
-        val canPayFromSavings = walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
+        val canPayFromSavings = walletRepo.balanceState.value.onchainAmountCapSats > Defaults.dustLimit.toULong()
         return paykitSwapRoute(payment, methodId, address, canPayDirectly = canPayFromSavings)
     }
 
@@ -5590,7 +5752,7 @@ class AppViewModel @Inject constructor(
             amountSats = _sendUiState.value.amount,
             endpoints = listOf(route.endpoint),
             lightningSpendableSats = maxSendableLightningSats(),
-            onchainSpendableSats = balances.maxSendOnchainSats,
+            onchainSpendableSats = balances.onchainAmountCapSats,
         )
         _sendUiState.update { it.copy(isLoading = false) }
         if (
@@ -5677,7 +5839,7 @@ class AppViewModel @Inject constructor(
         val fromSpending = state.payMethod == SendMethod.LIGHTNING
         // The same capacity Amount accepted the amount against, Spark's live balance included.
         val lightningSpendable = if (fromSpending) spendingCapacitySats(state.amount) else 0uL
-        val onchainSpendable = if (fromSpending) 0uL else walletRepo.balanceState.value.maxSendOnchainSats
+        val onchainSpendable = if (fromSpending) 0uL else walletRepo.balanceState.value.onchainAmountCapSats
         _sendUiState.update { it.copy(isLoading = true) }
         // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
@@ -5976,7 +6138,7 @@ class AppViewModel @Inject constructor(
                 val state = _sendUiState.value
                 val maxSendable = state.hardwareAvailableSats
                     .takeIf { state.hardwareWalletId != null }
-                    ?: walletRepo.balanceState.value.maxSendOnchainSats
+                    ?: walletRepo.balanceState.value.onchainAmountCapSats
                 amount > Defaults.dustLimit.toULong() && (
                     amount <= maxSendable ||
                         state.hardwareWalletId?.let { retainedRetry(it, state.address)?.amountSats } == amount
@@ -6311,7 +6473,7 @@ class AppViewModel @Inject constructor(
         if (!pubkySwapsRouteRepo.isEnabled || payment.incomingPaymentRequest != null) return false
         if (payment.endpoints.isEmpty() || !payment.endpoints.all { it.methodId.isOnchain }) return false
         val balances = walletRepo.balanceState.value
-        return balances.maxSendOnchainSats <= Defaults.dustLimit.toULong() && balances.maxSendLightningSats > 0uL
+        return balances.onchainAmountCapSats <= Defaults.dustLimit.toULong() && balances.maxSendLightningSats > 0uL
     }
 
     /** Any on-chain endpoint lets Spark pay an amount the contact's Lightning endpoints or Savings can't. */
@@ -6633,7 +6795,7 @@ class AppViewModel @Inject constructor(
         } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else {
-            walletRepo.balanceState.value.maxSendOnchainSats
+            walletRepo.balanceState.value.onchainAmountCapSats
         }
         var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
@@ -6742,26 +6904,16 @@ class AppViewModel @Inject constructor(
                     maxSendOnchain
                 }
                 val shortfall = amount.safe() - maxSendable.safe()
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending
-                        } else {
-                            R.string.other__pay_insufficient_savings
-                        }
-                    ),
-                    description = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending_amount_description
-                        } else {
-                            R.string.other__pay_insufficient_savings_amount_description
-                        }
-                    ).replace(
-                        "{amount}",
-                        formatMoneyValue(shortfall),
-                    ),
-                )
+                if (isLightning) {
+                    toast(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.other__pay_insufficient_spending),
+                        description = context.getString(R.string.other__pay_insufficient_spending_amount_description)
+                            .replace("{amount}", formatMoneyValue(shortfall)),
+                    )
+                } else {
+                    toastInsufficientSavings(_sendUiState.value.hardwareWalletId, shortfall)
+                }
                 clearActiveContactPaymentContext(retryIncomingRequest = false)
                 return
             }
@@ -6808,12 +6960,7 @@ class AppViewModel @Inject constructor(
                 clearActiveContactPaymentContext()
                 return
             }
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_description),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId)
             clearActiveContactPaymentContext()
             return
         }
@@ -6825,13 +6972,7 @@ class AppViewModel @Inject constructor(
             _sendUiState.value.payMethod == SendMethod.ONCHAIN
         ) {
             val shortfall = invoice.amountSatoshis - maxSendOnchain
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_amount_description)
-                    .replace("{amount}", formatMoneyValue(shortfall)),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId, shortfall)
             clearActiveContactPaymentContext()
             return
         }
@@ -6906,12 +7047,7 @@ class AppViewModel @Inject constructor(
             _sendUiState.value.hardwareWalletId == null &&
             !selectHardwareFundingSourceForAmount(amount, walletGeneration)
         ) {
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_description),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId)
             clearActiveContactPaymentContext()
             return true
         }
@@ -6969,8 +7105,10 @@ class AppViewModel @Inject constructor(
         hwWalletRepo.wallets.value.maxOfOrNull { it.fundingBalanceSats } ?: 0uL
 
     /**
-     * Savings cached from the last run can predate a deposit, so until the node has synced a refusal waits for the node
-     * and its fresh balances instead of turning the recipient away. A hardware wallet reads its own balance.
+     * Savings from the last run can predate a deposit, so until they synced in this run a refusal waits for a sync, for
+     * [SAVINGS_SYNC_WAIT] at most, instead of turning the recipient away. While the wallet opens or catches up it can
+     * spend nothing yet, so then it waits until that ended or failed, or the user closed the wait. A hardware wallet
+     * reads its own balance.
      */
     private suspend fun liveMaxSendOnchain(
         cachedMax: ULong,
@@ -6979,31 +7117,53 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long?,
     ): ULong {
         if (hardwareWalletId != null) return cachedMax
-        // Re-read: a Lightning check before this one can have waited for the node while Savings was published
-        val currentMax = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
-        val refuses = currentMax == 0uL || amountSats > currentMax
-        if (!refuses) return currentMax
-        if (hasSyncedSavings()) {
-            // The node's sync can end before its balances are published: derive them from the node now
-            walletRepo.syncBalances()
-        } else {
-            showingNodeWait {
-                lightningRepo.awaitPendingNodeStart()
-                walletRepo.syncNodeAndWallet()
-            }
-        }
-        // A sync already running makes another return at once: its deposit is applied only when it ends
-        if (lightningRepo.lightningState.value.isSyncingWallet) {
-            showingNodeWait {
-                lightningRepo.lightningState.first { !it.isSyncingWallet }
+        // Re-read: a Lightning check before this one can have waited while the savings were published
+        fun currentMax() = maximumAvailableOnchainSats(walletRepo.balanceState.value.onchainAmountCapSats, null)
+        fun refuses() = currentMax().let { it == 0uL || amountSats > it }
+        if (refuses() && onchainReadiness.state.value.let { it.isOpening || it.isCatchingUp }) {
+            showingSavingsWait {
+                awaitSavingsCaughtUp()
+                // Nothing opens over the lock screen
+                _isAuthenticated.first { it }
                 walletRepo.syncBalances()
+            }
+            requireCurrentPaymentPreparation(walletGeneration)
+        }
+        val canBeOld = walletRepo.savingsSyncedAt.value == null && !onchainReadiness.state.value.isCatchingUp
+        if (!refuses() || !canBeOld) return currentMax()
+        showingNodeWait {
+            withTimeoutOrNull(SAVINGS_SYNC_WAIT) {
+                onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).onSuccess { walletRepo.syncBalances() }
             }
         }
         requireCurrentPaymentPreparation(walletGeneration)
-        return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
+        return currentMax()
     }
 
-    private fun hasSyncedSavings(): Boolean = lightningRepo.lightningState.value.hasSyncedSavings
+    /**
+     * Waits while the wallet opens and catches up. Returns also when it cannot be opened, a sync failed or the network
+     * went away. The savings then still refuse the payment.
+     */
+    private suspend fun awaitSavingsCaughtUp() = coroutineScope {
+        val waiting = launch {
+            var error: Throwable?
+            do {
+                val state = onchainReadiness.state.first { !it.isOpening && !it.isScanRunning }
+                if (!state.isCatchingUp) return@launch
+                error = onchainStarter.sync(OnchainSyncReason.SEND_REFUSED).exceptionOrNull()
+                // No sync runs beside a scan, nor in a wallet that takes long to open
+                val isTooEarly = error is OnchainScanRunning || error is OnchainWalletNotOpen
+                if (isTooEarly) delay(SAVINGS_SYNC_POLL)
+            } while (isTooEarly)
+            if (error == null) onchainReadiness.state.first { !it.isCatchingUp || it.isLastSyncFailed }
+        }
+        val watching = launch {
+            onchainReadiness.state.first { it.isOffline && !it.isOpening }
+            waiting.cancel()
+        }
+        waiting.join()
+        watching.cancel()
+    }
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
         if (hardwareWalletId == null) maxOf(selectedMax, maximumHardwareFundingBalanceSats()) else selectedMax
@@ -8033,7 +8193,7 @@ class AppViewModel @Inject constructor(
             proofRequest = null
             when (outcome) {
                 is OnchainSendOutcome.Accepted -> {
-                    Logger.info("Accepted on-chain send '${outcome.txid}'", context = TAG)
+                    Logger.info("Accepted on-chain send", context = TAG)
                     completeOnchainPaymentProofInBackground(
                         incomingPaymentRequest,
                         outcome.txid,
@@ -8057,17 +8217,17 @@ class AppViewModel @Inject constructor(
                             lightningRepo.completeAcceptedOrdinaryFollowup(outcome.txid)
                         }
                     }
-                    lightningRepo.sync()
                     activityRepo.syncActivities()
                     _successSendUiState.update { it.copy(isLoadingDetails = false) }
                 }
 
                 is OnchainSendOutcome.Rejected -> {
                     finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
+                    val wait = savingsWait(hardwareWalletId = null)
                     toast(
                         type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.wallet__error_sending_title),
-                        description = outcome.reason,
+                        title = context.getString(sendErrorTitle(wait)),
+                        description = context.refusalText(outcome.reason, wait),
                     )
                     showUnresolvedOnchainSend(
                         outcome.txid,
@@ -8209,7 +8369,7 @@ class AppViewModel @Inject constructor(
 
     private fun isSendShown(session: Long) = session == sendSession && currentSheet.value is Sheet.Send
 
-    private fun showOnchainPaymentFailure(
+    private suspend fun showOnchainPaymentFailure(
         error: Throwable,
         contactPaymentContext: ContactPaymentContext?,
         session: Long,
@@ -8224,18 +8384,52 @@ class AppViewModel @Inject constructor(
             if (isSendShown(session) && (cancelled?.closesSend == true || isInterrupted)) hideSheet()
             return
         }
+        val newAmountSats = (error.cause as? OnchainSendChangedError)?.newAmountSats
+        if (newAmountSats != null && isSendShown(session) && contactPaymentContext?.incomingPaymentRequest == null) {
+            askForChangedAmount(newAmountSats)
+            return
+        }
         Logger.error("Error sending onchain payment", error, context = TAG)
         val isSendCurrent = session == sendSession
         if (isSendCurrent && contactPaymentContext?.isInitialSubscriptionPayment == true) {
             setSendEffect(SendEffect.NavigateToError(error.toSendFailureDetails(context, _sendUiState.value.address)))
         } else {
+            val wait = savingsWait(hardwareWalletId = null, error)
+            val text = if (error.isUnsentWithoutServer) {
+                context.getString(R.string.wallet__send_server_unreachable)
+            } else {
+                error.message ?: context.getString(R.string.common__error_body)
+            }
             toast(
                 type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.wallet__error_sending_title),
-                description = error.message ?: context.getString(R.string.common__error_body),
+                title = context.getString(sendErrorTitle(wait)),
+                description = context.refusalText(text, wait),
             )
             if (isSendShown(session)) hideSheet()
         }
+    }
+
+    /** Nothing was sent, as savings can send another amount now than the one approved. Shows it for a new swipe. */
+    private suspend fun askForChangedAmount(amountSats: ULong) {
+        Logger.info("Asking to approve the changed amount of a send of everything", context = TAG)
+        _sendUiState.update {
+            it.copy(
+                amount = amountSats,
+                isAmountInputValid = amountSats > Defaults.dustLimit.toULong(),
+                shouldConfirmPay = false,
+                showSanityWarningDialog = null,
+                confirmedWarnings = persistentListOf(),
+            )
+        }
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.wallet__send_amount_changed_title),
+            description = context.getString(R.string.wallet__send_amount_changed)
+                .replace("{amount}", "$BITCOIN_SYMBOL ${formatMoneyValue(amountSats)}"),
+            testTag = "SendAmountChangedToast",
+        )
+        setSendEffect(SendEffect.ReviewAgain)
+        refreshOnchainSendIfNeeded()
     }
 
     /**
@@ -8481,7 +8675,7 @@ class AppViewModel @Inject constructor(
             failSwapRoutedPayment(it, contactPaymentContext, allowanceAttemptId, isSendCurrent())
             return
         }
-        Logger.info("Committed Pubky Swaps route '${payment.swapId}' to '${payment.destinationAddress}'", context = TAG)
+        Logger.info("Committed Pubky Swaps route '${payment.swapId}'", context = TAG)
         val holdPaymentHash = runSuspendCatching {
             requireNotNull((coreService.decode(payment.invoice) as? Scanner.Lightning)?.invoice) {
                 "Swap hold invoice is not a Lightning invoice"
@@ -8768,7 +8962,7 @@ class AppViewModel @Inject constructor(
             viewModelScope.launch { paykitPaymentProofRepo.completeSparkOnchainPayment(request, txid) }
         }
         finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = txid)
-        Logger.info("Paid Paykit contact through '${leg.service}' in '$txid'", context = TAG)
+        Logger.info("Paid Paykit contact through '${leg.service}'", context = TAG)
         onSendSuccess(
             NewTransactionSheetDetails(
                 type = NewTransactionSheetType.ONCHAIN,
@@ -9716,6 +9910,7 @@ class AppViewModel @Inject constructor(
                         lightningRepo.determineUtxosToSpend(
                             sats = currentState.amount,
                             satsPerVByte = satsPerVByte,
+                            address = currentState.address,
                         )
                     }
                     .onSuccess { utxos ->
@@ -9781,11 +9976,12 @@ class AppViewModel @Inject constructor(
         val isFixedAmount = activeIncomingPaymentRequest() != null
         if (state.amount == 0uL || state.address.isEmpty()) return
 
-        val max = lightningRepo.estimateMaxSendOnchain(
+        val max = lightningRepo.quoteMaxSend(
             address = state.address,
             speed = state.speed,
             feeRates = state.feeRates,
-        ).getOrNull()?.takeIf { it > 0uL }
+            picked = state.selectedUtxos,
+        ).getOrNull()?.recipientAmountSats?.takeIf { it > 0uL }
 
         if (max == null) {
             if (isFixedAmount) return
@@ -9819,13 +10015,7 @@ class AppViewModel @Inject constructor(
             it.copy(isAmountInputValid = isAmountInputValid)
         }
         if (state.amount <= max || generation != sendStateGeneration || _sendUiState.value.divergedFrom(state)) return
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.other__pay_insufficient_savings),
-            description = context.getString(R.string.other__pay_insufficient_savings_amount_description)
-                .replace("{amount}", formatMoneyValue(state.amount.safe() - max.safe())),
-            testTag = "InsufficientSavingsToast",
-        )
+        toastInsufficientSavings(hardwareWalletId = null, shortfall = state.amount.safe() - max.safe())
     }
 
     private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
@@ -10007,9 +10197,13 @@ class AppViewModel @Inject constructor(
         }
         // A max send is prepared as a drain, whose fee can be above the one of a fixed send of the same amount.
         val drainFee = if (currentState.isMaxAmount && currentState.payMethod == SendMethod.ONCHAIN) {
-            lightningRepo.estimateSendAllFee(currentState.address, speed ?: currentState.speed, currentState.feeRates)
-                .also { requireCurrentPaymentPreparation(walletGeneration) }
-                .getOrNull()
+            lightningRepo.quoteMaxSend(
+                address = currentState.address,
+                speed = speed ?: currentState.speed,
+                feeRates = currentState.feeRates,
+                picked = currentState.selectedUtxos,
+            ).also { requireCurrentPaymentPreparation(walletGeneration) }
+                .getOrNull()?.takeIf { it.recipientAmountSats > 0uL }?.feeSats
         } else {
             null
         }
@@ -10020,6 +10214,8 @@ class AppViewModel @Inject constructor(
             speed = speed ?: currentState.speed,
             utxosToSpend = currentState.selectedUtxos,
             feeRates = currentState.feeRates,
+            // A fee that is not known stays open: a guess turns rates off and is approved by the swipe
+            allowFallback = false,
         ).also { requireCurrentPaymentPreparation(walletGeneration) }.getOrDefault(0u).toLong()
     }
 
@@ -10110,19 +10306,6 @@ class AppViewModel @Inject constructor(
     // endregion
 
     // region TxSheet
-    private val transactionSheetsEnabled = MutableStateFlow(true)
-    private val deferredLightningReceiptMutex = Mutex()
-    private val deferredLightningReceiptIds = mutableSetOf<Pair<Long, String>>()
-
-    private val _successSendUiState = MutableStateFlow(
-        NewTransactionSheetDetails(
-            type = NewTransactionSheetType.LIGHTNING,
-            direction = NewTransactionSheetDirection.SENT,
-        )
-    )
-
-    val successSendUiState = _successSendUiState.asStateFlow()
-
     fun enabledTransactionSheet(enabled: Boolean) {
         transactionSheetsEnabled.update { enabled }
     }
@@ -10168,11 +10351,18 @@ class AppViewModel @Inject constructor(
         _transactionSheet.update { NewTransactionSheetDetails.EMPTY }
     }
 
+    /** Shows the payment that waits in the store. It leaves the store only once its sheet can show. */
     fun consumePaymentReceivedInBackground() = viewModelScope.launch(bgDispatcher) {
-        val generation = connectionRecovery.currentGeneration() ?: return@launch
-        val details = cacheStore.data.first().backgroundReceive ?: return@launch
-        cacheStore.clearBackgroundReceive()
-        showTransactionSheet(details) { connectionRecovery.isCurrentGeneration(generation) }
+        backgroundReceiveMutex.withLock {
+            val generation = connectionRecovery.currentGeneration() ?: return@withLock
+            val details = cacheStore.data.first().backgroundReceive ?: return@withLock
+            if (isMigrationPending()) return@withLock
+            val isShown = withContext(Dispatchers.Main.immediate) {
+                val canShow = canShowTransactionSheet() && connectionRecovery.isCurrentGeneration(generation)
+                canShow.also { if (it) updateTransactionSheet(details) }
+            }
+            if (isShown) cacheStore.clearBackgroundReceive(details)
+        }
     }
 
     fun isForegroundServiceRunning(): Boolean = nodeServiceFgState.isForegroundServiceRunning
@@ -10272,6 +10462,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun showSheet(sheetType: Sheet, canPresent: suspend () -> Boolean = { true }) {
+        if (sheetType !is Sheet.SavingsWait) cancelSavingsWait()
         val previousJob = sheetTransitionJob
         transitionSheet = sheetType
         val nextJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -10303,6 +10494,7 @@ class AppViewModel @Inject constructor(
             if (sheetTransitionJob === nextJob) {
                 sheetTransitionJob = null
                 transitionSheet = null
+                closeSavingsWaitSheet()
             }
         }
         previousJob?.cancel()
@@ -10338,6 +10530,7 @@ class AppViewModel @Inject constructor(
             if (requestedPaymentRequestId.value == it.request.id) clearRequestedPaymentRequest()
             clearPaymentRequestPresentationRetry(it.request.id)
         }
+        if (_currentSheet.value is Sheet.Send || _currentSheet.value is Sheet.SavingsWait) cancelSavingsWait()
         if (_currentSheet.value is Sheet.Send) {
             // A read still preparing belongs to this Send visit: it must not reopen a sheet or reach QuickPay.
             // A scan that closes Send itself keeps running, and no later visit may cancel it.
@@ -10374,18 +10567,13 @@ class AppViewModel @Inject constructor(
             else -> _currentSheet.update { null }
         }
         restoreDeferredSubscriptionNotification()
-        showQueuedPairingCodeSheet()
+        showQueuedSheet()
         if (shouldFlushDeferredScan) flushDeferredScan()
     }
 
     // endregion
 
     // region Toasts
-    // Hidden at display time, not enqueue time, so a toast raised together with a dev mode change follows the new state
-    val currentToast: StateFlow<Toast?> = combine(toastManager.currentToast, areToastsDisabled) { toast, disabled ->
-        toast.takeUnless { disabled }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
     fun toast(
         type: Toast.ToastType,
         title: String,
@@ -11481,7 +11669,7 @@ class AppViewModel @Inject constructor(
 
         viewModelScope.launch {
             if (hwWalletRepo.hasKnownDevice(deviceId, vendor)) return@launch
-            if (isHighPrioritySheet(_currentSheet.value)) return@launch
+            if (isHighPrioritySheet(_currentSheet.value) || isSavingsWaiting()) return@launch
             if (_currentSheet.value is Sheet.Hardware) return@launch
 
             showSheet(
@@ -11506,7 +11694,7 @@ class AppViewModel @Inject constructor(
      * sheets are not interrupted: the pairing sheet waits until the active sheet closes.
      */
     private fun showPairingCodeSheet(requestId: Long) {
-        if (isHighPrioritySheet(_currentSheet.value)) {
+        if (isHighPrioritySheet(_currentSheet.value) || isSavingsWaiting()) {
             queuedPairingCodeRequestId = requestId
             return
         }
@@ -11524,6 +11712,12 @@ class AppViewModel @Inject constructor(
 
         queuedPairingCodeRequestId = null
         showSheet(Sheet.Hardware(route = HardwareRoute.PairCode(requestId)))
+    }
+
+    private fun showQueuedSheet() {
+        if (!isConnectionClosedQueued) return showQueuedPairingCodeSheet()
+        isConnectionClosedQueued = false
+        showSheet(Sheet.ConnectionClosed)
     }
 
     private fun showQueuedPairingCodeSheet() {
@@ -11813,6 +12007,7 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_TX_VBYTES = 1_200uL
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
+        private val SAVINGS_UNAVAILABLE_DELAY = 5.seconds
         private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L
@@ -11839,6 +12034,10 @@ class AppViewModel @Inject constructor(
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"
         internal const val NODE_WAIT_TOAST_TAG = "NodeWaitToast"
         private val NODE_WAIT_TOAST_DELAY = 1.seconds
+
+        /** How long a refusal waits for the first sync of the savings in this run. */
+        private val SAVINGS_SYNC_WAIT = 10.seconds
+        private val SAVINGS_SYNC_POLL = 1.seconds
 
         private const val BITKIT_SCHEME = "bitkit"
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
@@ -12077,6 +12276,9 @@ data class RetainedSendCheck(
     val isBlocking: Boolean,
 )
 
+/** [LONG] is one that needs an explanation. */
+enum class SavingsWait { NONE, STARTED, LONG }
+
 /**
  * Whether this Savings send waits for the wallet's first on-chain sync ever: before it the wallet has no coins, so the
  * fee estimate falls back to a placeholder. A wallet synced on an earlier run estimates from its stored coins. A
@@ -12290,6 +12492,9 @@ sealed interface SendEvent {
     data object AmountContinue : SendEvent
     data class AmountChange(val amount: ULong) : SendEvent
     data class AmountMax(val amount: ULong) : SendEvent
+
+    /** The available amount was tapped while the maximum had no quote. */
+    data object AmountMaxAskAgain : SendEvent
 
     data class CoinSelectionContinue(val utxos: List<OnchainUtxo>) : SendEvent
 
