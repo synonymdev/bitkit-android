@@ -164,7 +164,7 @@ class TransferRepo @Inject constructor(
             nodeRecordRepo.recordOrders(transfers)
             if (transfers.isEmpty()) return@runSuspendCatching
             val closedChannels = coreService.activity.closedChannelFundings()
-                .entries.associate { (funding, channelId) -> funding.txid to channelId }
+                .entries.associate { (funding, channelId) -> funding.txid.lowercase() to channelId }
             transfers.forEach { transfer ->
                 if (transfer.type.isToSpending()) {
                     runSuspendCatching { markFunding(transfer, closedChannels) }.onFailure {
@@ -179,8 +179,8 @@ class TransferRepo @Inject constructor(
     /** The payment that funded a channel stays a transfer in the activity list, also when its channel is not known. */
     private suspend fun markFunding(transfer: TransferEntity, closedChannels: Map<String, String>) {
         val channelId = transfer.channelId
-            ?: transfer.lspOrderId?.let { orderFundingTxid(it) }?.let { closedChannels[it] }
-            ?: transfer.fundingTxId?.let { closedChannels[it] }
+            ?: transfer.lspOrderId?.let { orderFundingTxid(it) }?.let { closedChannels[it.lowercase()] }
+            ?: transfer.fundingTxId?.let { closedChannels[it.lowercase()] }
         if (transfer.channelId == null && channelId != null) transferDao.update(transfer.copy(channelId = channelId))
         transfer.fundingTxId?.let { markActivityAsTransfer(it, channelId) }
     }

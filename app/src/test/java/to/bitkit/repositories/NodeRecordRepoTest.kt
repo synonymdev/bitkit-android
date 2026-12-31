@@ -84,14 +84,19 @@ class NodeRecordRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the orders are recorded once, also when there was none`() = test {
+    fun `an order that a later merge brings is added, and nothing is written without a new one`() = test {
+        val spending = SavedSpending(totalSats = 9_000uL, foundAt = 100L)
+        val channels = NodeChannels(entries = 1, open = 1, notBlocktank = 0, unknownOrigin = 0)
+        cache.value = AppCacheData(nodeRecord = NodeRecord(spending = spending, channels = channels))
         sut.recordOrders(emptyList())
         assertEquals(emptyList(), record()?.paidOrdersWithoutChannel)
 
-        givenOrders(order("paid", BtOrderState2.PAID))
-        sut.recordOrders(listOf(transfer(orderId = "later")))
+        sut.recordOrders(listOf(transfer(orderId = "merged")))
+        repeat(2) { sut.recordOrders(emptyList()) }
+        sut.recordOrders(listOf(transfer(orderId = "later"), transfer(orderId = "merged")))
 
-        assertEquals(emptyList(), record()?.paidOrdersWithoutChannel)
+        assertEquals(NodeRecord(spending, channels, listOf("merged", "later")), record())
+        verifyBlocking(cacheStore, times(3)) { update(any()) }
     }
 
     @Test
@@ -100,7 +105,8 @@ class NodeRecordRepoTest : BaseUnitTest() {
         cache.value = AppCacheData(nodeRecord = NodeRecord(spending = spending))
         givenOrders(order("order", BtOrderState2.EXECUTED, fundingTxid = TXID_A.uppercase()))
         givenEntries(entry(TXID_B))
-        whenever { activityService.closedChannelFundings() }.thenReturn(mapOf(OnchainOutpoint(TXID_C, 1u) to "closed"))
+        whenever { activityService.closedChannelFundings() }
+            .thenReturn(mapOf(OnchainOutpoint(TXID_C.uppercase(), 1u) to "closed"))
         givenNames(Result.success(listOf("${TXID_A}_0", "${TXID_B}_0", "${TXID_C}_1", "${TXID_D}_0", "other")))
 
         sut.recordChannels()

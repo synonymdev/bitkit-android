@@ -566,7 +566,7 @@ class OnchainEventPump internal constructor(
         if (fundings.isNotEmpty()) {
             activities.newestReceived().filter { !it.isTransfer && it.txId !in marks }.forEach { payment ->
                 val inputs = activities.storedTransaction(payment.txId)?.inputs.orEmpty()
-                inputs.firstNotNullOfOrNull { fundings[it] }?.let { marks[payment.txId] = it }
+                inputs.firstNotNullOfOrNull { fundings.channelOf(it) }?.let { marks[payment.txId] = it }
             }
         }
         val unmarked = if (marks.isEmpty()) {
@@ -743,7 +743,9 @@ class OnchainEventPump internal constructor(
             val txid = found.event.txid
             // A sweep spends the closing transaction, not the funding output
             val channelId = sweeps[txid]
-                ?: found.transaction.inputs.firstNotNullOfOrNull { fundings[OnchainOutpoint(it.txid, it.vout)] }
+                ?: found.transaction.inputs.firstNotNullOfOrNull {
+                    fundings.channelOf(OnchainOutpoint(it.txid, it.vout))
+                }
             if (txid in spark || channelId != null) marks[txid] = channelId
         }
         if (marks.isEmpty()) return emptySet()
@@ -751,6 +753,10 @@ class OnchainEventPump internal constructor(
             .onFailure { Logger.error("Failed to mark '${marks.size}' transfers: ${redacted(it)}", context = TAG) }
         return marks.keys.toSet()
     }
+
+    /** The channel in the closed channels by funding output, whose txids are in lower case. */
+    private fun Map<OnchainOutpoint, String>.channelOf(input: OnchainOutpoint): String? =
+        this[input.copy(txid = input.txid.lowercase())]
 
     private fun replacements(read: List<OnchainWalletEvent>): Map<String, List<String>> {
         val replaces = mutableMapOf<String, MutableList<String>>()

@@ -143,6 +143,10 @@ internal fun sparkCanTakeAmount(
 ): Boolean = payMethod == SendMethod.LIGHTNING && invoiceSats == 0uL && !isLnurl &&
     sparkState.isUsable && sparkState.sendableSats > 0uL
 
+/** The most the amount entry takes: what Spark can send now where it takes the amount, else the maximum shown. */
+internal fun lightningAmountLimit(shownMax: ULong, sparkState: SparkState, sparkTakesAmount: Boolean): ULong =
+    if (sparkTakesAmount) sparkState.sendableSats else shownMax
+
 /**
  * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount of at least a
  * sat, so a withdrawal under a sat, or a fixed amount with a sub-sat part, waits for the node's channels. A running
@@ -820,8 +824,11 @@ fun SendSheet(
                         syncNodeVariant = syncNodeVariant,
                         balances = LocalBalances.current.let { balances ->
                             balances.copy(
-                                maxSendLightningSats = sparkState.sendableSats.takeIf { sparkTakesAmount }
-                                    ?: balances.maxSendLightningSats,
+                                maxSendLightningSats = lightningAmountLimit(
+                                    shownMax = balances.maxSendLightningSats,
+                                    sparkState = sparkState,
+                                    sparkTakesAmount = sparkTakesAmount,
+                                ),
                             )
                         },
                         onBack = {

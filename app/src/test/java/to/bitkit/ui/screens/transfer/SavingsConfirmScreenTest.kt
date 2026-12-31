@@ -118,7 +118,7 @@ class SavingsConfirmScreenTest {
     }
 
     @Test
-    fun `a drag under way when the fee changes starts over`() {
+    fun `a swipe approves the fee that is shown when it is released`() {
         val uiState = mutableStateOf(state(sparkFeeSats = SPARK_FEE - 1uL))
         val swipes = mutableListOf<Pair<ULong, ULong?>>()
         setContent(uiState, onSwipeConfirm = { sats, fee -> swipes.add(sats to fee) })
@@ -129,11 +129,7 @@ class SavingsConfirmScreenTest {
         composeRule.waitForIdle()
         release()
         composeRule.waitForIdle()
-        assertEquals(emptyList(), swipes, "a swipe approved a fee shown after it began")
 
-        drag(steps = 15)
-        release()
-        composeRule.waitForIdle()
         assertEquals(listOf<Pair<ULong, ULong?>>(SPARK_SATS to SPARK_FEE), swipes)
     }
 

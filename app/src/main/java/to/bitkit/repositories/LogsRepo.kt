@@ -21,6 +21,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toBase64
 import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.NodeChannels
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.NodeRecord
@@ -382,6 +383,8 @@ private data class SupportNodeSnapshot(
     val savedSpendingFoundAt: Long?,
     val firstSparkSats: String?,
     val firstSparkReadAt: Long?,
+    val firstSparkReading: FirstSparkReading?,
+    val savedSparkSats: String?,
     val estimatedNodeSats: String?,
     val isEstimateAbove1000Sats: Boolean?,
     val channels: NodeChannels?,
@@ -393,6 +396,8 @@ private fun NodeRecord.toSnapshot() = SupportNodeSnapshot(
     savedSpendingFoundAt = spending?.foundAt,
     firstSparkSats = spending?.sparkSats?.toString(),
     firstSparkReadAt = spending?.sparkReadAt,
+    firstSparkReading = spending?.sparkReading,
+    savedSparkSats = spending?.savedSparkSats?.toString(),
     estimatedNodeSats = spending?.estimatedNodeSats?.toString(),
     isEstimateAbove1000Sats = spending?.estimatedNodeSats?.let { it > NODE_MONEY_SIGN_SATS },
     channels = channels,

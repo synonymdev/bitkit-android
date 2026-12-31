@@ -387,7 +387,7 @@ class TransferRepoTest : BaseUnitTest() {
         whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
         whenever(blocktankRepo.getOrder(ID_ORDER)).thenReturn(Result.success(order))
         whenever { activityService.closedChannelFundings() }
-            .thenReturn(mapOf(OnchainOutpoint(ID_FUNDING, 1u) to ID_CHANNEL))
+            .thenReturn(mapOf(OnchainOutpoint(ID_FUNDING.uppercase(), 1u) to ID_CHANNEL))
 
         assertTrue(sut.syncTransferStates().isSuccess)
 

@@ -39,15 +39,22 @@ class NodeRecordRepo @Inject constructor(
     /** The backup server is asked once per start of the app: while it does not answer, the next start asks again. */
     private val hasAskedForChannels = AtomicBoolean(false)
 
-    /** Records the paid orders that have no channel, once. [openTransfers] are the ones that did not settle yet. */
+    /**
+     * Records the paid orders that have no channel. [openTransfers] are the ones that did not settle yet. A merge with
+     * the backup of another phone can bring more of them later, which are added.
+     */
     suspend fun recordOrders(openTransfers: List<TransferEntity>) = withContext(bgDispatcher) {
-        if (cacheStore.data.first().nodeRecord?.paidOrdersWithoutChannel != null) return@withContext
         val orders = coreService.blocktank.orders()
         val withChannel = orders.filter { it.channel != null }.map { it.id }.toSet()
         val paid = orders.filter { it.state2 == BtOrderState2.PAID }.map { it.id }
         val transferred = openTransfers.filter { it.channelId == null }.mapNotNull { it.lspOrderId }
         val withoutChannel = (paid + transferred).distinct().filterNot { it in withChannel }
-        write { if (it.paidOrdersWithoutChannel == null) it.copy(paidOrdersWithoutChannel = withoutChannel) else it }
+        val recorded = cacheStore.data.first().nodeRecord?.paidOrdersWithoutChannel
+        if (recorded != null && recorded.containsAll(withoutChannel)) return@withContext
+        write {
+            val known = it.paidOrdersWithoutChannel.orEmpty()
+            it.copy(paidOrdersWithoutChannel = known.union(withoutChannel).toList())
+        }
     }
 
     /** Records the channels the node still had, once its backup can be listed. It waits for nothing. */
@@ -86,7 +93,8 @@ internal fun countChannels(
     closedFundings: Set<OnchainOutpoint>,
     blocktankFundingTxids: Set<String>,
 ): NodeChannels {
-    val open = names.map(::channelFundingOf).filterNot { it != null && it in closedFundings }
+    val closed = closedFundings.map { it.copy(txid = it.txid.lowercase()) }.toSet()
+    val open = names.map(::channelFundingOf).filterNot { it != null && it in closed }
     return NodeChannels(
         entries = names.size,
         open = open.size,

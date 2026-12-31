@@ -369,6 +369,18 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that failed on the phone before Spark was asked says nothing of Spark`() = test {
+        whenever(cacheStore.data).thenReturn(flow { error("store busy") })
+        val sut = createSut()
+
+        assertTrue(sut.start(0).isFailure)
+
+        verifyBlocking(sparkService, never()) { connect(any(), any()) }
+        assertTrue(sut.state.value.hasStartFailed)
+        assertFalse(sut.state.value.hasFailedOnline)
+    }
+
+    @Test
     fun `a failed start is flagged until the next start begins`() = test {
         val retryConnects = CompletableDeferred<Unit>()
         whenever { sparkService.connect(0) }

@@ -71,6 +71,7 @@ import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.BalanceState
 import to.bitkit.models.CloseToSavings
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.Network
 import to.bitkit.models.NodeLifecycleState
@@ -362,6 +363,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `the Spending of an earlier version is recorded before a number is shown, and never replaced`() = test {
         val order = mutableListOf<ULong?>()
+        val spark = MutableStateFlow(SparkState(isSupported = true))
         keepCache(AppCacheData(balance = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)))
         val guess = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)
         val dropped = guess.copy(totalLightningSats = 0uL)
@@ -372,7 +374,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         // Three starts without an answer of Spark, the last one online
         repeat(3) {
-            sut = createSut()
+            sut = createSut(spark = sparkRepoWith(spark))
             sut.syncBalances()
         }
 
@@ -386,9 +388,12 @@ class WalletRepoTest : BaseUnitTest() {
             Result.success(read),
             Result.success(read.copy(sparkSpendingSats = 10uL)),
         )
-        repeat(2) { sut.syncBalances() }
+        for (sats in listOf(90_000uL, 10uL)) {
+            spark.value = newSpark(sats)
+            sut.syncBalances()
+        }
 
-        val record = SavedSpending(120_000uL, FOUND_AT, sparkSats = 90_000uL, sparkReadAt = FOUND_AT + 500)
+        val record = SavedSpending(120_000uL, FOUND_AT, 90_000uL, FOUND_AT + 500, FirstSparkReading.BALANCE)
         assertEquals(record, cached.nodeRecord?.spending)
         assertEquals(30_000uL, record.estimatedNodeSats)
     }
@@ -406,6 +411,42 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(120_000uL, sut.balanceState.value.totalLightningSats)
         // It can be a channel's
         assertEquals(0uL, sut.balanceState.value.maxSendLightningSats)
+    }
+
+    @Test
+    fun `the record tells how Spark's first number was read, and only its own balance makes an estimate`() = test {
+        val cases = listOf(
+            SparkState() to Triple(FirstSparkReading.UNSUPPORTED, null, null),
+            newSpark(90_000uL).copy(isExiting = true) to Triple(FirstSparkReading.DURING_EXIT, 90_000uL, null),
+            newSpark(90_000uL) to Triple(FirstSparkReading.BALANCE, 90_000uL, 30_000uL),
+        )
+        val known = BalanceState(sparkSpendingSats = 0uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(known))
+
+        for ((state, expected) in cases) {
+            keepCache(AppCacheData(balance = BalanceState(totalLightningSats = 120_000uL)))
+            sut = createSut(spark = sparkRepoWith(MutableStateFlow(state)))
+            sut.syncBalances()
+
+            val found = requireNotNull(cached.nodeRecord?.spending)
+            assertEquals(expected, Triple(found.sparkReading, found.sparkSats, found.estimatedNodeSats))
+        }
+    }
+
+    @Test
+    fun `Spark's part that an earlier build saved goes into the record, and is not written again`() = test {
+        val saved = json.decodeFromString<BalanceState>("""{"totalLightningSats":120000,"sparkBalanceSats":70000}""")
+        val shown = BalanceState(totalLightningSats = 120_000uL)
+        keepCache(AppCacheData(balance = saved))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(shown))
+        sut = createSut(spark = sparkRepoWith(MutableStateFlow(SparkState(isSupported = true))))
+
+        sut.syncBalances()
+
+        assertTrue(saved.isSpendingGuessed)
+        assertEquals(SavedSpending(120_000uL, FOUND_AT, savedSparkSats = 70_000uL), cached.nodeRecord?.spending)
+        assertEquals(50_000uL, cached.nodeRecord?.spending?.estimatedNodeSats)
+        assertFalse("sparkBalanceSats" in json.encodeToString(cached.balance))
     }
 
     @Test

@@ -1074,7 +1074,7 @@ class ActivityService(
 
     /** The funding outputs of the closed channels on record, with their channel ids. */
     suspend fun closedChannelFundings(): Map<OnchainOutpoint, String> = closedChannels(SortDirection.DESC)
-        .associate { OnchainOutpoint(it.fundingTxoTxid, it.fundingTxoIndex) to it.channelId }
+        .associate { OnchainOutpoint(it.fundingTxoTxid.lowercase(), it.fundingTxoIndex) to it.channelId }
 
     /** The newest received on-chain payments of [walletId]. */
     suspend fun newestReceivedOnchain(walletId: String = defaultWalletId): List<OnchainActivity> =

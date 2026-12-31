@@ -362,7 +362,11 @@ class SparkRepo @Inject constructor(
             restoreSentDeposits()
             val isExiting = exitStore(walletIndex).isActive()
             _state.update { it.copy(isExiting = isExiting) }
-            val connected = sparkService.connect(walletIndex, isExiting)
+            // Only this asks Spark: a failure of the local steps around it says nothing of Spark
+            val connected = runSuspendCatching { sparkService.connect(walletIndex, isExiting) }.onFailure {
+                val isOnline = connectivityRepo.isOnline.value == ConnectivityState.CONNECTED
+                _state.update { it.copy(hasFailedOnline = it.hasFailedOnline || isOnline) }
+            }.getOrThrow()
             importRestoredExitState(walletIndex)
             // The SDK starts syncing inside build(), before the listener exists, so its first Synced can be missed. A
             // sync that never reached Spark still returns, so only one that did may drop an unlisted withdrawal.
@@ -379,10 +383,7 @@ class SparkRepo @Inject constructor(
             }
         }.onFailure {
             Logger.error("Failed to start Spark wallet", it, context = TAG)
-            val isOnline = connectivityRepo.isOnline.value == ConnectivityState.CONNECTED
-            _state.update { state ->
-                state.copy(hasStartFailed = true, hasFailedOnline = state.hasFailedOnline || isOnline)
-            }
+            _state.update { state -> state.copy(hasStartFailed = true) }
         }
     }
 
@@ -3438,7 +3439,7 @@ data class SparkState(
     val hasReadState: Boolean = false,
     /** The last start failed; the next start clears it when it begins. */
     val hasStartFailed: Boolean = false,
-    /** A start failed in this run of the app while the phone was online: Spark was asked and gave no answer. */
+    /** Connecting failed in this run of the app while the phone was online: Spark was asked and gave no answer. */
     val hasFailedOnline: Boolean = false,
     /** What Spark read, which sends and withdrawals use. */
     val balanceSats: ULong = 0uL,

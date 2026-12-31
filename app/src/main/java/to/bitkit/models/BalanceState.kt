@@ -1,8 +1,11 @@
 package to.bitkit.models
 
 import androidx.compose.runtime.Stable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
+@OptIn(ExperimentalSerializationApi::class)
 @Stable
 @Serializable
 data class BalanceState(
@@ -23,6 +26,12 @@ data class BalanceState(
      * whose total can hold money of its Lightning node, until Spark was read once.
      */
     val sparkSpendingSats: ULong? = null,
+    /**
+     * What some earlier builds saved as Spark's part of [totalLightningSats]. Only read, for the record of the node:
+     * it is never set, shown or counted.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val sparkBalanceSats: ULong? = null,
     /** Spark's part of [balanceInTransferToSpending]. */
     val sparkPendingDepositSats: ULong? = null,
     /** The sweeps of closed channels an earlier version knew. They only tell that a payment is a transfer. */

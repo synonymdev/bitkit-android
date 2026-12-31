@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
@@ -45,7 +46,7 @@ class CacheStoreTest : BaseUnitTest() {
     @Test
     fun `what the node left survives a restart and leaves the phone in no backup`() = test {
         val record = NodeRecord(
-            spending = SavedSpending(totalSats = 9uL, foundAt = 1L, sparkSats = 4uL, sparkReadAt = 2L),
+            spending = SavedSpending(9uL, foundAt = 1L, 4uL, 2L, FirstSparkReading.DURING_EXIT, savedSparkSats = 3uL),
             channels = NodeChannels(entries = 4, open = 3, notBlocktank = 2, unknownOrigin = 1),
             paidOrdersWithoutChannel = listOf("order"),
         )

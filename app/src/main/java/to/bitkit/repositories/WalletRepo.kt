@@ -51,6 +51,7 @@ import to.bitkit.models.AddressModel
 import to.bitkit.models.BalanceState
 import to.bitkit.models.Bolt11
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeRecord
@@ -784,7 +785,7 @@ class WalletRepo @Inject constructor(
                 val savings = if (showsSaved && saved != null) saved.totalOnchainSats else balance.totalOnchainSats
                 data.copy(
                     balance = balance.copy(totalOnchainSats = savings),
-                    nodeRecord = data.recordWithSpending()?.withSparkSats(balance.sparkSpendingSats),
+                    nodeRecord = data.recordWithSpending()?.withFirstReading(sparkRepo.state.value),
                 )
             }
         }.onFailure { Logger.warn("Could not save the balances", it, context = TAG) }
@@ -802,14 +803,29 @@ class WalletRepo @Inject constructor(
     private fun AppCacheData.recordWithSpending(): NodeRecord? {
         val saved = balance?.takeIf { it.isSpendingGuessed }
         if (saved == null || nodeRecord?.spending != null) return nodeRecord
-        val spending = SavedSpending(saved.totalLightningSats, foundAt = clock.now().epochSeconds)
+        val spending = SavedSpending(
+            totalSats = saved.totalLightningSats,
+            foundAt = clock.now().epochSeconds,
+            savedSparkSats = saved.sparkBalanceSats,
+        )
         return (nodeRecord ?: NodeRecord()).copy(spending = spending)
     }
 
-    private fun NodeRecord.withSparkSats(sats: ULong?): NodeRecord {
-        val found = spending
-        if (sats == null || found == null || found.sparkSats != null) return this
-        return copy(spending = found.copy(sparkSats = sats, sparkReadAt = clock.now().epochSeconds))
+    /** The record with what [spark] tells first, which is nothing until it was read. */
+    private fun NodeRecord.withFirstReading(spark: SparkState): NodeRecord {
+        val found = spending?.takeIf { it.sparkReading == null } ?: return this
+        val reading = when {
+            !spark.isSupported -> FirstSparkReading.UNSUPPORTED
+            !spark.hasReadState -> return this
+            spark.isExiting -> FirstSparkReading.DURING_EXIT
+            else -> FirstSparkReading.BALANCE
+        }
+        val read = found.copy(
+            sparkSats = spark.shownBalanceSats.takeIf { reading != FirstSparkReading.UNSUPPORTED },
+            sparkReadAt = clock.now().epochSeconds,
+            sparkReading = reading,
+        )
+        return copy(spending = read)
     }
 
     private suspend fun publishBalance(balance: BalanceState, refreshHardware: Boolean = true) {

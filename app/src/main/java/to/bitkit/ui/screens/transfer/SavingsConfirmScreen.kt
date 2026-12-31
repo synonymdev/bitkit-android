@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -226,25 +225,22 @@ internal fun SavingsConfirmContent(
             // Read at swipe time, as the swipe's gesture keeps the lambda from the composition it started in.
             val swipedState by rememberUpdatedState(shownState)
             val commitSwipe by rememberUpdatedState(onSwipeConfirm)
-            // A swipe under way when the amount or the fee changes starts over, so it approves what is shown.
-            key(shownState.sparkAmount, shownState.sparkFeeSats) {
-                SwipeToConfirm(
-                    text = stringResource(R.string.lightning__transfer__swipe),
-                    loading = isLoading || shownState.isSparkFeePricing,
-                    enabled = !shownState.isSparkUnpriced && !shownState.isNothingToMove,
-                    confirmed = isLoading,
-                    color = Colors.Brand,
-                    onConfirm = {
-                        val accepted = swipedState
-                        scope.launch {
-                            acceptedState = accepted
-                            delay(300)
-                            // Spark changed since the swipe began: reset the swipe so the new fee is approved first.
-                            if (!commitSwipe(accepted.sparkAmount, accepted.sparkFeeSats)) acceptedState = null
-                        }
+            SwipeToConfirm(
+                text = stringResource(R.string.lightning__transfer__swipe),
+                loading = isLoading || shownState.isSparkFeePricing,
+                enabled = !shownState.isSparkUnpriced && !shownState.isNothingToMove,
+                confirmed = isLoading,
+                color = Colors.Brand,
+                onConfirm = {
+                    val accepted = swipedState
+                    scope.launch {
+                        acceptedState = accepted
+                        delay(300)
+                        // Spark changed since the swipe began: reset the swipe so the new fee is approved first.
+                        if (!commitSwipe(accepted.sparkAmount, accepted.sparkFeeSats)) acceptedState = null
                     }
-                )
-            }
+                }
+            )
             VerticalSpacer(16.dp)
         }
     }

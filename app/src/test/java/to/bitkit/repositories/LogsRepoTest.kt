@@ -22,6 +22,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.env.Env
 import to.bitkit.ext.fromBase64
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.NodeChannels
 import to.bitkit.models.NodeRecord
 import to.bitkit.models.SavedSpending
@@ -141,7 +142,7 @@ class LogsRepoTest {
     fun `the snapshot has what an earlier version's node may have left, as an estimate`() = runTest {
         val lightningRepo = newLightningRepo()
         val record = NodeRecord(
-            spending = SavedSpending(totalSats = 9_000uL, foundAt = 100L, sparkSats = 2_000uL, sparkReadAt = 200L),
+            spending = SavedSpending(9_000uL, foundAt = 100L, 2_000uL, 200L, FirstSparkReading.BALANCE),
             channels = NodeChannels(entries = 3, open = 2, notBlocktank = 1, unknownOrigin = 0),
             paidOrdersWithoutChannel = listOf("order"),
         )
@@ -154,6 +155,7 @@ class LogsRepoTest {
         assertEquals("100", node.getValue("savedSpendingFoundAt").jsonPrimitive.content)
         assertEquals("2000", node.getValue("firstSparkSats").jsonPrimitive.content)
         assertEquals("200", node.getValue("firstSparkReadAt").jsonPrimitive.content)
+        assertEquals("BALANCE", node.getValue("firstSparkReading").jsonPrimitive.content)
         assertEquals("7000", node.getValue("estimatedNodeSats").jsonPrimitive.content)
         assertEquals("true", node.getValue("isEstimateAbove1000Sats").jsonPrimitive.content)
         assertEquals("1", node.getValue("channels").jsonObject.getValue("notBlocktank").jsonPrimitive.content)

@@ -132,6 +132,15 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
+    fun `the amount entry takes what spark can send now, and the maximum shown where spark takes no amount`() {
+        val lower = funded.copy(balanceSats = 40_000uL)
+
+        assertEquals(lower.sendableSats, lightningAmountLimit(100_000uL, lower, sparkTakesAmount = true))
+        assertEquals(funded.sendableSats, lightningAmountLimit(0uL, funded, sparkTakesAmount = true))
+        assertEquals(30_000uL, lightningAmountLimit(30_000uL, funded, sparkTakesAmount = false))
+    }
+
+    @Test
     fun `a withdrawal spark receives skips the wait for the node`() {
         val variable = withdraw(minWithdrawable = 1_000uL, maxWithdrawable = 50_000uL)
         val fixedSubSat = withdraw(minWithdrawable = 222_538uL, maxWithdrawable = 222_538uL)
