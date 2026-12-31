@@ -60,6 +60,8 @@ import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
 import to.bitkit.ui.screens.transfer.SparkFundingContract.UiState
 import to.bitkit.ui.screens.wallets.send.HwSendRequest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.EarlierPaymentUseCase
+import to.bitkit.usecases.EarlierTransfer
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.math.roundToLong
@@ -79,6 +81,7 @@ class SparkFundingViewModel @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
     private val onchainReadiness: OnchainReadiness,
+    private val earlierPayment: EarlierPaymentUseCase,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SparkFundingViewModel"
@@ -101,6 +104,9 @@ class SparkFundingViewModel @Inject constructor(
 
     private var maxJob: Job? = null
     private var quoteJob: Job? = null
+
+    /** The earlier transfer the user chose to go on in spite of, by its txid. */
+    private var acceptedEarlierTransfer: String? = null
     private var amountJob: Job? = null
     private var retainedFundingJob: Job? = null
 
@@ -338,6 +344,12 @@ class SparkFundingViewModel @Inject constructor(
         quoteJob?.cancel()
         _uiState.update { it.copy(isSending = true) }
         viewModelScope.launch {
+            val earlier = earlierPayment.earlierTransfer(isFromSavings = shown.hwWalletId == null)
+            if (earlier != null && earlier.txid != acceptedEarlierTransfer) {
+                Logger.info("Asking about an earlier transfer", context = TAG)
+                _uiState.update { it.copy(isSending = false, earlierTransfer = earlier) }
+                return@launch
+            }
             val quote = quote().getOrElse {
                 Logger.error("Failed to re-price Spark funding at swipe", it, context = TAG)
                 toastQuoteError()
@@ -395,6 +407,14 @@ class SparkFundingViewModel @Inject constructor(
             )
         }
     }
+
+    fun onTransferAnyway() {
+        acceptedEarlierTransfer = _uiState.value.earlierTransfer?.txid ?: return
+        _uiState.update { it.copy(earlierTransfer = null) }
+        onConfirm()
+    }
+
+    fun onDismissEarlierTransfer() = _uiState.update { it.copy(earlierTransfer = null) }
 
     /** Hands the deposit the hardware wallet broadcast in [txid] to Spark, as [send] does for Savings. */
     fun onHwBroadcast(txid: String, amountSats: ULong) {
@@ -724,6 +744,8 @@ interface SparkFundingContract {
         val hasWaited: Boolean = false,
         /** The amount of the hardware wallet's retained transfer that a Retry would send again, or null. */
         val retainedRetrySats: Long? = null,
+        /** The earlier transfer that waits for the user's answer before this one is sent. */
+        val earlierTransfer: EarlierTransfer? = null,
     ) {
         /** The most the number pad takes: today's maximum, or a retained amount above it, fundable when signed. */
         val inputCapSats: Long get() = maxOf(maxSats, retainedRetrySats ?: 0L)

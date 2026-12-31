@@ -52,6 +52,7 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.Display
+import to.bitkit.ui.components.EarlierTransferDialog
 import to.bitkit.ui.components.FeeInfo
 import to.bitkit.ui.components.HorizontalSpacer
 import to.bitkit.ui.components.MoneyMSB
@@ -82,6 +83,7 @@ fun SpendingConfirmScreen(
     onLearnMoreClick: () -> Unit = {},
     onSent: () -> Unit = {},
     onFundingPending: (OnchainSendAttempt) -> Unit = {},
+    onViewActivity: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val currency = currencyViewModel
@@ -101,6 +103,22 @@ fun SpendingConfirmScreen(
                 else -> Unit
             }
         }
+    }
+
+    state.earlierTransfer?.let { earlier ->
+        val view = earlier.attempt?.let { attempt -> { onFundingPending(attempt) } }
+            ?: earlier.activityId?.let { id -> { onViewActivity(id) } }
+        EarlierTransferDialog(
+            transfer = earlier,
+            onView = view?.let {
+                {
+                    viewModel.onDismissEarlierTransfer()
+                    it()
+                }
+            },
+            onTransferAnyway = viewModel::onTransferAnyway,
+            onCancel = viewModel::onDismissEarlierTransfer,
+        )
     }
 
     Box {
