@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -70,6 +71,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import org.lightningdevkit.ldknode.Event
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
@@ -3892,6 +3894,14 @@ class PaykitWalletService @Inject constructor(
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
                     besideFeed(wallet, "send what waits for contacts") { flush(wallet) }
+                }
+            }
+            // A request's proof can have been read before its payment was recorded, and the next read can be a
+            // while off. Payments that come during a read share the next one.
+            launch {
+                besideFeed(wallet, "follow received payments") {
+                    lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentReceived>()
+                        .collect { feedReads.trySend(Unit) }
                 }
             }
             awaitSignIn()

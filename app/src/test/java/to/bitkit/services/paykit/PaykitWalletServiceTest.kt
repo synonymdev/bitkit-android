@@ -122,6 +122,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.lightningdevkit.ldknode.Event
 import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
@@ -352,7 +353,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val pubkyService = mock<PubkyService>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-    private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
+    private val nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
+    private val lightningRepo = mock<LightningRepo> {
+        on { lightningState } doReturn nodeState
+        on { nodeEvents } doReturn this@PaykitWalletServiceTest.nodeEvents
+    }
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val storeBackups = mock<PaykitStoreBackups>()
@@ -893,6 +898,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
 
         service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        verifyBlocking(wallet) { receive() }
+    }
+
+    @Test
+    fun `a received payment has the feed read at once, and many together share the read`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet)
+
+        repeat(5) { nodeEvents.emit(Event.PaymentReceived(null, "hash$it", 1_000uL, emptyList())) }
         runCurrent()
 
         verifyBlocking(wallet) { receive() }
