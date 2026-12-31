@@ -543,7 +543,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertNull(state().lastSyncAt)
 
         advance(1.seconds)
-        assertEquals(3, count("sync"))
+        assertEquals(listOf("open", "sync", "sync", "sync", "scan", "sync"), calls)
         assertTrue(state().isFirstSyncOver)
     }
 
