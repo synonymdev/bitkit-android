@@ -148,7 +148,14 @@ class VssBackupClientTest : BaseUnitTest() {
             assertEquals(7, sut.deleteAllKeys().getOrNull())
         }
         val names = listOf(
-            "ACTIVITY", "WALLET", "USDT_RECOVERY", "SETTINGS", "WIDGETS", "METADATA", "SPARK_EXIT", "BLOCKTANK",
+            "ACTIVITY",
+            "WALLET",
+            "USDT_RECOVERY",
+            "SETTINGS",
+            "WIDGETS",
+            "METADATA",
+            "SPARK_EXIT",
+            "BLOCKTANK",
         )
         assertEquals(names.map { "vssDelete" to it }, calls)
     }
