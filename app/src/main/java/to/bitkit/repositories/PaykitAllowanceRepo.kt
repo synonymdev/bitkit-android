@@ -83,6 +83,7 @@ sealed class PaykitAllowanceError(message: String) : AppError(message) {
     data object ContactNotLinked : PaykitAllowanceError("The contact has no linked Paykit identity")
     data object Unavailable : PaykitAllowanceError("The allowance is unavailable")
     data object PaymentAlreadyRecorded : PaykitAllowanceError("A payment for this request is already in progress")
+    data object AttemptEnded : PaykitAllowanceError("The attempt to pay this request ended before anything was sent")
     data object PaymentListPending : PaykitAllowanceError("The payee has not published a new payment list yet")
     data object LedgerBehind : PaykitAllowanceError("The allowance ledger is behind one this wallet has read")
 }
@@ -770,7 +771,8 @@ class PaykitAllowanceRepo @Inject constructor(
 
     /**
      * Reports a manual payment of a request to the allowance ledger; returns the attempt id or null when no ledger
-     * applies. Fails with [PaykitAllowanceError.PaymentAlreadyRecorded] while another attempt for the request is live.
+     * applies. Fails with [PaykitAllowanceError.PaymentAlreadyRecorded] while another attempt for the request is live,
+     * and with [PaykitAllowanceError.AttemptEnded] when this one ended meanwhile. Nothing may be sent then.
      */
     suspend fun beginManualPayment(
         request: PaykitPaymentRequest,
@@ -778,7 +780,8 @@ class PaykitAllowanceRepo @Inject constructor(
         paymentHash: String?,
     ): Result<String?> = executor.beginManualPayment(request, paymentEndpointIdentifier, paymentHash)
 
-    suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String) =
+    /** See [PaykitAllowanceExecutor.manualLightningPaymentSent]. */
+    suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String): Boolean =
         executor.manualLightningPaymentSent(attemptId, paymentHash)
 
     suspend fun manualLightningPaymentRefused(attemptId: String) = executor.manualLightningPaymentRefused(attemptId)

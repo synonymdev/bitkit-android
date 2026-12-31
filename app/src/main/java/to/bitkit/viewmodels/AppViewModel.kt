@@ -8188,7 +8188,8 @@ class AppViewModel @Inject constructor(
 
     /**
      * Reports a manual payment of an incoming request to the allowance ledger, so an allowance never pays the same
-     * request again. Only a payment the ledger already holds stops this one; any other ledger failure is logged.
+     * request again. Only a payment the ledger already holds and an attempt that ended meanwhile stop this one; any
+     * other ledger failure is logged.
      */
     private suspend fun beginManualAllowancePayment(
         request: PaykitPaymentRequest?,
@@ -8204,6 +8205,7 @@ class AppViewModel @Inject constructor(
         return paykitAllowanceRepo.beginManualPayment(request, endpointIdentifier, paymentHash)
             .recoverCatching {
                 if (it is PaykitAllowanceError.PaymentAlreadyRecorded) throw it
+                if (it is PaykitAllowanceError.AttemptEnded) throw it
                 Logger.warn("Failed to report a manual payment to the allowance ledger", it, context = TAG)
                 null
             }
@@ -9279,20 +9281,25 @@ class AppViewModel @Inject constructor(
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
         // The node's payment events settle this attempt by hash, like an automatic one.
-        allowanceAttemptId?.let { paykitAllowanceRepo.manualLightningPaymentSent(it, paymentHash) }
+        val hasAttemptFailed = allowanceAttemptId
+            ?.let { paykitAllowanceRepo.manualLightningPaymentSent(it, paymentHash) } == true
 
-        var authorizationError: Throwable? = null
+        var authorizationError: Throwable? = PaykitAllowanceError.AttemptEnded.takeIf { hasAttemptFailed }
         // A request's authorization has no side effects, so it is checked again right before submission.
-        val result = sendLightning(
-            decodedInvoice.bolt11,
-            paymentAmount,
-            incomingPaymentRequest?.submissionDeadline(paymentTerms),
-            rechecksAtSubmission = incomingPaymentRequest != null,
-        ) {
-            authorizationError = incomingPaymentRequest?.let {
-                paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
+        val result = if (hasAttemptFailed) {
+            Result.failure(PaymentAbortedBeforeSend())
+        } else {
+            sendLightning(
+                decodedInvoice.bolt11,
+                paymentAmount,
+                incomingPaymentRequest?.submissionDeadline(paymentTerms),
+                rechecksAtSubmission = incomingPaymentRequest != null,
+            ) {
+                authorizationError = incomingPaymentRequest?.let {
+                    paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
+                }
+                authorizationError == null
             }
-            authorizationError == null
         }
         // A refusal ends the request only when nothing left: a Spark resend refused after an earlier try stays pending.
         val sentNothing = result.exceptionOrNull()?.let { error ->

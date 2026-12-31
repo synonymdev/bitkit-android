@@ -2175,6 +2175,57 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.SUCCEEDED)), recordedOutcomes)
     }
 
+    @Test
+    fun `a reconciliation knows no outcome of a payment in progress`() = test {
+        sut.activate(identity)
+        sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow()
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(MANUAL_ATTEMPT_ID, PaymentExecutionStatus.SUBMITTED)),
+            requiresReconciliation = true,
+        )
+        reconciliations.clear()
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), reconciliations.single().outcomes)
+        assertEquals(Stage.SUBMITTED, sut.localState(identity).journal.single().stage)
+    }
+
+    @Test
+    fun `a manual payment settled as failed before it is saved as sending is stopped`() = test {
+        sut.activate(identity)
+        whenever(sdk.beginPaymentExecution(any(), any())).doSuspendableAnswer {
+            sut.updateLocalState(identity) { state ->
+                state.copy(journal = state.journal.map { it.copy(stage = Stage.FAILED) })
+            }
+            PaymentAttemptDecision.Ready(
+                fixtures.attemptRecord(
+                    MANUAL_ATTEMPT_ID,
+                    mode = PaymentExecutionMode.MANUAL,
+                    allowanceId = null,
+                    status = PaymentExecutionStatus.SUBMITTED,
+                ),
+            )
+        }
+
+        val result = sut.beginManualPayment(fixtures.paymentRequest(), fixtures.onchainIdentifier)
+
+        assertIs<PaykitAllowanceError.AttemptEnded>(result.exceptionOrNull())
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+    }
+
+    @Test
+    fun `a manual lightning payment settled as failed is not sent`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.lightningPaymentSettled(PAYMENT_HASH, succeeded = false)
+
+        assertTrue(sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH))
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+    }
+
     // endregion
 
     // region Manual payments
