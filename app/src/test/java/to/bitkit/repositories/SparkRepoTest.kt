@@ -349,7 +349,8 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `only a start that failed online says that Spark gave no answer, and it stays so`() = test {
-        whenever { sparkService.connect(any(), any()) }.thenThrow(IllegalStateException("no answer"))
+        whenever { sparkService.connect(any(), any()) }
+            .thenAnswer { throw SparkError.ConnectFailed(IOException("no answer")) }
         val sut = createSut()
 
         for (state in listOf(ConnectivityState.DISCONNECTED, ConnectivityState.CONNECTING)) {
@@ -370,14 +371,35 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a start that failed on the phone before Spark was asked says nothing of Spark`() = test {
-        whenever(cacheStore.data).thenReturn(flow { error("store busy") })
-        val sut = createSut()
-
+        val busy = mock<CacheStore> { on { data } doReturn flow { error("store busy") } }
+        val sut = createSut(cacheStore = busy)
         assertTrue(sut.start(0).isFailure)
-
         verifyBlocking(sparkService, never()) { connect(any(), any()) }
         assertTrue(sut.state.value.hasStartFailed)
         assertFalse(sut.state.value.hasFailedOnline)
+
+        for (refusal in listOf(SparkError.WipeInProgress(), ServiceError.MnemonicNotFound())) {
+            whenever { sparkService.connect(any(), any()) }.thenAnswer { throw refusal }
+            val refused = createSut()
+            assertTrue(refused.start(0).isFailure)
+            assertTrue(refused.state.value.hasStartFailed)
+            assertFalse(refused.state.value.hasFailedOnline, "$refusal")
+        }
+    }
+
+    @Test
+    fun `a first read that fails after the connect says that Spark gave no answer only while online`() = test {
+        whenever { sparkService.listUnclaimedDeposits() }.thenThrow(IllegalStateException("no answer"))
+        val sut = createSut()
+
+        connectivity.value = ConnectivityState.DISCONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertFalse(sut.state.value.hasFailedOnline)
+
+        connectivity.value = ConnectivityState.CONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
+        assertFalse(sut.state.value.hasReadState)
     }
 
     @Test
