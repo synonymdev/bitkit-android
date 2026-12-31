@@ -10,6 +10,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -75,6 +76,14 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val coreService = mock<CoreService> { on { activity } doReturn activityService }
     private val proofStore = mock<PaykitPaymentProofStore>()
+    private var wipes = 0
+    private val lightningRepo = mock<LightningRepo> {
+        on { notWipedSinceNow() } doAnswer {
+            val before = wipes
+            val isSameWallet = { wipes == before }
+            isSameWallet
+        }
+    }
     private lateinit var sut: OnchainOpenPaymentsRepo
 
     @Before
@@ -91,8 +100,15 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     /** The repo as the app has it after a restart: the same cache, nothing in memory. */
-    private fun repo() = OnchainOpenPaymentsRepo(testDispatcher, wallet, attemptStore, proofStore, coreService, cache)
-        .also { it.sparkExit = { exit } }
+    private fun repo() = OnchainOpenPaymentsRepo(
+        testDispatcher,
+        wallet,
+        attemptStore,
+        proofStore,
+        coreService,
+        cache,
+        lightningRepo,
+    ).also { it.sparkExit = { exit } }
 
     private fun entry(
         txid: String,
@@ -344,6 +360,20 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         }
 
         sut.refresh()
+
+        assertEquals(emptyList(), cache.data.first().openPayments)
+    }
+
+    @Test
+    fun `a read that a wipe overtook writes nothing, also when no copy was stored before it`() = test {
+        entries += entry("aa")
+        whenever { wallet.pendingBroadcasts() }.doSuspendableAnswer {
+            wipes++
+            cache.reset()
+            entries.toList()
+        }
+
+        assertEquals(emptyList(), listed())
 
         assertEquals(emptyList(), cache.data.first().openPayments)
     }

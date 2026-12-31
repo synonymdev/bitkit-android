@@ -1097,9 +1097,10 @@ class LightningRepo @Inject constructor(
 
     /**
      * Answers whether the app still has the wallet of now. A change of the address types asks it before each write: a
-     * wipe does not wait for the change, and the types of the wiped wallet could hide coins of the next one.
+     * wipe does not wait for the change, and the types of the wiped wallet could hide coins of the next one. The list
+     * of the open payments asks it too, as it must not name a payment of the wiped wallet.
      */
-    private fun notWipedSinceNow(): () -> Boolean {
+    fun notWipedSinceNow(): () -> Boolean {
         val wipesBefore = wipeCount.get().takeUnless { isWiping }
         return { !isWiping && wipeCount.get() == wipesBefore }
     }

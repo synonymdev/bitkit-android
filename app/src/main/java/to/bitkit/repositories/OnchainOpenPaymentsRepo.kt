@@ -89,6 +89,7 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private val proofStore: PaykitPaymentProofStore,
     private val coreService: CoreService,
     private val cacheStore: CacheStore,
+    private val lightningRepo: LightningRepo,
 ) {
     companion object {
         private const val TAG = "OnchainOpenPaymentsRepo"
@@ -130,6 +131,8 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     /** Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. */
     suspend fun refresh() = withContext(bgDispatcher) {
         turn.withLock {
+            // Taken before anything is read: a wipe does not wait for this
+            val isSameWallet = lightningRepo.notWipedSinceNow()
             val stored = cacheStore.data.first().openPayments
             val journal = runSuspendCatching { attemptStore.current() }
                 .onFailure { Logger.warn("Failed to read the open send: ${redacted(it)}", context = TAG) }
@@ -142,10 +145,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                 .getOrNull()
             val read = if (entries != null && journal.isSuccess) read(entries, attempt) else kept(stored, attempt)
             val payments = read.map { payment -> payment.withStored(stored.filter { it.isOf(payment.txids) }) }
-            // A wipe that came in between has cleared the copy, and it stays cleared
+            // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
             cacheStore.update { data ->
-                isCurrent = data.openPayments == stored
+                isCurrent = isSameWallet() && data.openPayments == stored
                 if (!isCurrent) return@update data
                 data.copy(openPayments = payments.map { StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise) })
             }
