@@ -141,7 +141,9 @@ class SendFeeViewModel @Inject constructor(
             return false
         }
 
-        if (satsPerVByte > maxSatsPerVByte) {
+        // A rate the wallet asks for can always be chosen; a balance that cannot pay it is told by the send
+        val named = sendUiState.minFeeRate?.coerceAtMost(MAX_VALUE.toULong())?.toUInt() ?: 0u
+        if (satsPerVByte > maxOf(maxSatsPerVByte, named)) {
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
                 title = context.getString(R.string.wallet__max_possible_fee_rate),

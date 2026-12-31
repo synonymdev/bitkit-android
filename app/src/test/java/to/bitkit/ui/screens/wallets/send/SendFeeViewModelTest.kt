@@ -154,6 +154,20 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a rate the wallet asked for can be chosen above the limit, and none above that rate`() = test {
+        // The balance leaves 20,000 sats, which is 20 sat/vB
+        sut.init(createSendUiState(amount = 80_000uL).copy(minFeeRate = 45uL))
+        assertEquals("45", sut.uiState.value.input)
+        sut.validateCustomFee()
+        assertTrue(sut.uiState.value.shouldContinue == true)
+
+        sut.onKeyPress("4")
+        sut.onKeyPress("6")
+        sut.validateCustomFee()
+        assertTrue(sut.uiState.value.shouldContinue == false)
+    }
+
+    @Test
     fun `validateCustomFee should return false when fee is below minimum rate`() = test {
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)
