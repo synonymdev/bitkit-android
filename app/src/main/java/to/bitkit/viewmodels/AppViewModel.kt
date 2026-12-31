@@ -592,7 +592,11 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var paidAnyway: EarlierPaymentAnswer? = null
 
-    /** The send of everything that left out the coins of the payment it was to replace, so it cannot replace it. */
+    /** The send, and the earlier payment that one prepared payment of it did not replace. */
+    @Volatile
+    private var notReplaced: Pair<Long, String>? = null
+
+    /** The send that left out the coins of the payment it was to replace, and would again, so it cannot replace it. */
     @Volatile
     private var cannotReplaceSession: Long? = null
 
@@ -7518,13 +7522,18 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Nothing was sent, as the prepared payment did not replace the earlier one. Asks again with what it can do. */
+    /**
+     * Nothing was sent, as the prepared payment did not replace the earlier one. Asks again with what it can do: with
+     * coins that are picked again, and after a second time for the same earlier payment without replacing it.
+     */
     private suspend fun askAgainToReplace(session: Long) {
         Logger.info("Asking again, the payment does not replace the earlier one", context = TAG)
+        val tried = paidAnyway?.let { session to it.question.txid }
         paidAnyway = null
-        if (_sendUiState.value.isMaxAmount) {
+        if (_sendUiState.value.isMaxAmount || (tried != null && tried == notReplaced)) {
             cannotReplaceSession = session
         } else {
+            notReplaced = tried
             refreshOnchainSendIfNeeded {
                 if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
                 _sendUiState.update { it.copy(selectedUtxos = null) }

@@ -52,6 +52,7 @@ import com.synonym.paykit.PaymentDeadline
 import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -22837,6 +22838,70 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
         assertEquals(question, sut.sendUiState.value.earlierPaymentQuestion)
         assertIs<Sheet.Send>(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a payment that twice does not replace the same earlier one is asked about without replacing`() = test {
+        val address = "bcrt1qnew"
+        val question = earlierQuestion()
+        val coins = listOf(OnchainOutpoint("11", 0u))
+        val picked = listOf(OnchainUtxo(coins.single(), 5_000uL))
+        whenever(earlierPayment.questionBefore(any(), eq(emptyList<OnchainOutpoint>()))).thenReturn(question)
+        whenever(earlierPayment.questionBefore(any(), eq(coins))).thenReturn(question.copy(isReplaced = true))
+        whenever(earlierPayment.coinsToReplace(any())).thenReturn(coins)
+        whenever(earlierPayment.onPrepared(argThat { isReplaced }, any(), any()))
+            .doSuspendableAnswer { throw EarlierPaymentNotReplacedError() }
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), any())).thenReturn(picked)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubOnchainSend(
+            address,
+            1_000u,
+            Result.success(OnchainSendOutcome.Accepted("cc", 1_000uL)),
+            beforeRecheck = {},
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = picked.toImmutableList(),
+            ),
+        )
+        swipeToPay()
+        advanceUntilIdle()
+
+        for (isReplacedNext in listOf(true, false)) {
+            sut.setSendEvent(SendEvent.PayAnyway)
+            advanceUntilIdle()
+            acceptWarnings()
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            val asked = assertNotNull(sut.sendUiState.value.earlierPaymentQuestion)
+            assertEquals(isReplacedNext, asked.isReplaced)
+        }
+
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+        verifyOnchainSendCount(2)
+    }
+
+    @Test
+    fun `an answer for one earlier payment does not count for another that is dropped meanwhile`() = test {
+        val question = earlierQuestion()
+        askedOnReview(question)
+        val other = question.copy(txid = "another", txids = persistentListOf("another"))
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(other)
+
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+
+        assertEquals(other, sut.sendUiState.value.earlierPaymentQuestion)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyOnchainSendCount(0)
     }
 
     @Test
