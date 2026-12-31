@@ -123,6 +123,12 @@ class UsdtViewModel @Inject constructor(
         }
     private var requiresPaymentContext = false
 
+    /** Asks about an earlier payment to the same contact; true while the question waits for its answer. */
+    var asksAboutEarlierPayment: (suspend () -> Boolean)? = null
+
+    /** Takes the answer of a PIN or biometric check that is for something else than the quote. */
+    private var onApproval: ((Boolean) -> Unit)? = null
+
     /** The contact's payment under review, kept while another screen covers the review. */
     var reviewedSend: SendUiState? = null
     private val _state = MutableStateFlow(UsdtSendState())
@@ -364,6 +370,8 @@ class UsdtViewModel @Inject constructor(
         _state.update { it.copy(busy = true) }
         var paymentSettings: SettingsData? = null
         try {
+            // A payment from Spending names no contact, so only this one can be to the same person
+            if (asksAboutEarlierPayment?.invoke() == true) return@launch
             readPaymentSettings { paymentSettings = it }
         } finally {
             _state.update { if (it.quote?.id == quote.id) it.copy(busy = false) else it }
@@ -394,8 +402,31 @@ class UsdtViewModel @Inject constructor(
         confirm()
     }
 
+    /** Asks for the PIN or biometrics as a payment does, for what is not the payment of the quote. */
+    fun approve(onAnswer: (Boolean) -> Unit) = viewModelScope.launch {
+        if (!_state.value.canQuote) {
+            onAnswer(false)
+            return@launch
+        }
+        var paymentSettings: SettingsData? = null
+        readPaymentSettings { paymentSettings = it }
+        val settings = paymentSettings
+        if (settings == null || !settings.requiresPaymentAuth) {
+            onAnswer(settings != null)
+            return@launch
+        }
+        onApproval = onAnswer
+        _state.update { it.copy(authenticationRequired = true) }
+    }
+
     fun authenticationVerified() {
         if (_state.value.authenticationRequired) {
+            onApproval?.let { onAnswer ->
+                onApproval = null
+                _state.update { it.copy(authenticationRequired = false) }
+                onAnswer(true)
+                return
+            }
             _state.value.spendingQuote?.let {
                 _state.update { state -> state.copy(authenticationRequired = false) }
                 sendSpending(it)
@@ -406,7 +437,14 @@ class UsdtViewModel @Inject constructor(
             send(quote)
         }
     }
-    fun cancelAuthentication() = _state.update { it.copy(authenticationRequired = false) }
+    fun cancelAuthentication() {
+        _state.update { it.copy(authenticationRequired = false) }
+        onApproval?.let { onAnswer ->
+            onApproval = null
+            onAnswer(false)
+        }
+    }
+
     fun edit() {
         spendingTracking?.cancel()
         routeRetry?.cancel()

@@ -27,11 +27,13 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.repositories.PaykitPaymentRequestError
+import to.bitkit.ui.components.EarlierPaymentDialog
 import to.bitkit.ui.components.PaymentAuthentication
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.screens.subscriptions.SubscriptionSuccess
 import to.bitkit.ui.screens.wallets.send.AutoPayOverlay
 import to.bitkit.ui.screens.wallets.send.SendFundingSourceButton
+import to.bitkit.ui.screens.wallets.send.SendRefusalDialog
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.Colors
 import to.bitkit.viewmodels.AppViewModel
@@ -87,9 +89,11 @@ fun PaykitUsdtReview(
             }
             app.sendPaykitUsdt(quote)
         }
+        viewModel.asksAboutEarlierPayment = app::asksAboutEarlierPayment
         viewModel.isSendPresented = true
         onDispose {
             viewModel.sendPayment = null
+            viewModel.asksAboutEarlierPayment = null
             viewModel.isSendPresented = false
         }
     }
@@ -118,6 +122,7 @@ fun PaykitUsdtReview(
             onDismiss = viewModel::dismissWarning
         )
     }
+    if (isCurrent) EarlierPaymentQuestionOf(uiState, app, viewModel)
     val transfer = wallet.transfers.firstOrNull { it.id == state.quote?.id }
     val initialPaymentConfirmed = send.isInitialSubscriptionPayment &&
         transfer?.status == UsdtTransferStatus.CONFIRMED
@@ -191,6 +196,28 @@ fun PaykitUsdtReview(
             AutoPayOverlay(isVisible = automaticPayment && state.busy, content = autoPayContent)
         }
     }
+}
+
+/** The question before the payment, and the approval of sending the earlier one again instead. */
+@Composable
+private fun EarlierPaymentQuestionOf(uiState: SendUiState, app: AppViewModel, viewModel: UsdtViewModel) {
+    LaunchedEffect(uiState.shouldConfirmPay) {
+        if (!uiState.shouldConfirmPay) return@LaunchedEffect
+        app.setSendEvent(SendEvent.ClearPayConfirmation)
+        viewModel.approve { isApproved ->
+            app.setSendEvent(if (isApproved) SendEvent.PayConfirmed else SendEvent.CancelPayConfirmation)
+        }
+    }
+    uiState.earlierPaymentQuestion?.let { question ->
+        EarlierPaymentDialog(
+            question = question,
+            onSendAgain = { app.setSendEvent(SendEvent.SendEarlierPaymentAgain) },
+            onView = { app.setSendEvent(SendEvent.ViewEarlierPayment) },
+            onPayAnyway = { if (app.paysUsdtAnyway()) viewModel.confirm() },
+            onCancel = { app.setSendEvent(SendEvent.DismissEarlierPayment) },
+        )
+    }
+    uiState.refusal?.let { SendRefusalDialog(it, onEvent = { event -> app.setSendEvent(event) }) }
 }
 
 /** The send this review was opened for, as it was last. One opened later, also over the review, leaves that alone. */

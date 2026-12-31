@@ -116,6 +116,7 @@ class PaykitUsdtReviewSessionTest {
         core = Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt"))
         core.`when`<String> { usdtFormatAmount(quote.amount) }.thenReturn("1.25")
         whenever { repo.quote(any(), any(), any(), any()) }.thenReturn(Result.success(quote))
+        whenever { app.asksAboutEarlierPayment() }.thenReturn(false)
         whenever { app.sendPaykitUsdt(any()) }.doSuspendableAnswer { sent.await() }
         doAnswer {
             val review = it.getArgument<Any>(0)

@@ -105,6 +105,40 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier payment is asked about before the PIN, and the quote stays for the answer`() = test {
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", UsdtDestination.ARBITRUM).join()
+        var isAsked = true
+        viewModel.asksAboutEarlierPayment = { isAsked }
+
+        viewModel.confirm().join()
+        assertFalse(viewModel.state.value.authenticationRequired || viewModel.state.value.busy)
+        assertEquals(quote, viewModel.state.value.quote)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+
+        isAsked = false
+        viewModel.confirm().join()
+        assertTrue(viewModel.state.value.authenticationRequired)
+    }
+
+    @Test
+    fun `the PIN for an earlier payment pays no quote`() = test {
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", UsdtDestination.ARBITRUM).join()
+        val answers = mutableListOf<Boolean>()
+
+        viewModel.approve { answers += it }.join()
+        assertTrue(viewModel.state.value.authenticationRequired && answers.isEmpty())
+        viewModel.cancelAuthentication()
+        viewModel.approve { answers += it }.join()
+        viewModel.authenticationVerified()
+
+        assertEquals(listOf(false, true), answers)
+        assertFalse(viewModel.state.value.authenticationRequired)
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `manual initial subscription preparation never shows automatic progress or authorizes`() = test {
         val viewModel = createViewModel()
