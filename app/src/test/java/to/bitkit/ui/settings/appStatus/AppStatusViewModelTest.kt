@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -241,6 +243,7 @@ class AppStatusViewModelTest : BaseUnitTest() {
         on { this.isActive } doReturn isActive
         on { fundingShortfallSats } doReturn shortfallSats
         on { fundingPaymentTxid } doReturn paymentTxid
+        on { isFundingPayment(anyOrNull()) } doAnswer { it.arguments[0] != null && it.arguments[0] == paymentTxid }
         on { this.funding } doReturn funding
     }
 }

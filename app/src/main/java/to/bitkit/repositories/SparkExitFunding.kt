@@ -330,6 +330,36 @@ object SparkExitMath {
         return utxos.filter { "${it.txid}:${it.vout}" !in adopted && it.txid !in chained }
     }
 
+    /**
+     * What reached an ended exit's address since: neither in its leftover nor spent by a sweep a node accepted, which
+     * a host behind the sweep's block can still list. Compared by output, as one transaction can pay the address twice.
+     */
+    fun arrivedAfterEnd(utxos: List<EsploraUtxo>, record: SparkExitRecord): List<EsploraUtxo> {
+        val sweeps = record.acceptedSweeps.map { it.txHex } +
+            listOfNotNull(record.leftoverSweep?.takeIf { it.isAccepted || it.isConfirmed }?.txHex)
+        val spent = sweeps.flatMap { SparkExitTxInputs.decode(it).orEmpty() }.map { "${it.prevTxid}:${it.vout}" }
+        val held = (record.leftover.map { "${it.txid}:${it.vout}" } + spent).toSet()
+        return utxos.filter { "${it.txid}:${it.vout}" !in held }
+    }
+
+    /**
+     * An ended exit's record with the coins that reached its address late in its leftover, which the sweep sends to
+     * savings. A sweep that is out or waits reads the whole address itself, so then nothing changes here.
+     */
+    fun withArrivedAfterEnd(record: SparkExitRecord, utxos: List<EsploraUtxo>): SparkExitRecord {
+        if (record.isActive || record.isLeftoverSweepPending) return record
+        val arrived = arrivedAfterEnd(utxos, record).map { SparkExitRecord.Leftover(it.txid, it.vout, it.value) }
+        if (arrived.isEmpty()) return record
+        // A confirmed sweep is kept to show, and what it spent is no longer leftover
+        val swept = record.leftoverSweep?.takeIf { it.isConfirmed }
+            ?.let { sweep -> sweep.txid?.let { SparkExitRecord.SweptLeftover(it, sweep.valueSats) } }
+        return record.copy(
+            leftover = if (swept != null) arrived else record.leftover + arrived,
+            sweptLeftover = record.sweptLeftover + listOfNotNull(swept),
+            leftoverSweep = null,
+        )
+    }
+
     /** The confirmed value at the funding address that is not new funding: unspent inputs and their CPFP change. */
     fun heldSats(utxos: List<EsploraUtxo>, record: SparkExitRecord): ULong {
         val fresh = newFunding(utxos, record).toSet()
@@ -415,9 +445,9 @@ object SparkExitMath {
      */
     fun fundingState(record: SparkExitRecord, utxos: List<EsploraUtxo>?): SparkExitFundingState? {
         val needed = record.fundingShortfallSats ?: return null
-        record.fundingPaymentTxid?.let { txid ->
-            val isAdopted = record.funding.any { it.txid == txid }
-            val isConfirmed = utxos?.any { it.txid == txid && it.status.confirmed } == true
+        if (record.fundingPaymentTxid != null) {
+            val isAdopted = record.funding.any { record.isFundingPayment(it.txid) }
+            val isConfirmed = utxos?.any { record.isFundingPayment(it.txid) && it.status.confirmed } == true
             if (!isAdopted && !isConfirmed) return SparkExitFundingState.Paid
         }
         val fresh = utxos?.let { newFunding(it, record) }.orEmpty()

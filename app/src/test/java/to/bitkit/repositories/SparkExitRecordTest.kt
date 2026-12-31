@@ -368,4 +368,21 @@ class SparkExitRecordTest {
         assertEquals(SparkExitEarlierAddress.Kind.KEPT_CHANGE, listed.kind)
         assertEquals(5_035uL, listed.sats)
     }
+
+    @Test
+    fun `a replaced payment and an ended exit's look round trip, and an older record reads without them`() {
+        val record = SparkExitFixtures.record(SparkExitRecord.Phase.Done).copy(
+            fundingPaymentTxid = "new",
+            fundingPaymentTxids = listOf("old", "new"),
+            addressWatchedUntil = 1_800_000_000_000L,
+            isAddressWatchOver = true,
+        )
+        assertEquals(record, SparkExitJson.decode(SparkExitJson.encode(record)))
+
+        val older = SparkExitFixtures.record(SparkExitRecord.Phase.Done).copy(fundingPaymentTxid = "old")
+        val read = SparkExitJson.decode(SparkExitJson.encode(older))
+        assertEquals(listOf("old"), read.fundingPaymentVersions)
+        assertNull(read.addressWatchedUntil)
+        assertFalse(read.isAddressWatchOver)
+    }
 }
