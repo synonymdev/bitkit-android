@@ -323,7 +323,7 @@ private fun Content(
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
                 isPayLoading = uiState.isPayLoading,
-                isRequestAvailable = uiState.isRequestAvailable,
+                isWalletReady = uiState.isWalletReady,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
@@ -363,7 +363,7 @@ private fun ContactBody(
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
     isPayLoading: Boolean,
-    isRequestAvailable: Boolean,
+    isWalletReady: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
@@ -405,14 +405,14 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (PaykitFeatureFlags.canPayWithoutRequest) {
+            if (isWalletReady && PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_coins,
                     isLoading = isPayLoading,
                     modifier = Modifier.testTag("ContactPay")
                 )
-            } else if (isRequestAvailable) {
+            } else if (isWalletReady) {
                 val requestDescription = stringResource(R.string.wallet__payment_request_request)
                 ActionButton(
                     onClick = onClickRequest,

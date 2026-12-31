@@ -4,8 +4,7 @@
     details it publishes. While it never sent one (it has not saved this wallet back), Pay says so at
     once; once both sides have saved each other it is paid privately. Requires two disposable Bitkit
     identities; the second publishes public payment endpoints and must never have had the first
-    identity saved. Needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true; with it
-    off Pay is hidden and this journey doesn't apply. One 1000 sat payment is sent at the end.
+    identity saved. One 1000 sat payment is sent at the end.
   </description>
   <actions>
     <action>On the first device, open Contacts, add the second identity by its Pubky key and save it</action>

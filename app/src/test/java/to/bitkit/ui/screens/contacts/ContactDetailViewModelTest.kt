@@ -72,19 +72,69 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request is offered once the wallet of a ring identity opened`() = test {
+    fun `a contact can be asked and paid once the wallet of a ring identity opened`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         val sut = createSut()
         advanceUntilIdle()
-        assertTrue(sut.uiState.value.isRequestAvailable)
+        assertTrue(sut.uiState.value.isWalletReady)
 
         isRingWalletPending.value = true
         advanceUntilIdle()
-        assertFalse(sut.uiState.value.isRequestAvailable)
+        assertFalse(sut.uiState.value.isWalletReady)
 
         isRingWalletPending.value = false
         advanceUntilIdle()
-        assertTrue(sut.uiState.value.isRequestAvailable)
+        assertTrue(sut.uiState.value.isWalletReady)
+    }
+
+    @Test
+    fun `pay offers nothing until the wallet of a ring identity opened`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(true)
+        isRingWalletPending.value = true
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isPayLoading)
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
+        verify(requestTargetsRepo, never()).canRequest(any())
+
+        isRingWalletPending.value = false
+        advanceUntilIdle()
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+    }
+
+    @Test
+    fun `an open request or pay sheet and a check under way end with a wallet that is not ready`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val check = CompletableDeferred<Boolean>()
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.onClickPay()
+            runCurrent()
+            isRingWalletPending.value = true
+            check.complete(false)
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.isPayLoading)
+            expectNoEvents()
+        }
+
+        isRingWalletPending.value = false
+        whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).thenReturn(true)
+        advanceUntilIdle()
+        sut.onClickPay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showRequestOrPaySheet)
+        isRingWalletPending.value = true
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showRequestOrPaySheet)
     }
 
     @Test

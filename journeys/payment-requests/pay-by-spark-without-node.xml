@@ -10,7 +10,7 @@
   </description>
   <actions>
     <action>On the payer, launch Bitkit with the node held down, wait for the wallet home screen, and confirm the Lightning node failed to start while Spark connected</action>
-    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 1000, leave Spending accepted and send the request (tag "PaymentRequestSend")</action>
+    <action>On the payee, open the payer's contact, tap Pay (tag "ContactPay"), then Request (tag "RequestOrPayRequest"), enter 1000, leave Spending accepted and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the Payment Request confirmation (tag "PaymentRequestConfirm") opens by itself with 1 000 sats, or open the request from the Home bell (tag "PaymentRequestsBell")</action>
     <action>Verify no overlay about the Lightning node covers the confirmation, tap Show Details (tag "SendConfirmToggleDetails") and verify FROM (tag "SendConfirmAssetButton") is SPENDING</action>
     <action>Swipe to pay (tag "GRAB") and verify the Bitcoin Sent screen (tag "SendSuccess") shows 1 000 within a few seconds</action>

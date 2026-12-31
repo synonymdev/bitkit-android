@@ -11,7 +11,7 @@ shows Try Again (`ContactsRetry`), which starts the wallet again, or opens Ring 
 manages the pubky.
 
 Every journey here needs a build off mainnet, which has no Dispatch: there Contacts and its screens
-show Coming Soon. The import journeys need a Ring identity.
+show Coming Soon, and so does Contact in Send. The import journeys need a Ring identity.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.
@@ -27,12 +27,10 @@ and is still cancelled by leaving the screen. Android only: iOS does not recreat
 Dynamic Type change. The font-scale change must land while the contact is resolving; record a run
 where the amount screen opened first as not proven.
 
-Both contact pay journeys need a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true on
-a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as in
-every release build today, Contact Detail shows no Pay and they do not apply.
+A contact is paid without a request from Contact Detail's Pay, Add Contact's Pay and Contact in Send.
 
 `save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint lookup
-is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest`).
+is slow, and offers Pay only once a payable endpoint is found.
 
 A pubky that isn't saved and shared no private details is paid at its public endpoints, and its review
 looks the same. A saved contact is paid there only when its apps send no private lists.
