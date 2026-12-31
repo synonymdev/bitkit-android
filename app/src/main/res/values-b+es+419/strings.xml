@@ -1277,6 +1277,10 @@
     <string name="wallet__payment_route_not_found">Bitkit no pudo encontrar una ruta Lightning para este pago.</string>
     <string name="wallet__payment_timeout">El pago agotó el tiempo de espera. Inténtelo de nuevo.</string>
     <string name="wallet__payment_unknown_required_features">Esta factura Lightning usa funciones que Bitkit aún no admite.</string>
+    <string name="wallet__raise_fee">Subir la comisión</string>
+    <string name="wallet__raise_fee_all_sent">Este pago envió todas sus monedas. Podrás subir la comisión cuando tengas otras monedas confirmadas.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Ya hiciste otro pago en su lugar. Si envías este de nuevo, se pueden completar los dos.</string>
+    <string name="wallet__raise_fee_refused">Bitkit no puede enviar este pago de nuevo ahora. Puede que aquello para lo que era haya terminado.</string>
     <string name="wallet__toast_payment_failed_description">Su pago instantáneo ha fallado. Por favor, inténtelo de nuevo.</string>
     <string name="wallet__toast_payment_failed_title">Pago fallido</string>
     <string name="wallet__toast_payment_sent_description">Su pago instantáneo se ha enviado.</string>

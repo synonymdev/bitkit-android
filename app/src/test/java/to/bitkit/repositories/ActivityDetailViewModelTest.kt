@@ -75,6 +75,7 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
             transferRepo = transferRepo,
             sparkRepo = mock(),
             rbfBoostRepo = mock(),
+            raiseFee = mock(),
         )
     }
 
@@ -97,6 +98,7 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
             transferRepo = transferRepo,
             sparkRepo = sparkRepo,
             rbfBoostRepo = mock(),
+            raiseFee = mock(),
         )
         val activity = Activity.Lightning(
             LightningActivity.create(
@@ -144,6 +146,7 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
             transferRepo = transferRepo,
             sparkRepo = sparkRepo,
             rbfBoostRepo = mock(),
+            raiseFee = mock(),
         )
         val activity = Activity.Lightning(
             LightningActivity.create(

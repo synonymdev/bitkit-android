@@ -1249,6 +1249,10 @@
     <string name="wallet__payment_route_not_found">Το Bitkit δεν μπόρεσε να βρει διαδρομή Lightning για αυτήν την πληρωμή.</string>
     <string name="wallet__payment_timeout">Το χρονικό όριο πληρωμής έληξε. Δοκιμάστε ξανά.</string>
     <string name="wallet__payment_unknown_required_features">Αυτό το τιμολόγιο Lightning χρησιμοποιεί λειτουργίες που το Bitkit δεν υποστηρίζει ακόμη.</string>
+    <string name="wallet__raise_fee">Αύξηση χρέωσης</string>
+    <string name="wallet__raise_fee_all_sent">Αυτή η πληρωμή έστειλε όλα τα νομίσματά της. Η χρέωση μπορεί να αυξηθεί μόλις έχετε άλλα επιβεβαιωμένα νομίσματα.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Έχετε ήδη κάνει άλλη πληρωμή στη θέση της. Αν στείλετε ξανά αυτήν, μπορεί να ολοκληρωθούν και οι δύο.</string>
+    <string name="wallet__raise_fee_refused">Το Bitkit δεν μπορεί να στείλει ξανά αυτή την πληρωμή τώρα. Ίσως έχει λήξει αυτό για το οποίο προοριζόταν.</string>
     <string name="wallet__toast_payment_failed_description">Η άμεση πληρωμή σου απέτυχε. Δοκίμασε ξανά.</string>
     <string name="wallet__toast_payment_failed_title">Αποτυχία πληρωμής</string>
     <string name="wallet__toast_received_transaction_replaced_description">Η εισερχόμενη συναλλαγή σου αντικαταστάθηκε από αύξηση τέλους</string>

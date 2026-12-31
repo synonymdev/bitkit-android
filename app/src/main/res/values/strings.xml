@@ -1705,6 +1705,10 @@
     <string name="wallet__payment_route_not_found">Bitkit couldn\'t find a Lightning route for this payment.</string>
     <string name="wallet__payment_timeout">Payment timed out. Please try again.</string>
     <string name="wallet__payment_unknown_required_features">This Lightning invoice uses features Bitkit does not support yet.</string>
+    <string name="wallet__raise_fee">Raise the fee</string>
+    <string name="wallet__raise_fee_all_sent">This payment sent all of its coins. Its fee can be raised once you have other confirmed coins.</string>
+    <string name="wallet__raise_fee_paid_otherwise">You already made another payment instead. If you send this one again, both can go through.</string>
+    <string name="wallet__raise_fee_refused">Bitkit cannot send this payment again right now. What it was for may have ended.</string>
     <string name="wallet__receipt_failed">Receipt failed</string>
     <string name="wallet__receipt_sending">Sending receipt</string>
     <string name="wallet__receipt_sent">Receipt sent</string>

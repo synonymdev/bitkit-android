@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +59,31 @@ class BoostTransactionContentTest {
         increaseEnabled = true,
         isFeeReady = true,
     )
+
+    @Test
+    fun boostTransactionContent_warnsOfAnotherPaymentAndOpensTheOneThatWaits() {
+        var opened: String? = null
+        composeTestRule.setContent {
+            AppThemeSurface {
+                BoostTransactionContent(
+                    onClickEdit = {},
+                    onClickUseSuggestedFee = {},
+                    onChangeAmount = {},
+                    onSwipe = {},
+                    onViewPayment = { opened = it },
+                    uiState = defaultUiState.copy(
+                        isRaise = true,
+                        isPaidOtherwise = true,
+                        blockingActivityId = "parent",
+                    ),
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.PAID_OTHERWISE).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.VIEW_PAYMENT).performClick()
+        assertEquals("parent", opened)
+    }
 
     @Test
     fun boostTransactionContent_showsWhatIsAddedAndWhyNothingCanBeSwiped() {

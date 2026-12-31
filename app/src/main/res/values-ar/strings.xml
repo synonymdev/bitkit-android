@@ -1243,6 +1243,10 @@
     <string name="wallet__payment_route_not_found">لم يتمكن Bitkit من العثور على مسار Lightning لهذه الدفعة.</string>
     <string name="wallet__payment_timeout">انتهت مهلة الدفع. حاول مرة أخرى.</string>
     <string name="wallet__payment_unknown_required_features">تستخدم فاتورة Lightning هذه ميزات لا يدعمها Bitkit بعد.</string>
+    <string name="wallet__raise_fee">رفع الرسوم</string>
+    <string name="wallet__raise_fee_all_sent">أرسلت هذه الدفعة كل عملاتها. يمكن رفع رسومها عندما تتوفر لديك عملات أخرى مؤكدة.</string>
+    <string name="wallet__raise_fee_paid_otherwise">لقد أجريت دفعة أخرى بدلًا منها. إذا أرسلت هذه الدفعة مرة أخرى، فقد تكتمل الدفعتان.</string>
+    <string name="wallet__raise_fee_refused">لا يستطيع Bitkit إرسال هذه الدفعة مرة أخرى الآن. ربما انتهى ما كانت مخصصة له.</string>
     <string name="wallet__toast_payment_failed_description">فشل دفعك الفوري. يرجى المحاولة مرة أخرى.</string>
     <string name="wallet__toast_payment_failed_title">فشل الدفع</string>
     <string name="wallet__toast_received_transaction_replaced_description">تم استبدال معاملتك المستلمة برفع الرسوم</string>

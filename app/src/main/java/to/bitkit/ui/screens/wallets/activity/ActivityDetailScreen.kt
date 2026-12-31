@@ -110,6 +110,7 @@ fun ActivityDetailScreen(
     onAssignContactClick: (String) -> Unit,
     onBackClick: () -> Unit,
     onCloseClick: () -> Unit,
+    onActivityClick: (String) -> Unit,
 ) {
     val uiState by detailViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -190,6 +191,10 @@ fun ActivityDetailScreen(
                     (item as? Activity.Onchain)?.let(detailViewModel::observePendingBoost)
                 }
                 val hasPendingBoost = pendingBoost?.collectAsStateWithLifecycle(initialValue = false)?.value == true
+                val feeRaise = remember(item, detailViewModel) {
+                    (item as? Activity.Onchain)?.let(detailViewModel::observeFeeRaise)
+                }
+                val canRaiseFee = feeRaise?.collectAsStateWithLifecycle(initialValue = false)?.value == true
                 var showAddTagSheet by remember { mutableStateOf(false) }
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
@@ -259,6 +264,7 @@ fun ActivityDetailScreen(
                         onDetachClick = { detailViewModel.detachContact() },
                         onClickBoost = detailViewModel::onClickBoost,
                         hasPendingBoost = hasPendingBoost,
+                        canRaiseFee = canRaiseFee,
                         onExploreClick = onExploreClick,
                         detailViewModel = detailViewModel,
                         isCpfpChild = isCpfpChild,
@@ -292,6 +298,7 @@ fun ActivityDetailScreen(
                     (item as? Activity.Onchain)?.let {
                         BoostTransactionSheet(
                             onDismiss = detailViewModel::onDismissBoostSheet,
+                            onViewPayment = onActivityClick,
                             item = it,
                             onSuccess = {
                                 app.toast(
@@ -370,6 +377,8 @@ private fun ActivityDetailContent(
     hideBalance: Boolean = false,
     feeRates: FeeRates? = null,
     hasPendingBoost: Boolean = false,
+    // Closed, and no server is known to have it
+    canRaiseFee: Boolean = false,
 ) {
     val isLightning = item is Activity.Lightning
     val isSent = item.isSent()
@@ -705,10 +714,18 @@ private fun ActivityDetailContent(
                     }
                 }
                 val shouldEnable = !isSparkWithdrawal && !isOpenSendCandidate &&
-                    shouldEnableBoostButton(item, isCpfpChild, isHardware, boostTxDoesExist, hasPendingBoost)
+                    shouldEnableBoostButton(
+                        item,
+                        isCpfpChild,
+                        isHardware,
+                        boostTxDoesExist,
+                        hasPendingBoost,
+                        canRaiseFee,
+                    )
                 PrimaryButton(
                     text = stringResource(
                         when {
+                            canRaiseFee && shouldEnable -> R.string.wallet__raise_fee
                             hasPendingBoost && shouldEnable -> R.string.wallet__boost_pending_title
                             hasCompletedBoost -> R.string.wallet__activity_boosted
                             else -> R.string.wallet__activity_boost
@@ -729,6 +746,7 @@ private fun ActivityDetailContent(
                         .weight(1f)
                         .testTag(
                             when {
+                                canRaiseFee && shouldEnable -> "RaiseFeeButton"
                                 shouldEnable -> "BoostButton"
                                 hasCompletedBoost -> "BoostedButton"
                                 else -> "BoostDisabled"
@@ -1062,8 +1080,10 @@ internal fun shouldEnableBoostButton(
     isHardware: Boolean,
     boostTxDoesExist: ImmutableMap<String, Boolean>,
     hasPendingBoost: Boolean,
+    canRaiseFee: Boolean = false,
 ): Boolean {
     if (isHardware) return false
+    if (canRaiseFee) return true
     if (item !is Activity.Onchain) return false
 
     val activity = item.v1

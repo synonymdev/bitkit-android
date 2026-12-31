@@ -529,6 +529,23 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a reading of now has the present records and fails without them`() = test {
+        entries += entry("aa", state = State.UNKNOWN)
+        listed()
+        entries[0] = entry("aa")
+        assertEquals(listOf(OnchainOpenPayment.State.DROPPED), sut.readNow().map { it.state })
+        assertTrue(sut.isDropped("AA"))
+        assertFalse(sut.isDropped("bb"))
+
+        attemptError = IllegalStateException("journal")
+        assertIs<OnchainOpenPaymentsUnreadable>(runCatching { sut.readNow() }.exceptionOrNull())
+        attemptError = null
+        entriesError = OnchainWalletNotOpen()
+        assertIs<OnchainWalletNotOpen>(runCatching { sut.readNow() }.exceptionOrNull())
+        assertIs<OnchainWalletNotOpen>(runCatching { sut.isDropped("aa") }.exceptionOrNull())
+    }
+
+    @Test
     fun `a closed attempt is taken from its payment while the wallet's records cannot be read`() = test {
         val open = attempt("aa")
         attempt = open
