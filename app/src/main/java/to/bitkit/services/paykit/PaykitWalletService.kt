@@ -2163,11 +2163,11 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // What the lists read before the sign-in lacks what only the identity knows, and no request was presented then.
-    // What couldn't be sent without the session goes out now.
+    // What the lists showed before the sign-in lacks what only the identity knows, and no request was presented then.
+    // The wallet itself lists the same. What couldn't be sent without the session goes out now.
     private suspend fun followSignIn() {
         awaitSignIn()
-        requests.get().notifyChanged()
+        requests.get().reloadNow()
         sendQueued()
     }
 
@@ -2217,7 +2217,7 @@ class PaykitWalletService @Inject constructor(
 
     /** The contacts, and everyone blocked, on the Dispatch allow list. */
     suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
-        whileOpen { allowList(openWallet()).toPeers() }
+        whileOpen { allowList(openWallet()) }.also { requests.get().onBlocksFetched(it.deny) }.toPeers()
     }
 
     /**
