@@ -2442,8 +2442,8 @@ class PaykitWalletRequests internal constructor(
     private val contactPayments = ConcurrentHashMap<String, Any>()
 
     /**
-     * Why [payContact] pays [publicKey] nothing now, null when it can, also once the user was [asked]. The journal knows
-     * of an earlier payment also after its call was answered and after a restart, until it learns how that ended.
+     * Why [payContact] pays [publicKey] nothing now, null when it can, also once the user was [asked]. The journal
+     * knows of an earlier payment also after its call was answered and after a restart, until it learns how that ended.
      */
     suspend fun contactHold(publicKey: String, asked: PaykitPayAgain? = null): PaykitContactHold? {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return null
@@ -2467,11 +2467,11 @@ class PaykitWalletRequests internal constructor(
                     (it.payer == null || it.payer == payer)
             }.map { it.attemptId }.toSet()
             val again = PaykitPayAgain(payer, payee, open)
-            val isOver = asked != null && (!asked.isBetweenSame(again) || attempts.any {
-                it.attemptId in asked.attemptIds && it.state == PaykitMethodAttempt.State.PAID
-            })
+            val isAskedPaid = attempts.any {
+                it.attemptId in asked?.attemptIds.orEmpty() && it.state == PaykitMethodAttempt.State.PAID
+            }
             when {
-                isOver -> PaykitContactHold.Over
+                isAskedPaid || asked?.isBetweenSame(again) == false -> PaykitContactHold.Over
                 open.any { journal.running.isMoving(it, since, ownCalls = 0) } -> PaykitContactHold.UnderWay
                 open.isEmpty() || asked?.allows(again) == true -> null
                 else -> PaykitContactHold.Open(again)
@@ -2524,10 +2524,12 @@ class PaykitWalletRequests internal constructor(
         var noting: Job? = null
         try {
             val payer = runSuspendCatching { wallet.identity().toHex() }.getOrNull()
+
             // Null when it can't be read.
             suspend fun isAlone(): Boolean? = runSuspendCatching { holdOf(key, checkNotNull(payer), asked) == null }
                 .onFailure { Logger.warn("Failed to read the open payments to a contact", it, context = TAG) }
                 .getOrNull()
+
             return when (isAlone()) {
                 // Refused like a payment whose attempt can't be saved.
                 null -> throw PaykitRailNotSent("journal unavailable")
@@ -4642,7 +4644,7 @@ sealed interface PaykitContactHold {
     /** Nothing tells how earlier ones ended, so another goes out only once the user agreed to pay [again]. */
     data class Open(val again: PaykitPayAgain) : PaykitContactHold
 
-    /** One the user was asked about went through, or another identity would pay now, so what was opened beside it ends. */
+    /** One the user was asked about went through, or another identity would pay now: what was opened beside it ends. */
     data object Over : PaykitContactHold
 
     /** Whether there is an earlier one can't be read. */
