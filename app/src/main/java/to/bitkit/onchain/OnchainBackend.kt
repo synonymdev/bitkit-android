@@ -221,6 +221,12 @@ interface OnchainSendWallet {
      * outputs cannot be read. A coin that is only missing from the spendable coins names none.
      */
     suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender?
+
+    /**
+     * Whether a coin that every transaction of the attempt spends can never come back, because the transaction that
+     * paid it lost its own coin to another one that is six blocks deep. Then none of the attempt's can confirm.
+     */
+    suspend fun isCoinGone(attempt: OnchainSendAttempt): Boolean
 }
 
 /** The app's on-chain wallet. Amounts are in sats and fee rates in sat/vB. Failures reach the caller as thrown. */

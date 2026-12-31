@@ -1118,6 +1118,74 @@ class OnchainCoreSendTest : BaseUnitTest() {
 
     // region boosts
 
+    /** The payment's coin is missing, and [FOREIGN] spent the coin of the transaction that paid it, [depth] deep. */
+    private fun givenParentLost(depth: UInt = 6u) {
+        wallet.rows = emptyList()
+        wallet.spendable = listOf(OTHER_COIN)
+        wallet.listed = listOf(coreTx(FOREIGN, height = wallet.tipHeight - depth + 1u))
+        val spentByBoth = OnchainOutpoint("55".repeat(32), 3u)
+        storedDetails[COIN.txid] = OnchainStoredTransaction(listOf(spentByBoth), emptyList())
+        storedDetails[FOREIGN] = OnchainStoredTransaction(listOf(spentByBoth), emptyList())
+    }
+
+    @Test
+    fun `a coin is gone once the transaction that replaced its parent is six blocks deep`() = test {
+        givenParentLost()
+        assertTrue(sut.isCoinGone(wallet, attempt()))
+
+        givenParentLost(depth = 5u)
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+
+        // A height that is not told, and one of a tip that changed while it was read
+        givenParentLost()
+        wallet.listed = listOf(coreTx(FOREIGN, height = 1u).copy(confirmationHeight = null))
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+        givenParentLost()
+        var reads = 0
+        wallet.tipHash = { "tip ${reads++}" }
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+    }
+
+    @Test
+    fun `a coin whose parent can still confirm, or that nothing tells about, is not gone`() = test {
+        // The parent itself is confirmed: its own confirmation is no other spender
+        givenParentLost()
+        wallet.listed = listOf(coreTx(COIN.txid, height = 1u))
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+
+        givenParentLost()
+        storedDetails -= COIN.txid
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+
+        givenParentLost()
+        wallet.spendable = listOf(COIN)
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+
+        givenParentLost()
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.UNKNOWN))
+        assertFalse(sut.isCoinGone(wallet, attempt()))
+    }
+
+    @Test
+    fun `a coin that is gone ends the attempt only when every version spends it`() = test {
+        givenParentLost()
+        // Both versions spend the coin, the first another one too
+        assertTrue(sut.isCoinGone(wallet, attemptOfTwoCoins()))
+
+        // Another phone can have made a version without it
+        assertFalse(sut.isCoinGone(wallet, attemptOfTwoCoins().copy(restoredFromBackup = true)))
+
+        val second = mapOf(FIRST to listOf(COIN, OTHER_COIN), SECOND to listOf(OTHER_COIN))
+        assertFalse(sut.isCoinGone(wallet, attemptOfTwoCoins().copy(candidateInputs = second)))
+        assertFalse(sut.isCoinGone(wallet, attemptOfTwoCoins().copy(candidateInputs = second - SECOND)))
+
+        // One that bitkit-core made and the journal does not know
+        wallet.rows = listOf(coreRow(THIRD, OnchainBroadcastState.DROPPED, replaces = FIRST))
+        assertFalse(sut.isCoinGone(wallet, attemptOfTwoCoins()))
+        storedDetails[THIRD] = OnchainStoredTransaction(listOf(COIN), emptyList())
+        assertTrue(sut.isCoinGone(wallet, attemptOfTwoCoins()))
+    }
+
     @Test
     fun `a boost whose outcome cannot be told is unknown with its txid`() = test {
         wallet.rows = listOf(coreRow(SECOND, OnchainBroadcastState.UNKNOWN))

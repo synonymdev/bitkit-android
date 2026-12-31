@@ -110,6 +110,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>) =
             send.confirmedSpender(core, coins, notIn)
+
+        override suspend fun isCoinGone(attempt: OnchainSendAttempt) = send.isCoinGone(core, attempt)
     }
 
     private inner class Fixture(val kind: Kind, val state: State, cancelWorthFee: Boolean = true) {

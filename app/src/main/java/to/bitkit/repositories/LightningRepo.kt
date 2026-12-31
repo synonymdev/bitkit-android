@@ -3336,6 +3336,14 @@ class LightningRepo @Inject constructor(
     suspend fun confirmedOnchainSpender(attempt: OnchainSendAttempt): OnchainSpender? =
         recoveryCoordinator.confirmedSpender(attempt)
 
+    /**
+     * Whether a coin of [attempt] is gone for good, see [OnchainSendWallet.isCoinGone]. Only the view of a sync that
+     * succeeded in this run of the app can tell: a height that was stored before a reorg cannot.
+     */
+    suspend fun isOnchainCoinGone(attempt: OnchainSendAttempt): Boolean =
+        onchainReadiness.state.value.isViewFresh &&
+            runSuspendCatching { onchainSendWallet.isCoinGone(attempt) }.getOrDefault(false)
+
     suspend fun closeOnchainSendSpentElsewhere(
         expected: OnchainSendAttempt,
         removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,

@@ -854,21 +854,22 @@ class PaykitPaymentProofRepo @Inject constructor(
 
     /**
      * Whether a confirmed transaction that is none of [attempt]'s own spent one of its coins without paying its
-     * address, so that none of its transactions can confirm. For every kind of send. False when no such transaction
-     * can be named: a coin that is only missing from the spendable coins proves nothing.
+     * address, or a coin all of them spend is gone for good, so that none of its transactions can confirm. For every
+     * kind of send. False when nothing proves it: a coin that is only missing from the spendable coins does not.
      */
     suspend fun isSpentWithoutPayment(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
         if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty()) return@withContext false
-        val spender = lightningRepo.confirmedOnchainSpender(attempt) ?: return@withContext false
+        val spender = lightningRepo.confirmedOnchainSpender(attempt)
+            ?: return@withContext lightningRepo.isOnchainCoinGone(attempt)
         spender.paidSats(attempt.address) == null
     }
 
     /**
      * Cancels an unresolved payment. A confirmed transaction that spent one of its coins decides first: one that
      * pays the address is the payment, which is settled and never cancelled; one that does not ends the attempt
-     * without a transaction, for every kind of send. Otherwise the request must have ended and [wallet] must show
-     * that none of the attempt's transactions reached the mempool or the chain; then its coins are sent back to the
-     * wallet. The original proof is removed so the request stays unpaid.
+     * without a transaction, for every kind of send, and so does a coin that is gone for good. Otherwise the request
+     * must have ended and [wallet] must show that none of the attempt's transactions reached the mempool or the chain;
+     * then its coins are sent back to the wallet. The original proof is removed so the request stays unpaid.
      */
     suspend fun abandonUnbroadcastOnchainPayment(
         attempt: OnchainSendAttempt,
@@ -881,6 +882,9 @@ class PaykitPaymentProofRepo @Inject constructor(
                 if (spender.paidSats(attempt.address) == null) return@runSuspendCatching finishSpentElsewhere(attempt)
                 lightningRepo.settleOnchainSend()
                 throw OnchainSendAbandonRefusedError(requestOpen = false)
+            }
+            if (attempt.isUnresolved && lightningRepo.isOnchainCoinGone(attempt)) {
+                return@runSuspendCatching finishSpentElsewhere(attempt)
             }
             if (!onchainRequestHasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
             // The cancel is work on the attempt: until it ends, nothing the wallet tells is written, so the

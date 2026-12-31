@@ -7,6 +7,7 @@ import kotlin.time.Instant
 open class FakeOnchainSendWallet : OnchainSendWallet {
     var status: suspend (List<String>) -> OnchainBroadcastStatus = { OnchainBroadcastStatus.Unlisted }
     var spender: suspend (List<OnchainOutpoint>, List<String>) -> OnchainSpender? = { _, _ -> null }
+    var coinGone: suspend (OnchainSendAttempt) -> Boolean = { false }
     var neverReachedNetwork: suspend (OnchainSendAttempt) -> Boolean = { true }
     var send: suspend (String, ULong, ULong, List<OnchainOutpoint>?) -> PreparedOnchainSend = { _, _, _, _ ->
         error("no send prepared")
@@ -53,4 +54,6 @@ open class FakeOnchainSendWallet : OnchainSendWallet {
 
     override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? =
         spender(coins, notIn)
+
+    override suspend fun isCoinGone(attempt: OnchainSendAttempt): Boolean = coinGone(attempt)
 }

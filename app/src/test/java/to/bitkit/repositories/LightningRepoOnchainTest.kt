@@ -403,6 +403,19 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a coin is gone only by the view of a sync of this run that did not fail since`() = test {
+        val attempt = openAttempt(coin("a", SEGWIT))
+        whenever(backend.isCoinGone(attempt)).thenReturn(true)
+        assertFalse(sut.isOnchainCoinGone(attempt), "no sync in this run")
+
+        readiness.update { it.copy(lastSyncAt = Instant.fromEpochSeconds(1)) }
+        assertTrue(sut.isOnchainCoinGone(attempt))
+
+        readiness.update { it.copy(isLastSyncFailed = true) }
+        assertFalse(sut.isOnchainCoinGone(attempt))
+    }
+
+    @Test
     fun `a type waits for the next sync while another change runs`() = test {
         startNode()
         payment("tx", TAPROOT)

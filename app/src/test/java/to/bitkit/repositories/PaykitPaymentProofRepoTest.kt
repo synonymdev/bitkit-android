@@ -158,6 +158,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         shouldFailNextLoad = false
         shouldFailNextSave = false
         shouldFailProofRemoval = false
+        whenever(lightningRepo.isOnchainCoinGone(any())).thenReturn(false)
         whenever(privatePaykitRepo.consumePrivatePaymentList(any(), any())).thenReturn(Result.success(Unit))
         whenever(store.hasPendingProofs()).thenReturn(true)
         whenever(
@@ -4293,6 +4294,27 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a coin that is gone for good ends an open request's attempt without a transaction`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32))
+        storedProofs = listOf(startedOnchainProof(attempt))
+        whenever(paykitSdkService.paymentRequests())
+            .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.ACCEPTED)))
+        stubAbandon(attempt)
+        stubClose(attempt)
+        val wallet = FakeReleaseWallet()
+        assertFalse(paymentProofRepo().isSpentWithoutPayment(attempt))
+        assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
+        assertEquals(1, storedProofs.size)
+
+        whenever(lightningRepo.isOnchainCoinGone(attempt)).thenReturn(true)
+        assertTrue(paymentProofRepo().isSpentWithoutPayment(attempt))
+        assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isSuccess)
+
+        assertEquals(0, wallet.prepared)
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
     fun `release after a restore must still pay more than the candidate it replaces`() {
         val txid = "ab".repeat(32)
         // Candidate: one P2WPKH input, a P2TR recipient and P2WPKH change, ~153 vB at 30 sat/vB = 4,590 sats.
@@ -4579,6 +4601,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     )
 
     private suspend fun stubAbandon(attempt: OnchainSendAttempt) {
+        whenever(lightningRepo.isOnchainCoinGone(any())).thenReturn(false)
         whenever(lightningRepo.approveOnchainRelease(any())).doSuspendableAnswer {
             it.getArgument<OnchainSendAttempt>(0).copy(releaseApproved = true)
         }

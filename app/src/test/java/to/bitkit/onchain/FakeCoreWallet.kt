@@ -12,6 +12,7 @@ import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletAccount
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
+import com.synonym.bitkitcore.OnchainWalletStatus
 import com.synonym.bitkitcore.OnchainWalletTransaction
 import com.synonym.bitkitcore.OnchainWalletUtxo
 import kotlinx.coroutines.yield
@@ -60,6 +61,11 @@ internal class FakeCoreWallet(
         }
         return prepared
     }
+
+    var tipHeight = 100u
+    var tipHash: () -> String = { "tip" }
+
+    override suspend fun status() = OnchainWalletStatus(tipHeight, tipHash(), 1uL, "electrum")
 
     override suspend fun listPendingBroadcasts(): List<OnchainPendingBroadcast> {
         rowsError?.let { throw it }

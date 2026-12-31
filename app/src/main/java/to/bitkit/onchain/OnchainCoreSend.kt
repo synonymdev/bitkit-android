@@ -502,8 +502,7 @@ internal class OnchainCoreSend(
     ): OnchainSpender? {
         val wanted = coins.toSet()
         if (wanted.isEmpty()) return null
-        val spendable = wallet.listSpendableOutputs().map { OnchainOutpoint(it.txid, it.vout) }.toSet()
-        if (spendable.containsAll(wanted)) return null
+        if (spendable(wallet).containsAll(wanted)) return null
         val listed = wallet.listTransactions()
         // A confirmed transaction whose height is not told counts as the newest: it is read whatever the bound.
         val heights = listed.filter { it.isConfirmed }.map { it to (it.confirmationHeight ?: UInt.MAX_VALUE) }
@@ -527,6 +526,45 @@ internal class OnchainCoreSend(
         unrelated = wanted to (known + read)
         return spender
     }
+
+    /**
+     * Looks one level behind the coins of [attempt]: at the transaction that paid a missing one. When another
+     * transaction spent a coin of that parent, the parent cannot confirm any more and its coin does not come back.
+     * That ends the attempt only when every version spends the coin, those bitkit-core made included, and when nothing
+     * is left open: not for one restored from a backup, for which another phone can have made a version without the
+     * coin, nor with a version whose coins are unknown. The other transaction must be [GONE_DEPTH] blocks deep, since
+     * nothing is sent here that would exclude the payment after a reorg.
+     */
+    suspend fun isCoinGone(wallet: OnchainWalletInterface, attempt: OnchainSendAttempt): Boolean {
+        val original = attempt.originalInputs.orEmpty().toSet()
+        if (attempt.restoredFromBackup || original.isEmpty() || attempt.candidateTxids.isEmpty()) return false
+        val tip = wallet.status()
+        val view = WalletView.read(wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        if (versions.any { view.isLive(it) }) return false
+        val spent = versions.map { inputsOf(attempt, it) ?: return false }
+        val missing = spent.reduce { shared, coins -> shared intersect coins } - spendable(wallet)
+        val isGone = missing.any { coin -> view.hasLost(coin.txid.lowercase(), versions, tip.tipHeight) }
+        // The heights are compared with the tip they were read with, or not at all
+        return isGone && wallet.status().tipHash == tip.tipHash
+    }
+
+    // Whether a transaction that is none of the versions spent a coin of the parent, and is deep enough below the tip
+    private suspend fun WalletView.hasLost(parent: String, versions: List<String>, tip: UInt): Boolean {
+        if (listed[parent]?.isConfirmed == true) return false
+        val coins = storedInputs(parent) ?: return false
+        return listed.any { (txid, transaction) ->
+            val height = transaction.confirmationHeight?.takeIf { transaction.isConfirmed && it > 0u && it <= tip }
+            txid != parent && txid !in versions && height != null && tip - height + 1u >= GONE_DEPTH &&
+                storedInputs(txid).orEmpty().any { it in coins }
+        }
+    }
+
+    private suspend fun storedInputs(txid: String): Set<OnchainOutpoint>? =
+        runSuspendCatching { stored(txid) }.getOrNull()?.inputs?.toSet()?.takeIf { it.isNotEmpty() }
+
+    private suspend fun spendable(wallet: OnchainWalletInterface): Set<OnchainOutpoint> =
+        wallet.listSpendableOutputs().map { OnchainOutpoint(it.txid, it.vout) }.toSet()
 
     /**
      * The received transactions a child transaction of the wallet pays for, as (parent, child), read from the child's
@@ -585,6 +623,9 @@ internal class OnchainCoreSend(
         const val CANCEL_ROUNDS = 5
         const val CANCEL_RATE_STEP = 2uL
         const val KWU = 1_000uL
+
+        /** As deep as bitkit-core asks before it forgets a transaction that lost. */
+        const val GONE_DEPTH = 6u
     }
 }
 

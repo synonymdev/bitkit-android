@@ -1144,6 +1144,11 @@ class OnchainWalletService @Inject constructor(
     override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? =
         send.confirmedSpender(wallet(), coins, notIn)
 
+    override suspend fun isCoinGone(attempt: OnchainSendAttempt): Boolean {
+        val open = readyToSend(attempt.walletIndex)
+        return send.isCoinGone(open.wallet, attempt) && open.isOpen()
+    }
+
     /**
      * The open wallet, once its coins were complete: until then the rules for transactions it does not track, which
      * rest on a complete view, do not hold. A coin the wallet does not know later stays where it is, so an account
