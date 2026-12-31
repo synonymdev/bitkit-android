@@ -92,6 +92,11 @@ data class PaykitIncomingRequest(
     val periodsPaidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
     /** When the user subscribed, also after the subscription ended; null for one never accepted. */
     val acceptedAtMs: Long? = null,
+    /**
+     * The user canceled the subscription and Paykit's server hasn't recorded that yet: Paykit names who canceled only
+     * then, and until then another wallet of the user can still pay it.
+     */
+    val isCancelUnrecorded: Boolean = false,
     /** The periods that started since the user subscribed and are neither paid nor dismissed, oldest first. */
     val duePeriods: List<BillingPeriod> = emptyList(),
     /** The due periods an attempt may already have paid, never offered again. */
@@ -295,6 +300,7 @@ data class PaykitIncomingRequest(
                 paidPeriods = paidPeriods,
                 periodsPaidWith = paidWith,
                 acceptedAtMs = acceptedAtMs,
+                isCancelUnrecorded = isCanceled && request.stoppedBy == null && acceptedAtMs != null,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
                 attemptedPeriods = open.filterTo(mutableSetOf()) { it in beingPaid },

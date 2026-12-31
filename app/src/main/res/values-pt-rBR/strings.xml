@@ -1994,7 +1994,6 @@
     <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Revisar e Assinar</string>
     <string name="subscriptions__subscription">Assinatura</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para Assinar e Pagar</string>
     <string name="wallet__activity_details_unavailable">Detalhes da transação indisponíveis.</string>
     <string name="wallet__lnurl_pay__error_max__description">O valor excede o máximo deste invoice.</string>
     <string name="wallet__lnurl_pay__error_max__title">Valor Muito Alto</string>

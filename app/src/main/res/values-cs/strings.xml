@@ -1996,7 +1996,6 @@
     <string name="subscriptions__phone_paused_use">Použít tento telefon</string>
     <string name="subscriptions__review_and_subscribe">Zkontrolovat a předplatit</string>
     <string name="subscriptions__subscription">Předplatné</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Přejeďte pro předplacení a platbu</string>
     <string name="wallet__activity_details_unavailable">Podrobnosti transakce nejsou k dispozici.</string>
     <string name="wallet__lnurl_pay__error_max__description">Částka přesahuje maximum této faktury.</string>
     <string name="wallet__lnurl_pay__error_max__title">Příliš vysoká částka</string>

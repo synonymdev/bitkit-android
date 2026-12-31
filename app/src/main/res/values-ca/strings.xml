@@ -1991,7 +1991,6 @@
     <string name="subscriptions__phone_paused_use">Fes servir aquest telèfon</string>
     <string name="subscriptions__review_and_subscribe">Revisar i subscriure\'s</string>
     <string name="subscriptions__subscription">Subscripció</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Desplaça per subscriure\'t i pagar</string>
     <string name="wallet__activity_details_unavailable">Detalls de la transacció no disponibles.</string>
     <string name="wallet__lnurl_pay__error_max__description">L\'import supera el màxim d\'aquesta factura.</string>
     <string name="wallet__lnurl_pay__error_max__title">Import massa alt</string>
