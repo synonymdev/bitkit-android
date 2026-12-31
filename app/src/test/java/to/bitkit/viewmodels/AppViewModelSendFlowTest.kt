@@ -24652,14 +24652,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubEarlierPayments("attempt")
         for (turnDown in listOf(sut::dismissPayAgainPrompt, sut::leaveForEarlierPayment)) {
             openContact(private = { listOf(onchainDestination(1u)) })
-            assertEquals(PayAgainPrompt(testPublicKey, payAgain("attempt")), sut.payAgainPrompt.value)
+            assertAsked("attempt")
+            val prompt = shownPrompt()
             // It waits for the user for as long as that takes.
             advanceTimeBy(1.hours)
-            assertEquals(PayAgainPrompt(testPublicKey, payAgain("attempt")), sut.payAgainPrompt.value)
+            assertEquals(prompt, sut.payAgainPrompt.value)
 
-            turnDown()
+            assertTrue(turnDown(prompt))
             // A second tap on the way out has nothing left to agree to.
-            sut.payContactAgain()
+            sut.payContactAgain(prompt)
             advanceUntilIdle()
 
             assertNull(sut.payAgainPrompt.value)
@@ -24677,7 +24678,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openContact(private = { listOf(onchainDestination(1u)) })
         assertNotNull(sut.payAgainPrompt.value)
 
-        sut.leaveForEarlierPayment()
+        sut.leaveForEarlierPayment(shownPrompt())
         advanceUntilIdle()
 
         assertNull(sut.currentSheet.value)
@@ -24690,7 +24691,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubEarlierPayments("attempt")
         openContact(private = { listOf(onchainDestination(1u)) })
 
-        repeat(2) { sut.payContactAgain() }
+        val prompt = shownPrompt()
+        repeat(2) { sut.payContactAgain(prompt) }
         advanceUntilIdle()
 
         assertNull(sut.payAgainPrompt.value)
@@ -24737,7 +24739,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openContact(private = { listOf(onchainDestination(1u)) })
         whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
             .doSuspendableAnswer { awaitCancellation() }
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         runCurrent()
 
         sut.setIsAuthenticated(false)
@@ -24756,11 +24758,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val ends = listOf<() -> Unit>({ sut.setIsAuthenticated(false) }, { signInId.update { it + 1 } })
         for (end in ends) {
             openContact(private = { listOf(onchainDestination(1u)) })
-            assertNotNull(sut.payAgainPrompt.value)
+            val prompt = shownPrompt()
             end()
             advanceUntilIdle()
             sut.setIsAuthenticated(true)
-            sut.payContactAgain()
+            sut.payContactAgain(prompt)
             advanceUntilIdle()
 
             assertNull(sut.payAgainPrompt.value)
@@ -24780,6 +24782,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             stubEarlierPayments("$end", "$end again")
             openContact(private = { listOf(onchainDestination(1u)) })
 
+            val prompt = shownPrompt()
+
             endEarlierPayment("$end", end)
             // The other one can still go through.
             if (end == PaykitMethodAttempt.State.FAILED) {
@@ -24788,7 +24792,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
 
             assertNull(sut.payAgainPrompt.value, "$end")
-            sut.payContactAgain()
+            sut.payContactAgain(prompt)
             advanceUntilIdle()
             assertNull(sut.currentSheet.value, "$end")
 
@@ -24866,7 +24870,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 enterContactAmount(5_000u)
                 stubEarlierPayments("attempt")
                 confirmCurrentPayment()
-                sut.dismissPayAgainPrompt()
+                sut.dismissPayAgainPrompt(shownPrompt())
             },
         )
         for ((name, ask) in asks) {
@@ -24896,7 +24900,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             "not opened" to {
                 openContact(private = { listOf(onchainDestination(1u)) })
                 stubContactDestinations(private = { refuse("no_destination") }, public = { refuse("no_destination") })
-                sut.payContactAgain()
+                sut.payContactAgain(shownPrompt())
                 advanceUntilIdle()
                 sut.showSheet(Sheet.Send(SendRoute.Address))
             },
@@ -24933,7 +24937,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val receive = Sheet.Receive()
         sut.showSheet(receive)
         advanceUntilIdle()
-        sut.leaveForEarlierPayment()
+        sut.leaveForEarlierPayment(shownPrompt())
         advanceUntilIdle()
 
         assertNull(sut.payAgainPrompt.value)
@@ -24941,6 +24945,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.hideSheet()
         advanceUntilIdle()
         assertTrue(presentTimedSheet(TimedSheetType.USDT))
+    }
+
+    @Test
+    fun `an answer counts only for the question it was given to`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        val send = sut.currentSheet.value
+        val gone = listOf(arrayOf("attempt"), arrayOf("attempt", "second")).map {
+            stubEarlierPayments(*it)
+            confirmCurrentPayment()
+            shownPrompt()
+        }.first()
+        val asked = shownPrompt()
+
+        sut.payContactAgain(gone)
+        assertFalse(sut.dismissPayAgainPrompt(gone))
+        assertFalse(sut.leaveForEarlierPayment(gone))
+        advanceUntilIdle()
+
+        assertEquals(asked, sut.payAgainPrompt.value)
+        assertSame(send, sut.currentSheet.value)
+        confirmCurrentPayment()
+        assertEquals(payAgain("attempt", "second"), askedPayments().last(), "Nobody agreed yet")
+
+        sut.payContactAgain(shownPrompt())
+        confirmCurrentPayment()
+        assertEquals(agreed("attempt", "second"), askedPayments().last())
     }
 
     @Test
@@ -24960,7 +24993,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
         confirmCurrentPayment()
-        assertEquals(PayAgainPrompt(testPublicKey, payAgain("attempt"), isReviewed = true), sut.payAgainPrompt.value)
+        assertAsked("attempt", isReviewed = true)
     }
 
     @Test
@@ -24969,7 +25002,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openContact(private = { listOf(onchainDestination(1u)) })
         whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
             .doSuspendableAnswer { awaitCancellation() }
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         runCurrent()
         assertEquals(testPublicKey, sut.openingContact.value)
 
@@ -25016,13 +25049,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             confirmCurrentPayment()
             assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
         }
-        val asked = PayAgainPrompt(testPublicKey, payAgain("attempt", "second"), isReviewed = true)
-        assertEquals(asked, sut.payAgainPrompt.value)
-        sut.dismissPayAgainPrompt()
+        assertAsked("attempt", "second", isReviewed = true)
+        sut.dismissPayAgainPrompt(shownPrompt())
         confirmCurrentPayment()
-        assertEquals(asked, sut.payAgainPrompt.value)
+        assertAsked("attempt", "second", isReviewed = true)
 
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         advanceUntilIdle()
         assertIs<Sheet.Send>(sut.currentSheet.value)
         verifyBlocking(paykitRequests, times(2)) { payReviewedContact() }
@@ -25048,9 +25080,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
         }
         assertFalse(held.leavesReview)
-        assertEquals(PayAgainPrompt(testPublicKey, payAgain("attempt"), isReviewed = true), sut.payAgainPrompt.value)
+        assertAsked("attempt", isReviewed = true)
 
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
         sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
         assertEquals(listOf(null, agreed("attempt")), askedPayments())
@@ -25071,9 +25103,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
 
         assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed))
-        assertEquals(PayAgainPrompt(testPublicKey, payAgain("attempt"), isReviewed = true), sut.payAgainPrompt.value)
+        assertAsked("attempt", isReviewed = true)
 
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         assertIs<Sheet.Send>(sut.currentSheet.value)
         stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
         assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed))
@@ -25089,6 +25121,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun payAgain(vararg attemptIds: String) = PaykitPayAgain(payer, payee, attemptIds.toSet())
 
     private fun agreed(vararg attemptIds: String) = payAgain(*attemptIds).copy(isAgreed = true)
+
+    private fun shownPrompt() = checkNotNull(sut.payAgainPrompt.value)
+
+    private fun assertAsked(vararg attemptIds: String, isReviewed: Boolean = false) {
+        val prompt = shownPrompt()
+        assertEquals(PayAgainPrompt(testPublicKey, payAgain(*attemptIds), isReviewed, prompt.id), prompt)
+    }
 
     /** Has [attemptIds] be the open payments to the contact, until [earlierPayments] says how one ended. */
     private fun stubEarlierPayments(vararg attemptIds: String) {
@@ -25115,7 +25154,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private fun TestScope.payAgainAfterPrompt() {
         openContact(private = { listOf(onchainDestination(1u)) })
-        sut.payContactAgain()
+        sut.payContactAgain(shownPrompt())
         advanceUntilIdle()
     }
 

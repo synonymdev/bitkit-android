@@ -20,6 +20,7 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.utils.AppError
+import java.util.UUID
 
 /** The payment to a contact that the Send sheet reviews, with the ways Paykit can make it now. */
 data class ContactPaymentContext(
@@ -94,9 +95,15 @@ data class ContactPaymentContext(
 
 /**
  * Asks whether to pay the contact [publicKey] as [again] says. Nothing is paid by the answer: Send opens for the
- * payment as for any other, or takes another swipe if it [isReviewed] already.
+ * payment as for any other, or takes another swipe if it [isReviewed] already. An answer counts for this question only,
+ * told by [id], and not for one that took its place.
  */
-data class PayAgainPrompt(val publicKey: String, val again: PaykitPayAgain, val isReviewed: Boolean = false)
+data class PayAgainPrompt(
+    val publicKey: String,
+    val again: PaykitPayAgain,
+    val isReviewed: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
+)
 
 private val PaykitDestination.isUsdt: Boolean get() = rail == Rail.USDT
 

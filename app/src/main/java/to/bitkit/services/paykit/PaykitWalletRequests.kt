@@ -2498,12 +2498,18 @@ class PaykitWalletRequests internal constructor(
                 return@payingAlone PaykitPayment(PaykitPayResult.Refused(DESTINATION_CHANGED), attempt = null)
             }
             val invoiced = invoiced(plan, destination)
-            val reviewed = invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee), destination = destination)
-            payReviewed(reviewed, obligation = null, wallet, watched, onNoting) {
+            val reviewed = invoiced.copy(
+                payee = PubkyPublicKeyFormat.fromBytes(payee),
+                destination = destination,
+                payAgain = screen.payAgain,
+            )
+            val payment = payReviewed(reviewed, obligation = null, wallet, watched, onNoting) {
                 // Again as the last thing, as the earlier payment can go through while this one waits for its turn.
                 if (!isAlone()) throw NotBegun()
                 wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
             }
+            // The payment method looks once more right before anything leaves.
+            if (payment.attempt?.failure == PaykitPaymentFailure.EARLIER_PAID) refusedForEarlier() else payment
         }
     }
 

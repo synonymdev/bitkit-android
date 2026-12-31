@@ -85,7 +85,6 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -3404,20 +3403,24 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    /** The user goes on after [payAgainPrompt], to a payment of its own that is reviewed and swiped as any other. */
-    fun payContactAgain() {
-        val prompt = _payAgainPrompt.getAndUpdate { null } ?: return
+    /** The user goes on after [prompt], to a payment of its own that is reviewed and swiped as any other. */
+    fun payContactAgain(prompt: PayAgainPrompt) {
+        if (!dismissPayAgainPrompt(prompt)) return
         val agreed = prompt.again.copy(isAgreed = true)
         if (prompt.isReviewed) payAgain.update { agreed } else openContactPayment(prompt.publicKey, agreed)
     }
 
-    /** The user turned [payAgainPrompt] down. */
-    fun dismissPayAgainPrompt() = _payAgainPrompt.update { null }
+    /** The user turned [prompt] down. Returns whether it was still asked. */
+    fun dismissPayAgainPrompt(prompt: PayAgainPrompt): Boolean = _payAgainPrompt.compareAndSet(prompt, null)
 
-    /** The user looks for the earlier payment first, so the one that waits for it is dropped. */
-    fun leaveForEarlierPayment() {
-        dismissPayAgainPrompt()
+    /**
+     * The user looks for the earlier payment of [prompt] first, so the one that waits for it is dropped. Returns
+     * whether it was still asked.
+     */
+    fun leaveForEarlierPayment(prompt: PayAgainPrompt): Boolean {
+        if (!dismissPayAgainPrompt(prompt)) return false
         if (isSendSheetShownOrPending()) hideSheet()
+        return true
     }
 
     // What the user agreed to, or is asked, ends with the lock, with the identity that pays, and as soon as the earlier
@@ -3425,21 +3428,22 @@ class AppViewModel @Inject constructor(
     private fun observeEarlierContactPayments() {
         viewModelScope.launch {
             isAuthenticated.filterNot { it }.collect {
-                dismissPayAgainPrompt()
+                _payAgainPrompt.update { null }
                 payAgain.update { it?.copy(isAgreed = false) }
             }
         }
         viewModelScope.launch {
             paykitWalletService.signedIn.distinctUntilChanged().drop(1).collect {
-                dismissPayAgainPrompt()
+                _payAgainPrompt.update { null }
                 if (payAgain.value != null) closePayingAgain()
             }
         }
         viewModelScope.launch {
             combine(paykitRequests.paymentNews, _payAgainPrompt, payAgain, ::Triple).collect { (news, prompt, asked) ->
-                val open = prompt?.again
-                val hasEnded = open != null && open.attemptIds.all { it in news.results }
-                if (hasEnded || open.hasPaid(news)) dismissPayAgainPrompt()
+                if (prompt != null) {
+                    val hasEnded = prompt.again.attemptIds.all { it in news.results }
+                    if (hasEnded || prompt.again.hasPaid(news)) dismissPayAgainPrompt(prompt)
+                }
                 if (asked.hasPaid(news)) closePayingAgain()
             }
         }
@@ -8925,7 +8929,7 @@ class AppViewModel @Inject constructor(
 
     private fun endSendSession() {
         endFundingSourceWait()
-        dismissPayAgainPrompt()
+        _payAgainPrompt.update { null }
         payAgain.update { null }
         sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()

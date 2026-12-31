@@ -10446,6 +10446,24 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment whose method found that an earlier one went through is refused as one held back`() = runTest {
+        val failed = PaymentOutcome.Failed("second", "not sent")
+        val sut = createSut(canPayWithoutRequest = true)
+        val attempt = contactAttempt().copy(attemptId = "second", state = PaykitMethodAttempt.State.FAILED)
+        val ends = listOf(
+            null to PaykitPayResult.Outcome(failed),
+            PaykitPaymentFailure.EARLIER_PAID to PaykitPayResult.Refused("earlier_payment_unanswered"),
+        )
+        for ((failure, result) in ends) {
+            stubContactPayments(CompletableDeferred(PaymentResult(PaymentDecision.Outcome(failed), emptyList())))
+            sut.journal.begin(attempt)
+            sut.journal.update("second") { it.copy(failure = failure) }
+
+            assertEquals(result, sut.payAgain(payAgain("attempt")), "$failure")
+        }
+    }
+
+    @Test
     fun `nothing the user agreed to lets two payments go out at once`() = runTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
         val sut = createSut(canPayWithoutRequest = true)
