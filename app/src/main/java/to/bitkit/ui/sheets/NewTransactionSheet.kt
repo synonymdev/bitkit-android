@@ -120,6 +120,14 @@ fun NewTransactionSheetView(
 ) {
     Box(modifier = modifier) {
         TransactionConfetti(details)
+        if (details.usdtAmount != null) {
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .background(Brush.verticalGradient(listOf(Colors.Gray7, Colors.Gray7.copy(alpha = 0f))))
+            )
+        }
 
         if (details.direction == NewTransactionSheetDirection.RECEIVED) {
             Image(
