@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -191,12 +192,15 @@ class SendPendingViewModel @Inject constructor(
         return sameOperation && sameWallet && sameCandidateFamily && samePurpose
     }
 
-    /** The rate the retry is offered at: the wallet is asked first whether the one that is known is enough. */
+    /**
+     * The rate the retry is offered at: the wallet is asked first whether the one that is known is enough. Null when
+     * nothing is to be offered, as for a second tap while the wallet is still asked.
+     */
     suspend fun findRetryFeeRate(): ULong? {
         val state = _uiState.value
         val attempt = state.recoveryAttempt ?: return null
         val rate = state.retryFeeRate ?: return null
-        _uiState.update { it.copy(isFindingRate = true) }
+        if (_uiState.getAndUpdate { it.copy(isFindingRate = true) }.isFindingRate) return null
         try {
             // Goes on when the screen is left, as the wallet holds coins until it has answered
             val answer = viewModelScope.async { lightningRepo.namedRetryFeeRate(attempt, rate) }

@@ -357,7 +357,7 @@ private fun RecoveryAuthorization(
     }
     content {
         scope.launch {
-            feeInput = viewModel.findRetryFeeRate()?.toString().orEmpty()
+            feeInput = viewModel.findRetryFeeRate()?.toString() ?: return@launch
             showFeeApproval = true
         }
     }

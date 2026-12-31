@@ -792,6 +792,26 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second tap on retry asks nothing and offers nothing while the wallet is asked`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val answer = CompletableDeferred<ULong?>()
+        whenever(lightningRepo.namedRetryFeeRate(any(), any())).doSuspendableAnswer { answer.await() }
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        val first = async { sut.findRetryFeeRate() }
+        runCurrent()
+        assertNull(sut.findRetryFeeRate())
+        assertTrue(sut.uiState.value.isFindingRate)
+
+        answer.complete(3uL)
+        assertEquals(3uL, first.await())
+        assertFalse(sut.uiState.value.isFindingRate)
+        verify(lightningRepo).namedRetryFeeRate(any(), any())
+    }
+
+    @Test
     fun `a retry starts from the known rate when the wallet takes it or does not answer in time`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
