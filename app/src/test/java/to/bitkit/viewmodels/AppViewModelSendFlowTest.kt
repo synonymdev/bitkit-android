@@ -22877,6 +22877,118 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verifyOnchainSendCount(0)
     }
 
+    private fun openAttempt() = OnchainSendAttempt(
+        walletId = WalletScope.default, attemptId = "older-payment", requestId = null, orderId = null,
+        address = "bcrt1qoriginal", amountSats = 700uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL,
+        isTransfer = false, channelId = null, tags = emptyList(), evidence = OnchainSendEvidence.Unknown,
+        txid = "ab".repeat(32),
+    )
+
+    private var lookForOpenSend: suspend () -> OnchainSendAttempt? = { null }
+
+    private suspend fun reviewFromSavings(attempt: OnchainSendAttempt? = openAttempt()) {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubSuccessfulOnchainSend("bcrt1qnew", 1_000u)
+        lookForOpenSend = { attempt }
+        whenever(lightningRepo.settleOnchainSend()).doSuspendableAnswer { lookForOpenSend() }
+        sut.setIsAuthenticated(true)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qnew",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedTags = persistentListOf("new"),
+            ),
+        )
+    }
+
+    @Test
+    fun `a review from Savings leads to the open send that blocks it at once`() = test {
+        reviewFromSavings()
+        setActiveContactPaymentContext(testPublicKey)
+        val open = openAttempt()
+        sut.sendEffect.test {
+            sut.leaveReviewIfBlocked()
+            assertEquals(SendEffect.NavigateToPending(open.txid!!, 700, false, isOnchain = true), awaitItem())
+        }
+        assertEquals("bcrt1qoriginal", sut.sendUiState.value.address)
+        assertEquals(emptyList(), sut.sendUiState.value.selectedTags)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `a review stays open without an open send, for a request, and when the look fails or takes long`() = test {
+        val accepted = openAttempt().copy(evidence = OnchainSendEvidence.Accepted)
+        sut.sendEffect.test {
+            for (attempt in listOf(null, accepted)) {
+                reviewFromSavings(attempt)
+                sut.leaveReviewIfBlocked()
+            }
+            reviewFromSavings()
+            lookForOpenSend = { error("unreadable") }
+            sut.leaveReviewIfBlocked()
+
+            val look = CompletableDeferred<OnchainSendAttempt?>()
+            lookForOpenSend = { look.await() }
+            sut.leaveReviewIfBlocked()
+            // Too late to take the user away from the review
+            look.complete(openAttempt())
+            advanceUntilIdle()
+
+            reviewFromSavings()
+            setActiveContactPaymentContext(testPublicKey, incomingPaymentRequest = paymentRequest())
+            sut.leaveReviewIfBlocked()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertEquals("bcrt1qnew", sut.sendUiState.value.address)
+    }
+
+    @Test
+    fun `a review that Spending can pay too looks for a blocking send at the swipe, before PIN`() = test {
+        reviewFromSavings()
+        setSendState(sut.sendUiState.value.copy(isUnified = true))
+        sut.sendEffect.test {
+            sut.leaveReviewIfBlocked()
+            advanceUntilIdle()
+            expectNoEvents()
+
+            swipeToPay()
+            advanceUntilIdle()
+            assertEquals(openAttempt().txid, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).paymentHash)
+        }
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `an open send does not stop a payment that was switched to Spending`() = test {
+        reviewFromSavings()
+        setSendState(sut.sendUiState.value.copy(isUnified = true, payMethod = SendMethod.LIGHTNING))
+        sut.leaveReviewIfBlocked()
+        swipeToPay()
+        advanceUntilIdle()
+        acceptWarnings()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        verify(lightningRepo, never()).settleOnchainSend()
+
+        // Switched while the look ran
+        val look = CompletableDeferred<OnchainSendAttempt?>()
+        reviewFromSavings()
+        lookForOpenSend = { look.await() }
+        sut.sendEffect.test {
+            val review = launch { sut.leaveReviewIfBlocked() }
+            runCurrent()
+            setSendState(sut.sendUiState.value.copy(payMethod = SendMethod.LIGHTNING))
+            look.complete(openAttempt())
+            advanceUntilIdle()
+            assertTrue(review.isCompleted)
+            expectNoEvents()
+        }
+        assertEquals("bcrt1qnew", sut.sendUiState.value.address)
+    }
+
     @Test
     fun `an earlier payment seen from the question ends on its own Sent screen`() = test {
         val txid = "ab".repeat(32)

@@ -929,6 +929,8 @@ fun SendSheet(
                         appViewModel.applyRetainedSendStatus(walletId, uiState.address, uiState.amount, status)
                     }
 
+                    LaunchedEffect(uiState.session, uiState.payMethod) { appViewModel.leaveReviewIfBlocked() }
+
                     val isSavingsScanOwed by appViewModel.isSavingsScanOwed.collectAsStateWithLifecycle()
                     // Leaving the review of a prepared fee cancels that send instead of editing it
                     BackHandler(enabled = uiState.isPreparedFeeReview) { appViewModel.hideSheet() }
