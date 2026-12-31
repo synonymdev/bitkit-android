@@ -157,7 +157,7 @@ class VssBackupClientTest : BaseUnitTest() {
             "SPARK_EXIT",
             "BLOCKTANK",
         )
-        assertEquals(names.map { "vssDelete" to it }, calls)
+        assertEquals(names.map { Pair<String, Any?>("vssDelete", it) }, calls)
     }
 
     @Test
