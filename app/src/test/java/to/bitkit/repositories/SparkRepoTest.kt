@@ -7010,7 +7010,9 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
         sut.refreshState().getOrThrow()
         advanceUntilIdle()
-        assertEquals(replacedDeposit.versions, cacheData.value.sparkSentDeposits["old"]?.versions)
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
         assertEquals(50_000uL, sut.state.value.pendingDepositSats)
 
         whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("new", accepted)))
@@ -7035,7 +7037,9 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         advanceUntilIdle()
         assertNotNull(sut.handOnDeposit(replacementOf("old"))).onRefused()
-        assertEquals(replacedDeposit.versions, cacheData.value.sparkSentDeposits["old"]?.versions)
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
 
         whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
         whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
