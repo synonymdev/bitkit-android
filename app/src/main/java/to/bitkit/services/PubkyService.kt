@@ -144,6 +144,10 @@ class PubkyService @Inject constructor(
     @Volatile
     private var session: PubkyGrantSession? = null
 
+    /** While a sign-up from a link runs, [prepareSignUp] looks up nothing. */
+    @Volatile
+    private var isLinkSignUpRunning = false
+
     /** The live session secret of [publicKey], for the Paykit host's homeserver. Null when it is not signed in. */
     fun sessionSecret(publicKey: String): String? = ownSessionSecret(publicKey)
 
@@ -271,9 +275,11 @@ class PubkyService @Inject constructor(
 
     /**
      * Looks up, ahead of its sign-up, whether [publicKey] has a homeserver record. True when it has none, so it has no
-     * profile to read, and a sign-up within the next minute looks less. Nothing is published.
+     * profile to read, and a sign-up within the next minute looks less. Nothing is published. It fails while
+     * [registerIdentity] runs, as that sign-up would take the answer.
      */
     suspend fun prepareSignUp(publicKey: String): Boolean = cancellableCall {
+        check(!isLinkSignUpRunning) { "A sign-up from a link is running" }
         pubkyPrepareGrantSignUp(publicKey)
     }
 
@@ -281,15 +287,34 @@ class PubkyService @Inject constructor(
     fun discardPreparedSignUp() = pubkyDiscardPreparedGrantSignUp()
 
     suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) {
-        val registered = registerIdentity(secretKeyHex, homeserverZ32, signupCode)
+        val registered = register(secretKeyHex, homeserverZ32, signupCode)
         pubkyCall { activate(registered, secretKeyHex) }
     }
 
     /**
-     * Signs up without activating the session, so the caller can publish a profile first. The lookup of a new
-     * identity's record often fails at first, so a failed connection is tried again with the same [signupCode].
+     * Signs up for a link without activating the session, so the caller can authorize the app first. None of its tries
+     * takes an answer of [prepareSignUp], which an open profile form asked for its own sign-up.
      */
     suspend fun registerIdentity(
+        secretKeyHex: String,
+        homeserverZ32: String,
+        signupCode: String?,
+    ): PubkyGrantSession = try {
+        // On the queue the looks begin on, so none begins between the two.
+        pubkyCall {
+            isLinkSignUpRunning = true
+            discardPreparedSignUp()
+        }
+        register(secretKeyHex, homeserverZ32, signupCode)
+    } finally {
+        isLinkSignUpRunning = false
+    }
+
+    /**
+     * The lookup of a new identity's record often fails at first, so a failed connection is tried again with the same
+     * [signupCode].
+     */
+    private suspend fun register(
         secretKeyHex: String,
         homeserverZ32: String,
         signupCode: String?,
