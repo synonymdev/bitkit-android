@@ -269,7 +269,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
         sut.onRead(wallet(), report(4uL, more = true))
         assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
-        assertFalse(sut.isReady)
+        assertFalse(sut.isReady.value)
 
         verifyBlocking(remote, never()) { save(any(), any()) }
     }
@@ -308,10 +308,10 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL))
 
-        assertTrue(sut.isReady)
+        assertTrue(sut.isReady.value)
         sut.forgetReads()
 
-        assertFalse(sut.isReady)
+        assertFalse(sut.isReady.value)
         assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
         verifyBlocking(wallet, never()) { backup() }
         assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })

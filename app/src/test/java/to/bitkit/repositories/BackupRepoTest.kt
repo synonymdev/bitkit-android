@@ -246,7 +246,10 @@ class BackupRepoTest : BaseUnitTest() {
     private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val paykitUsdtContacts = mock<PaykitUsdtContacts>()
     private val paykitStoreChanges = MutableStateFlow(0L)
-    private val paykitStoreBackups = mock<PaykitStoreBackups> { on { changes } doReturn paykitStoreChanges }
+    private val paykitStoreBackups = mock<PaykitStoreBackups> {
+        on { changes } doReturn paykitStoreChanges
+        on { isReady } doReturn MutableStateFlow(false)
+    }
     private val storedCopies = mock<PaykitStoreBackupStore> { on { save(any(), any()) } doReturn true }
     private val paykitWalletService = mock<PaykitWalletService>()
     private val sparkRepo = mock<SparkRepo>()

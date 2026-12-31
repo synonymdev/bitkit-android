@@ -994,7 +994,7 @@ class BackupRepo @Inject constructor(
             val backupStatuses = cacheStore.backupStatuses.first()
             val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 // It waits for the first read of its feed, which never comes without a Paykit app.
-                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady) return@any false
+                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@any false
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required

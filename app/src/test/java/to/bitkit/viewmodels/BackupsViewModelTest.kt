@@ -33,7 +33,8 @@ class BackupsViewModelTest : BaseUnitTest() {
     private val lightningRepo: LightningRepo = mock()
     private val vssClients: VssClientCoordinator = mock()
     private val sparkRepo: SparkRepo = mock()
-    private val paykitStoreBackups: PaykitStoreBackups = mock { on { isReady } doReturn true }
+    private val isPaykitStoreReady = MutableStateFlow(true)
+    private val paykitStoreBackups: PaykitStoreBackups = mock { on { isReady } doReturn isPaykitStoreReady }
 
     @Test
     fun `backup rows leave out the blocktank orders`() = test {
@@ -77,9 +78,9 @@ class BackupsViewModelTest : BaseUnitTest() {
         val underWay = failed.copy(running = true)
         assertEquals(synced, createSut(mapOf(BackupCategory.WALLET to synced, store to underWay)).walletRow())
 
-        // It waits for the first read of its feed, or there is no Paykit app.
-        whenever(paykitStoreBackups.isReady).thenReturn(false)
-        assertEquals(synced, createSut(mapOf(BackupCategory.WALLET to synced, store to failed)).walletRow())
+        // Another phone goes on with the wallet, or it closed.
+        isPaykitStoreReady.value = false
+        assertEquals(synced, rows.walletRow())
     }
 
     @Test

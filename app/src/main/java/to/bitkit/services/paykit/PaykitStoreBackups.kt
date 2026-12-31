@@ -129,9 +129,15 @@ class PaykitStoreBackups internal constructor(
     // The last read that reached the end of the feed: a backup is told apart from an older one by where that was.
     @Volatile
     private var lastRead: Read? = null
+        set(value) {
+            field = value
+            _isReady.update { value != null }
+        }
+
+    private val _isReady = MutableStateFlow(false)
 
     /** Whether a wallet is open whose feed was read to its end, so there is a state of the store to back up. */
-    val isReady: Boolean get() = lastRead != null
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
     // Where the last backup asked for stood, so a read that brought nothing asks for none.
     @Volatile

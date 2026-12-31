@@ -3288,7 +3288,8 @@ class PaykitWalletService @Inject constructor(
         // Open lists and allowance screens drop what the closed wallet showed, unless the same store opens again.
         if (!opensAgain) requests.get().onStoreReplaced()
         // No backup waits for a wallet that stays closed. The one of an app that leaves goes by its last read.
-        if (!opensAgain && !leaves) storeBackups.forgetReads()
+        val forgetsReads = !opensAgain && !leaves
+        if (forgetsReads) storeBackups.forgetReads()
         requests.get().onReset()
         allowances.get().reload(keepsEntries = opensAgain)
         val hasLeft = wallet != null && runSuspendCatching { closeWallet(wallet, leaves) }
@@ -3302,6 +3303,8 @@ class PaykitWalletService @Inject constructor(
         if (!opensAgain) pushRegistration.get().forgetRegistration()
         // A payment can have left a read behind, which notes what it brought: soon over, as the wallet answers no more.
         requests.get().awaitReadToPay()
+        // A read waited for here can have ended only now.
+        if (forgetsReads) storeBackups.forgetReads()
         endingWallet = null
         return hasLeft
     }

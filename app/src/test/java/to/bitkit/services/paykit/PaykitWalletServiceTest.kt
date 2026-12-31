@@ -2580,7 +2580,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         runningWallet()
         sut.close()
-        verify(storeBackups).forgetReads()
+        verify(storeBackups, atLeastOnce()).forgetReads()
+    }
+
+    @Test
+    fun `a read that ends after the close leaves no store to back up`() = feedTest {
+        val backups = PaykitStoreBackups(
+            storeBackupStore,
+            PaykitStoreBackups.sentFile(File(folder.newFolder(), "backed-up.json")),
+            memoryKeychain(),
+            StandardTestDispatcher(testScheduler),
+        )
+        val service = createSut(StandardTestDispatcher(testScheduler), storeBackups = backups)
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runWallet(wallet)
+        runCurrent()
+        assertTrue(backups.isReady.value)
+        val wasReady = mutableListOf<Boolean>()
+        whenever(requests.awaitReadToPay()).doSuspendableAnswer {
+            wasReady += backups.isReady.value
+            backups.onRead(wallet, report())
+            wasReady += backups.isReady.value
+        }
+
+        service.close()
+
+        assertEquals(listOf(false, true), wasReady)
+        assertFalse(backups.isReady.value)
     }
 
     @Test
