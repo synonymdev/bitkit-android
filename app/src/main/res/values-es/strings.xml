@@ -1078,7 +1078,7 @@
     <string name="wallet__send_retry_checking">Bitkit todavía está comprobando este pago. Prueba otra comisión en unos minutos.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.</string>
     <string name="wallet__send_retry_fee_minimum">Este reintento necesita al menos {rate} sat/vB. El primer pago todavía puede completarse.</string>
-    <string name="wallet__send_retry_higher_fee">El primer intento pagó {rate} sat/vB. Un reintento necesita una comisión más alta para reemplazarlo.</string>
+    <string name="wallet__send_retry_higher_fee">Un intento anterior pagó {rate} sat/vB. Un reintento necesita una comisión más alta para reemplazarlo.</string>
     <string name="wallet__send_max_spending__description">La cantidad máxima gastable es un poco menor debido a un saldo de reserva requerido.</string>
     <string name="wallet__send_max_spending__title">Saldo de Reserva</string>
     <string name="wallet__send_address_placeholder">Introduce una factura, dirección o clave de perfil</string>

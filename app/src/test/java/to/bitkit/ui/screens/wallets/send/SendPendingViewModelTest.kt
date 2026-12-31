@@ -970,7 +970,8 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
         assertEquals(5uL, sut.uiState.value.retryFeeRate)
-        assertEquals(original.feeRateSatsPerVByte, sut.uiState.value.raisedFeeRate)
+        // The highest earlier rate, not the first one
+        assertEquals(4uL, sut.uiState.value.raisedFeeRate)
 
         // 2,001 sat per 1,000 weight units is a little more than 8 sat/vB
         val tooLow = OnchainSendNotDispatchedError(OnchainWalletException.ReplacementFeeTooLow(2_001uL))
@@ -986,6 +987,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.retryOriginal(20uL) { _, _ -> Result.success(OnchainSendOutcome.Unknown("ef".repeat(32))) }
         advanceUntilIdle()
         assertEquals(21uL, sut.uiState.value.retryFeeRate)
+        assertEquals(20uL, sut.uiState.value.raisedFeeRate)
     }
 
     @Test

@@ -1231,7 +1231,7 @@
     <string name="wallet__send_retry_checking">O Bitkit ainda está verificando este pagamento. Tente outra taxa em alguns minutos.</string>
     <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o de novo com a mesma taxa ou aguarde a confirmação.</string>
     <string name="wallet__send_retry_fee_minimum">Esta nova tentativa precisa de pelo menos {rate} sat/vB. O primeiro pagamento ainda pode ser concluído.</string>
-    <string name="wallet__send_retry_higher_fee">A primeira tentativa pagou {rate} sat/vB. Uma nova tentativa precisa de uma taxa mais alta para substituí-la.</string>
+    <string name="wallet__send_retry_higher_fee">Uma tentativa anterior pagou {rate} sat/vB. Uma nova tentativa precisa de uma taxa mais alta para substituí-la.</string>
     <string name="wallet__send_retry_not_sent">Esta tentativa não foi enviada. Seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.</string>
     <string name="wallet__send_retry_smaller_amount">Com esta taxa, o destinatário recebe {amount} em vez de {previous}.</string>
     <string name="wallet__send_review">Confirmar</string>

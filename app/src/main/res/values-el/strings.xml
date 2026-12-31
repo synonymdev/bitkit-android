@@ -1203,7 +1203,7 @@
     <string name="wallet__send_retry_checking">Το Bitkit ελέγχει ακόμη αυτή την πληρωμή. Δοκιμάστε άλλη χρέωση σε λίγα λεπτά.</string>
     <string name="wallet__send_retry_fee_fixed">Το Bitkit δεν μπορεί να αλλάξει τη χρέωση αυτής της πληρωμής. Στείλτε την ξανά με την ίδια χρέωση ή περιμένετε να επιβεβαιωθεί.</string>
     <string name="wallet__send_retry_fee_minimum">Αυτή η νέα προσπάθεια χρειάζεται τουλάχιστον {rate} sat/vB. Η πρώτη πληρωμή μπορεί ακόμη να ολοκληρωθεί.</string>
-    <string name="wallet__send_retry_higher_fee">Η πρώτη προσπάθεια πλήρωσε {rate} sat/vB. Μια νέα προσπάθεια χρειάζεται υψηλότερη χρέωση για να την αντικαταστήσει.</string>
+    <string name="wallet__send_retry_higher_fee">Μια προηγούμενη προσπάθεια πλήρωσε {rate} sat/vB. Μια νέα προσπάθεια χρειάζεται υψηλότερη χρέωση για να την αντικαταστήσει.</string>
     <string name="wallet__send_retry_not_sent">Αυτή η προσπάθεια δεν στάλθηκε. Η πρώτη σου πληρωμή μπορεί ακόμη να ολοκληρωθεί. Έλεγξε ξανά πριν πληρώσεις με άλλον τρόπο.</string>
     <string name="wallet__send_retry_smaller_amount">Με αυτή τη χρέωση ο παραλήπτης λαμβάνει {amount} αντί για {previous}.</string>
     <string name="wallet__send_review">Επιβεβαίωση</string>

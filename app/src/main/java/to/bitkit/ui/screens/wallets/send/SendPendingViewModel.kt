@@ -646,12 +646,12 @@ data class SendPendingUiState(
             return maxOf(next, namedFeeRate).coerceAtMost(OnchainRecoveryFeeRate.maximum)
         }
 
-    /** The rate of the first try, when a retry starts above every earlier one, else null. */
+    /** The highest rate of the earlier tries, when a retry starts above it, else null. */
     val raisedFeeRate: ULong?
         get() {
             val attempt = recoveryAttempt ?: return null
             val earlier = droppedFeeRate ?: highestFeeRate(attempt)
-            return attempt.feeRateSatsPerVByte.takeIf { (retryFeeRate ?: 0uL) > earlier }
+            return earlier.takeIf { (retryFeeRate ?: 0uL) > earlier }
         }
 
     private fun highestFeeRate(attempt: OnchainSendAttempt): ULong =
