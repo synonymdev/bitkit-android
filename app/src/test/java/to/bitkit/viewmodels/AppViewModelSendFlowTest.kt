@@ -22877,6 +22877,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier payment seen from the question ends on its own Sent screen`() = test {
+        val txid = "ab".repeat(32)
+        val earlier = paymentRequest()
+        val new = earlier.copy(paymentRequestId = "first-payment")
+        pubkyPublicKey.value = testPublicKey
+        runCurrent()
+        askedOnReview(earlierQuestion(EarlierPaymentQuestion.WayOut.ViewPending(txid, 700uL, earlier.id)))
+        setActiveContactPaymentContext(testPublicKey, null, new, isInitialSubscriptionPayment = true)
+        setSendState(
+            sut.sendUiState.value.copy(incomingPaymentRequestId = new.id, isInitialSubscriptionPayment = true),
+        )
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.ViewEarlierPayment)
+            advanceUntilIdle()
+            assertEquals(txid, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).paymentHash)
+            sut.showSheet(Sheet.Send(SendRoute.Pending(txid, 700L, false, isOnchain = true)))
+            onchainPaymentResolutions.value =
+                listOf(PaykitOnchainPaymentProofResolution(testPublicKey, earlier.id, txid, amountSats = 700uL))
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, expectMostRecentItem())
+        }
+        assertEquals(txid, sut.successSendUiState.value.paymentHashOrTxId)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        verify(paykitPaymentRequestRepo, never()).accept(new)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `an earlier send of the same first subscription payment still ends on its success screen`() = test {
+        val request = paymentRequest()
+        val way = EarlierPaymentQuestion.WayOut.ViewPending("ab".repeat(32), 700uL, request.id)
+        askedOnReview(earlierQuestion(way))
+        setSendState(
+            sut.sendUiState.value.copy(incomingPaymentRequestId = request.id, isInitialSubscriptionPayment = true),
+        )
+        sut.setSendEvent(SendEvent.ViewEarlierPayment)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isInitialSubscriptionPayment)
+    }
+
+    @Test
     fun `the lowest rate core names is kept for the fee screen, and the send stays open`() = test {
         val address = "bcrt1qreplaces"
         stubOnchainSend(
@@ -23558,7 +23599,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payMethod = SendMethod.ONCHAIN,
                 speed = TransactionSpeed.Medium,
                 isPaymentRequest = true,
-                incomingPaymentRequestId = incoming.id
+                incomingPaymentRequestId = incoming.id,
+                isInitialSubscriptionPayment = true,
             )
         )
         stubOnchainSend(
@@ -23586,11 +23628,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
             assertEquals(txid, sut.successSendUiState.value.paymentHashOrTxId)
             assertEquals(original.amount.atomic.toLong(), sut.successSendUiState.value.sats)
+            // The first payment of the subscription was not made
+            assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
             runCurrent()
             expectNoEvents()
         }
+        // It can be paid afterwards
         verify(paykitAllowanceRepo).finishManualPayment("attempt-b", false, null)
         verify(paykitPaymentProofRepo).cancelPreparation(incoming)
+        verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
         verify(paykitPaymentProofRepo, never()).failOnchainPayment(original)
     }
 

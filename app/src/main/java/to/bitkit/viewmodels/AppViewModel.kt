@@ -7615,6 +7615,7 @@ class AppViewModel @Inject constructor(
         when (val way = question.wayOut) {
             is EarlierPaymentQuestion.WayOut.ViewPending -> {
                 clearCancelledContactContext(currentContactPaymentContext())
+                followEarlierSend(way.requestId, way.amountSats)
                 showUnresolvedOnchainSend(way.txid, way.amountSats, requestId = way.requestId)
             }
 
@@ -8382,14 +8383,8 @@ class AppViewModel @Inject constructor(
             }
             val unresolvedRequestId = if (previous != null) previous.requestId else incomingPaymentRequest?.id
             if (previous != null && session == sendSession) {
-                _sendUiState.update {
-                    it.copy(
-                        incomingPaymentRequestId = unresolvedRequestId,
-                        isPaymentRequest = unresolvedRequestId != null,
-                        address = previous.address,
-                        amount = previous.amountSats,
-                    )
-                }
+                followEarlierSend(unresolvedRequestId, previous.amountSats)
+                _sendUiState.update { it.copy(address = previous.address) }
             }
             uncertainOnchainPaymentRequestId = unresolvedRequestId
             paykitPaymentProofRepo.onchainPaymentResolutions.value
@@ -8674,6 +8669,17 @@ class AppViewModel @Inject constructor(
                     refusalReason = attempt.refusalReason,
                 )
             )
+        )
+    }
+
+    /** Payment Pending shows an earlier payment from here on: its end is not the one of the send it stopped. */
+    private fun followEarlierSend(requestId: PaykitPaymentRequestId?, amountSats: ULong) = _sendUiState.update {
+        val isSameRequest = requestId != null && requestId == it.incomingPaymentRequestId
+        it.copy(
+            incomingPaymentRequestId = requestId,
+            isPaymentRequest = requestId != null,
+            isInitialSubscriptionPayment = it.isInitialSubscriptionPayment && isSameRequest,
+            amount = amountSats,
         )
     }
 
