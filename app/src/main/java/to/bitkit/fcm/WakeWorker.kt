@@ -12,7 +12,7 @@ import androidx.work.workDataOf
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import to.bitkit.R
-import to.bitkit.androidServices.LightningNodeService.Companion.CHANNEL_ID_NODE
+import to.bitkit.ui.CHANNEL_ID_NODE
 import to.bitkit.ui.ID_NOTIFICATION_WAKE
 import to.bitkit.ui.notificationBuilder
 import to.bitkit.utils.Logger

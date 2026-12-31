@@ -1,22 +1,19 @@
-<journey name="on-chain send without channels does not wait for the node">
+<journey name="on-chain send right after a return does not wait for a connection">
   <description>
-    Verifies that a send from Savings opened while the node is not running, on a wallet with no Lightning
-    channels, goes on without it: Amount takes a number at once, and neither the "Connecting to network"
-    overlay nor its bitcoin variant shows. Savings run on the on-chain wallet of bitkit-core. Once it
+    Verifies that a send from Savings opened right after the app returns from the background goes on at once:
+    Amount takes a number, and neither the "Connecting to network" overlay nor its bitcoin variant shows. Savings run on the on-chain wallet of bitkit-core. Once it
     synced, on this run or an earlier one, Confirm takes the fee from its stored coins.
 
-    Precondition: onboarded regtest wallet with at least 10 000 confirmed sats in Savings and no channels,
-    synced at least once. Copy another regtest wallet's on-chain address without an
-    amount. The node restarts when the app returns from the background, and the steps below use that
-    window, so run them without pause. Not run since Savings moved to bitkit-core.
+    Precondition: onboarded regtest wallet with at least 10 000 confirmed sats in Savings, synced at least
+    once. Copy another regtest wallet's on-chain address without an
+    amount. Run the steps below without pause. Not run since Savings moved to bitkit-core.
   </description>
   <actions>
-    <action>Run `adb shell input keyevent KEYCODE_HOME`, wait 6 seconds so the debounced background stop begins, then run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity` and tap Send (testTag "Send") at once</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME`, wait 6 seconds, then run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity` and tap Send (testTag "Send") at once</action>
     <action>Verify Recipient shows Scan, Paste and Enter Manually and the connecting overlay is absent</action>
     <action>Tap Paste to open Amount for the copied on-chain address</action>
     <action>Verify Amount shows Savings available with the number pad enabled, and "Connecting to network" is not on screen (no testTag "sync_node_view")</action>
     <action>Enter 5 000 sats, tap Continue and verify Confirm opens with the amount, a fee and the swipe button, and without the connecting overlay</action>
-    <action>Run `adb logcat -d -s APP:V | grep -E "Stopping node|Node stopped|Node started"` and verify the node stopped after the step that sent the app to the background, so the send was opened while it was down or starting</action>
     <action>Close the Send sheet without swiping</action>
   </actions>
 </journey>

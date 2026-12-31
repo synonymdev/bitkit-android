@@ -39,7 +39,6 @@ fun BackgroundPaymentsSettings(
 ) {
     val context = LocalContext.current
     val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-    val keepActive by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
 
     RequestNotificationPermissions(
         onPermissionChange = settingsViewModel::setNotificationPreference,
@@ -48,20 +47,16 @@ fun BackgroundPaymentsSettings(
 
     Content(
         hasPermission = notificationsGranted,
-        keepActive = keepActive,
         onBack = onBack,
         onSystemSettingsClick = context::openNotificationSettings,
-        onKeepActiveClick = { settingsViewModel.setKeepBitkitActiveInBackground(!keepActive) },
     )
 }
 
 @Composable
 private fun Content(
     hasPermission: Boolean,
-    keepActive: Boolean,
     onBack: () -> Unit,
     onSystemSettingsClick: () -> Unit,
-    onKeepActiveClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier.screen()
@@ -103,19 +98,6 @@ private fun Content(
                 )
             }
 
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings__bg__keep_active_title),
-                isChecked = keepActive,
-                onClick = onKeepActiveClick,
-                enabled = hasPermission,
-            )
-
-            BodyM(
-                text = stringResource(R.string.settings__bg__keep_active_desc),
-                color = Colors.White64,
-                modifier = Modifier.padding(vertical = 16.dp),
-            )
-
             VerticalSpacer(32.dp)
 
             Text13Up(
@@ -156,10 +138,8 @@ private fun Preview1() {
     AppThemeSurface {
         Content(
             hasPermission = true,
-            keepActive = true,
             onBack = {},
             onSystemSettingsClick = {},
-            onKeepActiveClick = {},
         )
     }
 }
@@ -170,10 +150,8 @@ private fun Preview2() {
     AppThemeSurface {
         Content(
             hasPermission = false,
-            keepActive = false,
             onBack = {},
             onSystemSettingsClick = {},
-            onKeepActiveClick = {},
         )
     }
 }

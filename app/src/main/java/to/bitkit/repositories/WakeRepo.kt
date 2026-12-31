@@ -293,8 +293,8 @@ class WakeRepo @Inject constructor(
 
     /**
      * Syncs on each change of the inputs and on each return to the foreground while no sync is under way. A process
-     * the foreground service keeps alive can see no change for longer than [REGISTRATION_MAX_AGE], and a sync with
-     * nothing to send makes no request.
+     * can live without a change for longer than [REGISTRATION_MAX_AGE], and a sync with nothing to send makes no
+     * request.
      */
     private suspend fun observeRegistration() {
         val inputs = combine(wakeConfig.optedIn, pubkyRepo.publicKey, ::Pair).distinctUntilChanged()

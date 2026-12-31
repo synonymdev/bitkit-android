@@ -418,8 +418,8 @@ class OnchainEventPump internal constructor(
     private var effects = OnchainEventEffects()
 
     // The failures counted since the app started, with a mark of when. An event is counted once per start, so that
-    // the syncs of one session do not give it up, and again after RECOUNT_AFTER, because a process with the
-    // foreground service can live for days and the event holds back every later one. Guarded by turn.
+    // the syncs of one session do not give it up, and again after RECOUNT_AFTER, because a process
+    // can live for days and the event holds back every later one. Guarded by turn.
     private val counted = mutableMapOf<Counted, TimeMark>()
 
     // The closed channels whose payment was looked for among the stored ones. Guarded by turn.

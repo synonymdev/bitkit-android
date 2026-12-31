@@ -49,4 +49,26 @@ class SettingsSerializerTest : BaseUnitTest() {
         assertEquals("EUR", file.selectedCurrency)
         assertEquals("EUR", backup.settings.selectedCurrency)
     }
+
+    @Test
+    fun `a file and a backup with the removed background setting keep the notification choice`() = test {
+        for (isGranted in listOf(true, false)) {
+            val stored = json.encodeToString(
+                SettingsData(
+                    notificationsGranted = isGranted,
+                    notificationsIgnoredMillis = 7,
+                    selectedCurrency = "EUR",
+                ),
+            ).replaceFirst("{", "{\"keepBitkitActiveInBackground\":true,")
+
+            val file = SettingsSerializer.readFrom(ByteArrayInputStream(stored.encodeToByteArray()))
+            val backup = json.decodeFromString<SettingsBackupV1>("{\"createdAt\":1,\"settings\":$stored}").settings
+
+            for (settings in listOf(file, backup)) {
+                assertEquals(isGranted, settings.notificationsGranted)
+                assertEquals(7, settings.notificationsIgnoredMillis)
+                assertEquals("EUR", settings.selectedCurrency)
+            }
+        }
+    }
 }
