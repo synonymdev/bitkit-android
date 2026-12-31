@@ -22636,7 +22636,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             swipeWithGoneCoin(OnchainUtxo(OnchainOutpoint("gone", 0u), 5_000uL))
 
             val state = sut.sendUiState.value
-            assertEquals(listOf(other), state.selectedUtxos)
+            assertEquals(persistentListOf(other), state.selectedUtxos)
             assertEquals(feeSats.toLong(), state.onchainFeeUi.sats)
             assertFalse(state.shouldConfirmPay)
             assertNull(state.refusal)
@@ -22717,7 +22717,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         swipeWithGoneCoin(gone)
 
-        assertEquals(listOf(gone), sut.sendUiState.value.selectedUtxos)
+        assertEquals(persistentListOf(gone), sut.sendUiState.value.selectedUtxos)
         assertEquals(SendRefusal("Coin gone", activityId = null), sut.sendUiState.value.refusal)
         assertIs<Sheet.Send>(sut.currentSheet.value)
         verify(lightningRepo, never()).determineUtxosToSpend(any(), any(), anyOrNull(), any())
