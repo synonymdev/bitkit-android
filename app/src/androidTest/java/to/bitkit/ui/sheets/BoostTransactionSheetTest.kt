@@ -1,6 +1,9 @@
 package to.bitkit.ui.sheets
 
 import android.R
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -52,8 +55,35 @@ class BoostTransactionContentTest {
         feeRate = 4UL,
         boosting = false,
         decreaseEnabled = true,
-        increaseEnabled = true
+        increaseEnabled = true,
+        isFeeReady = true,
     )
+
+    @Test
+    fun boostTransactionContent_showsWhatIsAddedAndWhyNothingCanBeSwiped() {
+        var uiState by mutableStateOf(defaultUiState.copy(addedFeeSats = 1200UL))
+        composeTestRule.setContent {
+            AppThemeSurface {
+                BoostTransactionContent(
+                    onClickEdit = {},
+                    onClickUseSuggestedFee = {},
+                    onChangeAmount = {},
+                    onSwipe = {},
+                    uiState = uiState,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.ADDED_FEE, useUnmergedTree = true).assertIsDisplayed()
+
+        uiState = defaultUiState.copy(totalFeeSats = 0UL, isFeeReady = false)
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.TOTAL_FEE_PRIMARY, useUnmergedTree = true)
+            .assertTextContains("…")
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.ADDED_FEE, useUnmergedTree = true).assertDoesNotExist()
+
+        uiState = defaultUiState.copy(isFeeReady = false, note = "Too high")
+        composeTestRule.onNodeWithTag(BoostTransactionTestTags.DESCRIPTION_TEXT).assertTextContains("Too high")
+    }
 
     @Test
     fun boostTransactionContent_customMode_displaysCorrectElements() {

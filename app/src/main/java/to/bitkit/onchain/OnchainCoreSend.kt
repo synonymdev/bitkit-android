@@ -12,6 +12,7 @@ import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletTransaction
 import com.synonym.bitkitcore.PreparedOnchainSendInterface
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -108,13 +109,20 @@ internal class OnchainCoreSend(
         )
         // The coins are freed once: by the broadcast that sent nothing, or by a release.
         val isFreed = AtomicBoolean(false)
+        val freed = CompletableDeferred<Unit>()
         suspend fun freeOnce() {
-            if (isFreed.compareAndSet(false, true)) withContext(NonCancellable) { free(prepared) }
+            if (!isFreed.compareAndSet(false, true)) return
+            try {
+                withContext(NonCancellable) { free(prepared) }
+            } finally {
+                freed.complete(Unit)
+            }
         }
         val wrapped = PreparedOnchainSend(
             receipt = receipt,
             isCurrent = open.isOpen,
             discard = { scope.launch { freeOnce() } },
+            awaitFreed = { freed.await() },
         ) { beforeDispatch ->
             runSuspendCatching {
                 if (!open.isOpen()) throw OnchainWalletNotOpen()
@@ -138,6 +146,7 @@ internal class OnchainCoreSend(
                 // freed its coins.
                 is OnchainSendResult.Rejected -> {
                     isFreed.set(true)
+                    freed.complete(Unit)
                     throw PreparedOnchainSendRefused(OnchainSendRefusedByServer(result.reason.toString()))
                 }
             }
@@ -493,6 +502,8 @@ internal class OnchainCoreSend(
             if (!isBroadcastEntered) prepared.release()
         }
     }
+
+    suspend fun feePaidBy(wallet: OnchainWalletInterface, txid: String): ULong? = WalletView.read(wallet).feeOf(txid)
 
     /** What became of the transactions of an attempt, [txids]. It never says that nothing was sent. */
     suspend fun broadcastStatus(wallet: OnchainWalletInterface, txids: List<String>): OnchainBroadcastStatus {

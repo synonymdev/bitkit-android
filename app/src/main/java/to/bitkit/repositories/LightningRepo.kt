@@ -4248,37 +4248,50 @@ class LightningRepo @Inject constructor(
         if (isCandidate) throw OnchainSendBlockedError(attempt)
     }
 
-    /** Replaces [originalTxId] at a higher fee. [handOn] gets the new transaction id right before the broadcast. */
-    suspend fun bumpFeeByRbf(
-        originalTxId: Txid,
-        satsPerVByte: ULong,
-        handOn: suspend (Txid) -> OnchainHandedOn,
-    ): Result<OnchainSendOutcome> = withOnchainWallet("bumpFeeByRbf") {
-        requireWalletRestoreComplete()
-        runCatching {
-            require(originalTxId.isNotBlank()) { "originalTxId is empty" }
-            require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
-            requireNoOpenSendCandidate(originalTxId)
-
-            val outcome = onchainBackend.bumpFeeByRbf(
-                txid = originalTxId,
-                satsPerVByte = satsPerVByte,
-                handOn = handOn,
-            )
-            Logger.debug(
-                "bumpFeeByRbf ${outcome::class.simpleName}, " +
-                    "replacementTxId: ${outcome.txid} " +
-                    "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte",
-                context = TAG,
-            )
-            return@runCatching outcome
-        }.onFailure {
-            Logger.error(
-                "Failed to raise the fee to '$satsPerVByte': ${redacted(it)}",
-                context = TAG,
-            )
+    /**
+     * A transaction that brings [txid] into a block sooner, signed and not sent: a child that spends what it pays the
+     * wallet when [isChild], else a replacement. The caller releases it or sends it with [sendBoost].
+     */
+    suspend fun prepareBoost(txid: Txid, satsPerVByte: ULong, isChild: Boolean): Result<PreparedOnchainSend> =
+        withOnchainWallet("prepareBoost") {
+            requireWalletRestoreComplete()
+            runSuspendCatching {
+                require(txid.isNotBlank()) { "txid is empty" }
+                require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
+                requireNoOpenSendCandidate(txid)
+                if (isChild) {
+                    onchainBackend.prepareAccelerateByCpfp(txid, satsPerVByte)
+                } else {
+                    onchainBackend.prepareBumpFeeByRbf(txid, satsPerVByte)
+                }
+            }.onFailure {
+                Logger.warn("Failed to prepare a boost at '$satsPerVByte': ${redacted(it)}", context = TAG)
+            }
         }
+
+    /**
+     * Sends exactly [prepared], made by [prepareBoost] for [txid]. [handOn] gets its transaction id right before the
+     * broadcast. A failure means that nothing was sent.
+     */
+    suspend fun sendBoost(
+        txid: Txid,
+        prepared: PreparedOnchainSend,
+        handOn: suspend (Txid) -> OnchainHandedOn = { OnchainHandedOn.Nothing },
+    ): Result<OnchainSendOutcome> = withOnchainWallet("sendBoost") {
+        requireWalletRestoreComplete()
+        runSuspendCatching {
+            requireNoOpenSendCandidate(txid)
+            onchainBackend.sendBoost(prepared, handOn)
+        }.onSuccess {
+            Logger.debug("sendBoost ${it::class.simpleName}, txid: ${it.txid}, boosted: $txid", context = TAG)
+        }.onFailure {
+            Logger.error("Failed to send a boost: ${redacted(it)}", context = TAG)
+        }
+    }
+
+    /** What the wallet's transaction [txid] pays in fees, null when the wallet cannot tell. */
+    suspend fun onchainFeePaidBy(txid: Txid): ULong? = withContext(bgDispatcher) {
+        runSuspendCatching { onchainBackend.feePaidBy(txid) }.getOrNull()
     }
 
     /**
@@ -4307,39 +4320,6 @@ class LightningRepo @Inject constructor(
                     onchainStarter.get().requestSync(OnchainSyncReason.SEND_REFUSED)
                 }
         }
-
-    suspend fun accelerateByCpfp(
-        originalTxId: Txid,
-        satsPerVByte: ULong,
-        destinationAddress: Address?,
-    ): Result<OnchainSendOutcome> = withOnchainWallet("accelerateByCpfp") {
-        requireWalletRestoreComplete()
-        runCatching {
-            require(originalTxId.isNotBlank()) { "originalTxId is empty" }
-            require(destinationAddress?.isBlank() != true) { "destinationAddress is empty" }
-            require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
-            requireNoOpenSendCandidate(originalTxId)
-
-            val outcome = onchainBackend.accelerateByCpfp(
-                txid = originalTxId,
-                satsPerVByte = satsPerVByte,
-                destination = destinationAddress,
-            )
-            Logger.debug(
-                "accelerateByCpfp ${outcome::class.simpleName}, " +
-                    "newDestinationTxId: ${outcome.txid} " +
-                    "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte " +
-                    "destinationAddress: $destinationAddress"
-            )
-            return@runCatching outcome
-        }.onFailure {
-            Logger.error(
-                "Failed to send a child at '$satsPerVByte': ${redacted(it)}",
-                context = TAG,
-            )
-        }
-    }
 
     suspend fun estimateRoutingFees(bolt11: String): Result<ULong> {
         // Spark quotes without the node, so a payment it makes never waits for the node to run.

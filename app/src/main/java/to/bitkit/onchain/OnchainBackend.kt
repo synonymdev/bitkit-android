@@ -150,6 +150,7 @@ class PreparedOnchainSend(
     val receipt: OnchainPreparedReceipt,
     private val isCurrent: () -> Boolean = { true },
     private val discard: () -> Unit = {},
+    private val awaitFreed: suspend () -> Unit = {},
     private val submit: suspend (beforeDispatch: suspend () -> Unit) -> OnchainSendOutcome,
 ) {
     private val mutex = Mutex()
@@ -176,6 +177,12 @@ class PreparedOnchainSend(
         if (isReleased || !neverSent) return
         isReleased = true
         discard()
+    }
+
+    /** [release], and waits until the wallet has freed the coins, so that they can be prepared again. */
+    suspend fun releaseAndWait() {
+        release()
+        if (isReleased) awaitFreed()
     }
 
     suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
@@ -311,16 +318,18 @@ interface OnchainBackend : OnchainSendWallet {
      */
     suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome
 
-    /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
-    suspend fun bumpFeeByRbf(
-        txid: String,
-        satsPerVByte: ULong,
+    /** A transaction that replaces [txid] at [satsPerVByte]. Its fee is the whole fee, not what it adds. */
+    suspend fun prepareBumpFeeByRbf(txid: String, satsPerVByte: ULong): PreparedOnchainSend
+
+    /** A child that spends what [txid] pays the wallet to a change address of the wallet, at [satsPerVByte]. */
+    suspend fun prepareAccelerateByCpfp(txid: String, satsPerVByte: ULong): PreparedOnchainSend
+
+    /** Sends [prepared] once [handOn] has saved its id. Throws when nothing was sent. */
+    suspend fun sendBoost(
+        prepared: PreparedOnchainSend,
         handOn: suspend (txid: String) -> OnchainHandedOn,
     ): OnchainSendOutcome
 
-    /**
-     * Spends an output of [txid] at a fee that pays for both, to [destination], or to a change address of the wallet
-     * when null. Throws when nothing was sent.
-     */
-    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome
+    /** What the wallet's transaction [txid] pays in fees, null when the wallet cannot tell. */
+    suspend fun feePaidBy(txid: String): ULong?
 }

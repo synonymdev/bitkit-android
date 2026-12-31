@@ -111,7 +111,6 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
-import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
@@ -4047,8 +4046,9 @@ class LightningRepoTest : BaseUnitTest() {
         val results = listOf(
             sut.retryOriginalOnchainSend("attempt", "wallet", 1uL, mock()) { error("Must not authorize") },
             sut.closeChannel(createChannelDetails()),
-            sut.bumpFeeByRbf("txid", 1uL) { OnchainHandedOn.Nothing },
-            sut.accelerateByCpfp("txid", 1uL, "address"),
+            sut.prepareBoost("txid", 1uL, isChild = false),
+            sut.prepareBoost("txid", 1uL, isChild = true),
+            sut.sendBoost("txid", preparedOutcome(OnchainSendOutcome.Accepted("replacement"))),
         )
         results.forEach { assertIs<WalletBackupRestorePendingError>(it.exceptionOrNull()) }
         assertFailsWith<WalletBackupRestorePendingError> {
@@ -4067,36 +4067,41 @@ class LightningRepoTest : BaseUnitTest() {
             candidateTxids = listOf(open),
         )
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(onchainBackend.bumpFeeByRbf(any(), any(), any()))
-            .thenReturn(OnchainSendOutcome.Accepted("replacement"))
-        whenever(onchainBackend.accelerateByCpfp(any(), any(), anyOrNull()))
-            .thenReturn(OnchainSendOutcome.Accepted("child"))
+        val replacement = preparedOutcome(OnchainSendOutcome.Accepted("replacement"))
+        val child = preparedOutcome(OnchainSendOutcome.Accepted("child"))
+        whenever(onchainBackend.prepareBumpFeeByRbf(any(), any())).thenReturn(replacement)
+        whenever(onchainBackend.prepareAccelerateByCpfp(any(), any())).thenReturn(child)
+        whenever(onchainBackend.sendBoost(any(), any())).doSuspendableAnswer {
+            it.getArgument<PreparedOnchainSend>(0).broadcast()
+        }
 
-        val blocked = sut.bumpFeeByRbf(open.uppercase(), 5uL) { OnchainHandedOn.Nothing }
-        assertIs<OnchainSendBlockedError>(blocked.exceptionOrNull())
-        assertIs<OnchainSendBlockedError>(sut.accelerateByCpfp(open, 5uL, "address").exceptionOrNull())
-        verify(onchainBackend, never()).bumpFeeByRbf(any(), any(), any())
-        verify(onchainBackend, never()).accelerateByCpfp(any(), any(), anyOrNull())
+        for (isChild in listOf(false, true)) {
+            val refused = sut.prepareBoost(open.uppercase(), 5uL, isChild).exceptionOrNull()
+            assertIs<OnchainSendBlockedError>(refused)
+        }
+        // A send can become the open one between the fee shown and the swipe
+        assertIs<OnchainSendBlockedError>(sut.sendBoost(open, replacement).exceptionOrNull())
+        verify(onchainBackend, never()).prepareBumpFeeByRbf(any(), any())
+        verify(onchainBackend, never()).prepareAccelerateByCpfp(any(), any())
+        verify(onchainBackend, never()).sendBoost(any(), any())
 
-        val bumped = sut.bumpFeeByRbf("other", 5uL) { OnchainHandedOn.Nothing }
-        assertEquals(OnchainSendOutcome.Accepted("replacement"), bumped.getOrThrow())
+        val bump = sut.prepareBoost("other", 5uL, isChild = false).getOrThrow()
+        assertEquals(OnchainSendOutcome.Accepted("replacement"), sut.sendBoost("other", bump).getOrThrow())
         // Once the send is accepted its transaction is boosted like any other.
         whenever(onchainSendAttemptStore.current())
             .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted))
-        assertEquals(OnchainSendOutcome.Accepted("child"), sut.accelerateByCpfp(open, 5uL, "address").getOrThrow())
+        val accepted = sut.prepareBoost(open, 5uL, isChild = true).getOrThrow()
+        assertEquals(OnchainSendOutcome.Accepted("child"), sut.sendBoost(open, accepted).getOrThrow())
+        verify(onchainBackend).prepareAccelerateByCpfp(open, 5uL)
     }
 
     @Test
-    fun `a child without a destination is left to the wallet, and an empty one is refused`() = test {
-        startNodeForTesting()
-        whenever(onchainBackend.accelerateByCpfp(any(), any(), anyOrNull()))
-            .thenReturn(OnchainSendOutcome.Accepted("child"))
+    fun `a fee that the wallet cannot tell is no error`() = test {
+        whenever(onchainBackend.feePaidBy("known")).thenReturn(210uL)
+        whenever(onchainBackend.feePaidBy("lost")).doSuspendableAnswer { error("wallet closed") }
 
-        assertEquals(OnchainSendOutcome.Accepted("child"), sut.accelerateByCpfp("parent", 5uL, null).getOrThrow())
-        assertIs<IllegalArgumentException>(sut.accelerateByCpfp("parent", 5uL, " ").exceptionOrNull())
-
-        verify(onchainBackend, times(1)).accelerateByCpfp(any(), any(), anyOrNull())
-        verify(onchainBackend).accelerateByCpfp("parent", 5uL, null)
+        assertEquals(210uL, sut.onchainFeePaidBy("known"))
+        assertNull(sut.onchainFeePaidBy("lost"))
     }
 
     @Test
