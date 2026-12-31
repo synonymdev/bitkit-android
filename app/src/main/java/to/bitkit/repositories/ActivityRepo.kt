@@ -1029,18 +1029,21 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    /** Saves [activity] as [upsertActivity] does, unless there is one with its ID or the user deleted that. */
+    /**
+     * Saves [activity] of the open wallet, unless there is one with its ID or the user deleted that. Saves none while
+     * the wallet is wiped, nor once it was.
+     */
     suspend fun insertMissing(activity: Activity): Result<Unit> {
-        val walletGeneration = connectionRecovery.currentGeneration()
+        val walletGeneration = connectionRecovery.currentGeneration() ?: return Result.success(Unit)
         return withContext(bgDispatcher) {
             runSuspendCatching {
                 if (cacheStore.data.first().isActivityDeleted(activity.rawId(), activity.walletId())) {
                     return@runSuspendCatching
                 }
-                coreService.activity.insertMissing(listOf(activity)) {
-                    walletGeneration == null || connectionRecovery.isCurrentGeneration(walletGeneration)
+                val isInserted = coreService.activity.insertMissing(listOf(activity)) {
+                    connectionRecovery.isCurrentGeneration(walletGeneration)
                 }
-                notifyActivitiesChanged()
+                if (isInserted) notifyActivitiesChanged()
             }.onFailure {
                 Logger.error("Failed to insert a missing activity", it, context = TAG)
             }

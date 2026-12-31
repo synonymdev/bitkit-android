@@ -1465,6 +1465,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
     @Test
     fun `insertMissing adds an activity of the open wallet, unless the user deleted it`() = test {
+        whenever { coreService.activity.insertMissing(any(), any()) }.thenReturn(true)
         val deletions = listOf(emptyList(), listOf("activity1"))
         for (deleted in deletions) {
             whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(deletedActivities = deleted)))
@@ -1475,7 +1476,24 @@ class ActivityRepoTest : BaseUnitTest() {
         val isCurrent = argumentCaptor<() -> Boolean>()
         verify(coreService.activity).insertMissing(eq(listOf(testActivity)), isCurrent.capture())
         assertTrue(isCurrent.firstValue())
+        connectionRecovery.withIdentityChange {}
+        assertFalse(isCurrent.firstValue(), "The wallet was wiped before the activity was written")
         verify(coreService.activity, never()).upsert(any(), any())
+    }
+
+    @Test
+    fun `insertMissing adds nothing during a wipe, and tells only of an activity it added`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        val before = sut.activitiesChanged.value
+
+        connectionRecovery.withIdentityChange { assertTrue(sut.insertMissing(testActivity).isSuccess) }
+        verify(coreService.activity, never()).insertMissing(any(), any())
+
+        for (isInserted in listOf(false, true)) {
+            whenever { coreService.activity.insertMissing(any(), any()) }.thenReturn(isInserted)
+            assertTrue(sut.insertMissing(testActivity).isSuccess)
+            assertEquals(isInserted, sut.activitiesChanged.value != before)
+        }
     }
 
     @Test

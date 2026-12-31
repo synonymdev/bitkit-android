@@ -525,17 +525,19 @@ class ActivityService(
 
     /**
      * Inserts the [activities] this database does not hold yet, reading and writing in one Core-queue step, so a row a
-     * payment sync stores meanwhile is never written over with an older copy. [isCurrent] is as in [upsert].
+     * payment sync stores meanwhile is never written over with an older copy. [isCurrent] is as in [upsert]. Returns
+     * whether it inserted any.
      */
     suspend fun insertMissing(
         activities: List<Activity>,
         isCurrent: () -> Boolean = { true },
-    ) = ServiceQueue.CORE.background {
+    ): Boolean = ServiceQueue.CORE.background {
         check(isCurrent()) { "The wallet of the activities was wiped" }
         val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
-        if (missing.isEmpty()) return@background
+        if (missing.isEmpty()) return@background false
         invalidatePaykitContactBackfill()
         upsertActivities(missing)
+        true
     }
 
     /**

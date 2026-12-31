@@ -38,6 +38,8 @@ data class PaykitMethodAttempt(
     val paymentHash: String? = null,
     /** The Lightning wallet it left from, saved with the invoice right before; null until then. */
     val lightningRail: LightningRail? = null,
+    /** Its invoice is saved, but the send to [lightningRail] was still being prepared, so nothing went out. */
+    val awaitsLightningAdmission: Boolean = false,
     /** When the node last changed its record of an earlier try of the invoice, read right before the send. */
     val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
@@ -248,6 +250,7 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
                 paymentHash = paymentHash,
                 lightningRail = submission.rail,
                 earlierNodeRecordMs = submission.nodeRecordMs,
+                awaitsLightningAdmission = !submission.isLeaving,
             )
         }
     }

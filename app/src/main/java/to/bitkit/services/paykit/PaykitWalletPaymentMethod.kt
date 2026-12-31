@@ -221,9 +221,13 @@ data class PaykitOnchainReceived(
 
 /**
  * A Lightning send right before it leaves: from which wallet, and when the node last changed its record of the invoice,
- * which is then of an earlier try; null without one.
+ * which is then of an earlier try; null without one. It [isLeaving] once nothing comes between its check and the send.
  */
-data class PaykitLightningSubmission(val rail: LightningRail, val nodeRecordMs: Long? = null)
+data class PaykitLightningSubmission(
+    val rail: LightningRail,
+    val nodeRecordMs: Long? = null,
+    val isLeaving: Boolean = true,
+)
 
 data class PaykitRailPayment(
     val status: Status,

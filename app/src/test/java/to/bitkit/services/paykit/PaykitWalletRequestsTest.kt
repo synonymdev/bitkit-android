@@ -10444,12 +10444,18 @@ class PaykitWalletRequestsTest {
             open.copy(attemptId = "paid", state = PaykitMethodAttempt.State.PAID),
             open.copy(attemptId = "failed", state = PaykitMethodAttempt.State.FAILED),
             open.copy(attemptId = "sending"),
+            open.copy(attemptId = "prepared"),
+            open.copy(attemptId = "left"),
         ).forEach { sut.journal.begin(it) }
         sut.journal.running.start("sending")
+        val leaving = PaykitLightningSubmission(LightningRail.Ldk)
+        sut.journal.claimInvoice("prepared", "ln1", "01", leaving.copy(isLeaving = false))
+        sut.journal.claimInvoice("left", "ln2", "02", leaving.copy(isLeaving = false))
+        sut.journal.claimInvoice("left", "ln2", "02", leaving)
 
         sut.showOpenPayments()
 
-        assertEquals(listOf("node", "request"), shown)
+        assertEquals(listOf("node", "request", "left"), shown)
     }
 
     private fun contactAttempt() = lightningAttempt().copy(

@@ -4022,6 +4022,7 @@ class PaykitWalletRequests internal constructor(
         val since = journal.running.events()
         runSuspendCatching { journal.attempts() }.getOrDefault(emptyList())
             .filter { it.state == PaykitMethodAttempt.State.SUBMITTING && it.lightningRail == LightningRail.Ldk }
+            .filterNot { it.awaitsLightningAdmission }
             // One still being sent can be refused by the node, which then tells how it ended.
             .filterNot { journal.running.isMoving(it.attemptId, since, ownCalls = 0) }
             .forEach { attempt ->

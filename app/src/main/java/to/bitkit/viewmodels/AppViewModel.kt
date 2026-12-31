@@ -1089,7 +1089,12 @@ class AppViewModel @Inject constructor(
                 isAuthenticated.drop(1).filterNot { it },
                 paykitWalletService.signedIn.filter { it == null },
             ).collect {
-                toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
+                toastManager.dismissTagged(
+                    ALLOWANCE_PAID_TOAST,
+                    ALLOWANCE_LIMIT_TOAST,
+                    ALLOWANCE_OFFER_TOAST,
+                    PaykitRefusal.EARLIER_UNCLEAR.testTag,
+                )
             }
         }
         viewModelScope.launch {
@@ -3370,8 +3375,10 @@ class AppViewModel @Inject constructor(
         job.invokeOnCompletion { _openingContact.update { null } }
     }
 
-    // It counts as told only once the screen shows it, so a payment never goes out with nobody told.
+    // It counts as told only once it can be read on the screen, so a payment never goes out with nobody told. A lock or
+    // the end of the sign-in ends it, and the next tap tells it again.
     private fun tellUnclearPayment(publicKey: String) {
+        val signIn = paykitWalletService.currentSignIn ?: return
         val refusal = PaykitRefusal.EARLIER_UNCLEAR
         val toast = Toast(
             type = Toast.ToastType.ERROR,
@@ -3380,12 +3387,15 @@ class AppViewModel @Inject constructor(
             autoHide = true,
             testTag = refusal.testTag,
             replaceKey = publicKey,
+            waitsForUnlock = true,
         )
-        shownToast.update { shown -> shown.takeUnless { it == toast } }
         unclearPaymentJob?.cancel()
         unclearPaymentJob = viewModelScope.launch {
-            showQueued(toast, shownToast)
-            withContext(NonCancellable) { paykitRequests.noteToldUnclear(publicKey) }
+            merge(
+                showOnceReadable(toast, signIn) { paykitRequests.noteToldUnclear(publicKey) },
+                isAuthenticated.filterNot { it },
+                paykitWalletService.signedIn.filter { it != signIn },
+            ).first()
         }
     }
 

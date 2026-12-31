@@ -24301,7 +24301,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `an earlier payment without an end counts as told once the screen shows it, on each tap until then`() = test {
         whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(PaykitContactHold.UNCLEAR)
-        sut.setIsAuthenticated(true)
+        // The launch screen is gone by then.
+        advanceTimeBy(2.seconds)
+        bringToFront()
         val toasts = showToasts(isDrawn = false)
 
         for (isDrawn in listOf(false, false, true)) {
@@ -24317,6 +24319,57 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         assertNull(sut.currentSheet.value)
         verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `an earlier payment without an end isn't told behind the lock, elsewhere or to the next identity`() = test {
+        whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(PaykitContactHold.UNCLEAR)
+        // The launch screen is gone by then.
+        advanceTimeBy(2.seconds)
+        val app = CurrentActivity()
+        App.currentActivity = app
+        val main = mock<MainActivity>()
+        bringToFront(main)
+        val toasts = showToasts()
+        var tells = 0
+        fun assertQueued() = verify(toastManager, times(++tells))
+            .enqueue(argThat { testTag == "ContactPaymentUnclearToast" })
+        val first = Toast(type = Toast.ToastType.INFO, title = "First", autoHide = false, interruptible = false)
+        val ends = mapOf<String, () -> Unit>(
+            "lock" to { sut.setIsAuthenticated(false) },
+            "sign-out" to { signInId.update { it + 1 } },
+        )
+        for ((name, end) in ends) {
+            toasts.enqueue(first)
+            sut.openContactPayment(testPublicKey)
+            runCurrent()
+            assertQueued()
+            end()
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            toasts.dismissCurrentToast()
+            runCurrent()
+
+            assertNull(toasts.currentToast.value, name)
+            verifyBlocking(paykitRequests, never()) { noteToldUnclear(any()) }
+        }
+
+        toasts.enqueue(first)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertQueued()
+        app.onFocusChanged(main, false)
+        runCurrent()
+        toasts.dismissCurrentToast()
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(paykitRequests, never()) { noteToldUnclear(any()) }
+
+        app.onFocusChanged(main, true)
+        runCurrent()
+        assertQueued()
+        assertEquals("ContactPaymentUnclearToast", toasts.currentToast.value?.testTag)
+        verifyBlocking(paykitRequests) { noteToldUnclear(testPublicKey) }
     }
 
     @Test
