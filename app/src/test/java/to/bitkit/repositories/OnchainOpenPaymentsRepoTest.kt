@@ -34,6 +34,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -452,17 +453,51 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
 
     @Test
     fun `the copy is in no backup and no log, and a cache without it reads`() {
-        val data = AppCacheData(openPayments = listOf(StoredOnchainOpenPayment(listOf("aa"))))
+        val data = AppCacheData(
+            openPayments = listOf(StoredOnchainOpenPayment(listOf("aa"))),
+            heldRequests = listOf(HeldPaymentRequest(REQUEST, "aa")),
+        )
 
-        assertEquals(emptyList(), data.withoutDeviceOnlyFields().openPayments)
-        assertEquals(emptyList(), data.withoutPaymentDetails().openPayments)
+        for (copy in listOf(data.withoutDeviceOnlyFields(), data.withoutPaymentDetails())) {
+            assertEquals(emptyList(), copy.openPayments)
+            assertEquals(emptyList(), copy.heldRequests)
+        }
         assertEquals(emptyList(), json.decodeFromString<AppCacheData>("{}").openPayments)
         assertEquals(data, json.decodeFromString<AppCacheData>(json.encodeToString(data)))
+    }
+
+    @Test
+    fun `the note of a held request names its latest payment and goes with the request`() = test {
+        val other = PaykitPaymentRequestId("other", BOB)
+        val payments = listOf("aa", "bb").map { OnchainOpenPayment(it, listOf(it), OnchainOpenPayment.State.DROPPED) }
+        payments.forEach { sut.noteHeldRequest(REQUEST, it) }
+        sut.noteHeldRequest(other, payments.first())
+        val held = listOf(HeldPaymentRequest(REQUEST, "bb"), HeldPaymentRequest(other, "aa"))
+        assertEquals(held, cache.data.first().heldRequests)
+
+        sut.keepHeldRequests(setOf(REQUEST))
+        assertEquals(held.take(1), cache.data.first().heldRequests)
     }
 
     // endregion
 
     // region the comparison with a new payment
+
+    @Test
+    fun `a payment no user sees fails while the journal cannot be read, and not while the wallet is closed`() = test {
+        val new = OnchainPaymentEvidence(ADDRESS)
+        entries += entry("aa")
+        assertIs<OnchainOpenPaymentConflict.Unknown>(
+            sut.unattendedPaymentConflict(new.copy(address = "bcrt1qelse")).getOrThrow(),
+        )
+
+        entriesError = OnchainWalletNotOpen()
+        activity("aa")
+        assertIs<OnchainOpenPaymentConflict.Same>(sut.unattendedPaymentConflict(new).getOrThrow())
+
+        attemptError = IllegalStateException("journal")
+        assertIs<OnchainOpenPaymentsUnreadable>(sut.unattendedPaymentConflict(new).exceptionOrNull())
+    }
 
     private suspend fun conflict(
         address: String? = null,

@@ -112,6 +112,8 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val nodeStatuses = mutableMapOf<String, PaymentStatus>()
     private var nodeListsPayments = true
     private val events = mutableListOf<PaykitAllowanceEvent>()
+    private var openPaymentConflict = Result.success<OnchainOpenPaymentConflict>(OnchainOpenPaymentConflict.None)
+    private val openPayments = mock<OnchainOpenPaymentsRepo>()
     private lateinit var sut: PaykitAllowanceExecutor
 
     @Before
@@ -119,12 +121,14 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         stubLedger()
         stubAttempts()
         stubPayer()
+        whenever(openPayments.unattendedPaymentConflict(any())).doSuspendableAnswer { openPaymentConflict }
         val amount = fixtures.accountingAmount("0.00001")
         sut = PaykitAllowanceExecutor(
             ioDispatcher = testDispatcher,
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> amount },
         )
@@ -255,6 +259,116 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         whenever(payer.lightningPaymentStatus(any())).thenAnswer { nodeStatuses[it.getArgument<String>(0)] }
         whenever(payer.canListLightningPayments()).thenAnswer { nodeListsPayments }
     }
+
+    // region An open payment from Savings
+
+    private val openPayment = OnchainOpenPayment("aa", listOf("aa"), OnchainOpenPayment.State.DROPPED)
+
+    private suspend fun autoPay() = sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+
+    private suspend fun verifyNothingAcceptedOrPaid() {
+        verify(sdk, never()).claimPaymentRequestForExecution(any(), any())
+        verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
+        verify(sdk, never()).reserveAutomaticPayment(any(), any(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a request that an open payment may be for is left to the user for good`() = test {
+        val request = fixtures.paymentRequest()
+        val conflicts = listOf(
+            OnchainOpenPaymentConflict.Same(openPayment),
+            OnchainOpenPaymentConflict.Unknown(openPayment),
+        )
+        for (conflict in conflicts) {
+            openPaymentConflict = Result.success(conflict)
+            assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+        }
+
+        verify(openPayments, times(2)).unattendedPaymentConflict(
+            OnchainPaymentEvidence(contactPublicKey = request.counterparty, requestId = request.id),
+        )
+        verify(sdk, times(2)).markPaymentManualOnly(any())
+        verify(openPayments, times(2)).noteHeldRequest(request.id, openPayment)
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `an open payment to another contact does not hold a request`() = test {
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Other)
+
+        assertEquals(PaykitAllowanceAutoPayResult.STARTED, autoPay())
+
+        verify(sdk, never()).markPaymentManualOnly(any())
+    }
+
+    @Test
+    fun `a request left to the user stays so once the earlier payment is no longer open`() = test {
+        val request = fixtures.paymentRequest()
+        val marked = fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+            .copy(disposition = PaymentDisposition.ManualOnly)
+        accountingState = fixtures.accountingState(occurrences = listOf(marked))
+
+        // As after a restart, or with another total paid automatically: only Paykit's mark tells
+        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+
+        verify(openPayments, never()).unattendedPaymentConflict(any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request waits for a later pass while the open payments or the mark fail`() = test {
+        openPaymentConflict = Result.failure(OnchainOpenPaymentsUnreadable())
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        verify(sdk, never()).markPaymentManualOnly(any())
+
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Same(openPayment))
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("store") }
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verify(sdk, times(2)).markPaymentManualOnly(any())
+        verify(openPayments, never()).noteHeldRequest(any(), any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request with a payment that runs or is done takes no mark`() = test {
+        val request = fixtures.paymentRequest()
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Same(openPayment))
+        for (status in listOf(PaymentExecutionStatus.UNKNOWN, PaymentExecutionStatus.SUCCEEDED)) {
+            val attempt = fixtures.attemptRecord(MANUAL_ATTEMPT_ID, status = status)
+            accountingState = fixtures.accountingState(
+                occurrences = listOf(fixtures.occurrence(request.paymentRequestId, listOf(attempt))),
+            )
+            assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+            assertIs<PaykitAllowanceError.PaymentAlreadyRecorded>(sut.markManualOnly(request).exceptionOrNull())
+        }
+        verify(sdk, never()).markPaymentManualOnly(any())
+
+        // A failed one takes it
+        val failed = fixtures.attemptRecord(MANUAL_ATTEMPT_ID, status = PaymentExecutionStatus.FAILED)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(fixtures.occurrence(request.paymentRequestId, listOf(failed))),
+        )
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(any())
+    }
+
+    @Test
+    fun `a request left to the user is paid by a swipe once`() = test {
+        sut.activate(identity)
+        val request = fixtures.paymentRequest()
+        assertTrue(sut.markManualOnly(request).isSuccess)
+
+        assertEquals(MANUAL_ATTEMPT_ID, sut.beginManualPayment(request, fixtures.lightningIdentifier).getOrThrow())
+
+        manualReservation = PaymentAttemptDecision.Blocked(AllowanceAccountingBlock.PaymentAlreadyRecorded)
+        val second = sut.beginManualPayment(request, fixtures.lightningIdentifier)
+        assertIs<PaykitAllowanceError.PaymentAlreadyRecorded>(second.exceptionOrNull())
+    }
+
+    // endregion
 
     // region Admission
 
@@ -1930,6 +2044,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
@@ -1961,6 +2076,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
@@ -2024,6 +2140,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )

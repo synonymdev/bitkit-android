@@ -19,6 +19,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainToldReceipt
+import to.bitkit.repositories.HeldPaymentRequest
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -428,6 +429,8 @@ data class AppCacheData(
     val toldOnchainReceipts: List<OnchainToldReceipt> = emptyList(),
     /** The payments from Savings whose outcome was open at the last read, for the time until the wallet is open. */
     val openPayments: List<StoredOnchainOpenPayment> = emptyList(),
+    /** The requests an allowance leaves to the user because of an open payment, for a line on their review. */
+    val heldRequests: List<HeldPaymentRequest> = emptyList(),
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -550,6 +553,7 @@ data class AppCacheData(
         lastShownOnchainAddress = "",
         toldOnchainReceipts = emptyList(),
         openPayments = emptyList(),
+        heldRequests = emptyList(),
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),

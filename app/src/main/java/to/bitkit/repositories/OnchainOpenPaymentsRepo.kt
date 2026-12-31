@@ -29,6 +29,7 @@ import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.redacted
 import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -58,6 +59,15 @@ data class OnchainOpenPayment(
 /** What the cache keeps of an [OnchainOpenPayment], on this phone only. */
 @Serializable
 data class StoredOnchainOpenPayment(val txids: List<String>, val isPaidOtherwise: Boolean = false)
+
+/**
+ * A payment request an allowance leaves to the user, as the payment [txid] was open. On this phone only.
+ */
+@Serializable
+data class HeldPaymentRequest(val requestId: PaykitPaymentRequestId, val txid: String)
+
+/** The records that tell which payments are open could not be read. */
+class OnchainOpenPaymentsUnreadable : AppError("The open payments cannot be read")
 
 /** What is known of a payment that is about to be made. Each part can be missing. */
 data class OnchainPaymentEvidence(
@@ -128,8 +138,11 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         _openPayments.update { payments -> payments.filter { payment -> stored.any { it.isOf(payment.txids) } } }
     }
 
-    /** Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. */
-    suspend fun refresh() = withContext(bgDispatcher) {
+    /**
+     * Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. Returns
+     * whether the journal could be read and the list is stored.
+     */
+    suspend fun refresh(): Boolean = withContext(bgDispatcher) {
         turn.withLock {
             // Taken before anything is read: a wipe does not wait for this
             val isSameWallet = lightningRepo.notWipedSinceNow()
@@ -158,9 +171,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                 if (!isCurrent) return@update data
                 data.copy(openPayments = payments.map { StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise) })
             }
-            if (!isCurrent) return@withLock
+            if (!isCurrent) return@withLock false
             _openPayments.update { payments }
             isLoaded = true
+            journal.isSuccess
         }
     }
 
@@ -181,6 +195,28 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                 ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
                 ?: OnchainOpenPaymentConflict.Other
         }
+
+    /**
+     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the journal, or the wallet's
+     * records and their stored copy, cannot be read.
+     */
+    suspend fun unattendedPaymentConflict(payment: OnchainPaymentEvidence): Result<OnchainOpenPaymentConflict> =
+        runSuspendCatching {
+            if (!refresh()) throw OnchainOpenPaymentsUnreadable()
+            openPaymentConflict(payment)
+        }
+
+    /** Notes that the allowance left [requestId] to the user as [payment] was open. The latest note counts. */
+    suspend fun noteHeldRequest(requestId: PaykitPaymentRequestId, payment: OnchainOpenPayment) = cacheStore.update {
+        val others = it.heldRequests.filterNot { held -> held.requestId == requestId }
+        it.copy(heldRequests = others + HeldPaymentRequest(requestId, payment.txid))
+    }
+
+    /** Forgets the notes of requests that are no longer [pending]. */
+    suspend fun keepHeldRequests(pending: Set<PaykitPaymentRequestId>) {
+        if (cacheStore.data.first().heldRequests.all { it.requestId in pending }) return
+        cacheStore.update { data -> data.copy(heldRequests = data.heldRequests.filter { it.requestId in pending }) }
+    }
 
     private suspend fun compare(
         new: OnchainPaymentEvidence,
