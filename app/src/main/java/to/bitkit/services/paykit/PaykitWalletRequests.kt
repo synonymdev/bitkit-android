@@ -2881,6 +2881,17 @@ class PaykitWalletRequests internal constructor(
     private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
         lastBlocked.keep { wallet.blockedCounterparties().map { it.toHex() }.toSet() }
 
+    /**
+     * Has the lists read anew when they go by others than [blocked], whom the server just named: another app blocked or
+     * unblocked someone, which the wallet's own copy has from that answer on without an event.
+     */
+    fun onBlocksFetched(blocked: List<ByteArray>) {
+        // Paykit marks the requests itself, and a read of them can begin before anything asks who is blocked. Nobody
+        // counts as blocked until then, so a launch reads them again only when the server names someone.
+        val known = blockedRead.lastValue ?: emptySet<String>().takeIf { requestsRead.hasBegun }
+        if (known != null && blocked.mapTo(mutableSetOf()) { it.toHex() } != known) notifyChanged()
+    }
+
     // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
     private suspend fun isBlockListChanged(wallet: NativeWallet): Boolean {
         val blocked = runSuspendCatching { blockedRead.of(wallet) }.getOrElse {
@@ -4475,6 +4486,14 @@ class PaykitWalletRequests internal constructor(
     /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */
     fun notifyChanged() {
         expireReads()
+        reloadNow()
+    }
+
+    /**
+     * Tells the request lists to reload, as what they show besides changed and the wallet didn't: what was read of it
+     * since the last news still holds.
+     */
+    fun reloadNow() {
         _changes.tryEmit(Unit)
     }
 
