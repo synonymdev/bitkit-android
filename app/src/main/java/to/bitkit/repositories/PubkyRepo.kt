@@ -4211,8 +4211,6 @@ class PubkyRepo @Inject constructor(
                 if (hasIdentity()) throw PubkyAlreadySignedInError
 
                 keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-                // A form open under the request may have looked ahead. This sign-up takes none of that answer.
-                discardPreparedSignUp()
                 val registeredSession = pubkyService.registerIdentity(
                     secretKeyHex = secretKeyHex,
                     homeserverZ32 = requireNotNull(request.homeserverPublicKey),

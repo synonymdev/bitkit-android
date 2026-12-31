@@ -476,9 +476,6 @@ class PaykitWalletPaymentMethod(
 
         private val CLOSING_POLL = 250.milliseconds
 
-        /** The longest a payment takes to go through or fail. */
-        val LONGEST_COMPLETION = 1.days
-
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
          * device only.
@@ -492,7 +489,7 @@ class PaykitWalletPaymentMethod(
             history = true,
             historyRetentionMs = null,
             historySurvivesRestore = false,
-            longestCompletionMs = LONGEST_COMPLETION.inWholeMilliseconds.toULong(),
+            longestCompletionMs = 1.days.inWholeMilliseconds.toULong(),
             paymentTimeToleranceMs = 2.hours.inWholeMilliseconds.toULong(),
         )
 

@@ -1410,6 +1410,10 @@
     <string name="wallet__boost_success_title">Ускорена!</string>
     <string name="wallet__boost_swipe">Ускорить</string>
     <string name="wallet__boost_title">Ускорить Транзакцию</string>
+    <string name="wallet__contact_pay_again_check">Проверить активность</string>
+    <string name="wallet__contact_pay_again_continue">Всё равно продолжить</string>
+    <string name="wallet__contact_pay_again_text">Ваш предыдущий платёж этому контакту ещё может пройти. Если отправить ещё один платёж, вы можете заплатить дважды.</string>
+    <string name="wallet__contact_pay_again_title">Предыдущий платёж в ожидании</string>
     <string name="wallet__contact_pay_clock_behind">Часы вашего устройства отстают. Исправьте их и попробуйте снова.</string>
     <string name="wallet__contact_pay_refused">Этот платёж сейчас невозможен. Ничего не отправлено.</string>
     <string name="wallet__details_transfer_subtitle">Входящий перевод: </string>

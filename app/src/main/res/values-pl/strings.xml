@@ -1316,6 +1316,10 @@
     <string name="wallet__activity_assign_contact_title">Przypisz kontakt</string>
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Odłącz</string>
+    <string name="wallet__contact_pay_again_check">Sprawdź Aktywność</string>
+    <string name="wallet__contact_pay_again_continue">Kontynuuj mimo to</string>
+    <string name="wallet__contact_pay_again_text">Twoja poprzednia płatność do tego kontaktu może jeszcze zostać zrealizowana. Wysłanie kolejnej płatności może oznaczać podwójną zapłatę.</string>
+    <string name="wallet__contact_pay_again_title">Poprzednia płatność oczekuje</string>
     <string name="wallet__contact_pay_clock_behind">Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.</string>
     <string name="wallet__contact_pay_refused">Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.</string>
     <string name="wallet__drawer__wallet">Portfel</string>
