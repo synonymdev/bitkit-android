@@ -260,6 +260,7 @@ import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitContactHold
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
@@ -268,9 +269,11 @@ import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitOutcomeRank
+import to.bitkit.services.paykit.PaykitPayAgain
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
+import to.bitkit.services.paykit.PaykitPaymentNews
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
@@ -806,6 +809,14 @@ class AppViewModel @Inject constructor(
     /** The contact whose payment details are read before Send opens on its payment. */
     val openingContact = _openingContact.asStateFlow()
 
+    private val _payAgainPrompt = MutableStateFlow<PayAgainPrompt?>(null)
+
+    /** Asks whether to pay a contact while an earlier payment to it can still go through. */
+    val payAgainPrompt = _payAgainPrompt.asStateFlow()
+
+    /** What the user was asked for the contact that Send pays, or is about to open for, for as long as it does. */
+    private val payAgain = MutableStateFlow<PaykitPayAgain?>(null)
+
     /** Whether the review of [activeContactPayment] is on screen, not its Amount step. */
     private var isContactPaymentReviewed = false
 
@@ -1099,6 +1110,7 @@ class AppViewModel @Inject constructor(
                 toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
+        observeEarlierContactPayments()
         viewModelScope.launch {
             // Only the latest one is kept until the unlock.
             ToastEventBus.events.filter { it.waitsForUnlock }.collectLatest {
@@ -3356,16 +3368,18 @@ class AppViewModel @Inject constructor(
     }
 
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */
-    fun openContactPayment(publicKey: String) {
+    fun openContactPayment(publicKey: String) = openContactPayment(publicKey, agreed = null)
+
+    private fun openContactPayment(publicKey: String, agreed: PaykitPayAgain?) {
         if (_openingContact.value != null) return
-        if (paykitRequests.isPayingContact(publicKey)) {
-            return toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
-        }
+        payAgain.update { agreed }
         val sheet = currentSheet.value
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
         _openingContact.update { publicKey }
         val job = viewModelScope.launch {
+            // Asked before Paykit is, which may wait for the contact's details only because of that payment.
+            if (isHeldBack(paykitRequests.contactHold(publicKey, agreed), publicKey)) return@launch
             val opened = PaykitContactPayment.resolve(paykitRequests, publicKey)
             // A contact picked in Send belongs to that visit, and one picked elsewhere opens over nothing else.
             if (currentSheet.value !== sheet || !canPrepareSend(walletGeneration)) return@launch
@@ -3375,7 +3389,96 @@ class AppViewModel @Inject constructor(
             }
         }
         paymentRequestJob = job
-        job.invokeOnCompletion { _openingContact.update { null } }
+        job.invokeOnCompletion {
+            _openingContact.update { null }
+            // Without a payment of the contact in Send nothing goes by it any more.
+            if (activeContactPayment?.id != publicKey) payAgain.update { null }
+        }
+    }
+
+    /** Whether [hold] keeps [publicKey] from being paid, which is said then, or asked about with [payAgainPrompt]. */
+    private fun isHeldBack(hold: PaykitContactHold?, publicKey: String, isReviewed: Boolean = false): Boolean {
+        when (hold) {
+            null -> return false
+            PaykitContactHold.UnderWay -> toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
+            PaykitContactHold.Unknown -> toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest = false)
+            // The app tells of the one that went through by itself, as for [leaveReviewOf].
+            PaykitContactHold.Over -> Unit
+            is PaykitContactHold.Open -> {
+                if (isReviewed) payAgain.update { hold.again }
+                // The next swipe asks once the app is unlocked.
+                if (_isAuthenticated.value) {
+                    _payAgainPrompt.update { PayAgainPrompt(publicKey, hold.again, isReviewed) }
+                }
+            }
+        }
+        return true
+    }
+
+    /** The user goes on after [prompt], to a payment of its own that is reviewed and swiped as any other. */
+    fun payContactAgain(prompt: PayAgainPrompt) {
+        if (!dismissPayAgainPrompt(prompt)) return
+        val agreed = prompt.again.copy(isAgreed = true)
+        if (prompt.isReviewed) payAgain.update { agreed } else openContactPayment(prompt.publicKey, agreed)
+    }
+
+    /** The user turned [prompt] down. Returns whether it was still asked. */
+    fun dismissPayAgainPrompt(prompt: PayAgainPrompt): Boolean = _payAgainPrompt.compareAndSet(prompt, null)
+
+    /**
+     * The user looks for the earlier payment of [prompt] first, so the one that waits for it is dropped. Returns
+     * whether it was still asked.
+     */
+    fun leaveForEarlierPayment(prompt: PayAgainPrompt): Boolean {
+        if (!dismissPayAgainPrompt(prompt)) return false
+        if (isSendSheetShownOrPending()) hideSheet()
+        return true
+    }
+
+    // What the user agreed to, or is asked, ends with the lock, with the identity that pays, and as soon as the earlier
+    // payment has an end. What was asked stays with its Send, whose payment ends once the earlier one went through.
+    private fun observeEarlierContactPayments() {
+        viewModelScope.launch {
+            isAuthenticated.filterNot { it }.collect {
+                _payAgainPrompt.update { null }
+                payAgain.update { it?.copy(isAgreed = false) }
+            }
+        }
+        viewModelScope.launch {
+            paykitWalletService.signedIn.distinctUntilChanged().drop(1).collect {
+                _payAgainPrompt.update { null }
+                if (payAgain.value != null) closePayingAgain()
+            }
+        }
+        viewModelScope.launch {
+            combine(paykitRequests.paymentNews, _payAgainPrompt, payAgain, ::Triple).collect { (news, prompt, asked) ->
+                if (prompt != null) {
+                    val hasEnded = prompt.again.attemptIds.all { it in news.results }
+                    if (hasEnded || prompt.again.hasPaid(news)) dismissPayAgainPrompt(prompt)
+                }
+                if (asked.hasPaid(news)) closePayingAgain()
+            }
+        }
+    }
+
+    private fun PaykitPayAgain?.hasPaid(news: PaykitPaymentNews): Boolean =
+        this?.attemptIds.orEmpty().any { news.results[it] == PaykitMethodAttempt.State.PAID }
+
+    /** Closes the payment opened beside an earlier one, unless it was handed over already. */
+    private fun closePayingAgain() {
+        if (isContactPaymentUnderWay) return
+        cancelContactPaymentOpening()
+        if (isPayingAgain()) hideSheet()
+    }
+
+    /** Whether Send, shown or about to be, still pays the contact that [payAgain] is about, and nothing else. */
+    private fun isPayingAgain(): Boolean {
+        val payment = activeContactPayment?.takeIf { it.request == null } ?: return false
+        if (PubkyPublicKeyFormat.toBytes(payment.publicKey)?.toHex() != payAgain.value?.payee) return false
+        val pending = transitionSheet.takeIf { sheetTransitionJob?.isActive == true }
+        val send = (pending ?: currentSheet.value) as? Sheet.Send ?: return false
+        if (pending == null && isRecipientStepShown) return false
+        return send.request == null && send.route !is SendRoute.Pending
     }
 
     /** Drops a contact's payment that didn't open yet, as the screen it was picked on was left. */
@@ -3400,9 +3503,11 @@ class AppViewModel @Inject constructor(
         // Before the send state changes, so a contact left during this wait leaves the current review as it was.
         awaitRouteBalances(route, walletGeneration)
         if (currentSheet.value !== sheet) return
+        val asked = payAgain.value
         if (!resetSendState(payment = payment, walletGeneration = walletGeneration)) return
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
+        payAgain.update { asked }
         requireCurrentPaymentPreparation(walletGeneration)
         refreshUsdtBalance(route)
         applyPaykitRoute(payment, route)
@@ -4284,6 +4389,8 @@ class AppViewModel @Inject constructor(
         openedSuccess = null
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
         val screen = object : PaykitPaymentScreen {
+            override val payAgain = this@AppViewModel.payAgain.value
+
             override fun isShown() = session == sendSession
 
             override fun onBegan(attemptId: String) {
@@ -4689,6 +4796,12 @@ class AppViewModel @Inject constructor(
             prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment() }
             return
         }
+        if (refusal == PaykitRefusal.EARLIER_WAITS) {
+            val hold = paykitRequests.contactHold(payment.publicKey, payAgain.value)
+            if (session != sendSession) return
+            if (hold == PaykitContactHold.Over) return hideSheet()
+            if (isHeldBack(hold, payment.publicKey, isReviewed = true)) return offerReviewAgain()
+        }
         toastRequestRefusal(refusal, payment.request)
         if (refusal.keepsReview) return offerReviewAgain()
         hideSheet()
@@ -4851,12 +4964,13 @@ class AppViewModel @Inject constructor(
 
     /** Tells the USDT review of [payment], once Send acted on its [refusal], whether to ask for a new quote. */
     private fun usdtReviewEnd(refusal: PaykitRefusal, payment: ContactPaymentContext, session: Long): AppError {
+        val isReviewed = session == sendSession && isContactPaymentReviewed && _sendUiState.value.paykitUsesUsdt
+        if (refusal == PaykitRefusal.EARLIER_WAITS) return PaykitPaymentChangedError(leavesReview = !isReviewed)
         if (refusal != PaykitRefusal.CHANGED) return PaykitPaymentChangedError(leavesReview = true)
         // Where it goes now couldn't be read, so another quote would be for where it went before.
         if (activeContactPayment === payment) {
             return PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
         }
-        val isReviewed = session == sendSession && isContactPaymentReviewed && _sendUiState.value.paykitUsesUsdt
         return PaykitPaymentChangedError(leavesReview = !isReviewed)
     }
 
@@ -8905,6 +9019,8 @@ class AppViewModel @Inject constructor(
 
     private fun endSendSession() {
         endFundingSourceWait()
+        _payAgainPrompt.update { null }
+        payAgain.update { null }
         sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()
         // One of the new session can have begun already.
@@ -10118,6 +10234,7 @@ class AppViewModel @Inject constructor(
         sheetTransitionJob?.isActive != true &&
         _transactionSheet.value == NewTransactionSheetDetails.EMPTY &&
         !showUsdtEnablePrompt &&
+        _payAgainPrompt.value == null &&
         !isScanPendingOrActive() &&
         !_isCriticalUpdateRequired.value
 

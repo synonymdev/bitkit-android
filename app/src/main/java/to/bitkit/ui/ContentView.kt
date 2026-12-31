@@ -86,6 +86,7 @@ import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.DrawerMenu
+import to.bitkit.ui.components.PayContactAgainDialog
 import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SheetDragHandle
@@ -596,6 +597,20 @@ fun ContentView(
                 onDismiss = appViewModel::dismissUsdtEnablePrompt,
                 modifier = Modifier.testTag("UsdtEnablePrompt")
             )
+        }
+        val payAgainPrompt by appViewModel.payAgainPrompt.collectAsStateWithLifecycle()
+        payAgainPrompt?.let { prompt ->
+            key(prompt.id) {
+                PayContactAgainDialog(
+                    onCheckActivity = {
+                        if (appViewModel.leaveForEarlierPayment(prompt)) {
+                            navController.navigateToAllActivity(activityListViewModel::clearFilters)
+                        }
+                    },
+                    onContinue = { appViewModel.payContactAgain(prompt) },
+                    onDismiss = { appViewModel.dismissPayAgainPrompt(prompt) },
+                )
+            }
         }
 
         val hasSeenWidgetsIntro by settingsViewModel.hasSeenWidgetsIntro.collectAsStateWithLifecycle()

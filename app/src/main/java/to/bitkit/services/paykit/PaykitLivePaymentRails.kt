@@ -511,12 +511,14 @@ class PaykitLivePaymentRails @Inject constructor(
                     return@payInvoiceRecheckedAtSubmission false
                 }
             }
-            val ask = { runCatching { beforeSubmit(submission(rail, paymentHash)) }.exceptionOrNull() }
-            if (checks >= LAST_CHECK) refusal = ask()
+            val ask = { isLeaving: Boolean ->
+                runCatching { beforeSubmit(submission(rail, paymentHash, isLeaving)) }.exceptionOrNull()
+            }
+            if (checks >= LAST_CHECK) refusal = ask(checks > LAST_CHECK)
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
                 // That took a moment, so it is asked again.
-                refusal = ask()
+                refusal = ask(true)
             }
             // A try the node is about to send doesn't keep the reason the one before ended with.
             val isSubmitting = checks >= LAST_CHECK && refusal == null && rail == LightningRail.Ldk
@@ -558,9 +560,10 @@ class PaykitLivePaymentRails @Inject constructor(
     private suspend fun sparkSendStatus(paymentHash: String): SparkPaymentStatus? =
         (lightningRepo.get().sparkLightningSend(paymentHash) as? SparkLightningSend.Found)?.status
 
-    private fun submission(rail: LightningRail, paymentHash: String) = PaykitLightningSubmission(
+    private fun submission(rail: LightningRail, paymentHash: String, isLeaving: Boolean) = PaykitLightningSubmission(
         rail = rail,
         nodeRecordMs = lightningRepo.get().takeIf { rail == LightningRail.Ldk }?.nodePayment(paymentHash)?.changedAtMs,
+        isLeaving = isLeaving,
     )
 
     private val PaymentDetails.changedAtMs: Long get() = latestUpdateTimestamp.toLong() * MS_PER_SECOND

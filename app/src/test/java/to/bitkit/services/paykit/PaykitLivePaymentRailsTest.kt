@@ -964,11 +964,12 @@ class PaykitLivePaymentRailsTest {
             val repo = mock<LightningRepo>()
             whenever(repo.nodePayment(HASH)).thenReturn(failedAt?.let { bolt11Payment(PaymentStatus.FAILED, it) })
             stubPayInvoice(repo, rail = expected.rail)
-            val submissions = mutableSetOf<PaykitLightningSubmission>()
+            val submissions = mutableListOf<PaykitLightningSubmission>()
 
             rails(repo).submit(HASH, "bolt11", null, "refused") { submissions += it }
 
-            assertEquals(setOf(expected), submissions.toSet())
+            // Nothing is on its way yet as it is asked first.
+            assertEquals(listOf(expected.copy(isLeaving = false), expected), submissions)
         }
     }
 

@@ -1180,6 +1180,10 @@
     <string name="wallet__activity_assign_contact_title">Atribuir contacto</string>
     <string name="wallet__activity_contact">Contato</string>
     <string name="wallet__activity_detach">Desassociar</string>
+    <string name="wallet__contact_pay_again_check">Consultar a Atividade</string>
+    <string name="wallet__contact_pay_again_continue">Continuar mesmo assim</string>
+    <string name="wallet__contact_pay_again_text">O seu pagamento anterior a este contacto ainda pode ser concluído. Se enviar outro pagamento, poderá pagar duas vezes.</string>
+    <string name="wallet__contact_pay_again_title">Pagamento anterior pendente</string>
     <string name="wallet__contact_pay_clock_behind">O relógio do seu dispositivo está atrasado. Corrija-o e tente novamente.</string>
     <string name="wallet__contact_pay_refused">Este pagamento não pode ser feito agora. Nada foi enviado.</string>
     <string name="wallet__drawer__wallet">Carteira</string>

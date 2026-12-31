@@ -44,6 +44,9 @@ enum class PaykitPaymentFailure(
 
     /** Savings sends one payment at a time, and the one before isn't settled. */
     EARLIER_SEND_OPEN(R.string.wallet__send_pending__blocked_new_send),
+
+    /** An earlier payment to the contact, which the user was asked about, went through before this one left. */
+    EARLIER_PAID(R.string.wallet__contact_pay_refused),
     WITHDRAWAL_SETTLING(R.string.wallet__send_paykit_withdrawal_settling__description),
     USDT_BALANCE_TOO_LOW(R.string.usdt__error_balance),
     USDT_QUOTE_EXPIRED(R.string.usdt__error_expired),

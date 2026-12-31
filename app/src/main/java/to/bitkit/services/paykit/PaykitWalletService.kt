@@ -3915,6 +3915,7 @@ class PaykitWalletService @Inject constructor(
             }
             launch {
                 besideFeed(wallet, "look up open payments") {
+                    requests.get().showOpenPayments()
                     paymentMethod().followOpenAttempts(requests.get().openPayments())
                 }
             }

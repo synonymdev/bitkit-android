@@ -1,6 +1,10 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
+import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import dagger.Lazy
@@ -21,10 +25,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import org.lightningdevkit.ldknode.Bolt11Invoice
+import org.lightningdevkit.ldknode.Bolt11InvoiceDescription
 import to.bitkit.R
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.create
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -35,6 +43,8 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.milliseconds
+import com.synonym.bitkitcore.Activity as WalletActivity
 
 /**
  * What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
@@ -53,6 +63,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val isToldPaid: (attemptId: String) -> Boolean = { false },
     private val follow: (attemptId: String, isShown: () -> Boolean) -> Unit = { _, _ -> },
     private val onPaidAutomatically: (attemptId: String, publicKey: String, sats: ULong) -> Unit = { _, _, _ -> },
+    private val addMissing: suspend (LightningActivity) -> Unit = {},
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -63,10 +74,18 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitMethodAttempt.Rail.ONCHAIN -> attempt.txid?.let { Activity.Wallet(it) }
             PaykitMethodAttempt.Rail.USDT -> attempt.usdtTransferId?.let { Activity.Usdt(it) }
         }
+
+        // Only a hash of the description stands in some invoices.
+        private fun descriptionOf(bolt11: String): String =
+            runCatching { Bolt11Invoice.fromStr(bolt11).invoiceDescription() as? Bolt11InvoiceDescription.Direct }
+                .getOrNull()?.description.orEmpty()
     }
 
     enum class Notice {
         PAID, FAILED, NEEDS_CHECK,
+
+        /** A payment to a contact that went through, for no request. */
+        CONTACT_PAID,
 
         /** A payment to a contact that failed, for no request. */
         CONTACT_FAILED,
@@ -105,7 +124,7 @@ class PaykitAppOutcomeEffects internal constructor(
         },
         notify = { notice, ended ->
             val (type, description, testTag) = when (notice) {
-                Notice.PAID -> Triple(
+                Notice.PAID, Notice.CONTACT_PAID -> Triple(
                     Toast.ToastType.SUCCESS,
                     context.getString(R.string.wallet__payment_request_paid),
                     "PaymentRequestPaidToast",
@@ -127,10 +146,10 @@ class PaykitAppOutcomeEffects internal constructor(
             ToastEventBus.send(
                 type = type,
                 title = context.getString(
-                    if (notice == Notice.CONTACT_FAILED) {
-                        R.string.slashtags__error_pay_title
-                    } else {
-                        R.string.wallet__payment_request
+                    when (notice) {
+                        Notice.CONTACT_PAID -> R.string.wallet__toast_payment_sent_title
+                        Notice.CONTACT_FAILED -> R.string.slashtags__error_pay_title
+                        else -> R.string.wallet__payment_request
                     }
                 ),
                 description = description,
@@ -150,6 +169,7 @@ class PaykitAppOutcomeEffects internal constructor(
         onPaidAutomatically = { attemptId, publicKey, sats ->
             automaticPayments.get().onPaid(attemptId, publicKey, sats)
         },
+        addMissing = { activityRepo.insertMissing(WalletActivity.Lightning(it)) },
     )
 
     override suspend fun apply(
@@ -171,7 +191,7 @@ class PaykitAppOutcomeEffects internal constructor(
 
                     attempt == null && tellPaidAutomatically(attemptId, payment) -> Unit
                     !isToldByApp(attemptId, true, isShown) ->
-                        notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))
+                        notify(paidNotice(payment, attempt), Ended(attemptId, earlierPayment = earlierPayment(payment)))
                 }
             }
 
@@ -218,8 +238,35 @@ class PaykitAppOutcomeEffects internal constructor(
         checks.save(check(attempt, requestHash, periodStartsAt, isToldPaid))
     }
 
+    override suspend fun showOpen(attempt: PaykitMethodAttempt) {
+        val paymentHash = attempt.paymentHash ?: return
+        val bolt11 = attempt.bolt11 ?: return
+        val sats = PaykitBitcoin.satsRoundedUp(Amount(PaykitBitcoin.ASSET, attempt.amountValue)) ?: return
+        addMissing(
+            LightningActivity.create(
+                // What the node calls the payment, so its own record of it lands on the same row.
+                id = paymentHash,
+                txType = PaymentType.SENT,
+                status = PaymentState.PENDING,
+                value = sats,
+                invoice = bolt11,
+                timestamp = attempt.createdAtMs.milliseconds.inWholeSeconds.toULong(),
+                message = descriptionOf(bolt11),
+                contact = attempt.payee?.let { PubkyPublicKeyFormat.fromBytes(it.fromHex()) },
+            )
+        )
+    }
+
     override suspend fun tellPaid(attempt: PaykitMethodAttempt) {
-        if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, Ended(attempt.attemptId))
+        if (!isToldByApp(attempt.attemptId, true, false)) {
+            notify(paidNotice(payment = null, attempt), Ended(attempt.attemptId))
+        }
+    }
+
+    // By the journal where Paykit's list lacks the payment.
+    private fun paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?): Notice {
+        val isForNoRequest = payment?.let { it.requestHash == null } ?: attempt?.let { it.paysFor == null } ?: false
+        return if (isForNoRequest) Notice.CONTACT_PAID else Notice.PAID
     }
 
     override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) {

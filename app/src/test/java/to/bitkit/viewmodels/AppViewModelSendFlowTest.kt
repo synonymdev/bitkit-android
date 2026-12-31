@@ -262,15 +262,18 @@ import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitContactHold
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOffer
+import to.bitkit.services.paykit.PaykitPayAgain
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
+import to.bitkit.services.paykit.PaykitPaymentNews
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
@@ -436,8 +439,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { signInId } doReturn signInId
         on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
         on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
+        on { listedWallet } doReturn mock()
     }
     private var readClock: () -> Instant = Clock.System::now
+    private val paymentNews = MutableStateFlow(PaykitPaymentNews())
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
@@ -447,6 +452,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { isAttempted(any(), any()) } doReturn false
         on { changes } doReturn requestChanges
         on { isFeedReadable() } doReturn true
+        on { paymentNews } doReturn paymentNews
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
         on { refusal(any()) } doAnswer { (it.arguments.first() as? Refusal)?.result }
     }
@@ -25332,16 +25338,547 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact whose payment has no answer yet can't be picked for another one`() = test {
-        for (isPaying in listOf(true, false)) {
-            whenever(paykitRequests.isPayingContact(testPublicKey)).thenReturn(isPaying)
-            val told = toldByToasts()
+    fun `a contact being paid now, or with earlier payments that can't be read, can't be picked for another one`() =
+        test {
+            val holds = listOf(
+                PaykitContactHold.UnderWay to listOf("ContactPaymentPendingToast"),
+                PaykitContactHold.Unknown to listOf("PaymentRequestRefusedToast"),
+                null to emptyList(),
+            )
+            for ((hold, toasts) in holds) {
+                whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(hold)
+                val told = toldByToasts()
 
+                openContact(private = { listOf(onchainDestination(1u)) })
+
+                assertEquals(toasts, told)
+                assertNull(sut.payAgainPrompt.value)
+                assertEquals(hold == null, sut.currentSheet.value is Sheet.Send)
+                assertNull(sut.openingContact.value)
+                verifyBlocking(paykitRequests, if (hold != null) never() else atLeastOnce()) {
+                    contactDestinations(any(), any(), any(), any())
+                }
+            }
+        }
+
+    @Test
+    fun `an open payment to a contact is asked about on each tap, and turning that down pays nothing`() = test {
+        stubEarlierPayments("attempt")
+        for (turnDown in listOf(sut::dismissPayAgainPrompt, sut::leaveForEarlierPayment)) {
+            openContact(private = { listOf(onchainDestination(1u)) })
+            assertAsked("attempt")
+            val prompt = shownPrompt()
+            // It waits for the user for as long as that takes.
+            advanceTimeBy(1.hours)
+            assertEquals(prompt, sut.payAgainPrompt.value)
+
+            assertTrue(turnDown(prompt))
+            // A second tap on the way out has nothing left to agree to.
+            sut.payContactAgain(prompt)
+            advanceUntilIdle()
+
+            assertNull(sut.payAgainPrompt.value)
+            assertNull(sut.currentSheet.value)
+        }
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), any(), any()) }
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `looking for the earlier payment closes the Send the contact was picked in`() = test {
+        stubEarlierPayments("attempt")
+        sut.showSheet(Sheet.Send(SendRoute.ContactSelect))
+        openContact(private = { listOf(onchainDestination(1u)) })
+        assertNotNull(sut.payAgainPrompt.value)
+
+        sut.leaveForEarlierPayment(shownPrompt())
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        assertNull(sut.payAgainPrompt.value)
+    }
+
+    @Test
+    fun `going on opens Send for a payment of its own, which only its swipe makes`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubEarlierPayments("attempt")
+        openContact(private = { listOf(onchainDestination(1u)) })
+
+        val prompt = shownPrompt()
+        repeat(2) { sut.payContactAgain(prompt) }
+        advanceUntilIdle()
+
+        assertNull(sut.payAgainPrompt.value)
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertEquals(0uL, sut.sendUiState.value.amount)
+        verifyBlocking(paykitRequests) { contactDestinations(any(), any(), any(), any()) }
+        enterContactAmount(5_000u)
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        assertEquals(listOf(agreed("attempt")), askedPayments())
+    }
+
+    @Test
+    fun `what the user agreed to ends with the lock and with its Send`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubEarlierPayments("attempt")
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        payAgainAfterPrompt()
+        enterContactAmount(5_000u)
+
+        sut.setIsAuthenticated(false)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        confirmCurrentPayment()
+        assertEquals(listOf(payAgain("attempt")), askedPayments())
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        payAgainAfterPrompt()
+        sut.hideSheet()
+        advanceUntilIdle()
+        whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(null)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        confirmCurrentPayment()
+        assertEquals(listOf(payAgain("attempt"), null), askedPayments())
+    }
+
+    @Test
+    fun `a lock while the contact is looked up opens nothing of what the user agreed to`() = test {
+        stubEarlierPayments("attempt")
+        openContact(private = { listOf(onchainDestination(1u)) })
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { awaitCancellation() }
+        sut.payContactAgain(shownPrompt())
+        runCurrent()
+
+        sut.setIsAuthenticated(false)
+        runCurrent()
+        assertNull(sut.openingContact.value)
+        sut.setIsAuthenticated(true)
+        openContact(private = { listOf(onchainDestination(1u)) })
+
+        assertNotNull(sut.payAgainPrompt.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `nothing is asked any more behind the lock or as another identity, whose payment closes`() = test {
+        stubEarlierPayments("attempt")
+        val ends = listOf<() -> Unit>({ sut.setIsAuthenticated(false) }, { signInId.update { it + 1 } })
+        for (end in ends) {
+            openContact(private = { listOf(onchainDestination(1u)) })
+            val prompt = shownPrompt()
+            end()
+            advanceUntilIdle()
+            sut.setIsAuthenticated(true)
+            sut.payContactAgain(prompt)
+            advanceUntilIdle()
+
+            assertNull(sut.payAgainPrompt.value)
+            assertNull(sut.currentSheet.value)
+        }
+
+        payAgainAfterPrompt()
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        signInId.update { it + 1 }
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `an earlier payment that ends while the user is asked ends the question and opens nothing`() = test {
+        for (end in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.FAILED)) {
+            stubEarlierPayments("$end", "$end again")
             openContact(private = { listOf(onchainDestination(1u)) })
 
-            assertEquals(if (isPaying) listOf("ContactPaymentPendingToast") else emptyList(), told)
-            assertEquals(!isPaying, sut.currentSheet.value is Sheet.Send)
+            val prompt = shownPrompt()
+
+            endEarlierPayment("$end", end)
+            // The other one can still go through.
+            if (end == PaykitMethodAttempt.State.FAILED) {
+                assertNotNull(sut.payAgainPrompt.value)
+                endEarlierPayment("$end again", end)
+            }
+
+            assertNull(sut.payAgainPrompt.value, "$end")
+            sut.payContactAgain(prompt)
+            advanceUntilIdle()
+            assertNull(sut.currentSheet.value, "$end")
+
+            whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(null)
+            openContact(private = { listOf(onchainDestination(1u)) })
+            assertIs<Sheet.Send>(sut.currentSheet.value, "$end")
+            sut.hideSheet()
+            advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a Send opened beside an earlier payment closes once that went through, but not once it failed`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        for (end in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.FAILED)) {
+            stubEarlierPayments("$end")
+            payAgainAfterPrompt()
+            enterContactAmount(5_000u)
+
+            endEarlierPayment("$end", end)
+
+            assertEquals(end == PaykitMethodAttempt.State.FAILED, sut.currentSheet.value is Sheet.Send, "$end")
+        }
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+    }
+
+    @Test
+    fun `an earlier payment that goes through behind the lock closes the Send opened beside it`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubEarlierPayments("attempt")
+        payAgainAfterPrompt()
+        enterContactAmount(5_000u)
+        sut.setIsAuthenticated(false)
+        advanceUntilIdle()
+
+        endEarlierPayment("attempt", PaykitMethodAttempt.State.PAID)
+
+        assertNull(sut.currentSheet.value)
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+    }
+
+    @Test
+    fun `an earlier payment that goes through while the review asks about it closes that review`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        stubEarlierPayments("attempt")
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        confirmCurrentPayment()
+        assertNotNull(sut.payAgainPrompt.value)
+
+        endEarlierPayment("attempt", PaykitMethodAttempt.State.PAID)
+
+        assertNull(sut.payAgainPrompt.value)
+        assertNull(sut.currentSheet.value)
+        verifyBlocking(paykitRequests) { payReviewedContact() }
+    }
+
+    @Test
+    fun `a swipe names what the user was asked, and closes Send once such a payment went through unheard`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        val asks = mapOf<String, suspend () -> Unit>(
+            "locked" to {
+                stubEarlierPayments("attempt")
+                payAgainAfterPrompt()
+                enterContactAmount(5_000u)
+                sut.setIsAuthenticated(false)
+                advanceUntilIdle()
+                sut.setIsAuthenticated(true)
+            },
+            "turned down on the review" to {
+                whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(null)
+                openContact(private = { listOf(onchainDestination(1u)) })
+                enterContactAmount(5_000u)
+                stubEarlierPayments("attempt")
+                confirmCurrentPayment()
+                sut.dismissPayAgainPrompt(shownPrompt())
+            },
+        )
+        for ((name, ask) in asks) {
+            ask()
+            earlierPayments["attempt"] = PaykitMethodAttempt.State.PAID
+
+            confirmCurrentPayment()
+
+            assertEquals(payAgain("attempt"), askedPayments().last(), name)
+            assertNull(sut.payAgainPrompt.value, name)
+            assertNull(sut.currentSheet.value, name)
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `an earlier payment that goes through closes no Send that pays something else`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        val transfer = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "transfer", requestId = null,
+            orderId = null, address = "bcrt1qspark", amountSats = 1_000uL,
+            isMaxAmount = false, feeRateSatsPerVByte = 2uL, isTransfer = true,
+            channelId = null, tags = emptyList(), evidence = OnchainSendEvidence.Observed,
+            txid = "ab".repeat(32), localFollowupComplete = false,
+        )
+        val leaves = mapOf<String, suspend () -> Unit>(
+            "not opened" to {
+                openContact(private = { listOf(onchainDestination(1u)) })
+                stubContactDestinations(private = { refuse("no_destination") }, public = { refuse("no_destination") })
+                sut.payContactAgain(shownPrompt())
+                advanceUntilIdle()
+                sut.showSheet(Sheet.Send(SendRoute.Address))
+            },
+            "back at the recipients" to {
+                payAgainAfterPrompt()
+                sut.onRecipientStepShown(true)
+            },
+            "a transfer" to {
+                payAgainAfterPrompt()
+                sut.showPendingTransfer(transfer)
+            },
+        )
+        for ((name, leave) in leaves) {
+            stubEarlierPayments(name)
+            leave()
+            advanceUntilIdle()
+            val send = assertIs<Sheet.Send>(sut.currentSheet.value, name)
+
+            endEarlierPayment(name, PaykitMethodAttempt.State.PAID)
+
+            assertSame(send, sut.currentSheet.value, name)
+            sut.onRecipientStepShown(false)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `nothing opens under the question, and looking for the earlier payment closes a Send only`() = test {
+        stubEarlierPayments("attempt")
+        openContact(private = { listOf(onchainDestination(1u)) })
+        assertFalse(presentTimedSheet(TimedSheetType.USDT))
+
+        val receive = Sheet.Receive()
+        sut.showSheet(receive)
+        advanceUntilIdle()
+        sut.leaveForEarlierPayment(shownPrompt())
+        advanceUntilIdle()
+
+        assertNull(sut.payAgainPrompt.value)
+        assertSame(receive, sut.currentSheet.value)
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertTrue(presentTimedSheet(TimedSheetType.USDT))
+    }
+
+    @Test
+    fun `an answer counts only for the question it was given to`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        val send = sut.currentSheet.value
+        val gone = listOf(arrayOf("attempt"), arrayOf("attempt", "second")).map {
+            stubEarlierPayments(*it)
+            confirmCurrentPayment()
+            shownPrompt()
+        }.first()
+        val asked = shownPrompt()
+
+        sut.payContactAgain(gone)
+        assertFalse(sut.dismissPayAgainPrompt(gone))
+        assertFalse(sut.leaveForEarlierPayment(gone))
+        advanceUntilIdle()
+
+        assertEquals(asked, sut.payAgainPrompt.value)
+        assertSame(send, sut.currentSheet.value)
+        confirmCurrentPayment()
+        assertEquals(payAgain("attempt", "second"), askedPayments().last(), "Nobody agreed yet")
+
+        sut.payContactAgain(shownPrompt())
+        confirmCurrentPayment()
+        assertEquals(agreed("attempt", "second"), askedPayments().last())
+    }
+
+    @Test
+    fun `a review held back as the app locks asks at the next swipe`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        stubEarlierPayments("attempt")
+        whenever { payReviewedContact() }.thenAnswer {
+            sut.setIsAuthenticated(false)
+            PaykitPayment(earlierUnanswered, null)
+        }
+        confirmCurrentPayment()
+        assertNull(sut.payAgainPrompt.value)
+        sut.setIsAuthenticated(true)
+        assertNull(sut.payAgainPrompt.value)
+
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        confirmCurrentPayment()
+        assertAsked("attempt", isReviewed = true)
+    }
+
+    @Test
+    fun `an earlier payment that goes through while the contact is looked up opens no Send`() = test {
+        stubEarlierPayments("attempt")
+        openContact(private = { listOf(onchainDestination(1u)) })
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { awaitCancellation() }
+        sut.payContactAgain(shownPrompt())
+        runCurrent()
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        endEarlierPayment("attempt", PaykitMethodAttempt.State.PAID)
+
+        assertNull(sut.openingContact.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a payment handed over stays on screen when the earlier one goes through`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubEarlierPayments("attempt")
+        payAgainAfterPrompt()
+        enterContactAmount(5_000u)
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("second", "message"))
+        val answered = CompletableDeferred<PaykitPayResult>()
+        whenever { payReviewedContact() }.doSuspendableAnswer { PaykitPayment(answered.await(), null) }
+        confirmCurrentPayment()
+
+        endEarlierPayment("attempt", PaykitMethodAttempt.State.PAID)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        answered.complete(failed)
+        advanceUntilIdle()
+
+        // Another try is refused, as what the user agreed to is over.
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+        sut.retryContactPayment()
+        advanceUntilIdle()
+        confirmCurrentPayment()
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `another open payment is asked about on the review, which then takes another swipe`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubEarlierPayments("attempt")
+        payAgainAfterPrompt()
+        enterContactAmount(5_000u)
+        stubEarlierPayments("attempt", "second")
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        assertAsked("attempt", "second", isReviewed = true)
+        sut.dismissPayAgainPrompt(shownPrompt())
+        confirmCurrentPayment()
+        assertAsked("attempt", "second", isReviewed = true)
+
+        sut.payContactAgain(shownPrompt())
+        advanceUntilIdle()
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verifyBlocking(paykitRequests, times(2)) { payReviewedContact() }
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        val asks = listOf(agreed("attempt"), payAgain("attempt", "second"), agreed("attempt", "second"))
+        assertEquals(asks, askedPayments())
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a usdt review held back by an open payment asks about it and quotes again`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openContact(private = { listOf(usdtDestination(1u)) })
+        sut.onUsdtAmountChange("5")
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        stubEarlierPayments("attempt")
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+
+        val held = assertFailsWith<PaykitPaymentChangedError> {
+            sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        }
+        assertFalse(held.leavesReview)
+        assertAsked("attempt", isReviewed = true)
+
+        sut.payContactAgain(shownPrompt())
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+        assertEquals(listOf(null, agreed("attempt")), askedPayments())
+    }
+
+    @Test
+    fun `a hardware wallet's transaction held back by an open payment goes out once the user agreed`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }.thenReturn(Result.success(250uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 5_250u)
+        stubEarlierPayments("attempt")
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(earlierUnanswered, null))
+
+        assertEquals(HwRequestPayment.NotSent, sut.payRequestWithHardware(signed))
+        assertAsked("attempt", isReviewed = true)
+
+        sut.payContactAgain(shownPrompt())
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        assertIs<HwRequestPayment.Sent>(sut.payRequestWithHardware(signed))
+        assertEquals(listOf(null, agreed("attempt")), askedPayments())
+    }
+
+    private val earlierUnanswered = PaykitPayResult.Refused("earlier_payment_unanswered")
+    private val payer = "01".repeat(32)
+    private val payee = checkNotNull(PubkyPublicKeyFormat.toBytes(testPublicKey)).toHex()
+
+    private val earlierPayments = mutableMapOf<String, PaykitMethodAttempt.State>()
+
+    private fun payAgain(vararg attemptIds: String) = PaykitPayAgain(payer, payee, attemptIds.toSet())
+
+    private fun agreed(vararg attemptIds: String) = payAgain(*attemptIds).copy(isAgreed = true)
+
+    private fun shownPrompt() = checkNotNull(sut.payAgainPrompt.value)
+
+    private fun assertAsked(vararg attemptIds: String, isReviewed: Boolean = false) {
+        val prompt = shownPrompt()
+        assertEquals(PayAgainPrompt(testPublicKey, payAgain(*attemptIds), isReviewed, prompt.id), prompt)
+    }
+
+    /** Has [attemptIds] be the open payments to the contact, until [earlierPayments] says how one ended. */
+    private fun stubEarlierPayments(vararg attemptIds: String) {
+        earlierPayments.clear()
+        attemptIds.associateWithTo(earlierPayments) { PaykitMethodAttempt.State.SUBMITTING }
+        whenever { paykitRequests.contactHold(eq(testPublicKey), anyOrNull()) }.thenAnswer { call ->
+            val asked = call.getArgument<PaykitPayAgain?>(1)
+            val open = earlierPayments.filterValues { it == PaykitMethodAttempt.State.SUBMITTING }.keys
+            when {
+                asked?.attemptIds.orEmpty().any { earlierPayments[it] == PaykitMethodAttempt.State.PAID } ->
+                    PaykitContactHold.Over
+
+                open.isEmpty() || asked?.allows(payAgain(*open.toTypedArray())) == true -> null
+                else -> PaykitContactHold.Open(payAgain(*open.toTypedArray()))
+            }
+        }
+    }
+
+    private fun TestScope.endEarlierPayment(attemptId: String, end: PaykitMethodAttempt.State) {
+        earlierPayments[attemptId] = end
+        paymentNews.update { it.copy(results = it.results + (attemptId to end)) }
+        advanceUntilIdle()
+    }
+
+    private fun TestScope.payAgainAfterPrompt() {
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.payContactAgain(shownPrompt())
+        advanceUntilIdle()
+    }
+
+    /** What the user was asked for each payment that was handed over. */
+    private fun askedPayments(): List<PaykitPayAgain?> {
+        val screens = argumentCaptor<PaykitPaymentScreen>()
+        verifyBlocking(paykitRequests, atLeastOnce()) {
+            payContact(any(), any(), any<PaykitDestination>(), screens.capture())
+        }
+        return screens.allValues.map { it.payAgain }
     }
 
     @Test

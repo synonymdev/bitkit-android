@@ -1397,6 +1397,10 @@
     <string name="wallet__boost_success_title">Posíleno!</string>
     <string name="wallet__boost_swipe">Přejetím posilte</string>
     <string name="wallet__boost_title">Posílit transakci</string>
+    <string name="wallet__contact_pay_again_check">Zkontrolovat Aktivitu</string>
+    <string name="wallet__contact_pay_again_continue">Přesto pokračovat</string>
+    <string name="wallet__contact_pay_again_text">Vaše předchozí platba tomuto kontaktu ještě může proběhnout. Odesláním další platby byste mohli zaplatit dvakrát.</string>
+    <string name="wallet__contact_pay_again_title">Předchozí platba čeká na vyřízení</string>
     <string name="wallet__contact_pay_clock_behind">Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.</string>
     <string name="wallet__contact_pay_refused">Tuto platbu teď nelze provést. Nic nebylo odesláno.</string>
     <string name="wallet__details_transfer_subtitle">Příchozí transakce: </string>

@@ -162,6 +162,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -172,6 +173,7 @@ import kotlin.time.TimeSource
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletRequestsTest {
     companion object {
+        private val OWN_BYTES = ByteArray(32) { 1 }
         private val PAYER_BYTES = ByteArray(32) { 4 }
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
         private val OTHER_PAYEE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
@@ -221,6 +223,7 @@ class PaykitWalletRequestsTest {
         whenever { wallet.requests() }.thenReturn(requestList())
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
+        whenever { wallet.identity() }.thenReturn(OWN_BYTES)
         wallet.stubFromLists()
         sut = createSut()
     }
@@ -562,7 +565,7 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(true, true, true), seen)
         assertFalse(sut.hasUnansweredPayment)
         assertEquals(listOf(emptySet()), paying, "No list ever shows one as being paid")
-        assertFalse(sut.isPayingContact(PAYER))
+        assertNull(sut.contactHold(PAYER))
         verify(wallet, never()).receive()
         verify(wallet, never()).payRequest(any(), any())
         verify(wallet, never()).payWithoutRequest(any(), any(), any())
@@ -4198,6 +4201,7 @@ class PaykitWalletRequestsTest {
     private fun recordingEffects(
         onKeep: (PaykitMethodAttempt, ByteArray?, ULong?, Boolean) -> Unit = { _, _, _, _ -> },
         onPaidAutomatically: (PaykitMethodAttempt, String) -> Unit = { _, _ -> },
+        onShow: (PaykitMethodAttempt) -> Unit = {},
         onApply: (PaymentOutcome, Boolean) -> Unit,
     ) = object : PaykitOutcomeEffects {
         override suspend fun apply(
@@ -4215,6 +4219,8 @@ class PaykitWalletRequestsTest {
             periodStartsAt: ULong?,
             isToldPaid: Boolean,
         ) = onKeep(attempt, requestHash, periodStartsAt, isToldPaid)
+
+        override suspend fun showOpen(attempt: PaykitMethodAttempt) = onShow(attempt)
 
         override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
 
@@ -8277,6 +8283,8 @@ class PaykitWalletRequestsTest {
                 isToldPaid: Boolean,
             ) = Unit
 
+            override suspend fun showOpen(attempt: PaykitMethodAttempt) = Unit
+
             override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
 
             override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) = Unit
@@ -10162,12 +10170,12 @@ class PaykitWalletRequestsTest {
             stage.began("attempt")
             runCurrent()
 
-            assertTrue(sut.isPayingContact(PAYER))
+            assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER))
             assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payContact(PAYER, plan))
 
             answers[0].complete(pendingPayment())
             first.await()
-            assertFalse(sut.isPayingContact(PAYER))
+            assertNull(sut.contactHold(PAYER))
             assertEquals(pendingPayment().payResult(), sut.payContact(PAYER, plan))
             verify(wallet, times(2)).payWithoutRequest(any(), any(), any())
         }
@@ -10224,7 +10232,8 @@ class PaykitWalletRequestsTest {
                 runCurrent()
                 sut.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
 
-                assertEquals(if (isShown) emptyList() else listOf(PaykitAppOutcomeEffects.Notice.PAID), told, case)
+                val expected = if (isShown) emptyList() else listOf(PaykitAppOutcomeEffects.Notice.CONTACT_PAID)
+                assertEquals(expected, told, case)
                 assertEquals(emptyList(), pending.leaveScreen(), case)
             }
         }
@@ -10300,6 +10309,343 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `an open payment to a contact holds back another one after a restart until the user agrees`() = runTest {
+        for (rail in PaykitMethodAttempt.Rail.entries) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(contactAttempt().copy(rail = rail))
+            val paid = mutableListOf<ByteArray>()
+            whenever(wallet.payments()).thenReturn(emptyList())
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+                paid += it.getArgument<ByteArray>(0)
+                pendingPayment()
+            }
+            val sut = createSut(canPayWithoutRequest = true)
+
+            assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "$rail")
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(refused, sut.payContact(PAYER, byHand), "$rail")
+            assertEquals(emptyList(), paid, "$rail")
+
+            assertNull(sut.contactHold(OTHER_PAYEE), "$rail")
+            assertEquals(pendingPayment().payResult(), sut.payContact(OTHER_PAYEE, byHand), "$rail")
+
+            assertEquals(pendingPayment().payResult(), sut.payAgain(payAgain("attempt")), "$rail")
+            assertEquals(2, paid.size, "$rail")
+            assertEquals(setOf("attempt"), sut.openPayments().value, "The first is still looked up")
+            assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "Each one asks")
+        }
+    }
+
+    private fun payAgain(vararg attemptIds: String) =
+        PaykitPayAgain(OWN_BYTES.toHex(), PAYER_BYTES.toHex(), attemptIds.toSet())
+
+    private suspend fun PaykitWalletRequests.payAgain(
+        asked: PaykitPayAgain,
+        isAgreed: Boolean = true,
+        plan: PaykitPaymentPlan = byHand,
+        destination: PaykitDestination = reviewed,
+    ): PaykitPayResult {
+        val screen = object : PaykitPaymentScreen {
+            override val payAgain = asked.copy(isAgreed = isAgreed)
+            override fun isShown() = true
+        }
+        return payContact(PAYER, plan, destination, screen).result
+    }
+
+    @Test
+    fun `what the user agreed to holds for the payer, the contact and the open payments it names only`() = runTest {
+        stubContactPayments(CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        sut.journal.begin(contactAttempt())
+        val other = ByteArray(32) { 9 }.toHex()
+        val others = listOf(
+            payAgain(),
+            payAgain("other"),
+            payAgain("attempt").copy(payer = other),
+            payAgain("attempt").copy(payee = other),
+        )
+        for (agreed in others) {
+            assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payAgain(agreed), "$agreed")
+        }
+
+        sut.journal.begin(contactAttempt().copy(attemptId = "second"))
+        assertEquals(PaykitContactHold.Open(payAgain("attempt", "second")), sut.contactHold(PAYER))
+        val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+        assertEquals(refused, sut.payAgain(payAgain("attempt")), "The user knows of one only")
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+
+        assertEquals(pendingPayment().payResult(), sut.payAgain(payAgain("attempt", "second")))
+    }
+
+    @Test
+    fun `nobody pays as another identity than the one that agreed, also with nothing open`() = runTest {
+        val sut = createSut(canPayWithoutRequest = true)
+        sut.journal.begin(contactAttempt())
+        whenever(wallet.identity()).thenReturn(ByteArray(32) { 9 })
+        assertNull(sut.contactHold(PAYER))
+
+        assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payAgain(payAgain("attempt")))
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a payment the user was asked about first pays nothing once that went through, unlike once it failed`() =
+        runTest {
+            stubContactPayments(CompletableDeferred(pendingPayment()), CompletableDeferred(pendingPayment()))
+            val sut = createSut(canPayWithoutRequest = true)
+            val asked = payAgain("attempt")
+            sut.journal.begin(contactAttempt())
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(refused, sut.payAgain(asked, isAgreed = false))
+            assertEquals(PaykitContactHold.Open(asked), sut.contactHold(PAYER, asked))
+            assertNull(sut.contactHold(PAYER, asked.copy(isAgreed = true)))
+
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            for (isAgreed in listOf(true, false)) {
+                assertEquals(refused, sut.payAgain(asked, isAgreed), "$isAgreed")
+                assertEquals(PaykitContactHold.Over, sut.contactHold(PAYER, asked.copy(isAgreed = isAgreed)))
+            }
+            verify(wallet, never()).payWithoutRequest(any(), any(), any())
+            assertNull(sut.contactHold(PAYER), "A payment opened since then is one of its own")
+
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+            for (isAgreed in listOf(true, false)) {
+                assertEquals(pendingPayment().payResult(), sut.payAgain(asked, isAgreed), "$isAgreed")
+            }
+        }
+
+    @Test
+    fun `an earlier payment is looked at again right before the next one is handed over`() = runTest {
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val file = File(folder.root, "journal.json")
+        val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+        val changes = mapOf<String, suspend (PaykitMethodJournal) -> Unit>(
+            "paid" to { it.update("attempt") { paid -> paid.copy(state = PaykitMethodAttempt.State.PAID) } },
+            "another one" to { it.begin(contactAttempt().copy(attemptId = "second")) },
+            "unreadable" to { file.writeText("unreadable") },
+            "still open" to { },
+        )
+        for ((name, change) in changes) {
+            file.delete()
+            stubContactPayments(CompletableDeferred(pendingPayment()))
+            val invoice = CompletableDeferred<String>()
+            whenever { rails.invoice(any(), any(), anyOrNull()) }.doSuspendableAnswer { invoice.await() }
+            val sut = createSut(canPayWithoutRequest = true)
+            sut.journal.begin(contactAttempt())
+            val payment = async { sut.payAgain(payAgain("attempt"), plan = plan, destination = lnurl) }
+            runCurrent()
+
+            change(sut.journal)
+            invoice.complete("lnbcrt1")
+
+            val expected = if (name == "still open") pendingPayment().payResult() else refused
+            assertEquals(expected, payment.await(), name)
+        }
+        verify(wallet).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a payment whose method found that an earlier one went through is refused as one held back`() = runTest {
+        val failed = PaymentOutcome.Failed("second", "not sent")
+        val sut = createSut(canPayWithoutRequest = true)
+        val attempt = contactAttempt().copy(attemptId = "second", state = PaykitMethodAttempt.State.FAILED)
+        val ends = listOf(
+            null to PaykitPayResult.Outcome(failed),
+            PaykitPaymentFailure.EARLIER_PAID to PaykitPayResult.Refused("earlier_payment_unanswered"),
+        )
+        for ((failure, result) in ends) {
+            stubContactPayments(CompletableDeferred(PaymentResult(PaymentDecision.Outcome(failed), emptyList())))
+            sut.journal.begin(attempt)
+            sut.journal.update("second") { it.copy(failure = failure) }
+
+            assertEquals(result, sut.payAgain(payAgain("attempt")), "$failure")
+        }
+    }
+
+    @Test
+    fun `nothing the user agreed to lets two payments go out at once`() = runTest {
+        val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+        sut.journal.begin(contactAttempt())
+        // The first is told to be paid again, as Paykit does by itself.
+        sut.journal.running.start("attempt")
+        assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER))
+        assertEquals(refused, sut.payAgain(payAgain("attempt")))
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+
+        sut.journal.running.end("attempt")
+        val payments = List(2) { async { sut.payAgain(payAgain("attempt")) } }
+        runCurrent()
+        assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER))
+        answers[0].complete(pendingPayment())
+
+        assertEquals(listOf(pendingPayment().payResult(), refused), payments.awaitAll())
+        verify(wallet).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `an open payment of a contact's request holds back no payment to the contact, nor that one a request`() =
+        runTest {
+            val sut = createSut(canPayWithoutRequest = true)
+            sut.journal.begin(contactAttempt().copy(paysFor = "request"))
+            assertNull(sut.contactHold(PAYER))
+
+            sut.journal.begin(contactAttempt().copy(attemptId = "contact"))
+            whenever(wallet.payments()).thenReturn(emptyList())
+            whenever(wallet.payRequest(any(), any())).thenReturn(paid)
+
+            assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(RequestId(PAYER_BYTES, HASH), byHand))
+        }
+
+    @Test
+    fun `a payment answered as pending holds back the next one to the contact until its end is known`() = runTest {
+        for (end in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.FAILED)) {
+            File(folder.root, "journal.json").delete()
+            val sut = createSut(canPayWithoutRequest = true)
+            whenever(wallet.payments()).thenReturn(emptyList())
+            var payments = 0
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+                payments++
+                sut.journal.begin(contactAttempt())
+                stage.began("attempt")
+                pendingPayment()
+            }
+            assertEquals(pendingPayment().payResult(), sut.payContact(PAYER, byHand), "$end")
+
+            // The contact's new list changes nothing about it.
+            val sentAnew = reviewed.copy(payload = "lnbcrt2")
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "$end")
+            assertEquals(refused, sut.payContact(PAYER, byHand, sentAnew) { true }.result, "$end")
+            assertEquals(1, payments, "$end")
+
+            sut.journal.update("attempt") { it.copy(state = end) }
+            assertNull(sut.contactHold(PAYER), "$end")
+            sut.payContact(PAYER, byHand)
+            assertEquals(2, payments, "$end")
+        }
+    }
+
+    @Test
+    fun `an open payment to a contact is asked about for as long as it is open, whatever the phone's clock says`() =
+        runTest {
+            val nowMs = 10.days.inWholeMilliseconds
+            val clock = object : Clock {
+                override fun now() = Instant.fromEpochMilliseconds(nowMs)
+            }
+            for (age in listOf(0.days, 1.days, 9.days, (-1).days)) {
+                File(folder.root, "journal.json").delete()
+                val sut = createSut(canPayWithoutRequest = true, clock = clock)
+                sut.journal.begin(contactAttempt().copy(createdAtMs = nowMs - age.inWholeMilliseconds))
+
+                repeat(2) {
+                    assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "$age")
+                }
+            }
+        }
+
+    @Test
+    fun `a contact isn't paid while the journal can't tell of an earlier payment`() = runTest {
+        stubContactPayments(CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        sut.journal.begin(contactAttempt())
+        val file = File(folder.root, "journal.json")
+        val saved = file.readText()
+        file.writeText("unreadable")
+
+        assertEquals(PaykitContactHold.Unknown, sut.contactHold(PAYER))
+        assertIs<PaykitRailNotSent>(runCatching { sut.payContact(PAYER, byHand) }.exceptionOrNull())
+        assertIs<PaykitRailNotSent>(runCatching { sut.payAgain(payAgain("attempt")) }.exceptionOrNull())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+
+        file.writeText(saved)
+        assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER))
+    }
+
+    @Test
+    fun `the open payments that left on the node are shown, but none that ended or is still being sent`() = runTest {
+        val shown = mutableListOf<String>()
+        val effects = recordingEffects(onShow = { shown += it.attemptId }) { _, _ -> }
+        val sut = createSut(effects = effects)
+        val open = contactAttempt().copy(lightningRail = LightningRail.Ldk)
+        listOf(
+            open.copy(attemptId = "node"),
+            open.copy(attemptId = "request", paysFor = "request"),
+            open.copy(attemptId = "spark", lightningRail = LightningRail.Spark),
+            open.copy(attemptId = "never sent", lightningRail = null, paymentHash = null),
+            open.copy(attemptId = "paid", state = PaykitMethodAttempt.State.PAID),
+            open.copy(attemptId = "failed", state = PaykitMethodAttempt.State.FAILED),
+            open.copy(attemptId = "sending"),
+            open.copy(attemptId = "prepared"),
+            open.copy(attemptId = "left"),
+        ).forEach { sut.journal.begin(it) }
+        sut.journal.running.start("sending")
+        val leaving = PaykitLightningSubmission(LightningRail.Ldk)
+        sut.journal.claimInvoice("prepared", "ln1", "01", leaving.copy(isLeaving = false))
+        sut.journal.claimInvoice("left", "ln2", "02", leaving.copy(isLeaving = false))
+        sut.journal.claimInvoice("left", "ln2", "02", leaving)
+
+        sut.showOpenPayments()
+
+        assertEquals(listOf("node", "request", "left"), shown)
+    }
+
+    private fun contactAttempt() = lightningAttempt().copy(
+        createdAtMs = Clock.System.now().toEpochMilliseconds(),
+        payee = PAYER_BYTES.toHex(),
+        payer = OWN_BYTES.toHex(),
+    )
+
+    @Test
+    fun `an open payment holds back those of the identity that made it, and of any when it names none`() = runTest {
+        val other = ByteArray(32) { 9 }
+        for (payer in listOf(OWN_BYTES, other, null)) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(contactAttempt().copy(payer = payer?.toHex()))
+            for (user in listOf(OWN_BYTES, other)) {
+                whenever(wallet.identity()).thenReturn(user)
+                val sut = createSut(canPayWithoutRequest = true)
+
+                val isHeld = payer == null || payer.contentEquals(user)
+                val hold = PaykitContactHold.Open(payAgain("attempt").copy(payer = user.toHex()))
+                assertEquals(hold.takeIf { isHeld }, sut.contactHold(PAYER), "${payer?.toHex()} ${user.toHex()}")
+            }
+        }
+        assertNull(createSut(canPayWithoutRequest = true, listedWallet = { null }).contactHold(PAYER))
+    }
+
+    @Test
+    fun `a contact isn't paid while the identity that pays can't be read`() = runTest {
+        stubContactPayments(CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        sut.journal.begin(contactAttempt().copy(createdAtMs = 1))
+        whenever(wallet.identity()).thenThrow(IllegalStateException("unreadable"))
+
+        assertEquals(PaykitContactHold.Unknown, sut.contactHold(PAYER))
+        assertIs<PaykitRailNotSent>(runCatching { sut.payContact(PAYER, byHand) }.exceptionOrNull())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `an earlier failure counts as paid again while a later payment of its invoice may be out on the node`() =
+        runTest {
+            val again = contactAttempt().copy(lightningRail = LightningRail.Ldk, earlierNodeRecordMs = 7_000)
+            listOf(
+                again.copy(attemptId = "open", paymentHash = "0A"),
+                again.copy(attemptId = "first", paymentHash = "0b", earlierNodeRecordMs = null),
+                again.copy(attemptId = "spark", paymentHash = "0c", lightningRail = LightningRail.Spark),
+                again.copy(attemptId = "failed", paymentHash = "0d", state = PaykitMethodAttempt.State.FAILED),
+                again.copy(attemptId = "prepared", paymentHash = "0e", awaitsLightningAdmission = true),
+                again.copy(attemptId = "sending", paymentHash = "0f"),
+            ).forEach { sut.journal.begin(it) }
+            sut.journal.running.start("sending")
+
+            assertEquals(mapOf("0a" to 7_000L), sut.failuresPaidAgain())
+        }
+
+    @Test
     fun `a payment to a contact that still waits at a sign-out refuses none after it`() = runTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
         val sut = createSut(canPayWithoutRequest = true)
@@ -10350,12 +10696,12 @@ class PaykitWalletRequestsTest {
             runCurrent()
 
             assertTrue(payment.isCompleted, "The user looks on")
-            assertTrue(sut.isPayingContact(PAYER))
+            assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER))
             assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payContact(PAYER, byHand))
             isBusy.complete(Unit)
             feed.await()
             runCurrent()
-            assertFalse(sut.isPayingContact(PAYER))
+            assertNull(sut.contactHold(PAYER))
             assertEquals(warned, kept)
         }
     }
@@ -10390,7 +10736,7 @@ class PaykitWalletRequestsTest {
             val payment = withTimeout(1.seconds) { sut.payContact(PAYER, byHand, reviewed) { isShown } }
             assertEquals(PaykitPayResult.Pending, payment.result, "It says so at once")
             advanceTimeBy(2.minutes)
-            assertTrue(sut.isPayingContact(PAYER))
+            assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER))
             assertEquals(emptyList(), kept)
         }
 
@@ -10399,7 +10745,7 @@ class PaykitWalletRequestsTest {
             isWritable = true
             advanceTimeBy(1.minutes)
             assertEquals(listOf("attempt"), kept)
-            assertFalse(sut.isPayingContact(PAYER))
+            assertNull(sut.contactHold(PAYER))
             kept.clear()
         }
         // The next open of the wallet asks how it ended.
@@ -10407,7 +10753,7 @@ class PaykitWalletRequestsTest {
         open = null
         isWritable = true
         advanceTimeBy(1.minutes)
-        assertFalse(sut.isPayingContact(PAYER))
+        assertNull(sut.contactHold(PAYER))
         assertEquals(emptyList(), kept)
     }
 

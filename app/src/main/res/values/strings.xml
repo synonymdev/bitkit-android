@@ -1739,6 +1739,10 @@
     <string name="wallet__boost_success_title">Boosted!</string>
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
+    <string name="wallet__contact_pay_again_check">Check Activity</string>
+    <string name="wallet__contact_pay_again_continue">Continue anyway</string>
+    <string name="wallet__contact_pay_again_text">Your previous payment to this contact may still go through. Sending another payment could result in paying twice.</string>
+    <string name="wallet__contact_pay_again_title">Previous payment pending</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>

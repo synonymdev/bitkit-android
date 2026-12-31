@@ -1377,6 +1377,10 @@
     <string name="wallet__boost_success_title">تم التعزيز!</string>
     <string name="wallet__boost_swipe">اسحب للتعزيز</string>
     <string name="wallet__boost_title">تعزيز المعاملة</string>
+    <string name="wallet__contact_pay_again_check">راجع النشاط</string>
+    <string name="wallet__contact_pay_again_continue">المتابعة على أي حال</string>
+    <string name="wallet__contact_pay_again_text">قد تتم دفعتك السابقة إلى جهة الاتصال هذه. إرسال دفعة أخرى قد يؤدي إلى الدفع مرتين.</string>
+    <string name="wallet__contact_pay_again_title">الدفعة السابقة معلقة</string>
     <string name="wallet__contact_pay_clock_behind">ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.</string>
     <string name="wallet__contact_pay_refused">لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__details_transfer_subtitle">تحويل وارد: </string>

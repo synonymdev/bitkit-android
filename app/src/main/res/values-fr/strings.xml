@@ -1315,6 +1315,10 @@
     <string name="wallet__activity_assign_contact_title">Attribuer un contact</string>
     <string name="wallet__activity_contact">Contact</string>
     <string name="wallet__activity_detach">Détacher</string>
+    <string name="wallet__contact_pay_again_check">Consulter l’activité</string>
+    <string name="wallet__contact_pay_again_continue">Continuer quand même</string>
+    <string name="wallet__contact_pay_again_text">Votre paiement précédent à ce contact peut encore aboutir. Envoyer un autre paiement pourrait vous faire payer deux fois.</string>
+    <string name="wallet__contact_pay_again_title">Paiement précédent en attente</string>
     <string name="wallet__contact_pay_clock_behind">L\'horloge de votre appareil retarde. Corrigez-la, puis réessayez.</string>
     <string name="wallet__contact_pay_refused">Ce paiement ne peut pas être effectué pour le moment. Rien n\'a été envoyé.</string>
     <string name="wallet__drawer__wallet">Wallet</string>
