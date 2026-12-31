@@ -22939,6 +22939,63 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request whose payment did not replace the earlier one is paid at the next swipe`() = test {
+        val address = "bcrt1qrequested"
+        val request = paymentRequest()
+        val question = earlierQuestion().copy(isReplaced = true)
+        val coins = listOf(OnchainOutpoint("11", 0u))
+        var tries = 0
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        whenever(earlierPayment.coinsToReplace(any())).thenReturn(coins)
+        whenever(earlierPayment.onPrepared(argThat { isReplaced }, any(), any())).doSuspendableAnswer {
+            if (++tries == 1) throw EarlierPaymentNotReplacedError()
+        }
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), any()))
+            .thenReturn(listOf(OnchainUtxo(coins.single(), 5_000uL)))
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubOnchainSend(
+            address,
+            request.amount.atomic,
+            Result.success(OnchainSendOutcome.Accepted("cc", request.amount.atomic)),
+            broadcastTxId = "cc",
+            beforeRecheck = {},
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setActiveContactPaymentContext(testPublicKey, incomingPaymentRequest = request)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = request.amount.atomic,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                isPaymentRequest = true,
+            ),
+        )
+        swipeToPay()
+        advanceUntilIdle()
+
+        repeat(2) {
+            assertNotNull(sut.sendUiState.value.earlierPaymentQuestion, "try $it")
+            assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+            sut.setSendEvent(SendEvent.PayAnyway)
+            advanceUntilIdle()
+            acceptWarnings()
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+        }
+
+        // The first try gave everything back, so the request is claimed and accepted again
+        verify(paykitPaymentProofRepo, times(1)).failOnchainPayment(request)
+        verify(paykitPaymentRequestRepo, times(2)).claimForPayment(request)
+        verify(paykitPaymentRequestRepo, times(2)).accept(request)
+        verifyOnchainSendCount(2)
+        assertEquals("cc", sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
     fun `an answer to pay anyway does not count where that is not offered any more`() = test {
         val question = earlierQuestion()
         askedOnReview(question)
