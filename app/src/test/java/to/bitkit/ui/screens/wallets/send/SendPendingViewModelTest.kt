@@ -47,6 +47,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainOpenPayment
 import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
+import to.bitkit.repositories.OnchainSendAbandonPendingError
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
@@ -602,6 +603,46 @@ class SendPendingViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.isCancelLost)
         assertFalse(sut.uiState.value.abandoned)
         assertEquals(waiting.txid, sut.uiState.value.recoveredTxid)
+    }
+
+    @Test
+    fun `a payment whose cancel was refused or dropped is not told as not cancelled`() = test {
+        val refused = pendingOriginal().copy(releaseTxid = "77".repeat(32), releaseWaitsForBlock = true)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(refused)
+        sut.initOnchain(refused.txid, amount)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canRetry)
+
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(
+            refused.copy(evidence = OnchainSendEvidence.Accepted, localFollowupComplete = true),
+        )
+        attemptUpdates.value++
+        advanceUntilIdle()
+        assertEquals(refused.txid, sut.uiState.value.recoveredTxid)
+        assertFalse(sut.uiState.value.isCancelLost)
+    }
+
+    @Test
+    fun `nothing else is offered while the outcome of a cancel with the coins that are left is unknown`() = test {
+        val original = pendingOriginal()
+        val waiting = original.copy(releaseTxid = "77".repeat(32), releaseWaitsForBlock = true)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any())).doSuspendableAnswer {
+            whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(waiting)
+            Result.failure(OnchainSendAbandonPendingError())
+        }
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isCancelWaiting)
+        assertFalse(sut.uiState.value.isAbandoning)
+        assertFalse(sut.uiState.value.canRetry)
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertNull(sut.uiState.value.abandonError)
     }
 
     @Test

@@ -229,14 +229,17 @@ internal class OnchainCoreSend(
         }
         val versions = view.withReplacements(attempt.candidateTxids).map { inputsOf(attempt, it) }
         // A bump keeps the amount of what it bumps, and the user approved the newest amount last
-        val bumped = tracked?.takeIf { (attempt.amountOf(it) ?: attempt.newestAmountSats) == attempt.newestAmountSats }
+        val last = attempt.candidateTxids.lastOrNull()
+        val newestAmount = attempt.newestAmountSats ?: last?.let { amountOf(attempt, it) }
+        val bumped = tracked?.takeIf { it == last || (newestAmount != null && amountOf(attempt, it) == newestAmount) }
         val prepared = runSuspendCatching {
             if (bumped != null) {
                 open.wallet.prepareBumpFeeByRbf(bumped, satsPerVByte.toFeeRate())
             } else {
                 open.wallet.prepareSendToAddress(
                     address = attempt.address,
-                    amountSats = attempt.newestAmountSats,
+                    // The user agrees to the whole amount anew when nothing tells what was approved last
+                    amountSats = newestAmount ?: attempt.amountSats,
                     feeRate = satsPerVByte.toFeeRate(),
                     utxosToSpend = requireNotNull(attempt.originalInputs).map { it.toCore() },
                 )
@@ -248,7 +251,9 @@ internal class OnchainCoreSend(
             if (attempt.hasFixedAmount) throw OnchainRetryAmountFixed()
             // Its coins count as spent until it is known to be off the network
             if (tracked != null && !view.isDropped(tracked)) throw OnchainRetryStillChecking()
-            return prepareSmaller(open, attempt, versions, satsPerVByte, deadline)
+            // Without it nothing tells whether the amount would get smaller
+            if (newestAmount == null) throw OnchainRetryStillChecking()
+            return prepareSmaller(open, attempt, versions, satsPerVByte, newestAmount, deadline)
         }
         val (candidate, freeNow) = wrapWithFree(open, prepared, attempt.address, deadline)
         if (!conflictsWithEvery(versions, candidate.receipt.inputs, attempt)) {
@@ -268,6 +273,7 @@ internal class OnchainCoreSend(
         attempt: OnchainSendAttempt,
         versions: List<Set<OnchainOutpoint>?>,
         satsPerVByte: ULong,
+        newestAmountSats: ULong,
         deadline: Instant?,
     ): PreparedOnchainSend {
         val original = requireNotNull(attempt.originalInputs)
@@ -279,7 +285,7 @@ internal class OnchainCoreSend(
         val (candidate, freeNow) = wrapWithFree(open, prepared, attempt.address, deadline)
         val inputs = candidate.receipt.inputs
         val isSafe = original.containsAll(inputs) && conflictsWithEvery(versions, inputs, attempt)
-        if (isSafe && candidate.receipt.amountSats < attempt.newestAmountSats) return candidate
+        if (isSafe && candidate.receipt.amountSats < newestAmountSats) return candidate
         freeNow()
         throw OnchainWalletException.UneconomicalOutputs()
     }
@@ -299,7 +305,7 @@ internal class OnchainCoreSend(
             txid = txid,
             inputs = inputsOf(attempt, txid)?.toList() ?: requireNotNull(attempt.originalInputs),
             address = attempt.address,
-            amountSats = attempt.amountOf(txid) ?: attempt.amountSats,
+            amountSats = amountOf(attempt, txid) ?: throw OnchainRetryStillChecking(),
             miningFeeSats = entry.feeSats,
         )
         return PreparedOnchainSend(receipt, isCurrent = open.isOpen) { beforeDispatch ->
@@ -431,6 +437,12 @@ internal class OnchainCoreSend(
     /** What the version [txid] of [attempt] spends, or null when neither the journal nor the wallet tells it. */
     private suspend fun inputsOf(attempt: OnchainSendAttempt, txid: String): Set<OnchainOutpoint>? =
         attempt.inputsOf(txid, runSuspendCatching { stored(txid) }.getOrNull()?.inputs)
+
+    /** What the version [txid] pays, from the journal or else the stored details; null when neither tells. */
+    private suspend fun amountOf(attempt: OnchainSendAttempt, txid: String): ULong? = attempt.amountOf(txid)
+        ?: runSuspendCatching { stored(txid) }.getOrNull()?.let { details ->
+            OnchainSpender(txid, feeSats = null, details.outputs).paidSats(attempt.address)
+        }
 
     /**
      * An address of the wallet that nobody else was given to pay to, as far as there is one: a new one, else the one

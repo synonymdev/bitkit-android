@@ -455,6 +455,27 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a newest amount the journal lost is read from the stored details, or agreed to anew`() = test {
+        val lost = smallerMax().copy(candidateAmounts = mapOf(FIRST to 1_000uL))
+        wallet.send = { amount, _, _ -> prepared(txid = THIRD, inputs = listOf(COIN, OTHER_COIN), amountSats = amount) }
+        assertEquals(1_000uL, sut.prepareRetry(open, lost, 5uL, null).receipt.amountSats)
+
+        // No smaller amount, and no second copy, of something nobody can name
+        wallet.send = { _, _, _ -> throw OnchainWalletException.InsufficientFunds() }
+        assertFailsWith<OnchainRetryStillChecking> { sut.prepareRetry(open, lost, 5uL, null) }
+        wallet.rows = listOf(coreRow(SECOND, OnchainBroadcastState.DROPPED, feeSats = 100uL))
+        assertFailsWith<OnchainRetryStillChecking> { sut.prepareRetry(open, lost, 3uL, null) }
+        assertTrue(wallet.built.none { it.startsWith("all") })
+
+        val paid = listOf(OnchainSpender.Output(ADDRESS, 900uL))
+        storedDetails[SECOND] = OnchainStoredTransaction(listOf(COIN), paid)
+        assertEquals(900uL, sut.prepareRetry(open, lost, 3uL, null).receipt.amountSats)
+        wallet.rows = emptyList()
+        wallet.send = { amount, _, _ -> prepared(txid = THIRD, inputs = listOf(COIN, OTHER_COIN), amountSats = amount) }
+        assertEquals(900uL, sut.prepareRetry(open, lost, 5uL, null).receipt.amountSats)
+    }
+
+    @Test
     fun `a smaller version is sent again with its own amount and coins`() = test {
         wallet.rows = listOf(coreRow(SECOND, OnchainBroadcastState.DROPPED, feeSats = 100uL))
 

@@ -130,6 +130,8 @@ data class OnchainPreparedReceipt(
     val miningFeeSats: ULong? = null,
     /** On a retry that pays another amount than the newest version of the payment: what that one pays. */
     val insteadOfSats: ULong? = null,
+    /** On a retry of a payment whose newest version pays an amount nothing tells: this one has to be agreed to anew. */
+    val isAmountUnchecked: Boolean = false,
 )
 
 /**

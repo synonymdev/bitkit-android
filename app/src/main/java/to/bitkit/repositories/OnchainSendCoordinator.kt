@@ -105,7 +105,7 @@ class OnchainSendCoordinator(
             .getOrElse { return@withContext attempt }
         when (status) {
             // A cancel is out too, and either can win until one is in a block
-            is OnchainBroadcastStatus.Accepted -> if (attempt.releaseWaitsForBlock && !status.isConfirmed) {
+            is OnchainBroadcastStatus.Accepted -> if (!status.isConfirmed && isReleaseWaiting(attempt)) {
                 attempt
             } else {
                 store.settleAccepted(attempt, status.txid, status.feeSats) ?: store.current()
@@ -117,6 +117,10 @@ class OnchainSendCoordinator(
             OnchainBroadcastStatus.Unlisted -> settleSpender(attempt)
         }
     }
+
+    // One that cannot be read counts as out
+    private suspend fun isReleaseWaiting(attempt: OnchainSendAttempt): Boolean =
+        runSuspendCatching { wallet.isReleaseWaiting(attempt) }.getOrDefault(true)
 
     private suspend fun settleSpender(attempt: OnchainSendAttempt): OnchainSendAttempt? {
         val spender = confirmedSpender(attempt) ?: return attempt
@@ -240,7 +244,8 @@ class OnchainSendCoordinator(
             approvePrepared(
                 prepared.receipt.copy(
                     feeRateSatsPerVByte = feeRateSatsPerVByte,
-                    insteadOfSats = newestAmount.takeIf { it != prepared.receipt.amountSats },
+                    insteadOfSats = newestAmount?.takeIf { it != prepared.receipt.amountSats },
+                    isAmountUnchecked = newestAmount == null,
                 )
             )
             // The approval can take long. A payment the wallet holds by now is not paid again: the retry ends
@@ -323,5 +328,14 @@ class OnchainSendCoordinator(
         } else {
             outcome
         }
+    }
+}
+
+/** Whether the cancel of [attempt] that waits for a block is out. One that was refused or dropped holds nothing. */
+suspend fun OnchainSendWallet.isReleaseWaiting(attempt: OnchainSendAttempt): Boolean {
+    val release = attempt.releaseTxid?.takeIf { attempt.isUnresolved && attempt.releaseWaitsForBlock } ?: return false
+    return when (broadcastStatus(listOf(release))) {
+        is OnchainBroadcastStatus.Accepted, OnchainBroadcastStatus.Unknown -> true
+        OnchainBroadcastStatus.Dropped, OnchainBroadcastStatus.Unlisted -> false
     }
 }

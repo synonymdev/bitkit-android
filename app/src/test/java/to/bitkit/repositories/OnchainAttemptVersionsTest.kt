@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -44,11 +45,11 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
     private fun receipt(txid: String, vararg inputs: OnchainOutpoint, amount: ULong = AMOUNT) =
         OnchainPreparedReceipt(txid, inputs.toList(), ADDRESS, amount, 200uL, 2uL)
 
-    private suspend fun admit(isMax: Boolean = true, isFixed: Boolean = false, isTransfer: Boolean = false) =
+    private suspend fun admit(isMax: Boolean = true, orderId: String? = null, isTransfer: Boolean = false) =
         store.admit(
-            walletId = WalletScope.default, requestId = null, orderId = null, address = ADDRESS, amountSats = AMOUNT,
+            walletId = WalletScope.default, requestId = null, orderId = orderId, address = ADDRESS, amountSats = AMOUNT,
             isMaxAmount = isMax, feeRateSatsPerVByte = 2uL, isTransfer = isTransfer, channelId = null,
-            tags = emptyList(), beforeSendAttempt = {}, isAmountFixed = isFixed,
+            tags = emptyList(), beforeSendAttempt = {},
         )
 
     private suspend fun sent(): OnchainSendAttempt {
@@ -168,7 +169,7 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
 
     @Test
     fun `a fixed amount is not kept as a smaller version`() = test {
-        val attempt = admit(isFixed = true)
+        val attempt = admit(orderId = "order")
         store.retainPreparedReceipt(attempt.attemptId, 0, receipt(first, coinA, coinB), isRecovery = false)
         val sent = store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(first), 0)
 
@@ -190,6 +191,67 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
     @Test
     fun `a transfer to spending is admitted with a fixed amount`() = test {
         assertEquals(true, admit(isTransfer = true).isAmountFixed)
+    }
+
+    @Test
+    fun `only what is sent as everything is stored with an amount that is not fixed`() = test {
+        assertEquals(false, admit().isAmountFixed)
+        saved = null
+        // Also the maximum the user chose, when it is sent as an amount
+        assertEquals(true, admit(isMax = false).isAmountFixed)
+    }
+
+    /** [sent] with a smaller second version whose amount, or coins, the journal lost, as after a damaged backup. */
+    private suspend fun lost(change: (OnchainSendAttempt) -> OnchainSendAttempt): OnchainSendAttempt =
+        change(sent().retry(receipt(second, coinA, amount = 99_000uL))).also { saved = Json.encodeToString(it) }
+
+    @Test
+    fun `an amount the journal lost is not taken for the asked one`() = test {
+        val attempt = lost { it.copy(candidateAmounts = mapOf(first to AMOUNT)) }
+        val third = "ef".repeat(32)
+
+        assertNull(attempt.newestAmountSats)
+        assertFailsWith<IllegalArgumentException> { attempt.retry(receipt(third, coinA, coinB, amount = 100_001uL)) }
+        val whole = attempt.retry(receipt(third, coinA, coinB))
+        assertEquals(AMOUNT, whole.newestAmountSats)
+
+        // Every version of a payment that is not of everything pays the asked amount
+        assertEquals(AMOUNT, attempt.copy(isMaxAmount = false).newestAmountSats)
+    }
+
+    @Test
+    fun `next to a version whose coins the journal lost every original coin is needed`() = test {
+        val attempt = lost { it.copy(candidateInputs = mapOf(first to listOf(coinA, coinB))) }
+        val third = "ef".repeat(32)
+
+        assertFailsWith<IllegalArgumentException> { attempt.retry(receipt(third, coinA, amount = 98_000uL)) }
+        assertFalse(releaseOutbids(receipt(third, coinA).copy(miningFeeSats = 900uL), attempt))
+        assertTrue(releaseOutbids(receipt(third, coinA, coinB).copy(miningFeeSats = 900uL), attempt))
+        assertEquals(98_000uL, attempt.retry(receipt(third, coinA, coinB, amount = 98_000uL)).newestAmountSats)
+    }
+
+    @Test
+    fun `a cancel that was not sent leaves no record, and a changed attempt keeps its own`() = test {
+        val original = sent()
+        val waiting = requireNotNull(store.recordRelease(original, "77".repeat(32), waitsForBlock = true))
+
+        store.forgetRelease(waiting.copy(tags = listOf("other")))
+        assertEquals(waiting, store.current())
+
+        store.forgetRelease(waiting)
+        assertEquals(original, store.current())
+    }
+
+    @Test
+    fun `a restore over an attempt whose cancel waits keeps the cancel`() = test {
+        val original = sent()
+        val waiting = requireNotNull(store.recordRelease(original, "77".repeat(32), waitsForBlock = true))
+
+        store.restoreActive(original.copy(restoredFromBackup = true))
+
+        val restored = requireNotNull(store.current())
+        assertEquals(waiting.releaseTxid, restored.releaseTxid)
+        assertTrue(restored.releaseWaitsForBlock && restored.restoredFromBackup)
     }
 
     private companion object {

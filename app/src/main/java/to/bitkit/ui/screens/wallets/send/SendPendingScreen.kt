@@ -339,6 +339,13 @@ private fun RecoveryAuthorization(
                         modifier = Modifier.testTag("RetryOtherAmount")
                     )
                 }
+                if (approval.receipt.isAmountUnchecked) {
+                    VerticalSpacer(16.dp)
+                    BodyM(
+                        stringResource(R.string.wallet__send_amount_changed_title),
+                        modifier = Modifier.testTag("RetryUncheckedAmount")
+                    )
+                }
                 VerticalSpacer(16.dp)
                 Caption13Up(stringResource(R.string.wallet__send_fee_and_speed), color = Colors.White64)
                 VerticalSpacer(8.dp)
@@ -379,6 +386,7 @@ private fun RecoveryAuthorization(
         uiState.recoveryAttempt?.let { original ->
             RecoveryFeeDialog(
                 original = original,
+                canPayLess = original.isMaxAmount && !original.hasFixedAmount && !uiState.isSparkExitFunding,
                 raisedFeeRate = uiState.raisedFeeRate,
                 feeInput = feeInput,
                 onFeeChange = { feeInput = it },
@@ -405,6 +413,7 @@ private fun RecoveryAuthorization(
 @Composable
 private fun RecoveryFeeDialog(
     original: OnchainSendAttempt,
+    canPayLess: Boolean,
     raisedFeeRate: ULong?,
     feeInput: String,
     onFeeChange: (String) -> Unit,
@@ -425,7 +434,7 @@ private fun RecoveryFeeDialog(
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             BodyM(
                 stringResource(
-                    if (original.isMaxAmount && !original.hasFixedAmount) {
+                    if (canPayLess) {
                         R.string.wallet__send_pending__retry_description_max
                     } else {
                         R.string.wallet__send_pending__retry_description

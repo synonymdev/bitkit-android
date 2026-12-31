@@ -104,8 +104,12 @@ data class OnchainSendAttempt(
      */
     val paidSats: ULong get() = paidAmountSats ?: txid?.let(::amountOf) ?: amountSats
 
-    /** What the newest version pays: the user approved it last, so the next one never pays more. */
-    val newestAmountSats: ULong get() = candidateTxids.lastOrNull()?.let(::amountOf) ?: amountSats
+    /**
+     * What the newest version pays: the user approved it last, so the next one never pays more. Null when the journal
+     * cannot tell.
+     */
+    val newestAmountSats: ULong?
+        get() = if (candidateTxids.isEmpty()) amountSats else amountOf(candidateTxids.last())
 
     /**
      * Whether a version may never pay less than asked. A transfer to Spending counts as fixed: what is claimed there
@@ -122,7 +126,8 @@ data class OnchainSendAttempt(
     fun amountOf(txid: String): ULong? {
         val version = txid.lowercase()
         return candidateAmounts?.get(version)
-            ?: amountSats.takeIf { isWithoutVersionDetails && version in candidateTxids }
+            // Only a payment of everything has versions that pay less
+            ?: amountSats.takeIf { (isWithoutVersionDetails || !isMaxAmount) && version in candidateTxids }
     }
 
     /**
@@ -302,12 +307,11 @@ fun conflictsWithEvery(
 
 /**
  * A release must conflict with every version ([conflictsWithEvery]) and pay more than any, so it replaces a version a
- * node may still hold. Only the journal is read here; the wallet that builds the release also checks the versions the
- * journal cannot tell.
+ * node may still hold. Only the journal is read here: next to a version it cannot tell, every original coin is needed.
  */
 fun releaseOutbids(receipt: OnchainPreparedReceipt, attempt: OnchainSendAttempt): Boolean {
     val fee = receipt.miningFeeSats ?: return false
-    val versions = attempt.candidateTxids.mapNotNull { attempt.inputsOf(it, stored = null) }
+    val versions = attempt.candidateTxids.map { attempt.inputsOf(it, stored = null) }
     return conflictsWithEvery(versions, receipt.inputs, attempt) && fee > attempt.highestCandidateFee
 }
 
@@ -401,7 +405,6 @@ class OnchainSendAttemptStore @Inject constructor(
         beforeSendAttempt: suspend () -> Unit,
         payerIdentity: String? = null,
         contactPublicKey: String? = null,
-        isAmountFixed: Boolean = true,
     ): OnchainSendAttempt = withContext(ioDispatcher) {
         mutex.withLock {
             val walletIndex = lightningService.currentWalletIndex
@@ -432,7 +435,8 @@ class OnchainSendAttemptStore @Inject constructor(
                 payerIdentity = payerIdentity,
                 preparationPending = requestId != null,
                 initialDispatchAttempted = false,
-                isAmountFixed = isAmountFixed || requestId != null || orderId != null || isTransfer,
+                // An amount from a code is never sent as everything, see [hasFixedAmount]
+                isAmountFixed = !isMaxAmount || requestId != null || orderId != null || isTransfer,
                 backupFollowup = ActiveOnchainAttemptBackup.Followup(
                     feeSats = "0",
                     tags = tags,
@@ -522,6 +526,15 @@ class OnchainSendAttemptStore @Inject constructor(
             }
         }
 
+    /** Takes back what [recordRelease] saved of a release that waits for a block, when it was not sent after all. */
+    suspend fun forgetRelease(expected: OnchainSendAttempt) = withContext(ioDispatcher + NonCancellable) {
+        mutex.withLock {
+            val current = loadWithRetainedAccepted(expected.walletIndex)
+            if (current != expected || !current.releaseWaitsForBlock) return@withLock
+            persist(current.copy(releaseTxid = null, releaseWaitsForBlock = false))
+        }
+    }
+
     /**
      * Releases a Shop payment whose request has ended once the caller has shown that none of its candidates
      * reached the network. The original proof is removed first, so a crash in between leaves an attempt that
@@ -605,22 +618,29 @@ class OnchainSendAttemptStore @Inject constructor(
 
     /**
      * A new version pays what the newest one pays, or less when the amount is not fixed; the user approved it either
-     * way. The sender compared its coins with the versions the wallet's details tell; here it is compared with the
-     * journal's.
+     * way. When the journal cannot tell what the newest one pays, the asked amount or, when it is not fixed, less. The
+     * sender compared its coins with the versions the wallet's details tell; here it is compared with the journal's.
      */
     private fun requireRetryOf(current: OnchainSendAttempt, receipt: OnchainPreparedReceipt) {
         val original = requireNotNull(current.originalInputs)
         require(current.candidateTxids.isNotEmpty())
         val version = receipt.txid.lowercase()
         if (version in current.candidateTxids) {
-            return require(receipt.amountSats == (current.amountOf(version) ?: current.amountSats))
+            return requireAmount(current, receipt, current.amountOf(version))
         }
-        val versions = current.candidateTxids.mapNotNull { current.inputsOf(it, stored = null) }
+        val versions = current.candidateTxids.map { current.inputsOf(it, stored = null) }
         require(conflictsWithEvery(versions, receipt.inputs, current))
-        if (receipt.amountSats == current.newestAmountSats) return
-        require(!current.hasFixedAmount && receipt.amountSats < current.newestAmountSats)
+        val newest = current.newestAmountSats ?: return requireAmount(current, receipt, known = null)
+        if (receipt.amountSats == newest) return
+        require(!current.hasFixedAmount && receipt.amountSats < newest)
         // A fee bump may add a coin, a smaller amount pays its fee from the original ones
         require(original.containsAll(receipt.inputs))
+    }
+
+    private fun requireAmount(current: OnchainSendAttempt, receipt: OnchainPreparedReceipt, known: ULong?) {
+        if (known != null) return require(receipt.amountSats == known)
+        val isLess = !current.hasFixedAmount && receipt.amountSats < current.amountSats
+        require(receipt.amountSats == current.amountSats || isLess)
     }
 
     private fun retainedMiningFees(current: OnchainSendAttempt, receipt: OnchainPreparedReceipt): Map<String, ULong> {
@@ -944,6 +964,7 @@ class OnchainSendAttemptStore @Inject constructor(
                     // A local release approval and its transaction are not part of the shared backup record.
                     releaseApproved = attempt.releaseApproved,
                     releaseTxid = attempt.releaseTxid,
+                    releaseWaitsForBlock = attempt.releaseWaitsForBlock,
                 ) == attempt
                 check(sameOperation && existing.candidateTxids.containsAll(attempt.candidateTxids)) {
                     "Cannot change a restored on-chain operation's original context"

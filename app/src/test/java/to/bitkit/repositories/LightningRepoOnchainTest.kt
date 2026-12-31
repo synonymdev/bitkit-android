@@ -1552,7 +1552,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             attemptStore.admit(
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(), contactPublicKey = anyOrNull(),
-                isAmountFixed = any(),
             ),
         ).thenReturn(attempt)
         whenever(attemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))

@@ -82,6 +82,7 @@ import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -4388,7 +4389,31 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(1, storedProofs.size)
         // The wallet holds no such cancel, so nothing says that one was sent
         val refused = attempt.copy(releaseTxid = wallet.releaseTxid, releaseWaitsForBlock = true)
+        verify(lightningRepo).forgetOnchainRelease(refused)
         assertFalse(paymentProofRepo().isCancelWaiting(refused, wallet))
+    }
+
+    @Test
+    fun `the record of a cancel with the coins that are left goes only when it was not sent`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32))
+        storedProofs = listOf(startedOnchainProof(attempt))
+        stubAbandon(attempt)
+        whenever(lightningRepo.canCancelWithRemainingCoins(any(), any())).thenReturn(true)
+        val unsure = listOf<(String) -> OnchainSendOutcome>(
+            { OnchainSendOutcome.Unknown(it) },
+            { error("The answer was lost") },
+        )
+        for (outcome in unsure) {
+            val wallet = FakeReleaseWallet(outcome = outcome)
+            assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
+        }
+        verify(lightningRepo, never()).forgetOnchainRelease(any())
+
+        val wallet = FakeReleaseWallet(outcome = { throw PreparedOnchainSendRefused(IllegalStateException("closed")) })
+        assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
+        verify(lightningRepo).forgetOnchainRelease(
+            attempt.copy(releaseTxid = wallet.releaseTxid, releaseWaitsForBlock = true),
+        )
     }
 
     @Test

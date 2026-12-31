@@ -212,7 +212,8 @@ class SendPendingViewModel @Inject constructor(
                                 recoveredTransfer = current.takeIf { current.isTransfer },
                                 amount = current.paidSats.toLong(),
                                 currentTxid = current.txid,
-                                isCancelLost = current.releaseWaitsForBlock,
+                                // Only when the cancel was out, not when it was refused or dropped
+                                isCancelLost = it.isCancelLost || it.isCancelWaiting,
                                 recoveryAttempt = null,
                                 recoveryError = null,
                             )
@@ -458,10 +459,15 @@ class SendPendingViewModel @Inject constructor(
             }
         }.onSuccess {
             // A cancel with the coins that were left ends nothing before it is in a block
-            val waiting = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
-                ?.takeIf { it.attemptId == attempt.attemptId && it.releaseWaitsForBlock }
+            val waiting = waitingCancelOf(attempt)
             if (waiting == null) showCancelled() else viewModelScope.launch { waitForCancel(waiting) }
         }.onFailure { error ->
+            // Its outcome is not known: it can win, so nothing else is offered until that is read
+            val waiting = if (error is OnchainSendAbandonPendingError) waitingCancelOf(attempt) else null
+            if (waiting != null) {
+                viewModelScope.launch { waitForCancel(waiting) }
+                return@onFailure
+            }
             Logger.warn("Could not release on-chain payment", error, context = TAG)
             _uiState.update {
                 it.copy(
@@ -479,6 +485,10 @@ class SendPendingViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun waitingCancelOf(attempt: OnchainSendAttempt): OnchainSendAttempt? =
+        runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == attempt.attemptId && it.releaseWaitsForBlock }
 
     suspend fun approveRecoveryFee(
         receipt: OnchainPreparedReceipt,

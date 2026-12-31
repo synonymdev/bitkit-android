@@ -49,6 +49,8 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -914,14 +916,7 @@ class PaykitPaymentProofRepo @Inject constructor(
 
     /** Whether a cancel with the coins that were left is out and not in a block yet, so either payment can win. */
     suspend fun isCancelWaiting(attempt: OnchainSendAttempt, wallet: OnchainSendWallet): Boolean =
-        withContext(ioDispatcher) {
-            val release = attempt.releaseTxid?.takeIf { attempt.isUnresolved && attempt.releaseWaitsForBlock }
-                ?: return@withContext false
-            when (wallet.broadcastStatus(listOf(release))) {
-                is OnchainBroadcastStatus.Accepted, OnchainBroadcastStatus.Unknown -> true
-                OnchainBroadcastStatus.Dropped, OnchainBroadcastStatus.Unlisted -> false
-            }
-        }
+        withContext(ioDispatcher) { wallet.isReleaseWaiting(attempt) }
 
     /**
      * Ends the open attempt once its cancel with the remaining coins is in a block, or another transaction that does
@@ -951,9 +946,9 @@ class PaykitPaymentProofRepo @Inject constructor(
         val outcome = try {
             check(releaseOutbids(prepared.receipt, attempt))
             approveRelease(prepared.receipt)
-            lightningRepo.recordOnchainRelease(attempt, prepared.receipt.txid, waitsForBlock = true)
+            val recorded = lightningRepo.recordOnchainRelease(attempt, prepared.receipt.txid, waitsForBlock = true)
                 ?: throw OnchainSendBlockedError(attempt)
-            prepared.broadcast()
+            broadcastRelease(prepared, recorded)
         } finally {
             prepared.release()
         }
@@ -963,6 +958,15 @@ class PaykitPaymentProofRepo @Inject constructor(
             is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
         }
     }
+
+    /** Nothing waits for a cancel that was not sent, so its record goes. */
+    private suspend fun broadcastRelease(
+        prepared: PreparedOnchainSend,
+        recorded: OnchainSendAttempt,
+    ): OnchainSendOutcome = runSuspendCatching { prepared.broadcast() }
+        .onSuccess { if (it is OnchainSendOutcome.Rejected) lightningRepo.forgetOnchainRelease(recorded) }
+        .onFailure { if (it is PreparedOnchainSendRefused) lightningRepo.forgetOnchainRelease(recorded) }
+        .getOrThrow()
 
     private suspend fun releaseCoins(
         attempt: OnchainSendAttempt,

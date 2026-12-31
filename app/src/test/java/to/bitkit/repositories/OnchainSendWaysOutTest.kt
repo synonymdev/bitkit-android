@@ -25,6 +25,7 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoreSend
 import to.bitkit.onchain.OnchainOpenWallet
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRetryAmountFixed
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
@@ -375,6 +376,23 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry names the whole amount as new when nothing tells what the newest version pays`() = test {
+        val f = Fixture(Kind.SEND_MAX, State.N)
+        f.saved = Json.encodeToString(f.attempt.copy(candidateAmounts = emptyMap()))
+        val approved = mutableListOf<OnchainPreparedReceipt>()
+        f.coordinator.retryOriginal(
+            f.attempt.attemptId,
+            f.attempt.walletId,
+            STORED_RATE,
+            mayPayLess = true,
+            approvePrepared = { approved += it },
+        ) {}.getOrThrow()
+        assertEquals(1_000uL, approved.single().amountSats)
+        assertTrue(approved.single().isAmountUnchecked)
+        assertNull(approved.single().insteadOfSats)
+    }
+
+    @Test
     fun `a confirmed spender that pays the address is the payment for every kind and state`() = test {
         for (kind in Kind.entries) {
             for (state in State.entries) {
@@ -542,6 +560,21 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         fake.status = { OnchainBroadcastStatus.Accepted(FIRST, 141uL, isConfirmed = true) }
         assertEquals(OnchainSendEvidence.Observed, coordinator.settle()?.evidence)
+    }
+
+    @Test
+    fun `an attempt whose cancel was dropped or never went out settles as usual`() = test {
+        for (release in listOf(OnchainBroadcastStatus.Dropped, OnchainBroadcastStatus.Unlisted)) {
+            val f = Fixture(Kind.ORDINARY, State.N)
+            val fake = FakeOnchainSendWallet()
+            val coordinator = OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(fake), fake, testDispatcher)
+            val waiting = requireNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true))
+            fake.status = { if (CANCEL in it) error("unreadable") else OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+            assertEquals(waiting, coordinator.settle())
+
+            fake.status = { if (CANCEL in it) release else OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+            assertEquals(OnchainSendEvidence.Observed, coordinator.settle()?.evidence, "$release")
+        }
     }
 
     @Test
