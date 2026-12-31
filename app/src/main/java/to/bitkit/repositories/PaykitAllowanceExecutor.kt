@@ -44,6 +44,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
+import to.bitkit.onchain.redacted
 import to.bitkit.repositories.PaykitAllowanceLocalState.JournalEntry
 import to.bitkit.repositories.PaykitAllowanceLocalState.Stage
 import to.bitkit.services.PaykitSdkService
@@ -732,7 +733,7 @@ class PaykitAllowanceExecutor @Inject constructor(
                 return@withContext PaykitAllowanceAutoPayResult.MANUAL
             }
             runSuspendCatching { ensureReconciled(identity) }.onFailure {
-                Logger.warn("Kept an incoming request: the ledger is not usable now", it, context = TAG)
+                Logger.warn("Kept an incoming request, the ledger is not usable now: ${redacted(it)}", context = TAG)
                 // What cannot be read now is asked again in a later pass. A ledger behind this wallet was read
                 val isRead = it is PaykitAllowanceError.LedgerBehind
                 return@withContext if (isRead) {
@@ -772,7 +773,8 @@ class PaykitAllowanceExecutor @Inject constructor(
         holdForOpenPayment(request)?.let { return it }
         val scope = request.scope()
         val selectionTime = trustedTime(identity)
-        val candidates = paykitSdkService.evaluateAllowanceCandidates(scope, selectionTime)
+        val candidates = runSuspendCatching { paykitSdkService.evaluateAllowanceCandidates(scope, selectionTime) }
+            .getOrElse { return deferUnreadable(it) }
         val local = localState(identity)
         val now = clock.now()
         val matching = activeAllowances(request, allowances, now).filterNot { it.key in local.endedAllowanceIds }
@@ -781,8 +783,10 @@ class PaykitAllowanceExecutor @Inject constructor(
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
-        val ledger = paykitSdkService.allowanceAccountingState()
-        if (!acceptsLedger(ledger, identity)) {
+        val (ledger, isCurrent) = runSuspendCatching {
+            paykitSdkService.allowanceAccountingState().let { it to acceptsLedger(it, identity) }
+        }.getOrElse { return deferUnreadable(it) }
+        if (!isCurrent) {
             Logger.info("Kept an incoming request manual: the ledger is behind this wallet", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
@@ -878,22 +882,29 @@ class PaykitAllowanceExecutor @Inject constructor(
         return result.getOrThrow()
     }
 
+    // Nothing is accepted yet, so a later pass asks again
+    private fun deferUnreadable(error: Throwable): PaykitAllowanceAutoPayResult {
+        Logger.warn("Deferred an incoming request, the ledger cannot be read: ${redacted(error)}", context = TAG)
+        return PaykitAllowanceAutoPayResult.DEFERRED
+    }
+
     /**
      * Leaves [request] to the user for good while a payment from Savings that may be for the same thing is open: nobody
      * sees an automatic payment. Null when nothing speaks against paying it.
      */
     private suspend fun holdForOpenPayment(request: PaykitPaymentRequest): PaykitAllowanceAutoPayResult? {
-        val ledger = runSuspendCatching { paykitSdkService.allowanceAccountingState() }.getOrElse {
-            Logger.warn("Deferred an incoming request: the ledger cannot be read", it, context = TAG)
-            return PaykitAllowanceAutoPayResult.DEFERRED
-        }
+        val ledger = runSuspendCatching { paykitSdkService.allowanceAccountingState() }
+            .getOrElse { return deferUnreadable(it) }
         if (ledger?.occurrenceOf(request)?.disposition == PaymentDisposition.ManualOnly) {
             Logger.info("Kept an incoming request manual: it is left to the user", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
         val new = OnchainPaymentEvidence(contactPublicKey = request.counterparty, requestId = request.id)
         val conflict = openPayments.unattendedPaymentConflict(new).getOrElse {
-            Logger.warn("Deferred an incoming request: the open payments cannot be read", it, context = TAG)
+            Logger.warn(
+                "Deferred an incoming request, the open payments cannot be read: ${redacted(it)}",
+                context = TAG,
+            )
             return PaykitAllowanceAutoPayResult.DEFERRED
         }
         val earlier = when (conflict) {
@@ -904,11 +915,14 @@ class PaykitAllowanceExecutor @Inject constructor(
         markManualOnly(request, ledger).onFailure {
             // A payment of it that runs or is done stops an automatic one too
             if (it is PaykitAllowanceError.PaymentAlreadyRecorded) return PaykitAllowanceAutoPayResult.MANUAL
-            Logger.warn("Deferred an incoming request: it could not be left to the user", it, context = TAG)
+            Logger.warn(
+                "Deferred an incoming request, it could not be left to the user: ${redacted(it)}",
+                context = TAG,
+            )
             return PaykitAllowanceAutoPayResult.DEFERRED
         }
         runSuspendCatching { openPayments.noteHeldRequest(request.id, earlier) }
-            .onFailure { Logger.warn("Failed to note why a request is manual", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to note why a request is manual: ${redacted(it)}", context = TAG) }
         Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context = TAG)
         return PaykitAllowanceAutoPayResult.MANUAL
     }
@@ -916,13 +930,17 @@ class PaykitAllowanceExecutor @Inject constructor(
     /**
      * Leaves [request] to the user for good, on every device: no allowance pays it afterwards. Fails with
      * [PaykitAllowanceError.PaymentAlreadyRecorded] when a payment of it runs or is done, and otherwise when the mark
-     * could not be stored.
+     * could not be stored. It needs no allowance for [request]. The SDK marks only in a ledger: one that is missing is
+     * made first, and with allowances off, where no allowance can pay, nothing is marked.
      */
     suspend fun markManualOnly(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
-        val hasPaid = activeIdentity?.let { localState(it).hasSentPayment(request.id) } == true
+        val identity = activeIdentity
+        val hasPaid = identity != null && localState(identity).hasSentPayment(request.id)
         if (hasPaid) return@withContext Result.failure(PaykitAllowanceError.PaymentAlreadyRecorded)
-        runSuspendCatching { paykitSdkService.allowanceAccountingState() }
-            .mapCatching { markManualOnly(request, it).getOrThrow() }
+        runSuspendCatching {
+            val ledger = paykitSdkService.allowanceAccountingState() ?: identity?.let { ensureReconciled(it) }
+            if (ledger != null) markManualOnly(request, ledger).getOrThrow()
+        }
     }
 
     private suspend fun markManualOnly(

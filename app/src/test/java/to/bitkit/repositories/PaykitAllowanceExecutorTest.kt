@@ -318,8 +318,9 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
     @Test
     fun `a request waits for a later pass while the ledger cannot be read or reconciled`() = test {
-        // The first read reconciles, the second looks for the mark that leaves a request to the user
-        for (failing in 1..2) {
+        // The first read reconciles, the second looks for the mark that leaves a request to the user, the third counts
+        // what the allowances paid
+        for (failing in 1..3) {
             var reads = 0
             whenever(sdk.allowanceAccountingState()).thenAnswer {
                 if (++reads == failing) throw TestAllowanceError("read")
@@ -333,8 +334,37 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         whenever(sdk.reconcileAllowanceAccounting(any())).doSuspendableAnswer { throw TestAllowanceError("write") }
         assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
 
-        verify(openPayments, never()).unattendedPaymentConflict(any())
+        verify(openPayments, times(1)).unattendedPaymentConflict(any())
         verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request waits for a later pass while its allowances cannot be evaluated`() = test {
+        whenever(sdk.evaluateAllowanceCandidates(any(), any())).doSuspendableAnswer { throw TestAllowanceError("read") }
+
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request is left to the user where no ledger is there yet`() = test {
+        val request = fixtures.paymentRequest()
+        accountingState = null
+        // The SDK refuses the mark without a ledger
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            if (accountingState == null) throw TestAllowanceError("no ledger")
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+
+        // With allowances off no allowance can pay it
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk, never()).markPaymentManualOnly(any())
+
+        sut.activate(identity)
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(any())
+        assertEquals(1, reconciliations.size)
     }
 
     @Test

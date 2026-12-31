@@ -308,7 +308,7 @@ class EarlierPaymentUseCase @Inject constructor(
         }
         val request = new.request ?: return
         paykitAllowanceRepo.markManualOnly(request)
-            .onFailure { Logger.warn("Failed to leave a request to the user", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to leave a request to the user: ${redacted(it)}", context = TAG) }
     }
 
     /** The activity of the payment [txid], null when there is none. */
@@ -324,7 +324,7 @@ class EarlierPaymentUseCase @Inject constructor(
     /** Forgets the notes of requests that are not [pending] any more: paid, expired or rejected. */
     suspend fun keepNotesOf(pending: List<PaykitPaymentRequest>) {
         runSuspendCatching { openPayments.keepHeldRequests(pending.map { it.id }.toSet()) }
-            .onFailure { Logger.warn("Failed to forget the notes of ended requests", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to forget the notes of ended requests: ${redacted(it)}", context = TAG) }
     }
 
     // A check that cannot be read refuses
