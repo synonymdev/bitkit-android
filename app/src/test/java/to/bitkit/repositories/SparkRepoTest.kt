@@ -6860,6 +6860,20 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transfer to spark is told by its saved deposit or by its address`() = test {
+        whenever(sparkService.depositAddress()).thenReturn("bcrt1qdeposit")
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to replacedDeposit))
+        val sut = createSut()
+
+        assertTrue(sut.isTransferToSpark("bcrt1qolder", listOf("NEW")))
+        assertTrue(sut.isTransferToSpark("BCRT1QDEPOSIT", listOf("other")))
+        assertFalse(sut.isTransferToSpark("bcrt1qorder", listOf("other")))
+
+        whenever(sparkService.depositAddress()).doSuspendableAnswer { throw IOException("offline") }
+        assertFalse(sut.isTransferToSpark("bcrt1qdeposit", listOf("other")))
+    }
+
+    @Test
     fun `a payment that is no deposit is no error, and an unreadable or unsaved one is`() = test {
         cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
         assertNull(createSut().handOnDeposit(replacementOf("other")))

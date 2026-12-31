@@ -1290,6 +1290,10 @@
     <string name="wallet__payment_route_not_found">Bitkit не смог найти маршрут Lightning для этого платежа.</string>
     <string name="wallet__payment_timeout">Время ожидания платежа истекло. Попробуйте еще раз.</string>
     <string name="wallet__payment_unknown_required_features">Этот счет Lightning использует функции, которые Bitkit пока не поддерживает.</string>
+    <string name="wallet__raise_fee">Повысить комиссию</string>
+    <string name="wallet__raise_fee_all_sent">Этот платёж отправил все свои монеты. Комиссию можно будет повысить, когда у вас появятся другие подтверждённые монеты.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Вместо него вы уже сделали другой платёж. Если отправить этот снова, могут пройти оба.</string>
+    <string name="wallet__raise_fee_refused">Bitkit сейчас не может снова отправить этот платёж. Возможно, то, для чего он был, уже завершилось.</string>
     <string name="wallet__toast_payment_failed_description">Ваш мгновенный платеж не удался. Пожалуйста, попробуйте снова.</string>
     <string name="wallet__toast_payment_failed_title">Платеж не выполнен</string>
     <string name="wallet__toast_payment_sent_description">Ваш мгновенный платеж был успешно отправлен.</string>

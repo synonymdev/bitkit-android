@@ -1275,6 +1275,10 @@
     <string name="wallet__payment_route_not_found">Bitkit nenašel pro tuto platbu žádnou Lightning trasu.</string>
     <string name="wallet__payment_timeout">Časový limit platby vypršel. Zkuste to znovu.</string>
     <string name="wallet__payment_unknown_required_features">Tato Lightning faktura používá funkce, které Bitkit zatím nepodporuje.</string>
+    <string name="wallet__raise_fee">Zvýšit poplatek</string>
+    <string name="wallet__raise_fee_all_sent">Tato platba odeslala všechny své mince. Poplatek půjde zvýšit, až budete mít další potvrzené mince.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Místo ní jste už provedli jinou platbu. Pokud tuto odešlete znovu, mohou projít obě.</string>
+    <string name="wallet__raise_fee_refused">Bitkit teď nemůže tuto platbu odeslat znovu. To, na co byla určena, už možná skončilo.</string>
     <string name="wallet__toast_payment_failed_description">Vaše okamžitá platba se nezdařila. Zkuste to prosím znovu.</string>
     <string name="wallet__toast_payment_failed_title">Platba se nezdařila</string>
     <string name="wallet__toast_payment_sent_description">Vaše okamžitá platba byla úspěšně odeslána.</string>

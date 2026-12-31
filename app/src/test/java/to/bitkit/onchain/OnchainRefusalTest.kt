@@ -97,4 +97,19 @@ class OnchainRefusalTest {
         }
         assertNull(case(OnchainWalletException.Connection("refused")).refusalOnBoost())
     }
+
+    @Test
+    fun `raising a fee says what a payment of everything waits for, and else what a boost says`() {
+        val expected = mapOf(
+            OnchainWalletException.NoChangeOutput() to R.string.wallet__raise_fee_all_sent,
+            OnchainWalletException.InputsAlreadySpent() to R.string.wallet__send_again_coins_spent,
+            OnchainWalletException.UtxoNotSpendable() to R.string.wallet__send_again_later,
+            OnchainWalletException.TransactionMayFundChannel() to R.string.wallet__boost_error_fee_fixed,
+        )
+        for ((error, text) in expected) {
+            assertEquals(OnchainRefusal(text), case(error).refusalOnRaise(), error::class.simpleName)
+        }
+        assertEquals(R.string.wallet__send_again_not_dropped, OnchainError.Gone.refusalOnRaise()?.text)
+        assertNull(case(OnchainWalletException.Connection("refused")).refusalOnRaise())
+    }
 }

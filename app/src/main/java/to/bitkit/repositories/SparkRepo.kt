@@ -75,6 +75,7 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainReplacement
+import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
@@ -1362,6 +1363,16 @@ class SparkRepo @Inject constructor(
                 }
             }
         }
+
+    /**
+     * Whether a payment with [txids] to [address] moves money from Savings to Spark. The saved deposit is gone when an
+     * earlier version of the app saw the network lose the payment, so the address counts as well.
+     */
+    suspend fun isTransferToSpark(address: String, txids: List<String>): Boolean = withContext(bgDispatcher) {
+        if (withSentDepositsInTime { sentDepositWith(txids) } != null) return@withContext true
+        val deposits = withTimeoutOrNull(HAND_ON_TIMEOUT) { depositAddress() }?.getOrNull()
+        deposits != null && sameOnchainAddress(deposits, address)
+    }
 
     /** Nothing is sent while this waits, so it ends after [HAND_ON_TIMEOUT] with an error. */
     private suspend fun <T> withSentDepositsInTime(block: suspend () -> T): T {

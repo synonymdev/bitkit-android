@@ -1267,6 +1267,10 @@
     <string name="wallet__payment_route_not_found">Bitkit kon geen Lightning-route voor deze betaling vinden.</string>
     <string name="wallet__payment_timeout">Time-out voor betaling. Probeer het opnieuw.</string>
     <string name="wallet__payment_unknown_required_features">Deze Lightning-factuur gebruikt functies die Bitkit nog niet ondersteunt.</string>
+    <string name="wallet__raise_fee">Kosten verhogen</string>
+    <string name="wallet__raise_fee_all_sent">Deze betaling heeft al haar munten verzonden. De kosten kunnen omhoog zodra je andere bevestigde munten hebt.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Je hebt in plaats daarvan al een andere betaling gedaan. Als je deze opnieuw verzendt, kunnen beide doorgaan.</string>
+    <string name="wallet__raise_fee_refused">Bitkit kan deze betaling nu niet opnieuw verzenden. Waar ze voor was, is misschien afgelopen.</string>
     <string name="wallet__toast_payment_failed_description">Je directe betaling is mislukt. Probeer het opnieuw.</string>
     <string name="wallet__toast_payment_failed_title">Betaling mislukt</string>
     <string name="wallet__toast_payment_sent_description">Uw directe betaling is succesvol verzonden.</string>

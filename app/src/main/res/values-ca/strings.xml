@@ -1270,6 +1270,10 @@
     <string name="wallet__payment_route_not_found">Bitkit no ha pogut trobar cap ruta Lightning per a aquest pagament.</string>
     <string name="wallet__payment_timeout">El pagament ha esgotat el temps d\'espera. Torna-ho a provar.</string>
     <string name="wallet__payment_unknown_required_features">Aquesta factura Lightning utilitza funcions que Bitkit encara no admet.</string>
+    <string name="wallet__raise_fee">Apuja la comissió</string>
+    <string name="wallet__raise_fee_all_sent">Aquest pagament ha enviat totes les seves monedes. Podràs apujar la comissió quan tinguis altres monedes confirmades.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Ja has fet un altre pagament en lloc seu. Si tornes a enviar aquest, es poden completar tots dos.</string>
+    <string name="wallet__raise_fee_refused">Bitkit no pot tornar a enviar aquest pagament ara. Potser ha acabat allò per a què era.</string>
     <string name="wallet__toast_payment_failed_description">El teu pagament instantani ha fallat. Si us plau, torna-ho a provar.</string>
     <string name="wallet__toast_payment_failed_title">Pagament fallit</string>
     <string name="wallet__toast_payment_sent_title">Pagament enviat</string>

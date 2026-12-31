@@ -1153,6 +1153,10 @@
     <string name="wallet__payment_route_not_found">Bitkit konnte keine Lightning-Route für diese Zahlung finden.</string>
     <string name="wallet__payment_timeout">Zeitüberschreitung bei der Zahlung. Bitte versuche es erneut.</string>
     <string name="wallet__payment_unknown_required_features">Diese Lightning-Rechnung verwendet Funktionen, die Bitkit noch nicht unterstützt.</string>
+    <string name="wallet__raise_fee">Gebühr erhöhen</string>
+    <string name="wallet__raise_fee_all_sent">Diese Zahlung hat alle ihre Coins gesendet. Die Gebühr lässt sich erhöhen, sobald du andere bestätigte Coins hast.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Du hast stattdessen schon eine andere Zahlung gemacht. Wenn du diese erneut sendest, können beide durchgehen.</string>
+    <string name="wallet__raise_fee_refused">Bitkit kann diese Zahlung gerade nicht erneut senden. Das, wofür sie war, ist vielleicht beendet.</string>
     <string name="wallet__toast_payment_failed_description">Deine sofortige Zahlung ist fehlgeschlagen. Bitte versuche es erneut.</string>
     <string name="wallet__toast_received_transaction_replaced_title">Empfangene Transaktion ersetzt</string>
     <string name="wallet__toast_received_transaction_replaced_description">Deine empfangene Transaktion wurde durch eine Gebührenerhöhung ersetzt</string>

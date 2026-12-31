@@ -73,3 +73,12 @@ fun OnchainError.refusalOnBoost(): OnchainRefusal? = when (this) {
 
     else -> null
 }
+
+/** For a higher fee of a closed payment that no server is known to have. Nothing was sent. */
+fun OnchainError.refusalOnRaise(): OnchainRefusal? = when (this) {
+    OnchainError.NothingForFee -> OnchainRefusal(R.string.wallet__raise_fee_all_sent)
+    OnchainError.CoinsSpent -> OnchainRefusal(R.string.wallet__send_again_coins_spent)
+    OnchainError.CoinsChanged -> OnchainRefusal(R.string.wallet__send_again_later)
+    OnchainError.Gone -> OnchainRefusal(R.string.wallet__send_again_not_dropped)
+    else -> refusalOnBoost()
+}

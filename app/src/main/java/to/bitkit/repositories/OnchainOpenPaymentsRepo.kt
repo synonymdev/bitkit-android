@@ -214,6 +214,22 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         }
     }
 
+    /** The open payments by the wallet's records of now. Throws when these cannot be read. */
+    suspend fun readNow(): List<OnchainOpenPayment> = withContext(bgDispatcher) {
+        // Asked for itself, as the last list is kept without them
+        onchainWallet.pendingBroadcasts()
+        // Once more when the stored copy changed under the first read
+        if (!refresh() && !refresh()) throw OnchainOpenPaymentsUnreadable()
+        openPayments.value
+    }
+
+    /** Whether the wallet's record of the transaction [txid] says that the network lost it. */
+    suspend fun isDropped(txid: String): Boolean = withContext(bgDispatcher) {
+        onchainWallet.pendingBroadcasts().any {
+            it.txid.equals(txid, ignoreCase = true) && it.state == OnchainPendingBroadcastEntry.State.DROPPED
+        }
+    }
+
     /**
      * Whether [payment] may be for the same thing as an open payment, from what is stored on this phone: it asks no
      * server and waits for no wallet. Of several open payments the newest one with the clearest answer counts. An

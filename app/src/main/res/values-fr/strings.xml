@@ -1147,6 +1147,10 @@
     <string name="wallet__payment_route_not_found">Bitkit n\'a pas trouvé de route Lightning pour ce paiement.</string>
     <string name="wallet__payment_timeout">Le paiement a expiré. Veuillez réessayer.</string>
     <string name="wallet__payment_unknown_required_features">Cette facture Lightning utilise des fonctionnalités que Bitkit ne prend pas encore en charge.</string>
+    <string name="wallet__raise_fee">Augmenter les frais</string>
+    <string name="wallet__raise_fee_all_sent">Ce paiement a envoyé toutes ses pièces. Ses frais pourront être augmentés dès que vous aurez d\'autres pièces confirmées.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Vous avez déjà fait un autre paiement à la place. Si vous renvoyez celui-ci, les deux peuvent aboutir.</string>
+    <string name="wallet__raise_fee_refused">Bitkit ne peut pas renvoyer ce paiement pour le moment. Ce à quoi il servait est peut-être terminé.</string>
     <string name="wallet__toast_payment_failed_description">Votre paiement instantané a échoué. Veuillez réessayer.</string>
     <string name="wallet__toast_received_transaction_replaced_description">Votre transaction reçue a été remplacée par une augmentation de frais</string>
     <string name="wallet__toast_received_transaction_replaced_title">Transaction reçue remplacée</string>

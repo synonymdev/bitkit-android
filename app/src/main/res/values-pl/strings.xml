@@ -1152,6 +1152,10 @@
     <string name="wallet__payment_route_not_found">Bitkit nie znalazł trasy Lightning dla tej płatności.</string>
     <string name="wallet__payment_timeout">Przekroczono limit czasu płatności. Spróbuj ponownie.</string>
     <string name="wallet__payment_unknown_required_features">Ta faktura Lightning używa funkcji, których Bitkit jeszcze nie obsługuje.</string>
+    <string name="wallet__raise_fee">Podnieś opłatę</string>
+    <string name="wallet__raise_fee_all_sent">Ta płatność wysłała wszystkie swoje monety. Opłatę będzie można podnieść, gdy będziesz mieć inne potwierdzone monety.</string>
+    <string name="wallet__raise_fee_paid_otherwise">Zamiast niej wykonano już inną płatność. Jeśli wyślesz tę ponownie, obie mogą dojść do skutku.</string>
+    <string name="wallet__raise_fee_refused">Bitkit nie może teraz ponownie wysłać tej płatności. To, czego dotyczyła, mogło się zakończyć.</string>
     <string name="wallet__toast_payment_failed_description">Natychmiastowa płatność nie powiodła się. Proszę spróbować ponownie.</string>
     <string name="wallet__toast_received_transaction_replaced_description">Twoja otrzymana transakcja została zastąpiona przez przyspieszenie opłaty</string>
     <string name="wallet__toast_received_transaction_replaced_title">Otrzymana transakcja zastąpiona</string>
