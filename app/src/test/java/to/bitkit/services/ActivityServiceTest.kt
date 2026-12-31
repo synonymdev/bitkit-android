@@ -88,6 +88,63 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that is mined instead of its replacement is no boost of an incoming one`() = test {
+        val getByTxId = binding.getMethod("getActivityByTxId", String::class.java, String::class.java)
+        fun row(txid: String, type: PaymentType, boosts: List<String>, exists: Boolean = true) =
+            activity().v1.copy(id = txid, txId = txid, txType = type, boostTxIds = boosts, doesExist = exists)
+        ServiceQueue.CORE.background {
+            var rows = emptyList<OnchainActivity>()
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows.map { Activity.Onchain(it) } }
+                native.`when`<OnchainActivity?> { getByTxId.invoke(null, anyString(), anyString()) }
+                    .thenAnswer { call -> rows.firstOrNull { it.txId == call.getArgument(1) } }
+
+                // The replacement names the first version, and is gone since that one was mined
+                rows = listOf(
+                    row("first", PaymentType.SENT, listOf("replacement")),
+                    row("replacement", PaymentType.SENT, listOf("first"), exists = false),
+                )
+                assertFalse(sut.isCpfpChildTransaction("first"))
+                assertFalse(sut.isCpfpChildTransaction("replacement"))
+
+                // The same before the replacement is marked as gone
+                rows = rows.map { it.copy(doesExist = true) }
+                assertFalse(sut.isCpfpChildTransaction("first"))
+
+                // The first version of an incoming payment that its sender replaced
+                rows = listOf(
+                    row("first", PaymentType.RECEIVED, listOf("replacement")),
+                    row("replacement", PaymentType.RECEIVED, listOf("first"), exists = false),
+                )
+                assertFalse(sut.isCpfpChildTransaction("first"))
+
+                // Imported from the first Bitkit app: the child of a sent payment, and one that is kept as incoming
+                rows = listOf(
+                    row("sent", PaymentType.SENT, listOf("child")).copy(confirmed = true),
+                    row("child", PaymentType.SENT, emptyList()).copy(confirmed = true),
+                    row("parent", PaymentType.RECEIVED, listOf("kept")).copy(confirmed = true),
+                    row("kept", PaymentType.RECEIVED, emptyList()).copy(confirmed = true),
+                )
+                assertTrue(sut.isCpfpChildTransaction("child"))
+                assertTrue(sut.isCpfpChildTransaction("kept"))
+
+                // The boost of an incoming payment
+                rows = listOf(
+                    row("incoming", PaymentType.RECEIVED, listOf("child")),
+                    row("child", PaymentType.SENT, emptyList()),
+                )
+                assertTrue(sut.isCpfpChildTransaction("child"))
+                assertFalse(sut.isCpfpChildTransaction("incoming"))
+            }
+        }
+    }
+
+    @Test
     fun `only a received activity counts as a channel's onchain activity`() = test {
         val funding = activity().v1.copy(txType = PaymentType.SENT, channelId = CHANNEL_ID)
         val sweep = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
