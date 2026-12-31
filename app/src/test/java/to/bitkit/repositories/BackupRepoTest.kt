@@ -107,6 +107,7 @@ import to.bitkit.data.backup.VssReadTimedOut
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.data.serializers.AppCacheSerializer
 import to.bitkit.data.withPublicSharingDisabledForRestore
 import to.bitkit.di.json
@@ -179,6 +180,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -3406,11 +3408,57 @@ class BackupRepoTest : BaseUnitTest() {
         assertTrue(sut.persistWalletBackup().isFailure)
         listOf(BackupCategory.WALLET, BackupCategory.SETTINGS, BackupCategory.WIDGETS, BackupCategory.METADATA)
             .forEach { assertTrue(sut.triggerBackup(it).isFailure, "$it") }
+        assertIs<WalletBackupRestorePendingError>(sut.triggerBackup(BackupCategory.SPARK_EXIT).exceptionOrNull())
+        assertIs<WalletBackupRestorePendingError>(sut.triggerBackup(BackupCategory.USDT_RECOVERY).exceptionOrNull())
+        verify(sparkRepo, never()).exitBackup()
         verify(vssBackupClient, never()).putObject(any(), any())
 
         assertEquals(emptySet(), sut.performFullRestoreFromLatestBackup().getOrThrow())
 
         assertFalse(sut.hasPendingWalletRestore())
+    }
+
+    @Test
+    fun `uploads held back by an owed restore never warn and go up once it is settled`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        stubPublicAddressRestore("bcrt1qpublic")
+        whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
+        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
+        val held = listOf(BackupCategory.SETTINGS, BackupCategory.WIDGETS, BackupCategory.SPARK_EXIT)
+        val statuses = MutableStateFlow(held.associateWith { BackupItemStatus(synced = 1_000, required = 2_000) })
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        whenever { cacheStore.updateBackupStatus(any(), any()) }.thenAnswer {
+            val category = it.getArgument<BackupCategory>(0)
+            val transform = it.getArgument<(BackupItemStatus) -> BackupItemStatus>(1)
+            statuses.update { all -> all + (category to transform(all[category] ?: BackupItemStatus())) }
+        }
+        stubBackupObservers()
+        whenever(sparkRepo.exitBackup())
+            .thenReturn(Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "state")))
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            // Also one the app asked for by itself
+            assertTrue(sut.triggerBackup(BackupCategory.SETTINGS).isFailure)
+            advanceTimeBy(3.hours.inWholeMilliseconds)
+            runCurrent()
+
+            verify(vssBackupClient, never()).putObject(any(), any())
+            held.forEach { assertTrue(statuses.value.getValue(it).isRequired, "$it") }
+
+            sut.performFullRestoreFromLatestBackup().getOrThrow()
+            advanceTimeBy(2.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            held.forEach { verify(vssBackupClient).putObject(eq(it.name), any()) }
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
     }
 
     @Test

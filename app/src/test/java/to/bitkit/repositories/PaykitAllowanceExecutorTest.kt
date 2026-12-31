@@ -1841,6 +1841,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         sut.recover(identity)
 
         assertEquals(PaymentOutcomeReport("restored", PaymentOutcome.FAILED), recordedOutcomes.last())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test
