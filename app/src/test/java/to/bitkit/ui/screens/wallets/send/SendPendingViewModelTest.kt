@@ -66,6 +66,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SendPendingViewModelTest : BaseUnitTest() {
@@ -584,6 +585,71 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertTrue(sut.uiState.value.abandoned)
         assertFalse(sut.uiState.value.isCancelLost)
+    }
+
+    private fun syncEnds(atSecs: Long) = onchainReadiness.update {
+        it.copy(lastSyncAt = Instant.fromEpochSeconds(atSecs), isLastSyncFailed = false)
+    }
+
+    @Test
+    fun `the cancel with the coins that are left follows the wallet while the screen is open`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.abandonableAttempt)
+
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        syncEnds(1)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isCoinMissing)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        // A sync that failed does not tell that the coin is back
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(false)
+        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isCoinMissing)
+
+        syncEnds(2)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isCoinMissing)
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertTrue(sut.uiState.value.canRetry)
+    }
+
+    @Test
+    fun `an ended request keeps its own cancel when the missing coin is back`() = test {
+        val original = offerCancel()
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+        syncEnds(1)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isCoinMissing)
+
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(false)
+        syncEnds(2)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isCoinMissing)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `a cancel that changed since the user agreed to it is asked again and sends nothing`() = test {
+        val original = offerCancel()
+        syncEnds(1)
+        advanceUntilIdle()
+        // The coin went missing with no event that tells it
+        whenever(paykitPaymentProofRepo.canCancelWithRemainingCoins(original)).thenReturn(true)
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.asksCancelAgain)
+        assertTrue(sut.uiState.value.isCoinMissing)
+        assertFalse(sut.uiState.value.isAbandoning)
+        verify(paykitPaymentProofRepo, never()).abandonUnbroadcastOnchainPayment(any(), any(), any())
+        sut.onCancelAskedAgain()
+        assertFalse(sut.uiState.value.asksCancelAgain)
     }
 
     @Test

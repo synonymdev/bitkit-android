@@ -130,6 +130,11 @@ fun SendPendingScreen(
     }
 
     var showAbandonConfirmation by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.asksCancelAgain) {
+        if (!uiState.asksCancelAgain) return@LaunchedEffect
+        showAbandonConfirmation = true
+        viewModel.onCancelAskedAgain()
+    }
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,

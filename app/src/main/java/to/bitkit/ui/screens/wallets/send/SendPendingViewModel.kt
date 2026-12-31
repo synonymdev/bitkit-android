@@ -84,6 +84,7 @@ class SendPendingViewModel @Inject constructor(
     private var recoveryPinJob: Job? = null
     private var isNextApprovalDeclined = false
     private var isInitialized = false
+    private var requestEndJob: Job? = null
     private var scanHold: AutoCloseable? = null
 
     /** What was known when another payment refused the last retry. */
@@ -333,11 +334,21 @@ class SendPendingViewModel @Inject constructor(
 
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
-        offerEndIfSpentElsewhere(attempt)
-        if (!attempt.canBeAbandoned) return
-        // Only a Spark exit's funding is released among ordinary sends.
-        if (attempt.mayFundSparkExit && !_uiState.value.isSparkExitFunding) return
-        viewModelScope.launch {
+        followOffer(attempt)
+        offerWhenRequestEnds(attempt)
+    }
+
+    // Only a Spark exit's funding is released among ordinary sends.
+    private fun offersRelease(attempt: OnchainSendAttempt) =
+        attempt.canBeAbandoned && (!attempt.mayFundSparkExit || _uiState.value.isSparkExitFunding)
+
+    private suspend fun hasRequestEnded(attempt: OnchainSendAttempt) = offersRelease(attempt) &&
+        runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(attempt) }.getOrDefault(false)
+
+    private fun offerWhenRequestEnds(attempt: OnchainSendAttempt) {
+        requestEndJob?.cancel()
+        if (!offersRelease(attempt)) return
+        requestEndJob = viewModelScope.launch {
             // Transfers do not come back once unavailable, so one check decides a Blocktank funding.
             if (attempt.isBlocktankFunding) {
                 val hasEnded = runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(attempt) }
@@ -352,8 +363,7 @@ class SendPendingViewModel @Inject constructor(
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
-                val hasEnded = current.canBeAbandoned &&
-                    runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(current) }.getOrDefault(false)
+                val hasEnded = hasRequestEnded(current)
                 if (_uiState.value.isCancelWaiting) return@launch
                 if (hasEnded) {
                     _uiState.update { it.copy(abandonableAttempt = current) }
@@ -364,28 +374,68 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
-    // Looked for once when the screen loads the attempt: a confirmed transaction that spent one of the payment's
-    // coins without paying its address ends it, for every kind of send.
-    private fun offerEndIfSpentElsewhere(attempt: OnchainSendAttempt) {
+    // Looked for when the screen loads the attempt, and again when the wallet or the attempt changes
+    private fun followOffer(attempt: OnchainSendAttempt) {
         if (!attempt.isUnresolved) return
         viewModelScope.launch {
-            val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
-                .getOrDefault(false)
-            // The cancel this phone sent is in a block: nothing is left to ask
-            if (isSpent && attempt.releaseWaitsForBlock) {
-                runSuspendCatching { paykitPaymentProofRepo.endConfirmedCancel() }
-                    .onSuccess { isEnded -> if (isEnded) showCancelled() }
-                return@launch
-            }
-            if (isSpent) return@launch offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
-            val isWaiting = runSuspendCatching {
-                paykitPaymentProofRepo.isCancelWaiting(attempt, lightningRepo.onchainSendWallet)
-            }.getOrDefault(false)
-            if (isWaiting) return@launch waitForCancel(attempt)
-            if (paykitPaymentProofRepo.canCancelWithRemainingCoins(attempt)) {
-                offerEnd(attempt) { it.copy(isCoinMissing = true) }
-            }
+            combine(
+                onchainReadiness.state.map { it.lastSyncAt to it.isViewComplete },
+                openPayments.openPayments,
+                lightningRepo.onchainSendAttemptUpdates,
+                uiState.map { it.isAbandoning || it.isRecovering },
+            ) { sync, payments, updates, isBusy -> listOf(sync, payments, updates, isBusy) }
+                .distinctUntilChanged()
+                .first { isOfferFinal(attempt) }
         }
+    }
+
+    // A confirmed transaction that spent one of the payment's coins without paying its address ends it, for every kind
+    // of send.
+    private suspend fun isOfferFinal(shown: OnchainSendAttempt): Boolean {
+        val state = _uiState.value
+        if (state.recoveryAttempt?.attemptId != shown.attemptId || state.isCancelWaiting) return true
+        // Its own work holds coins of the attempt
+        if (state.isAbandoning || state.isRecovering) return false
+        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        if (!attempt.isUnresolved) return true
+        val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
+            .getOrDefault(false)
+        // The cancel this phone sent is in a block: nothing is left to ask
+        if (isSpent && attempt.releaseWaitsForBlock) {
+            runSuspendCatching { paykitPaymentProofRepo.endConfirmedCancel() }
+                .onSuccess { isEnded -> if (isEnded) showCancelled() }
+            return true
+        }
+        if (isSpent) {
+            offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
+            return true
+        }
+        val isWaiting = runSuspendCatching {
+            paykitPaymentProofRepo.isCancelWaiting(attempt, lightningRepo.onchainSendWallet)
+        }.getOrDefault(false)
+        if (isWaiting) {
+            waitForCancel(attempt)
+            return true
+        }
+        updateCoinOffer(attempt)
+        return false
+    }
+
+    /** Offers the cancel with the coins that are left while some are missing. True when that changed. */
+    private suspend fun updateCoinOffer(attempt: OnchainSendAttempt): Boolean {
+        val isMissing = paykitPaymentProofRepo.canCancelWithRemainingCoins(attempt)
+        val wasMissing = _uiState.value.isCoinMissing
+        if (isMissing) {
+            offerEnd(attempt) { it.copy(isCoinMissing = true) }
+            return !wasMissing
+        }
+        // An incomplete view does not tell that the coins are back
+        if (!wasMissing || !onchainReadiness.state.value.isViewComplete) return false
+        val hasEnded = hasRequestEnded(attempt)
+        _uiState.update { it.copy(isCoinMissing = false, abandonableAttempt = attempt.takeIf { hasEnded }) }
+        if (!hasEnded) offerWhenRequestEnds(attempt)
+        return true
     }
 
     private fun offerEnd(attempt: OnchainSendAttempt, mark: (SendPendingUiState) -> SendPendingUiState) =
@@ -446,10 +496,23 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
+    fun onCancelAskedAgain() = _uiState.update { it.copy(asksCancelAgain = false) }
+
     private suspend fun releaseExpired(shown: OnchainSendAttempt, requiresPin: Boolean, useBiometrics: Boolean) {
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        // The user agreed to another cancel than the one that would be sent now
+        if (!_uiState.value.isSpentElsewhere && updateCoinOffer(attempt)) {
+            _uiState.update {
+                val isOffered = it.abandonableAttempt != null
+                it.copy(
+                    asksCancelAgain = isOffered,
+                    abandonError = AbandonError.MayStillConfirm.takeUnless { isOffered },
+                )
+            }
+            return
+        }
         paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(attempt, lightningRepo.onchainSendWallet) { receipt ->
             withContext(Dispatchers.Main.immediate) {
                 requestRecoveryApproval(RecoveryApproval.Release(receipt))
@@ -620,6 +683,8 @@ data class SendPendingUiState(
     val isSpentElsewhere: Boolean = false,
     /** Some of the payment's coins are missing: the others can cancel it, for any kind of send. */
     val isCoinMissing: Boolean = false,
+    /** The cancel changed after the user agreed to it, so it is asked again with its text of now. */
+    val asksCancelAgain: Boolean = false,
     /** Such a cancel was sent and is in no block yet, so the payment can still go through. */
     val isCancelWaiting: Boolean = false,
     /** The payment went through although a cancel was sent. */
