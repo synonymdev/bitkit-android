@@ -2490,6 +2490,39 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a manual on-chain attempt the journal knows as sent stays open when the ledger says prepared`() = test {
+        val request = fixtures.paymentRequest()
+        val ids = listOf("sending", "accepted", "not-seen", "never-left")
+        accountingState = fixtures.accountingState(
+            requiresReconciliation = true,
+            occurrences = ids.map { occurrence(it, PaymentExecutionStatus.PREPARED) },
+        )
+        fun onchain(id: String, stage: Stage, txid: String? = null) = journalEntry(id, request, stage).copy(
+            isAutomatic = false,
+            allowanceId = null,
+            paymentEndpointIdentifier = fixtures.onchainIdentifier,
+            transactionId = txid,
+        )
+        seedJournal(
+            onchain("sending", Stage.SENDING),
+            onchain("accepted", Stage.UNKNOWN, txid = "a".repeat(64)),
+            onchain("not-seen", Stage.UNKNOWN, txid = "b".repeat(64)),
+            onchain("never-left", Stage.PREPARED),
+        )
+        whenever(payer.onchainPaymentOutcome(request.id, "a".repeat(64))).thenReturn(PaymentOutcome.SUCCEEDED)
+
+        sut.ensureReconciled(identity)
+
+        assertEquals(
+            listOf(
+                PaymentOutcomeReport("accepted", PaymentOutcome.SUCCEEDED),
+                PaymentOutcomeReport("never-left", PaymentOutcome.FAILED),
+            ),
+            reconciliations.single().outcomes,
+        )
+    }
+
+    @Test
     fun `a prepared attempt with a payment hash is looked up before a reconciliation settles it`() = test {
         val request = fixtures.paymentRequest()
         val ids = listOf("paid", "failed", "pending", "may-be-paid", "no-hash", "no-entry")

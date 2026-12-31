@@ -600,9 +600,9 @@ class PaykitAllowanceExecutor @Inject constructor(
         attempt: PaymentAttemptRecord,
         journal: Map<String, JournalEntry>,
     ): PaymentOutcome? = when (attempt.status) {
-        // A ledger restored from a backup can be older than the send its journal entry has the hash of.
+        // A ledger restored from a backup can be older than the send that its journal entry knows of.
         PaymentExecutionStatus.PREPARED -> {
-            val entry = journal[attempt.attemptId]?.takeIf { it.paymentHash != null }
+            val entry = journal[attempt.attemptId]
             if (entry == null) PaymentOutcome.FAILED else journalOutcome(entry)
         }
         PaymentExecutionStatus.SUCCEEDED, PaymentExecutionStatus.FAILED -> null
