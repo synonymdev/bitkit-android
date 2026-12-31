@@ -281,6 +281,7 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.incomingPaymentRequestFailureReason
+import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
@@ -8390,13 +8391,15 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.NavigateToError(error.toSendFailureDetails(context, _sendUiState.value.address)))
         } else {
             val wait = savingsWait(hardwareWalletId = null, error)
+            val text = if (error.isUnsentWithoutServer) {
+                context.getString(R.string.wallet__send_server_unreachable)
+            } else {
+                error.message ?: context.getString(R.string.common__error_body)
+            }
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(sendErrorTitle(wait)),
-                description = context.refusalText(
-                    error.message ?: context.getString(R.string.common__error_body),
-                    wait,
-                ),
+                description = context.refusalText(text, wait),
             )
             if (isSendShown(session)) hideSheet()
         }

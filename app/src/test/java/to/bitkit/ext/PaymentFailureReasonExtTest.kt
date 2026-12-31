@@ -2,6 +2,7 @@ package to.bitkit.ext
 
 import android.content.Context
 import breez_sdk_spark.SdkException
+import com.synonym.bitkitcore.OnchainWalletException
 import org.junit.Test
 import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.mock
@@ -9,6 +10,8 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.OnchainSendNotDispatchedError
+import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.services.SparkError
 import to.bitkit.utils.LdkError
 import kotlin.test.assertEquals
@@ -18,6 +21,16 @@ import kotlin.test.assertTrue
 
 class PaymentFailureReasonExtTest {
     private val context = mock<Context>()
+
+    @Test
+    fun `a send that never left because the server is gone says so`() {
+        whenever(context.getString(R.string.wallet__send_server_unreachable)).thenReturn("Nothing was sent.")
+        val gone = OnchainWalletException.Timeout()
+
+        assertEquals("Nothing was sent.", OnchainSendNotDispatchedError(gone).toSendFailureDetails(context).message)
+        assertFalse(OnchainSendNotDispatchedError(OnchainWalletException.InsufficientFunds()).isUnsentWithoutServer)
+        assertFalse(gone.isUnsentWithoutServer)
+    }
 
     @Test
     fun `routing failures use generic payment copy in send context`() {

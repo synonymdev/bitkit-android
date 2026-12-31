@@ -29,6 +29,7 @@ import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.LnurlWithdrawData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
+import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PaymentState
@@ -21713,6 +21714,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceTimeBy(10.seconds)
 
         verify(toastManager).enqueue(check { assertEquals("Free up storage", it.description) })
+    }
+
+    @Test
+    fun `a send that never left because the server is gone says so and an uncertain one does not`() = test {
+        whenever(context.getString(R.string.wallet__send_server_unreachable)).thenReturn("Nothing was sent.")
+        val gone = OnchainWalletException.Connection("connection refused")
+        val errors = listOf(OnchainSendNotDispatchedError(gone), OnchainSendPendingError(gone, "txid"))
+        for (error in errors) {
+            balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+            stubOnchainSend(address = "bcrt1qservergone", sats = 1_000uL, result = Result.failure(error))
+            setSendState(
+                SendUiState(
+                    address = "bcrt1qservergone",
+                    amount = 1_000uL,
+                    payMethod = SendMethod.ONCHAIN,
+                    speed = TransactionSpeed.Medium,
+                ),
+            )
+            sut.showSheet(Sheet.Send())
+            advanceUntilIdle()
+            confirmCurrentPayment()
+            advanceUntilIdle()
+        }
+
+        verify(toastManager).enqueue(argThat { description == "Nothing was sent." })
     }
 
     @Test
