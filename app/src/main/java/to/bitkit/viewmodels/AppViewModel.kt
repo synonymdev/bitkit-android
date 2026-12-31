@@ -7644,11 +7644,11 @@ class AppViewModel @Inject constructor(
     private fun openBlockingSend(attempt: OnchainSendAttempt) {
         Logger.info("Opened an earlier send that blocks the one under review", context = TAG)
         clearCancelledContactContext(currentContactPaymentContext())
-        followEarlierSend(attempt.requestId, attempt.amountSats)
+        followEarlierSend(attempt.requestId, attempt.paidSats)
         _sendUiState.update { it.copy(address = attempt.address) }
         showUnresolvedOnchainSend(
             attempt.txid,
-            attempt.amountSats,
+            attempt.paidSats,
             requestId = attempt.requestId,
             refusalReason = attempt.refusalReason,
         )
@@ -8143,12 +8143,12 @@ class AppViewModel @Inject constructor(
                     type = NewTransactionSheetType.ONCHAIN,
                     direction = NewTransactionSheetDirection.SENT,
                     paymentHashOrTxId = txid,
-                    sats = previous.amountSats.toLong(),
+                    sats = previous.paidSats.toLong(),
                     isLoadingDetails = false,
                 )
             )
         } else {
-            showUnresolvedOnchainSend(txid, previous.amountSats, requestId = previous.requestId)
+            showUnresolvedOnchainSend(txid, previous.paidSats, requestId = previous.requestId)
         }
         return true
     }
@@ -8397,7 +8397,7 @@ class AppViewModel @Inject constructor(
                         type = NewTransactionSheetType.ONCHAIN,
                         direction = NewTransactionSheetDirection.SENT,
                         paymentHashOrTxId = txid,
-                        sats = priorAccepted.amountSats.toLong(),
+                        sats = priorAccepted.paidSats.toLong(),
                         isLoadingDetails = false,
                     ),
                     contactPaymentContext = contactPaymentContext,
@@ -8427,7 +8427,7 @@ class AppViewModel @Inject constructor(
             }
             val unresolvedRequestId = if (previous != null) previous.requestId else incomingPaymentRequest?.id
             if (previous != null && session == sendSession) {
-                followEarlierSend(unresolvedRequestId, previous.amountSats)
+                followEarlierSend(unresolvedRequestId, previous.paidSats)
                 _sendUiState.update { it.copy(address = previous.address) }
             }
             uncertainOnchainPaymentRequestId = unresolvedRequestId
@@ -8442,7 +8442,7 @@ class AppViewModel @Inject constructor(
                 }
             showUnresolvedOnchainSend(
                 txid = (error as? OnchainSendPendingError)?.txid ?: previous?.txid,
-                amount = previous?.amountSats ?: amount,
+                amount = previous?.paidSats ?: amount,
                 requestId = unresolvedRequestId,
                 refusalReason = previous?.refusalReason,
             )
@@ -8710,7 +8710,7 @@ class AppViewModel @Inject constructor(
             Sheet.Send(
                 SendRoute.Pending(
                     paymentHash = attempt.txid.orEmpty(),
-                    amount = attempt.amountSats.toLong(),
+                    amount = attempt.paidSats.toLong(),
                     observeResolution = false,
                     isOnchain = true,
                     walletId = attempt.walletId,

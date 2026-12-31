@@ -22905,14 +22905,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a review from Savings leads to the open send that blocks it at once`() = test {
-        reviewFromSavings()
+        val txid = "ab".repeat(32)
+        // Its newest version pays less than was asked
+        val open = openAttempt().copy(
+            isMaxAmount = true, candidateTxids = listOf(txid), candidateAmounts = mapOf(txid to 600uL),
+        )
+        reviewFromSavings(open)
         setActiveContactPaymentContext(testPublicKey)
-        val open = openAttempt()
         sut.sendEffect.test {
             sut.leaveReviewIfBlocked()
-            assertEquals(SendEffect.NavigateToPending(open.txid!!, 700, false, isOnchain = true), awaitItem())
+            assertEquals(SendEffect.NavigateToPending(txid, 600, false, isOnchain = true), awaitItem())
         }
         assertEquals("bcrt1qoriginal", sut.sendUiState.value.address)
+        assertEquals(600uL, sut.sendUiState.value.amount)
         assertEquals(emptyList(), sut.sendUiState.value.selectedTags)
         verifyOnchainSendCount(0)
     }
