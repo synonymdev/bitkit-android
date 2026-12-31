@@ -123,6 +123,51 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a build of another Firebase project registers nothing and reads no token`() = test {
+        val sut = createSut(isRelayProject = false)
+
+        follow(sut, wallet())
+        sut.onFcmRegistered()
+        advanceTimeBy(1.days)
+
+        assertEquals(emptyList(), calls)
+        assertEquals(emptyList(), tokenReads)
+        assertFalse(sut.mayBeRegistered(enrollment()))
+    }
+
+    @Test
+    fun `a build of another Firebase project withdraws what the one before it registered`() = test {
+        follow(createSut(), wallet())
+        val sut = createSut(isRelayProject = false)
+
+        follow(sut, wallet())
+
+        assertEquals(listOf("register $HOOK token", "unregister"), calls)
+        assertFalse(sut.mayBeRegistered(enrollment()))
+    }
+
+    @Test
+    fun `an update that brings the relay registers nothing for a user who has notifications off`() = test {
+        for ((isOnInBitkit, isOnInSystem) in listOf(false to true, true to false, false to false)) {
+            settings.update { it.copy(notificationsGranted = isOnInBitkit) }
+            systemPermission = isOnInSystem
+            val sut = createSut()
+            val wallet = wallet()
+
+            val following = backgroundScope.launch { sut.follow(wallet) }
+            runCurrent()
+            sut.onFcmRegistered()
+            advanceTimeBy(1.days)
+            sut.unregister(wallet)
+            following.cancel()
+        }
+
+        assertEquals(emptyList(), calls)
+        assertEquals(emptyList(), tokenReads)
+        assertTrue(records.isEmpty())
+    }
+
+    @Test
     fun `notifications turned off register nothing until the user allows them`() = test {
         settings.update { it.copy(notificationsGranted = false) }
         val sut = createSut()
@@ -614,13 +659,17 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         identity = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }),
     )
 
-    private fun TestScope.createSut(relayOrigin: String? = RELAY) = PaykitPushRegistration(
+    private fun TestScope.createSut(
+        relayOrigin: String? = RELAY,
+        isRelayProject: Boolean = true,
+    ) = PaykitPushRegistration(
         relayOrigin = relayOrigin,
         settingsStore = settingsStore,
         keychain = memoryKeychain(records),
         notificationsEnabled = { systemPermission },
         requests = { requests },
         nowMs = { testScheduler.currentTime + clockShift.inWholeMilliseconds },
+        isRelayProject = { isRelayProject },
         pushToken = {
             tokenReads += it
             if (isTokenFailing) throw AppError("offline") else token

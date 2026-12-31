@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
+import com.google.firebase.FirebaseApp
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.paykit.NativeWallet
@@ -52,6 +53,7 @@ class PaykitPushRegistration internal constructor(
     private val notificationsEnabled: () -> Boolean,
     private val requests: Lazy<PaykitWalletRequests>,
     private val nowMs: () -> Long = { nowMillis() },
+    private val isRelayProject: () -> Boolean = { true },
     private val pushToken: suspend (registersWithFcm: Boolean) -> String,
 ) {
     @Inject
@@ -68,6 +70,9 @@ class PaykitPushRegistration internal constructor(
         keychain = keychain,
         notificationsEnabled = context::areNotificationsEnabled,
         requests = requests,
+        isRelayProject = {
+            Env.paykitPushProject.let { it == null || it == FirebaseApp.getInstance().options.projectId }
+        },
         pushToken = { registersWithFcm ->
             if (registersWithFcm) firebaseMessaging.get().register().await()
             firebaseInstallations.get().id.await()
@@ -162,8 +167,11 @@ class PaykitPushRegistration internal constructor(
         // A wipe has FCM forget this install, so the app that follows asks it to register again.
         var asksFcm = registered?.owner != owner
         requests.get().run { changes.onSubscription { emit(Unit) }.first { isSynced } }
+        // The relay can't wake a build with the file of another Firebase project, as with the checked-in placeholder.
+        val canBeWoken = isRelayProject()
+        if (!canBeWoken) Logger.info("Not registering for Paykit pushes: another Firebase project", context = TAG)
         val isAllowed = settingsStore.data
-            .map { it.notificationsGranted && notificationsEnabled() }
+            .map { canBeWoken && it.notificationsGranted && notificationsEnabled() }
             .distinctUntilChanged()
         // Revoking permission must also stop a pending retry. FCM events themselves stay in order
         // because reading the token can cause FCM to report a new registration.
