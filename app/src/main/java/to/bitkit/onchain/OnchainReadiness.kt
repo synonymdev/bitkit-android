@@ -39,7 +39,8 @@ enum class OnchainUnavailableCause { UPDATE_REQUIRED, OTHER_WALLET, STORAGE, OTH
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
  * @property isRestored The user restored the wallet on this phone.
  * @property isSyncSlow A sync has been running for [OnchainWalletStarter.SLOW_SYNC] or longer.
- * @property isLastSyncFailed The last sync failed. Not set by one that a running scan refused.
+ * @property isLastSyncFailed The last sync failed. Not set by one that a running scan refused or that an
+ * unloaded account ended.
  * @property isLastScanFailed The last scan failed. It is tried again.
  * @property isOffline The phone has no network, so nothing syncs or scans until it is back.
  */

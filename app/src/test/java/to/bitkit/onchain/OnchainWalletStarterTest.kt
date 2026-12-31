@@ -56,6 +56,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -504,13 +505,22 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(1, rounds)
         assertFalse(true in failures)
 
-        // A second one in a row waits like any other failure
+        // A second one in a row is neither a failure nor a sync, and the next sync comes with the timer
         calls.clear()
+        val lastSyncAt = state().lastSyncAt
         repeat(2) { syncErrors += OnchainWalletException.SyncSuperseded() }
         assertTrue(sut.sync(OnchainSyncReason.RETRY).isFailure)
         settle()
         assertEquals(listOf("sync", "sync"), calls)
-        assertTrue(state().isLastSyncFailed)
+        assertEquals(1, rounds)
+        assertEquals(lastSyncAt, state().lastSyncAt)
+        assertFalse(true in failures)
+        advance(OnchainWalletStarter.SYNC_INTERVAL_IN_FRONT - TICK)
+        assertEquals(2, calls.size)
+        advance(TICK)
+        assertEquals(3, calls.size)
+        assertEquals(2, rounds)
+        assertFalse(true in failures)
 
         // Another error is not repeated
         calls.clear()
@@ -520,6 +530,21 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf("sync"), calls)
         collecting.cancelAndJoin()
         watching.cancelAndJoin()
+    }
+
+    @Test
+    fun `a first sync that an unloaded account ended twice leaves the wallet syncing`() = starterTest {
+        repeat(2) { syncErrors += OnchainWalletException.SyncSuperseded() }
+        givenStarted(OWING)
+        assertEquals(2, count("sync"))
+        assertTrue(state().isSyncing)
+        assertFalse(state().isLastSyncFailed)
+        assertFalse(state().isFirstSyncOver)
+        assertNull(state().lastSyncAt)
+
+        advance(1.seconds)
+        assertEquals(3, count("sync"))
+        assertTrue(state().isFirstSyncOver)
     }
 
     @Test
