@@ -3397,14 +3397,19 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a restore is owed from its announcement on, until its own markers take over or a wipe begins`() = test {
-        sut.setRestoreUnread(true)
+    fun `a restore that died after its seed uploads nothing, and a server without a backup ends it`() = test {
+        stubPublicAddressRestore("bcrt1qpublic")
+        whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
+        // What the seed was stored with
+        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
         assertTrue(sut.hasPendingWalletRestore())
-        sut.performFullRestoreFromLatestBackup()
-        assertFalse(sut.hasPendingWalletRestore())
+        assertTrue(sut.persistWalletBackup().isFailure)
+        listOf(BackupCategory.WALLET, BackupCategory.SETTINGS, BackupCategory.WIDGETS, BackupCategory.METADATA)
+            .forEach { assertTrue(sut.triggerBackup(it).isFailure, "$it") }
+        verify(vssBackupClient, never()).putObject(any(), any())
 
-        sut.setRestoreUnread(true)
-        sut.setWiping(true)
+        assertEquals(emptySet(), sut.performFullRestoreFromLatestBackup().getOrThrow())
+
         assertFalse(sut.hasPendingWalletRestore())
     }
 

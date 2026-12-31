@@ -358,7 +358,6 @@ class BackupRepo @Inject constructor(
         _isWiping.update { isWiping }
         if (isWiping) {
             hasBackedUpSparkConnection = false
-            isRestoreUnread = false
             cancelMerge()
         }
     }
@@ -378,23 +377,11 @@ class BackupRepo @Inject constructor(
         Logger.debug("Set restore pending to '$isPending'", context = TAG)
     }
 
-    // The markers in the keychain are written when the restore begins to read, which is after the seed is stored
-    @Volatile
-    private var isRestoreUnread = false
-
-    /**
-     * To be set before the seed of a restored wallet is stored, and taken back when no wallet came of it. Until the
-     * restore begins, [hasPendingWalletRestore] counts this as owed, also for a screen that did not ask for it.
-     */
-    fun setRestoreUnread(isUnread: Boolean) {
-        isRestoreUnread = isUnread
-    }
-
     /** A restore was announced and its backup is not applied yet. */
     fun isRestoreInProgress(): Boolean = _isRestoring.value || isRestorePending()
 
     suspend fun hasPendingWalletRestore(): Boolean = withContext(ioDispatcher) {
-        isRestoreUnread || keychain.hasPendingWalletRestore()
+        keychain.hasPendingWalletRestore()
     }
 
     private fun currentTimeMillis(): Long = nowMillis(clock)
@@ -1074,6 +1061,8 @@ class BackupRepo @Inject constructor(
             else -> runSuspendCatching {
                 val data = getBackupDataBytes(category)
                 vssBackupClient.ensureSetupForUpload()
+                // A plain write, so it would replace what the restore still has to read
+                check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
                 vssBackupClient.putObject(key = category.name, data = data).getOrThrow()
                 true
             }
@@ -2102,7 +2091,6 @@ class BackupRepo @Inject constructor(
                     if (!isUsdtRestorePending()) {
                         keychain.upsertString(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name, "")
                     }
-                    isRestoreUnread = false
                     addressReservations.preparePublicAddressRestore()
                 }
                 connectionSession.replay()

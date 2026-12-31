@@ -1091,14 +1091,13 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `a screen that closes while its restore is still owed keeps the wallet closed for the next one`() = test {
         var isOwed = false
-        whenever(backupRepo.setRestoreUnread(any())).thenAnswer {
-            isOwed = it.getArgument(0)
-            Unit
-        }
         whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer { isOwed }
-        // The seed is stored and the screen closes before the restore began to read
+        // The seed is stored with its marker and the screen closes before the restore began to read
         whenever(walletRepo.walletExists()).thenReturn(true)
-        whenever(walletRepo.restoreWallet(any(), anyOrNull())).doSuspendableAnswer { awaitCancellation() }
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).doSuspendableAnswer {
+            isOwed = true
+            awaitCancellation()
+        }
         val closing = sut.viewModelScope.launch { sut.restoreWallet("mnemonic", null) }
         runCurrent()
         closing.cancel()
