@@ -83,8 +83,6 @@ data class PaykitMethodAttempt(
     val allowance: String? = null,
     /** The user was told that this payment under an Allowance went through, which Paykit says only later. */
     val isToldPaid: Boolean = false,
-    /** The user was told that this payment to a contact may have gone out, so it holds back no other one. */
-    val isToldUnclear: Boolean = false,
 ) {
     /** The hash of the request it pays. */
     val requestHash: ByteArray? get() = paysFor?.let(PaykitIncomingRequest::requestHash)
@@ -192,12 +190,6 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             nowMs - it.createdAtMs in 0 until RECENT.inWholeMilliseconds
     }
 
-    /** The payments to [payee], its key as hex, for no request, without a known end that the user was told of. */
-    fun openTo(payee: String): List<PaykitMethodAttempt> = attempts().filter {
-        it.state == PaykitMethodAttempt.State.SUBMITTING && it.payee == payee && it.paysFor == null &&
-            !it.isToldUnclear
-    }
-
     private fun <T> writing(block: () -> T): T = synchronized(lock) { file.withFile(block) }
 
     private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
@@ -257,9 +249,14 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         }
     }
 
-    /** Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. */
+    /**
+     * Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. A
+     * payment for none can't have one either that still may be paid, see [claimInvoice].
+     */
     fun hasPaidInvoice(paymentHash: String, paysFor: String?): Boolean = attempts().any {
-        it.state == PaykitMethodAttempt.State.PAID && (it.paysFor == null || it.paysFor != paysFor) &&
+        val isTaken = it.state == PaykitMethodAttempt.State.PAID ||
+            paysFor == null && it.state == PaykitMethodAttempt.State.SUBMITTING
+        isTaken && (it.paysFor == null || it.paysFor != paysFor) &&
             it.paymentHash.equals(paymentHash, ignoreCase = true)
     }
 
@@ -289,11 +286,6 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     /** Saves that the user was told that [attemptId] was paid. */
     fun noteToldPaid(attemptId: String) {
         update(attemptId) { it.copy(isToldPaid = true) }
-    }
-
-    /** Saves that the user was told that [attemptId] may have gone out. */
-    fun noteToldUnclear(attemptId: String) {
-        update(attemptId) { it.copy(isToldUnclear = true) }
     }
 }
 

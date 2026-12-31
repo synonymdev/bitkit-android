@@ -85,6 +85,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -266,9 +267,11 @@ import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitOutcomeRank
+import to.bitkit.services.paykit.PaykitPayAgain
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
+import to.bitkit.services.paykit.PaykitPaymentNews
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
@@ -726,6 +729,9 @@ class AppViewModel @Inject constructor(
             // Applied at once: behind an event that takes long, it could reach the next send.
             is SendEvent.CommentChange -> return onCommentChange(event)
 
+            // The switch decides which fee there is to pick.
+            SendEvent.SpeedAndFee -> if (fundingSourceSwitch == sendSession) return
+
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitch == sendSession) return
                 fundingSourceSwitch = sendSession
@@ -793,11 +799,18 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var activeContactPayment: ContactPaymentContext? = null
     private var paymentRequestJob: Job? = null
-    private var unclearPaymentJob: Job? = null
     private val _openingContact = MutableStateFlow<String?>(null)
 
     /** The contact whose payment details are read before Send opens on its payment. */
     val openingContact = _openingContact.asStateFlow()
+
+    private val _payAgainPrompt = MutableStateFlow<PayAgainPrompt?>(null)
+
+    /** Asks whether to pay a contact while an earlier payment to it can still go through. */
+    val payAgainPrompt = _payAgainPrompt.asStateFlow()
+
+    /** What the user agreed to for the contact that Send pays, or is about to open for. */
+    private val payAgain = MutableStateFlow<PaykitPayAgain?>(null)
 
     /** Whether the review of [activeContactPayment] is on screen, not its Amount step. */
     private var isContactPaymentReviewed = false
@@ -1089,14 +1102,10 @@ class AppViewModel @Inject constructor(
                 isAuthenticated.drop(1).filterNot { it },
                 paykitWalletService.signedIn.filter { it == null },
             ).collect {
-                toastManager.dismissTagged(
-                    ALLOWANCE_PAID_TOAST,
-                    ALLOWANCE_LIMIT_TOAST,
-                    ALLOWANCE_OFFER_TOAST,
-                    PaykitRefusal.EARLIER_UNCLEAR.testTag,
-                )
+                toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
+        observeEarlierContactPayments()
         viewModelScope.launch {
             // Only the latest one is kept until the unlock.
             ToastEventBus.events.filter { it.waitsForUnlock }.collectLatest {
@@ -2782,13 +2791,13 @@ class AppViewModel @Inject constructor(
 
     /**
      * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
-     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice. [onKept] gets
-     * what [wasSentBefore] says of an invoice that can't be paid now and is kept for that.
+     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice. [onAsked] gets
+     * what [wasSentBefore] says of an invoice that can't be paid now.
      */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
-        onKept: (wasSentBefore: Boolean?) -> Unit = {},
+        onAsked: (wasSentBefore: Boolean?) -> Unit = {},
         replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
@@ -2796,7 +2805,7 @@ class AppViewModel @Inject constructor(
                 val isReplay = replaysOpenQuickPay(lnInv)
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isReplay) return@takeIf true
-                if (lnInv.isExpired) return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
+                if (lnInv.isExpired) return@takeIf lnInv.isKeptUnpayable(walletGeneration, onAsked)
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -2810,7 +2819,7 @@ class AppViewModel @Inject constructor(
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
                 // The waits can outlast the invoice
                 if (lnInv.hasExpiredByNow()) {
-                    return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
+                    return@takeIf lnInv.isKeptUnpayable(walletGeneration, onAsked)
                 }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
@@ -2821,7 +2830,7 @@ class AppViewModel @Inject constructor(
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
                     // An earlier payment of the invoice can hold or have spent what is missing
-                    if (lnInv.isKeptUnpayable(walletGeneration, onKept)) return@takeIf true
+                    if (lnInv.isKeptUnpayable(walletGeneration, onAsked)) return@takeIf true
                     val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
                     if (nodeState is NodeLifecycleState.Stopped) {
                         Logger.debug(
@@ -2837,15 +2846,15 @@ class AppViewModel @Inject constructor(
     /** Whether the invoice stays the way to pay its unified code though it can't be paid, as it may be sent before. */
     private suspend fun LightningInvoice.isKeptUnpayable(
         walletGeneration: Long?,
-        onKept: (wasSentBefore: Boolean?) -> Unit,
+        onAsked: (wasSentBefore: Boolean?) -> Unit,
     ): Boolean {
         val wasSentBefore = wasSentBefore()
         requireCurrentPaymentPreparation(walletGeneration)
+        onAsked(wasSentBefore)
         if (wasSentBefore == false) {
             Logger.debug("Unified invoice is expired or can't be paid using LN now", context = TAG)
             return false
         }
-        onKept(wasSentBefore)
         return true
     }
 
@@ -3348,21 +3357,18 @@ class AppViewModel @Inject constructor(
     }
 
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */
-    fun openContactPayment(publicKey: String) {
+    fun openContactPayment(publicKey: String) = openContactPayment(publicKey, agreed = null)
+
+    private fun openContactPayment(publicKey: String, agreed: PaykitPayAgain?) {
         if (_openingContact.value != null) return
+        payAgain.update { agreed }
         val sheet = currentSheet.value
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
         _openingContact.update { publicKey }
         val job = viewModelScope.launch {
             // Asked before Paykit is, which may wait for the contact's details only because of that payment.
-            when (paykitRequests.contactHold(publicKey)) {
-                PaykitContactHold.OPEN ->
-                    return@launch toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
-
-                PaykitContactHold.UNCLEAR -> return@launch tellUnclearPayment(publicKey)
-                null -> Unit
-            }
+            if (isHeldBack(paykitRequests.contactHold(publicKey), publicKey)) return@launch
             val opened = PaykitContactPayment.resolve(paykitRequests, publicKey)
             // A contact picked in Send belongs to that visit, and one picked elsewhere opens over nothing else.
             if (currentSheet.value !== sheet || !canPrepareSend(walletGeneration)) return@launch
@@ -3375,33 +3381,74 @@ class AppViewModel @Inject constructor(
         job.invokeOnCompletion { _openingContact.update { null } }
     }
 
-    // It counts as told only once it can be read on the screen, so a payment never goes out with nobody told. Noting it
-    // takes the open wallet. A lock or the end of the sign-in ends it, and the next tap tells it again.
-    private fun tellUnclearPayment(publicKey: String) {
-        val signIn = paykitWalletService.currentSignIn ?: return
-        val refusal = PaykitRefusal.EARLIER_UNCLEAR
-        val toast = Toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(refusal.title(isRequest = false)),
-            description = context.getString(refusal.description(isRequest = false)),
-            autoHide = true,
-            testTag = refusal.testTag,
-            replaceKey = publicKey,
-            waitsForUnlock = true,
-        )
-        unclearPaymentJob?.cancel()
-        unclearPaymentJob = viewModelScope.launch {
-            merge(
-                showOnceReadable(
-                    toast = toast,
-                    signIn = signIn,
-                    onTold = { paykitRequests.noteToldUnclear(publicKey) },
-                    canTell = { paykitWalletService.listedWallet != null },
-                ),
-                isAuthenticated.filterNot { it },
-                paykitWalletService.signedIn.filter { it != signIn },
-            ).first()
+    /**
+     * Whether [hold] keeps [publicKey] from being paid, which is said then, or asked about with [payAgainPrompt]. Not
+     * for the earlier payments the user agreed to pay beside.
+     */
+    private fun isHeldBack(hold: PaykitContactHold?, publicKey: String, isReviewed: Boolean = false): Boolean {
+        when (hold) {
+            null -> return false
+            PaykitContactHold.UnderWay -> toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
+            PaykitContactHold.Unknown -> toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest = false)
+            is PaykitContactHold.Open -> {
+                if (payAgain.value?.covers(hold.again) == true) return false
+                payAgain.update { null }
+                _payAgainPrompt.update { PayAgainPrompt(publicKey, hold.again, isReviewed) }
+            }
         }
+        return true
+    }
+
+    /** The user goes on after [payAgainPrompt], to a payment of its own that is reviewed and swiped as any other. */
+    fun payContactAgain() {
+        val prompt = _payAgainPrompt.getAndUpdate { null } ?: return
+        if (prompt.isReviewed) payAgain.update { prompt.again } else openContactPayment(prompt.publicKey, prompt.again)
+    }
+
+    /** The user turned [payAgainPrompt] down. */
+    fun dismissPayAgainPrompt() = _payAgainPrompt.update { null }
+
+    /** The user looks for the earlier payment first, so the one that waits for it is dropped. */
+    fun leaveForEarlierPayment() {
+        dismissPayAgainPrompt()
+        hideSheet()
+    }
+
+    // What the user agreed to, or is asked, ends with the lock, with the identity that pays, and as soon as the earlier
+    // payment has an end.
+    private fun observeEarlierContactPayments() {
+        viewModelScope.launch {
+            isAuthenticated.filterNot { it }.collect {
+                dismissPayAgainPrompt()
+                payAgain.update { null }
+            }
+        }
+        viewModelScope.launch {
+            paykitWalletService.signedIn.distinctUntilChanged().drop(1).collect {
+                dismissPayAgainPrompt()
+                if (payAgain.value != null) closePayingAgain()
+            }
+        }
+        viewModelScope.launch {
+            combine(paykitRequests.paymentNews, _payAgainPrompt, payAgain, ::Triple).collect { (news, prompt, agreed) ->
+                val asked = prompt?.again
+                val hasEnded = asked != null && asked.attemptIds.all { it in news.results }
+                if (hasEnded || asked.hasPaid(news)) dismissPayAgainPrompt()
+                // The app tells of the one that went through by itself, as for [leaveReviewOf].
+                if (agreed.hasPaid(news)) closePayingAgain()
+            }
+        }
+    }
+
+    private fun PaykitPayAgain?.hasPaid(news: PaykitPaymentNews): Boolean =
+        this?.attemptIds.orEmpty().any { news.results[it] == PaykitMethodAttempt.State.PAID }
+
+    /** Closes the payment the user agreed to make beside an earlier one, unless it was handed over already. */
+    private fun closePayingAgain() {
+        if (isContactPaymentUnderWay) return
+        payAgain.update { null }
+        cancelContactPaymentOpening()
+        if (isSendSheetShownOrPending()) hideSheet()
     }
 
     /** Drops a contact's payment that didn't open yet, as the screen it was picked on was left. */
@@ -3426,9 +3473,11 @@ class AppViewModel @Inject constructor(
         // Before the send state changes, so a contact left during this wait leaves the current review as it was.
         awaitRouteBalances(route, walletGeneration)
         if (currentSheet.value !== sheet) return
+        val agreed = payAgain.value
         if (!resetSendState(payment = payment, walletGeneration = walletGeneration)) return
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
+        payAgain.update { agreed }
         requireCurrentPaymentPreparation(walletGeneration)
         refreshUsdtBalance(route)
         applyPaykitRoute(payment, route)
@@ -4310,6 +4359,8 @@ class AppViewModel @Inject constructor(
         openedSuccess = null
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
         val screen = object : PaykitPaymentScreen {
+            override val payAgain = this@AppViewModel.payAgain.value
+
             override fun isShown() = session == sendSession
 
             override fun onBegan(attemptId: String) {
@@ -4715,6 +4766,12 @@ class AppViewModel @Inject constructor(
             prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment() }
             return
         }
+        if (refusal == PaykitRefusal.EARLIER_WAITS) {
+            val hold = paykitRequests.contactHold(payment.publicKey)
+            if (session != sendSession) return
+            if (payAgain.value.hasPaid(paykitRequests.paymentNews.value)) return closePayingAgain()
+            if (isHeldBack(hold, payment.publicKey, isReviewed = true)) return offerReviewAgain()
+        }
         toastRequestRefusal(refusal, payment.request)
         if (refusal.keepsReview) return offerReviewAgain()
         hideSheet()
@@ -4877,12 +4934,13 @@ class AppViewModel @Inject constructor(
 
     /** Tells the USDT review of [payment], once Send acted on its [refusal], whether to ask for a new quote. */
     private fun usdtReviewEnd(refusal: PaykitRefusal, payment: ContactPaymentContext, session: Long): AppError {
+        val isReviewed = session == sendSession && isContactPaymentReviewed && _sendUiState.value.paykitUsesUsdt
+        if (refusal == PaykitRefusal.EARLIER_WAITS) return PaykitPaymentChangedError(leavesReview = !isReviewed)
         if (refusal != PaykitRefusal.CHANGED) return PaykitPaymentChangedError(leavesReview = true)
         // Where it goes now couldn't be read, so another quote would be for where it went before.
         if (activeContactPayment === payment) {
             return PaykitPaymentRefusedError(refusal.description(isRequest = payment.request != null))
         }
-        val isReviewed = session == sendSession && isContactPaymentReviewed && _sendUiState.value.paykitUsesUsdt
         return PaykitPaymentChangedError(leavesReview = !isReviewed)
     }
 
@@ -5000,14 +5058,9 @@ class AppViewModel @Inject constructor(
     }
 
     // Emits once [toast] was on screen and [onTold] ran. While nothing can show it, as when the app is locked or not in
-    // front, or once the sign-in [signIn] ended, it isn't even queued, nor while [canTell] says no.
+    // front, or once the sign-in [signIn] ended, it isn't even queued.
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun showOnceReadable(
-        toast: Toast,
-        signIn: Long,
-        onTold: suspend () -> Unit,
-        canTell: () -> Boolean = { true },
-    ): Flow<Unit> {
+    private fun showOnceReadable(toast: Toast, signIn: Long, onTold: suspend () -> Unit): Flow<Unit> {
         var isTold = false
         return combine(
             isAuthenticated,
@@ -5017,7 +5070,7 @@ class AppViewModel @Inject constructor(
         ) { isUnlocked, isInFront, isSplashVisible, areDisabled ->
             isUnlocked && isInFront && !isSplashVisible && !areDisabled
         }.transformLatest { canRead ->
-            if (canRead && !isTold && paykitWalletService.currentSignIn == signIn && canTell()) {
+            if (canRead && !isTold && paykitWalletService.currentSignIn == signIn) {
                 // It can have shown just as the last try was cut short.
                 shownToast.update { shown -> shown.takeUnless { it == toast } }
                 showQueued(toast, shownToast)
@@ -5294,15 +5347,11 @@ class AppViewModel @Inject constructor(
         cancelOnchainSendRefresh()
         val previous = _sendUiState.value
         _sendUiState.update {
-            it.copy(
-                payMethod = SendMethod.ONCHAIN,
-                // A speed picked for a Lightning payment moves it to Savings.
-                initialSubscriptionPaymentNeedsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation ||
-                    it.isInitialSubscriptionPayment && it.payMethod == SendMethod.LIGHTNING,
-                speed = speed,
-                onchainFeeUi = it.onchainFeeUi.copy(isLoading = true),
-            )
+            // A speed picked for a Lightning payment moves it to Savings.
+            val state = if (it.payMethod == SendMethod.LIGHTNING) it.movedToSavings() else it
+            state.copy(speed = speed, onchainFeeUi = it.onchainFeeUi.copy(isLoading = true))
         }
+        updateCanSwitchWallet()
         setSendEffect(SendEffect.PopBack(SendRoute.Confirm))
         val generation = sendStateGeneration
         val walletGeneration = connectionRecovery.currentGeneration()
@@ -5318,12 +5367,6 @@ class AppViewModel @Inject constructor(
 
                 else -> false
             }
-            // A scanned amount or a payment request's amount is the payee's, so it never follows the
-            // send-max amount, even when it equals what the wallet can spend.
-            val wasHardwareMax = !previous.isPaymentRequest &&
-                previous.hardwareWalletId != null && previous.fixedOnchainAmount == null &&
-                previous.amount > 0uL &&
-                previous.amount == previous.hardwareAvailableSats
             val hardwareAvailableSats = previous.hardwareWalletId?.let { walletId ->
                 hardwareMaxSpendable(walletId, previous.address, speed, walletGeneration)
             } ?: previous.hardwareAvailableSats
@@ -5331,7 +5374,7 @@ class AppViewModel @Inject constructor(
             if (generation != sendStateGeneration) return@refreshOnchainSendIfNeeded
             _sendUiState.update {
                 it.copy(
-                    amount = if (wasHardwareMax) hardwareAvailableSats else it.amount,
+                    amount = if (previous.paysHardwareMax) hardwareAvailableSats else it.amount,
                     hardwareAvailableSats = hardwareAvailableSats,
                     selectedUtxos = if (shouldResetUtxos) null else it.selectedUtxos,
                 )
@@ -5340,16 +5383,31 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /** A Lightning payment as the address of its code is paid, which can ask for another amount than the invoice. */
+    private fun SendUiState.movedToSavings(): SendUiState {
+        val maxSendable = walletRepo.balanceState.value.maxSendOnchainSats
+        return leavingSpending().copy(
+            payMethod = SendMethod.ONCHAIN,
+            initialSubscriptionPaymentNeedsConfirmation = initialSubscriptionPaymentNeedsConfirmation ||
+                isInitialSubscriptionPayment,
+            amount = onchainAmount,
+            isMaxAmount = isMaxAmount && onchainAmount == amount,
+            // The cached max stands in until the refresh prices this recipient and speed, or when it can't.
+            isAmountInputValid = onchainAmount > Defaults.dustLimit.toULong() && onchainAmount <= maxSendable,
+            confirmedWarnings = persistentListOf(),
+        )
+    }
+
     private fun updateCanSwitchWallet() {
         val state = _sendUiState.value
         val canSwitchWallet = if (state.hardwareWalletId != null || !state.isUnified) {
             false
         } else {
-            val amount = state.amount
+            val lightningAmount = lightningAmount(state)
             val balance = walletRepo.balanceState.value
-            amount > Defaults.dustLimit.toULong() &&
-                amount <= balance.maxSendOnchainSats &&
-                amount <= balance.maxSendLightningSats
+            state.onchainAmount > Defaults.dustLimit.toULong() && lightningAmount > 0uL &&
+                state.onchainAmount <= balance.maxSendOnchainSats &&
+                lightningAmount <= balance.maxSendLightningSats
         }
         _sendUiState.update {
             it.copy(
@@ -5448,7 +5506,9 @@ class AppViewModel @Inject constructor(
         cancelOnchainSendRefresh()
         _sendUiState.update {
             val nextAmount = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else it.amount
-            it.copy(
+            val state =
+                if (nextSource == SendFundingSource.Spending) it.copy(spendingAmount = null) else it.leavingSpending()
+            state.copy(
                 isFundingSourceLoading = nextSource is SendFundingSource.Hardware,
                 // Nothing prices Savings anymore once the payment leaves it.
                 onchainFeeUi = it.onchainFeeUi.copy(
@@ -5493,8 +5553,7 @@ class AppViewModel @Inject constructor(
      */
     private suspend fun staysOnLightning(): Boolean {
         val state = _sendUiState.value
-        val isUnified = activeContactPayment == null && state.address.isNotEmpty()
-        val invoice = state.decodedInvoice?.takeIf { isUnified && state.payMethod == SendMethod.LIGHTNING }
+        val invoice = state.unifiedInvoice()?.takeIf { state.payMethod == SendMethod.LIGHTNING }
         val wasSentBefore = if (invoice != null) invoice.wasSentBefore() else false
         if (state.session != sendSession) return true
         if (wasSentBefore == true) {
@@ -5502,6 +5561,20 @@ class AppViewModel @Inject constructor(
             updateCanSwitchWallet()
         }
         return wasSentBefore != false
+    }
+
+    /** The invoice of a scanned code that has an address, too. */
+    private fun SendUiState.unifiedInvoice() =
+        decodedInvoice?.takeIf { activeContactPayment == null && address.isNotEmpty() }
+
+    /** Drops an expired invoice as its code is paid to the address instead, which it is once known as not sent. */
+    private fun SendUiState.withoutExpiredInvoice() =
+        if (unifiedInvoice()?.hasExpiredByNow() == true) copy(decodedInvoice = null, isUnified = false) else this
+
+    /** Keeps what Spending pays for when it is picked again, as the address asks for an amount of its own. */
+    private fun SendUiState.leavingSpending(): SendUiState {
+        val isLeft = payMethod == SendMethod.LIGHTNING && fixedOnchainAmount != null
+        return withoutExpiredInvoice().copy(spendingAmount = if (isLeft) amount else spendingAmount)
     }
 
     /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
@@ -5525,7 +5598,7 @@ class AppViewModel @Inject constructor(
         if (current.isPaymentRequest) current.paykitRoute?.let { return it.amount(source) }
         val target = if (source == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
         if (source == SendFundingSource.Spending) {
-            fixedContactLightningAmount(current)?.let {
+            (fixedContactLightningAmount(current) ?: current.spendingAmount)?.let {
                 return PaykitAmount(PaykitAsset.BTC, it)
             }
         } else if (source != SendFundingSource.Usdt) {
@@ -5542,6 +5615,10 @@ class AppViewModel @Inject constructor(
 
     private fun fixedContactLightningAmount(state: SendUiState): ULong? =
         state.decodedInvoice?.amountSatoshis?.takeIf { it > 0u && state.lnurl == null }
+
+    /** What [state] pays from Spending, also while another balance is picked. */
+    private fun lightningAmount(state: SendUiState): ULong =
+        fixedContactLightningAmount(state) ?: state.spendingAmount ?: state.amount
 
     private suspend fun selectFundingSource(nextSource: SendFundingSource, current: SendUiState) {
         when (nextSource) {
@@ -5677,10 +5754,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             sendStateGeneration++
             val previous = _sendUiState.value
-            val amount = fixedContactLightningAmount(previous) ?: previous.amount
+            val amount = lightningAmount(previous)
             _sendUiState.update {
                 it.copy(
                     payMethod = SendMethod.LIGHTNING,
+                    spendingAmount = null,
                     initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
                     hardwareWalletId = null,
                     hardwareWalletName = null,
@@ -6351,12 +6429,16 @@ class AppViewModel @Inject constructor(
         )
 
         var hasOpenQuickPay = false
+        var isAsked = false
         var wasSentBefore: Boolean? = false
-        val lnInvoice = if (hardwareWalletId == null) {
+        var lnInvoice = if (hardwareWalletId == null) {
             extractViableLightningInvoice(
                 params = invoice.params,
                 walletGeneration = walletGeneration,
-                onKept = { wasSentBefore = it },
+                onAsked = {
+                    isAsked = true
+                    wasSentBefore = it
+                },
             ) {
                 hasOpenQuickPay = it.amountSatoshis > 0uL && it.hasOpenQuickPay()
                 hasOpenQuickPay
@@ -6364,6 +6446,13 @@ class AppViewModel @Inject constructor(
         } else {
             null
         }
+        if (lnInvoice != null && !hasOpenQuickPay && !isAsked) {
+            // Only one that can't be paid now was asked about above
+            wasSentBefore = lnInvoice.wasSentBefore()
+            requireCurrentPaymentPreparation(walletGeneration)
+        }
+        // The look can outlast the invoice, and one never sent leaves the address to pay
+        if (!hasOpenQuickPay && wasSentBefore == false && lnInvoice?.hasExpiredByNow() == true) lnInvoice = null
         if (wasSentBefore == true && lnInvoice != null) {
             // Its swipe shows the earlier payment. Savings is not offered: it could pay the code a second time.
             reviewLightningInvoice(lnInvoice, scanResult, fromMainScanner, walletGeneration)
@@ -6382,6 +6471,7 @@ class AppViewModel @Inject constructor(
             return
         }
         val amount = lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
+        val fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL }
         // A request below the on-chain minimum is refused on its amount alone, without waiting for the live max.
         val isBelowUriMinimum = lnInvoice == null && amount in 1uL..Defaults.dustLimit.toULong()
         if (lnInvoice == null && !isBelowUriMinimum) {
@@ -6399,7 +6489,7 @@ class AppViewModel @Inject constructor(
                 isAddressInputValid = true,
                 amount = amount,
                 isUnified = hardwareWalletId == null && lnInvoice != null &&
-                    amount <= maxSendOnchain && maxSendOnchain > 0u,
+                    (fixedOnchainAmount ?: amount) <= maxSendOnchain && maxSendOnchain > 0u,
                 decodedInvoice = lnInvoice,
                 payMethod = if (hardwareWalletId != null) {
                     SendMethod.ONCHAIN
@@ -6408,7 +6498,7 @@ class AppViewModel @Inject constructor(
                 },
                 hardwareWalletId = hardwareWalletId,
                 hardwareAvailableSats = selectedMaxSendOnchain.takeIf { hardwareWalletId != null } ?: 0uL,
-                fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL },
+                fixedOnchainAmount = fixedOnchainAmount,
             )
         }
         updateCanSwitchWallet()
@@ -6421,7 +6511,7 @@ class AppViewModel @Inject constructor(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
                 fromMainScanner = fromMainScanner,
-                // An invoice kept only because nobody can tell of an earlier send can't be paid now
+                // QuickPay pays without a review, so not while nobody can tell of an earlier send
                 suppressQuickPay = suppressQuickPay || wasSentBefore == null,
                 walletGeneration = walletGeneration,
             )
@@ -8811,7 +8901,7 @@ class AppViewModel @Inject constructor(
         }
         if (drainFee != null) return drainFee.toLong()
         return lightningRepo.calculateTotalFee(
-            amountSats = currentState.amount,
+            amountSats = currentState.onchainAmount,
             address = currentState.address,
             speed = speed ?: currentState.speed,
             utxosToSpend = currentState.selectedUtxos,
@@ -8821,6 +8911,8 @@ class AppViewModel @Inject constructor(
 
     private fun endSendSession() {
         endFundingSourceWait()
+        dismissPayAgainPrompt()
+        payAgain.update { null }
         sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()
         // One of the new session can have begun already.
@@ -10340,6 +10432,8 @@ data class SendUiState(
     val requiresAmountReview: Boolean = false,
     /** The amount of a scanned on-chain request; the payee set it, so it cannot be edited. */
     val fixedOnchainAmount: ULong? = null,
+    /** What Spending pays, kept while another balance pays the [fixedOnchainAmount] instead. */
+    val spendingAmount: ULong? = null,
     /** Whether a first payment waits for a swipe: what it pays isn't all known, or the user picked another balance. */
     val initialSubscriptionPaymentNeedsConfirmation: Boolean = false,
     /** What Paykit pays, as [ContactPaymentContext.id] names it; null for every other send. */
@@ -10348,6 +10442,18 @@ data class SendUiState(
     val retainedRetryAmountSats: ULong? = null,
     val paykitRoute: PaykitRouteUi? = null,
 ) {
+    /** What its address is paid: that can ask for another amount than the invoice that is on review. */
+    val onchainAmount: ULong
+        get() = fixedOnchainAmount ?: amount
+
+    /**
+     * Whether it pays all that the hardware wallet can send, which follows the speed. A scanned amount or a payment
+     * request's amount is the payee's, so it never does, even when it equals what the wallet can spend.
+     */
+    val paysHardwareMax: Boolean
+        get() = !isPaymentRequest && hardwareWalletId != null && fixedOnchainAmount == null && amount > 0uL &&
+            amount == hardwareAvailableSats
+
     /** Whether it pays a period of a subscription. */
     val isSubscriptionPayment: Boolean
         get() = contactPaymentId?.let { PaykitIncomingRequest.isPeriod(it) } == true

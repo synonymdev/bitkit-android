@@ -6,7 +6,9 @@ import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -72,6 +74,8 @@ class PubkyServiceTest : BaseUnitTest() {
     private val publicReads = mutableListOf<Any?>()
     private val puts = mutableListOf<ByteArray>()
     private var signInCapabilities = ""
+    private var hasPreparedLook = false
+    private val looksTaken = mutableListOf<Boolean>()
     private val clientConfig = mock<PubkyClientConfig>()
     private val configured = mutableListOf<String>()
 
@@ -127,6 +131,35 @@ class PubkyServiceTest : BaseUnitTest() {
         }
 
         assertEquals(3, codes.size)
+    }
+
+    @Test
+    fun `no try of a sign-up from a link takes the look of an open form`() = test {
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
+        val registered = grantSession("session-secret", "/pub/pubky.app/:rw")
+        val firstTry = CompletableDeferred<Unit>()
+        signUpCodes(
+            {
+                firstTry.complete(Unit)
+                throw PubkyException.Transport("PKARR failure")
+            },
+            { registered },
+            { registered },
+        ) {
+            sut.prepareSignUp(PUBLIC_KEY)
+            val signUp = async { sut.registerIdentity("secret", "homeserver", "code") }
+            firstTry.await()
+            // The form looks once more between the two tries.
+            runSuspendCatching { sut.prepareSignUp(PUBLIC_KEY) }
+            signUp.await()
+            assertEquals(listOf(false, false), looksTaken)
+
+            // Once it is over, a form's own sign-up takes its look again.
+            assertTrue(sut.prepareSignUp(PUBLIC_KEY))
+            sut.signUp("secret", "homeserver", "code")
+        }
+
+        assertEquals(listOf(false, false, true), looksTaken)
     }
 
     @Test
@@ -648,7 +681,11 @@ class PubkyServiceTest : BaseUnitTest() {
         val core = ServiceQueue.PUBKY.background {
             mockCoreFunctions {
                 when (it.method.name.substringBefore('-')) {
+                    "pubkyPrepareGrantSignUp" -> true.also { _ -> hasPreparedLook = true }
+                    "pubkyDiscardPreparedGrantSignUp" -> null.also { _ -> hasPreparedLook = false }
                     "pubkyGrantSignUp" -> {
+                        looksTaken += hasPreparedLook
+                        hasPreparedLook = false
                         codes += it.arguments[2] as String
                         answers[codes.lastIndex]()
                     }

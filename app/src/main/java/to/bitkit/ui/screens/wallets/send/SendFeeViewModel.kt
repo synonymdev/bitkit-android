@@ -21,6 +21,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
@@ -93,10 +94,19 @@ class SendFeeViewModel @Inject constructor(
     }
 
     private fun getFeeLimit(): ULong {
-        val totalBalance = walletRepo.balanceState.value.totalOnchainSats
+        val totalBalance = payingBalance()
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
-        val remainingFunds = maxOf(0u, totalBalance - sendUiState.amount)
+        // Such an amount gets smaller with a higher fee
+        if (sendUiState.paysHardwareMax) return halfBalance
+        val remainingFunds = totalBalance.safe() - sendUiState.onchainAmount.safe()
         return minOf(halfBalance, remainingFunds)
+    }
+
+    private fun payingBalance(): ULong {
+        if (sendUiState.hardwareWalletId == null) return walletRepo.balanceState.value.totalOnchainSats
+        // What it can send is already without the fee of the current speed
+        val currentFee = sendUiState.onchainFeeUi.sats?.toULong() ?: 0uL
+        return sendUiState.hardwareAvailableSats.safe() + currentFee.safe()
     }
 
     fun onKeyPress(key: String) {
@@ -171,7 +181,7 @@ class SendFeeViewModel @Inject constructor(
     private fun calculateMaxSatPerVByte() {
         viewModelScope.launch {
             val feeFor1SatPerVByte = lightningRepo.calculateTotalFee(
-                amountSats = sendUiState.amount,
+                amountSats = sendUiState.onchainAmount,
                 address = sendUiState.address,
                 speed = TransactionSpeed.Custom(1u),
                 utxosToSpend = sendUiState.selectedUtxos,
@@ -188,7 +198,7 @@ class SendFeeViewModel @Inject constructor(
 
     suspend fun calculateTotalFee(satsPerVByte: UInt): ULong {
         return lightningRepo.calculateTotalFee(
-            amountSats = sendUiState.amount,
+            amountSats = sendUiState.onchainAmount,
             address = sendUiState.address.takeIf { it.isNotEmpty() },
             speed = TransactionSpeed.Custom(satsPerVByte),
             utxosToSpend = sendUiState.selectedUtxos,
