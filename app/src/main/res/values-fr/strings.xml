@@ -1609,9 +1609,11 @@
     <string name="settings__addr_type__disabled_has_balance">Impossible de désactiver le suivi : ce type d\'adresse a un solde</string>
     <string name="settings__addr_type__disabled_native_refund_required">Le suivi Native SegWit est requis pour recevoir les remboursements Blocktank.</string>
     <string name="settings__addr_type__disabled_native_required">Au moins un portefeuille Native SegWit ou Taproot est requis pour les canaux Lightning.</string>
+    <string name="settings__addr_type__disabled_open_payment">Un paiement non confirmé utilise des pièces de ce type. Désactivez-le une fois le paiement confirmé ou après avoir dépensé ses pièces.</string>
     <string name="settings__addr_type__disabled_verify_failed">Impossible de désactiver le suivi : échec de la vérification du solde</string>
     <string name="settings__addr_type__monitoring">Suivre les types d\'adresses</string>
     <string name="settings__addr_type__now_using">Utilisation des adresses {type}.</string>
+    <string name="settings__addr_type__on_again">Les adresses {type} sont de nouveau actives, car un paiement abandonné par le réseau y a rendu des pièces.</string>
     <string name="settings__addr_type__primary">Type d\'adresse principal</string>
     <string name="settings__addr_type__settings_updated">Paramètres mis à jour</string>
     <string name="settings__addr_type__title">Type d\'adresse</string>

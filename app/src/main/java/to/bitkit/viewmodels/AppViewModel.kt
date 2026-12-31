@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LightningInvoice
@@ -172,6 +173,7 @@ import to.bitkit.models.TransferType
 import to.bitkit.models.TransportType
 import to.bitkit.models.USD
 import to.bitkit.models.WalletScope
+import to.bitkit.models.addressTypeInfo
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.sanitizedDeeplinkLogValue
@@ -3164,6 +3166,7 @@ class AppViewModel @Inject constructor(
             is OnchainEventNotice.SentReplaced -> notifySentTransactionReplaced()
             is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
             is OnchainEventNotice.Removed -> notifyTransactionRemoved()
+            is OnchainEventNotice.AddressTypeOn -> notifyAddressTypeOn(notice.type)
         }
     }
 
@@ -3406,6 +3409,14 @@ class AppViewModel @Inject constructor(
         title = context.getString(R.string.wallet__toast_transaction_removed_title),
         description = context.getString(R.string.wallet__toast_transaction_removed_description),
         testTag = "TransactionRemovedToast",
+    )
+
+    private fun notifyAddressTypeOn(type: AddressType) = toast(
+        type = Toast.ToastType.INFO,
+        title = context.getString(R.string.settings__addr_type__settings_updated),
+        description = context.getString(R.string.settings__addr_type__on_again)
+            .replace("{type}", type.addressTypeInfo().shortName),
+        testTag = "AddressTypeOnToast",
     )
 
     private suspend fun presentPaymentReceived(event: PaymentEvent.Received, canPresent: () -> Boolean): Boolean {

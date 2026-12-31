@@ -49,19 +49,24 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSpender
+import to.bitkit.onchain.OnchainStoredTransaction
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.services.ActivityService
 import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
@@ -113,7 +118,13 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             settings.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settings.value)
         }
     }
+    private val entries = mutableListOf<OnchainPendingBroadcastEntry>()
+    private val stored = mutableMapOf<String, OnchainStoredTransaction>()
     private val backend = mock<OnchainBackend> {
+        onBlocking { pendingBroadcasts() } doSuspendableAnswer {
+            errors["entries"]?.let { error -> throw error }
+            entries.toList()
+        }
         onBlocking { monitoredAddressTypes() } doSuspendableAnswer { loaded.toList() }
         onBlocking { setPrimaryAddressType(any()) } doSuspendableAnswer {
             val type = it.getArgument<AddressType>(0)
@@ -171,7 +182,11 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     fun setUp() {
         val blocktank = mock<BlocktankService>()
         whenever(coreService.blocktank).thenReturn(blocktank)
-        whenever(coreService.activity).thenReturn(mock())
+        val activityService = mock<ActivityService>()
+        whenever(coreService.activity).thenReturn(activityService)
+        whenever { activityService.storedOnchainTransaction(any(), anyOrNull()) }.doSuspendableAnswer {
+            stored[it.getArgument<String>(0)]
+        }
         val cacheStore = mock<CacheStore> {
             on { data } doReturn flowOf(AppCacheData(onchainAddress = "bcrt1qown", ldkSendHashesSeeded = true))
         }
@@ -217,6 +232,173 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     private fun monitor(vararg types: String, selected: String = "nativeSegwit") {
         settings.value = SettingsData(selectedAddressType = selected, addressTypesToMonitor = types.toList())
     }
+
+    // region address types with the coins of an open payment
+
+    /** A payment that spends one coin, which came to an address of [type]. */
+    private fun payment(
+        txid: String,
+        type: AddressType?,
+        state: OnchainPendingBroadcastEntry.State = OnchainPendingBroadcastEntry.State.DROPPED,
+        kind: OnchainPendingBroadcastEntry.Kind = OnchainPendingBroadcastEntry.Kind.SEND,
+    ) {
+        entries += OnchainPendingBroadcastEntry(txid, state, kind, 141uL, null, Instant.fromEpochSeconds(1))
+        stored[txid] = OnchainStoredTransaction(listOf(coin(txid, type)), emptyList())
+    }
+
+    /** The second output of a stored transaction, the first one paid somebody else. */
+    private fun coin(name: String, type: AddressType?): OnchainOutpoint {
+        val address = when (type) {
+            TAPROOT -> "bcrt1pown"
+            LEGACY -> "mown"
+            AddressType.P2SH -> "2own"
+            SEGWIT -> "bcrt1qown"
+            else -> null
+        }
+        val outputs = listOf("bcrt1qother", address).map { OnchainSpender.Output(it, 1_000uL) }
+        if (type != null) stored["paid $name"] = OnchainStoredTransaction(listOf(COIN.outpoint), outputs)
+        return OnchainOutpoint("paid $name", 1u)
+    }
+
+    private fun openAttempt(vararg coins: OnchainOutpoint) = OnchainSendAttempt(
+        walletId = WalletScope.default, attemptId = "attempt", requestId = null, orderId = null,
+        address = ADDRESS, amountSats = 1_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL, isTransfer = false,
+        channelId = null, tags = emptyList(), evidence = OnchainSendEvidence.Unknown, txid = "attempt tx",
+        originalInputs = coins.toList(), candidateTxids = listOf("attempt tx"),
+    )
+
+    @Test
+    fun `a type stays on while a payment in any state spends a coin of it`() = test {
+        startNode()
+        for (state in OnchainPendingBroadcastEntry.State.entries) {
+            for (kind in OnchainPendingBroadcastEntry.Kind.entries) {
+                monitor("nativeSegwit", "taproot", "legacy")
+                loaded.clear()
+                loaded += listOf(SEGWIT, TAPROOT, LEGACY)
+                entries.clear()
+                payment("tx", TAPROOT, state, kind)
+
+                val error = sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()
+
+                assertIs<AddressTypeInOpenPaymentError>(error)
+                assertEquals(listOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor)
+                assertTrue(sut.setMonitoring(LEGACY, enabled = false).isSuccess)
+            }
+        }
+    }
+
+    @Test
+    fun `a type stays on while the open attempt spends a coin of it`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        whenever(attemptStore.current()).thenReturn(openAttempt(coin("a", SEGWIT), coin("b", TAPROOT)))
+        assertIs<AddressTypeInOpenPaymentError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+
+        val closed = openAttempt(coin("b", TAPROOT)).copy(evidence = OnchainSendEvidence.Accepted)
+        whenever(attemptStore.current()).thenReturn(closed)
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+    }
+
+    @Test
+    fun `a type stays on while a payment or its coins cannot be read`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        suspend fun assertRefused() {
+            val message = sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message.orEmpty()
+            // The settings screen finds its text by these words, and it must not name a balance
+            assertTrue("verify" in message && "has balance" !in message, message)
+            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        }
+        payment("tx", null)
+        assertRefused()
+        stored.clear()
+        assertRefused()
+
+        entries.clear()
+        errors["entries"] = IllegalStateException("store")
+        assertRefused()
+        errors.clear()
+
+        doSuspendableAnswer { error("keychain") }.whenever(attemptStore).current()
+        assertRefused()
+        doSuspendableAnswer { openAttempt() }.whenever(attemptStore).current()
+        assertRefused()
+    }
+
+    @Test
+    fun `a type a payment began to use while the node let go of it is put back`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer {
+            payment("tx", TAPROOT)
+        }
+
+        assertIs<AddressTypeInOpenPaymentError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+
+        assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
+        assertTrue(TAPROOT in loaded)
+    }
+
+    @Test
+    fun `the prune after a restore keeps a type with the coins of an open payment`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        payment("tx", TAPROOT)
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertEquals(setOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.toSet())
+    }
+
+    @Test
+    fun `a type that is off is turned on once when a dropped payment returned coins there`() = test {
+        startNode()
+        payment("unknown", LEGACY, OnchainPendingBroadcastEntry.State.UNKNOWN)
+        payment("accepted", LEGACY, OnchainPendingBroadcastEntry.State.ACCEPTED)
+        payment("on", SEGWIT)
+        payment("unread", null)
+        assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
+
+        payment("tx", TAPROOT)
+        assertEquals(mapOf(TAPROOT to "tx"), sut.monitorTypesOfReturnedCoins())
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        assertTrue("node add P2TR" in steps)
+
+        assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
+    }
+
+    @Test
+    fun `an open attempt turns its type on only while the wallet has no record of it`() = test {
+        startNode()
+        whenever(attemptStore.current()).thenReturn(openAttempt(coin("a", LEGACY)))
+        payment("ATTEMPT TX", LEGACY, OnchainPendingBroadcastEntry.State.UNKNOWN)
+        assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
+
+        entries.clear()
+        assertEquals(mapOf(LEGACY to "attempt tx"), sut.monitorTypesOfReturnedCoins())
+    }
+
+    @Test
+    fun `a type waits for the next sync while another change runs`() = test {
+        startNode()
+        payment("tx", TAPROOT)
+        val told = CompletableDeferred<Unit>()
+        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(LEGACY)
+        val change = async { sut.setMonitoring(LEGACY, enabled = true) }
+        runCurrent()
+        assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
+
+        told.complete(Unit)
+        change.await()
+        assertEquals(mapOf(TAPROOT to "tx"), sut.monitorTypesOfReturnedCoins())
+    }
+
+    // endregion
 
     // region a transaction sent again unchanged
 

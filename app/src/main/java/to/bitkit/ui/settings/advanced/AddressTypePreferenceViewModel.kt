@@ -31,6 +31,7 @@ import to.bitkit.models.addressTypeInfo
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
 import to.bitkit.repositories.AddressTypeChangeRunningError
+import to.bitkit.repositories.AddressTypeInOpenPaymentError
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeStillStartingError
 import to.bitkit.repositories.OnchainHistoryNotCompleteError
@@ -193,6 +194,8 @@ class AddressTypePreferenceViewModel @Inject constructor(
                 context.getString(R.string.settings__adv__addr_type_node_starting)
             causes.any { it is AddressTypeChangeRunningError } ->
                 context.getString(R.string.settings__addr_type__applying)
+            causes.any { it is AddressTypeInOpenPaymentError } ->
+                context.getString(R.string.settings__addr_type__disabled_open_payment)
             causes.any { it is OnchainHistoryNotCompleteError } -> context.getString(R.string.wallet__onchain_keep_open)
             else -> monitoringErrorMessage(error.message) ?: run {
                 Logger.error("Failed to change the address types", error, context = TAG)

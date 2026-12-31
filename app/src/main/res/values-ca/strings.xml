@@ -1611,9 +1611,11 @@
     <string name="settings__addr_type__disabled_has_balance">No es pot desactivar la supervisió: el tipus d\'adreça té saldo</string>
     <string name="settings__addr_type__disabled_native_refund_required">Cal supervisar Native SegWit per rebre els reemborsaments de Blocktank.</string>
     <string name="settings__addr_type__disabled_native_required">Cal com a mínim una cartera Native SegWit o Taproot per als canals Lightning.</string>
+    <string name="settings__addr_type__disabled_open_payment">Un pagament sense confirmar fa servir monedes d\'aquest tipus. Desactiva\'l quan el pagament es confirmi o després de gastar-ne les monedes.</string>
     <string name="settings__addr_type__disabled_verify_failed">No es pot desactivar la supervisió: no s\'ha pogut verificar el saldo</string>
     <string name="settings__addr_type__monitoring">Supervisar tipus d\'adreça</string>
     <string name="settings__addr_type__now_using">Ara s\'utilitzen adreces {type}.</string>
+    <string name="settings__addr_type__on_again">Les adreces {type} tornen a estar actives, perquè un pagament descartat hi ha retornat monedes.</string>
     <string name="settings__addr_type__primary">Tipus d\'adreça principal</string>
     <string name="settings__addr_type__settings_updated">Configuració actualitzada</string>
     <string name="settings__addr_type__title">Tipus d\'adreça</string>

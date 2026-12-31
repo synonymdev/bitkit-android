@@ -1612,9 +1612,11 @@
     <string name="settings__addr_type__disabled_has_balance">Nie można wyłączyć monitorowania: typ adresu ma saldo</string>
     <string name="settings__addr_type__disabled_native_refund_required">Monitorowanie Native SegWit jest wymagane do otrzymywania zwrotów z Blocktank.</string>
     <string name="settings__addr_type__disabled_native_required">Do kanałów Lightning wymagany jest co najmniej jeden portfel Native SegWit lub Taproot.</string>
+    <string name="settings__addr_type__disabled_open_payment">Niepotwierdzona płatność używa monet tego typu. Wyłącz go po potwierdzeniu płatności lub po wydaniu jej monet.</string>
     <string name="settings__addr_type__disabled_verify_failed">Nie można wyłączyć monitorowania: nie udało się zweryfikować salda</string>
     <string name="settings__addr_type__monitoring">Monitoruj typy adresów</string>
     <string name="settings__addr_type__now_using">Teraz używane są adresy {type}.</string>
+    <string name="settings__addr_type__on_again">Adresy {type} są znów włączone, ponieważ odrzucona płatność zwróciła tam monety.</string>
     <string name="settings__addr_type__primary">Główny typ adresu</string>
     <string name="settings__addr_type__settings_updated">Ustawienia zaktualizowane</string>
     <string name="settings__addr_type__title">Typ adresu</string>

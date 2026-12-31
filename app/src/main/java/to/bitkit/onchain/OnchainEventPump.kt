@@ -1,6 +1,7 @@
 package to.bitkit.onchain
 
 import android.os.SystemClock
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
@@ -58,6 +59,9 @@ sealed interface OnchainEventNotice {
 
     /** A transaction left the mempool and nothing replaced it. */
     data class Removed(override val txid: String) : OnchainEventNotice
+
+    /** The addresses of [type] were turned on again, as the coins of a dropped payment are back there. */
+    data class AddressTypeOn(override val txid: String, val type: AddressType) : OnchainEventNotice
 }
 
 /** The rule for announcing an incoming payment. It has no state: everything it looks at is in [Receive]. */

@@ -1609,9 +1609,11 @@
     <string name="settings__addr_type__disabled_has_balance">Kan monitoring niet uitschakelen: adrestype heeft saldo</string>
     <string name="settings__addr_type__disabled_native_refund_required">Native SegWit-monitoring is vereist om Blocktank-terugbetalingen te ontvangen.</string>
     <string name="settings__addr_type__disabled_native_required">Er is ten minste één Native SegWit- of Taproot-wallet vereist voor Lightning-kanalen.</string>
+    <string name="settings__addr_type__disabled_open_payment">Een onbevestigde betaling gebruikt munten van dit type. Schakel het uit nadat de betaling is bevestigd of nadat je de munten hebt uitgegeven.</string>
     <string name="settings__addr_type__disabled_verify_failed">Kan monitoring niet uitschakelen: saldo verifiëren mislukt</string>
     <string name="settings__addr_type__monitoring">Adrestypes monitoren</string>
     <string name="settings__addr_type__now_using">Nu worden {type}-adressen gebruikt.</string>
+    <string name="settings__addr_type__on_again">{type}-adressen staan weer aan, omdat een vervallen betaling daar munten heeft teruggegeven.</string>
     <string name="settings__addr_type__primary">Primair adrestype</string>
     <string name="settings__addr_type__settings_updated">Instellingen bijgewerkt</string>
     <string name="settings__addr_type__title">Adrestype</string>

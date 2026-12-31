@@ -83,8 +83,8 @@ class OnchainEffectsRouter @Inject constructor(
     private val _notices = Channel<OnchainEventNotice>(Channel.UNLIMITED)
 
     /**
-     * What the user is told on screen, for the one collector that shows it. A received payment waits here for it; the
-     * other notices are only given while the app is in front.
+     * What the user is told on screen, for the one collector that shows it. A received payment and an address type that
+     * was turned on wait here for it; the other notices are only given while the app is in front.
      */
     val notices: Flow<OnchainEventNotice> = _notices.receiveAsFlow()
 
@@ -98,6 +98,12 @@ class OnchainEffectsRouter @Inject constructor(
 
     private val settle = Work(scope) { lightningRepo.get().settleAfterWalletChange() }
     private val balances = Work(scope) { walletRepo.get().syncBalances() }
+    private val returnedCoins = Work(scope) {
+        lightningRepo.get().monitorTypesOfReturnedCoins().forEach { (type, txid) ->
+            // Said once, so it waits for the screen when the app is not in front
+            _notices.trySend(OnchainEventNotice.AddressTypeOn(txid, type))
+        }
+    }
     private val usedReservations = Work(scope) { privatePaykitRepo.get().handleOnchainActivity().getOrThrow() }
     private val contacts = Work(scope) { activityRepo.get().backfillPaykitContacts() }
     private val reconcile = Work(scope) {
@@ -171,6 +177,7 @@ class OnchainEffectsRouter @Inject constructor(
             Effect.RoundEnded -> {
                 due.works += settle
                 due.works += balances
+                due.works += returnedCoins
             }
         }
     }

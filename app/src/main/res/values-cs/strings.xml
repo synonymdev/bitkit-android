@@ -1614,9 +1614,11 @@
     <string name="settings__addr_type__disabled_has_balance">Sledování nelze vypnout: typ adresy má zůstatek</string>
     <string name="settings__addr_type__disabled_native_refund_required">Pro příjem refundací od Blocktank je nutné sledování Native SegWit.</string>
     <string name="settings__addr_type__disabled_native_required">Pro kanály Lightning je nutná alespoň jedna peněženka Native SegWit nebo Taproot.</string>
+    <string name="settings__addr_type__disabled_open_payment">Nepotvrzená platba používá mince tohoto typu. Vypněte jej po potvrzení platby nebo po utracení jejích mincí.</string>
     <string name="settings__addr_type__disabled_verify_failed">Sledování nelze vypnout: zůstatek se nepodařilo ověřit</string>
     <string name="settings__addr_type__monitoring">Sledované typy adres</string>
     <string name="settings__addr_type__now_using">Nyní se používají adresy {type}.</string>
+    <string name="settings__addr_type__on_again">Adresy {type} jsou znovu zapnuté, protože zahozená platba na ně vrátila mince.</string>
     <string name="settings__addr_type__primary">Primární typ adresy</string>
     <string name="settings__addr_type__settings_updated">Nastavení aktualizováno</string>
     <string name="settings__addr_type__title">Typ adresy</string>

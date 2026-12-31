@@ -1,5 +1,6 @@
 package to.bitkit.onchain
 
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
 import com.synonym.bitkitcore.OnchainWalletEventKind
@@ -81,6 +82,7 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun setUp() {
         whenever { lightningRepo.settleAfterWalletChange() }.doSuspendableAnswer { calls += "settle" }
         whenever { lightningRepo.invalidatePaidReceiveAddress(any()) }.thenReturn(null)
+        whenever { lightningRepo.monitorTypesOfReturnedCoins() }.thenReturn(emptyMap())
         whenever { walletRepo.syncBalances() }.doSuspendableAnswer { calls += "balance" }
         whenever { walletRepo.replacePaidReceiveAddress(any()) }.doSuspendableAnswer {
             calls += "replace ${it.getArgument<String>(0)}"
@@ -168,6 +170,21 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
         rounds.emit(Unit)
         finish()
         assertEquals(listOf("balance", "paykit []", "settle"), calls.sorted())
+    }
+
+    @Test
+    fun `an address type that a sync turned on again is told, and waits for the screen in the background`() = test {
+        whenever(lightningRepo.monitorTypesOfReturnedCoins()).thenReturn(mapOf(AddressType.P2TR to "tx1"), emptyMap())
+        foreground.set(false)
+        runCurrent()
+        rounds.emit(Unit)
+        finish()
+        rounds.emit(Unit)
+        finish()
+
+        val notices = collectNotices()
+        runCurrent()
+        assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.AddressTypeOn("tx1", AddressType.P2TR)), notices)
     }
 
     @Test

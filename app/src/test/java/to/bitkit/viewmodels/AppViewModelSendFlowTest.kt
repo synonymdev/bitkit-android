@@ -11389,6 +11389,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             OnchainEventNotice.SentReplaced("b") to "TransactionReplacedToast",
             OnchainEventNotice.Unconfirmed("c") to "TransactionUnconfirmedToast",
             OnchainEventNotice.Removed("d") to "TransactionRemovedToast",
+            OnchainEventNotice.AddressTypeOn("e", AddressType.P2TR) to "AddressTypeOnToast",
         )
         for ((notice, tag) in tags) {
             onchainNotices.send(notice)
