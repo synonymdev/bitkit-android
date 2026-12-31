@@ -127,6 +127,55 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `asking for the lowest rate builds a retry, frees it and changes nothing`() = test {
+        val f = Fixture()
+        val original = f.unresolved()
+        val before = f.store.current()
+        var freed = 0
+        var broadcasts = 0
+        val sender = object : OnchainPreparedSender {
+            override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error("unused")
+            override suspend fun prepareRecovery(
+                attempt: OnchainSendAttempt,
+                feeRateSatsPerVByte: ULong,
+                paymentDeadlineAt: Instant?,
+            ): PreparedOnchainSend = when (feeRateSatsPerVByte) {
+                2uL -> throw OnchainWalletException.ReplacementFeeTooLow(501uL)
+                4uL -> throw OnchainWalletException.ReplacementFeeTooLow(1_001uL)
+                6uL -> throw OnchainWalletException.InsufficientFunds()
+                7uL -> throw OnchainWalletException.FeeRateTooLow(2_001uL)
+                else -> PreparedOnchainSend(f.receipt(nextTxid), discard = { freed++ }) {
+                    broadcasts++
+                    OnchainSendOutcome.Unknown(nextTxid)
+                }
+            }
+        }
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
+
+        assertEquals(3uL, coordinator.namedRetryFeeRate(original, 2uL))
+        assertEquals(5uL, coordinator.namedRetryFeeRate(original, 4uL))
+        assertNull(coordinator.namedRetryFeeRate(original, 5uL))
+        assertEquals(1, freed)
+        assertNull(coordinator.namedRetryFeeRate(original, 6uL))
+        // The lowest rate a node takes counts as well
+        assertEquals(9uL, coordinator.namedRetryFeeRate(original, 7uL))
+        assertNull(coordinator.namedRetryFeeRate(original.copy(attemptId = "another"), 2uL))
+
+        coordinator.retryOriginal(
+            original.attemptId,
+            original.walletId,
+            5uL,
+            approvePrepared = {
+                // The open approval holds the coins, so nothing is built beside it
+                assertNull(coordinator.namedRetryFeeRate(original, 2uL))
+                error("declined")
+            },
+        ) {}
+        assertEquals(0, broadcasts)
+        assertEquals(before, f.store.current())
+    }
+
+    @Test
     fun `accepted retry without durable acceptance stays pending after restart`() = test {
         val f = Fixture()
         val original = f.unresolved()
