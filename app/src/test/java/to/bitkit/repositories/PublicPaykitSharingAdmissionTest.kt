@@ -10,7 +10,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
-import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -86,11 +85,6 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsFlow.value = transform(settingsFlow.value)
         }
-    }
-
-    @After
-    fun tearDown() {
-        PublicPaykitRepo.lightningRouteHintsValidator = null
     }
 
     @Test
@@ -310,7 +304,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
             publicPaykitBolt11ExpiresAtMillis = 1L,
         )
         whenever(lightningRepo.canReceive()).thenReturn(true)
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         whenever(lightningRepo.createInvoice(null, "", 86_400u)).thenReturn(Result.success("ln-new"))
         whenever(coreService.decode("ln-new")).thenReturn(Scanner.Lightning(invoice("ln-new")))
         whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(AppError("USDT unavailable")))
@@ -345,7 +339,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
         val signIn = PubkySignIn("pubkyself", 0L)
         whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
         whenever(lightningRepo.canReceive()).thenReturn(true)
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         for (outcome in listOf("skipped", "failed", "superseded")) {
             clearInvocations(lightningRepo)
             settingsFlow.value = SettingsData(
@@ -401,7 +395,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
                 token.publicKey == signIn?.publicKey && token.generation == signIn?.generation
             }
             whenever(lightningRepo.canReceive()).thenReturn(true)
-            PublicPaykitRepo.lightningRouteHintsValidator = { true }
+            whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
             settingsFlow.value = SettingsData(
                 sharesPublicPaykitEndpoints = true,
                 publicPaykitOnchainEnabled = false,
@@ -454,7 +448,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
         whenever(lightningRepo.canReceive()).thenReturn(true)
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         settingsFlow.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitOnchainEnabled = false)
         val preparing = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
@@ -503,7 +497,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
         whenever(pubkyRepo.currentSignIn()).thenAnswer { PubkySignIn("pubkyself", generation) }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0).generation == generation }
         whenever(lightningRepo.canReceive()).thenReturn(true)
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         settingsFlow.value = SettingsData(
             sharesPublicPaykitEndpoints = true,
             publicPaykitOnchainEnabled = false,

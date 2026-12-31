@@ -224,14 +224,13 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             }
         }
 
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
         sut = createSut()
     }
 
     @After
     fun tearDown() {
-        PublicPaykitRepo.lightningRouteHintsValidator = null
         App.currentActivity = null
     }
 
@@ -5222,7 +5221,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `bound request opens an invoice without route hints`() = test {
-        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(false)
         whenever {
             paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
         }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
@@ -5251,7 +5250,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `bound request opens an invoice without route hints whatever its amount`() = test {
-        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(false)
         whenever {
             paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
         }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))

@@ -1,6 +1,5 @@
 package to.bitkit.repositories
 
-import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.paykitRouteFilterEndpoints
@@ -20,7 +19,6 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
-import to.bitkit.models.Bolt11
 import to.bitkit.models.Network
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -145,9 +143,6 @@ class PublicPaykitRepo @Inject constructor(
         private val publicBolt11Expiry = 24.hours
         private val publicBolt11RefreshWindow = 30.minutes
 
-        @VisibleForTesting
-        internal var lightningRouteHintsValidator: ((String) -> Boolean)? = null
-
         fun isLightningPaymentOptionEnabled(settings: SettingsData): Boolean =
             settings.publicPaykitLightningEnabled
 
@@ -216,12 +211,6 @@ class PublicPaykitRepo @Inject constructor(
             return PaykitIssuerInterop.serializeEndpointPayload(value)
                 ?: throw PublicPaykitError.InvalidPayload
         }
-
-        fun hasLightningRouteHints(bolt11: String): Boolean =
-            lightningRouteHintsValidator?.invoke(bolt11)
-                ?: runCatching {
-                    Bolt11.parse(bolt11).routeHintChannelIds.isNotEmpty()
-                }.getOrDefault(false)
 
         fun paymentRequest(endpoints: List<Endpoint>): String {
             val sortedEndpoints = endpoints.sortedBy { payablePreferenceOrder.indexOf(it.methodId) }
@@ -679,18 +668,14 @@ class PublicPaykitRepo @Inject constructor(
             !settings.shouldRefreshPublicBolt11(clock.now().toEpochMilliseconds())
         var cachedEndpoint: Endpoint? = null
         if (shouldReuseCachedBolt11) {
-            if (!hasLightningRouteHints(cachedBolt11)) {
-                clearPublicBolt11Metadata()
-            } else {
-                cachedEndpoint = Endpoint(
-                    methodId = MethodId.Bolt11,
-                    value = cachedBolt11,
-                    rawPayload = serializePayload(cachedBolt11),
-                )
-                if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
-                    isSparkReplacementPending = false
-                    return cachedEndpoint
-                }
+            cachedEndpoint = Endpoint(
+                methodId = MethodId.Bolt11,
+                value = cachedBolt11,
+                rawPayload = serializePayload(cachedBolt11),
+            )
+            if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
+                isSparkReplacementPending = false
+                return cachedEndpoint
             }
         }
 
@@ -717,7 +702,7 @@ class PublicPaykitRepo @Inject constructor(
         ).getOrThrow()
         val invoice = (coreService.decode(bolt11) as? Scanner.Lightning)?.invoice
             ?: throw PublicPaykitError.InvalidPayload
-        if (!hasLightningRouteHints(bolt11)) {
+        if (!lightningRepo.hasRouteHints(bolt11)) {
             clearPublicBolt11Metadata()
             return null
         }

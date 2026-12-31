@@ -2127,7 +2127,7 @@ class PrivatePaykitRepo @Inject constructor(
 
             val decoded = (coreService.decode(bolt11) as? Scanner.Lightning)?.invoice
                 ?: throw PublicPaykitError.InvalidPayload
-            if (!PublicPaykitRepo.hasLightningRouteHints(bolt11)) {
+            if (!lightningRepo.hasRouteHints(bolt11)) {
                 throw PrivatePaykitError.RouteHintsUnavailable
             }
             val expiresAt = decoded.timestampSeconds.toLong() + decoded.expirySeconds.toLong()
@@ -2151,8 +2151,7 @@ class PrivatePaykitRepo @Inject constructor(
         val isReusable = invoice.expiresAt > refreshAt &&
             !isReceivedInvoiceSettled(invoice.paymentHash) &&
             !decoded.isExpired &&
-            decoded.amountSatoshis == 0uL &&
-            PublicPaykitRepo.hasLightningRouteHints(invoice.bolt11)
+            decoded.amountSatoshis == 0uL
         return invoice.takeIf { isReusable }
     }
 

@@ -24,7 +24,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withContext
-import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -110,12 +109,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsFlow.value = transform(settingsFlow.value)
         }
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
-    }
-
-    @After
-    fun tearDown() {
-        PublicPaykitRepo.lightningRouteHintsValidator = null
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
     }
 
     @Test
@@ -950,6 +944,20 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         val captor = argumentCaptor<List<Endpoint>>()
         verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
         assertEquals(PUBLIC_BOLT11, captor.firstValue.single().value)
+    }
+
+    @Test
+    fun `syncPublishedEndpoints publishes savings alone when the new invoice has no route hints`() = test {
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever { lightningRepo.hasRouteHints(PUBLIC_BOLT11) }.thenReturn(false)
+
+        sut.syncPublishedEndpoints(publish = true).getOrThrow()
+
+        val captor = argumentCaptor<List<Endpoint>>()
+        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
+        assertEquals("bc1ptest", captor.firstValue.single().value)
+        assertEquals("", settingsFlow.value.publicPaykitBolt11)
     }
 
     @Test

@@ -668,6 +668,26 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pre-restore invoice whose route hints cannot be read is refused while spark is preferred`() = test {
+        whenever(sparkService.prefersSpark).thenReturn(true)
+        whenever { sparkService.carriesSparkAddress(any()) }
+            .doSuspendableAnswer { throw SparkError.InvoiceUnreadable() }
+        assertRestoredInvoiceRefused(status = null)
+    }
+
+    @Test
+    fun `an own invoice whose route hints cannot be read counts as one without`() = test {
+        val sut = createSut()
+        whenever { sparkService.hasRouteHints("lnbcrt1hint") }.thenReturn(true)
+        whenever { sparkService.hasRouteHints("lnbcrt1none") }.thenReturn(false)
+        whenever { sparkService.hasRouteHints("lnbcrt1lost") }.doSuspendableAnswer { throw SparkError.NotConnected() }
+
+        assertTrue(sut.hasRouteHints("lnbcrt1hint"))
+        assertFalse(sut.hasRouteHints("lnbcrt1none"))
+        assertFalse(sut.hasRouteHints("lnbcrt1lost"))
+    }
+
+    @Test
     fun `a pre-restore invoice is refused when the operators can't be asked`() = test {
         // setUp's status fetch fails, as when the operators are unreachable.
         assertRestoredInvoiceRefused(status = null, stubStatus = false)

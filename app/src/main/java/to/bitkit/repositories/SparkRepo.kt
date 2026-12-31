@@ -655,6 +655,13 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.debug("Skipped the Spark address check of an invoice: '${it.message}'", context = TAG) }
             .getOrDefault(false)
 
+    /** Whether a payer finds the way to [bolt11], an invoice Spark just made. One that cannot be read has no hints. */
+    suspend fun hasRouteHints(bolt11: String): Boolean = withContext(bgDispatcher) {
+        runSuspendCatching { sparkService.hasRouteHints(bolt11) }
+            .onFailure { Logger.warn("Failed to read the route hints of an own invoice", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
     private suspend fun isWatchInvoice(paymentHash: String, now: Long): Boolean =
         runSuspendCatching { watchGuards.hasWatchInvoice(paymentHash, now) }
             .onFailure { Logger.warn("Failed to read the watch's invoices", it, context = TAG) }
@@ -2822,7 +2829,9 @@ class SparkRepo @Inject constructor(
         }
         // A send preferring Spark pays an invoice's Spark address as a direct transfer.
         if (!sparkService.prefersSpark) return true
-        return runCatching { !sparkService.carriesSparkAddress(bolt11) }.getOrDefault(false)
+        return runSuspendCatching { !sparkService.carriesSparkAddress(bolt11) }
+            .onFailure { Logger.warn("Failed to read the route hints of the pre-restore invoice", it, context = TAG) }
+            .getOrDefault(false)
     }
 
     private fun ULong.toEpochSeconds(): Long = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()

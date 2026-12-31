@@ -830,6 +830,8 @@ class LightningRepo @Inject constructor(
     suspend fun needsSparkInvoice(bolt11: String, paymentHash: String): Boolean =
         sparkRepo.canReceive() && !sparkRepo.madeInvoice(bolt11, paymentHash)
 
+    suspend fun hasRouteHints(bolt11: String): Boolean = sparkRepo.hasRouteHints(bolt11)
+
     private suspend fun <T> executeLightning(
         operationName: String,
         operation: suspend () -> Result<T>,
