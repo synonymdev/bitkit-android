@@ -944,6 +944,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         val outcome = sut.signalCompletion(paymentId = hash, paymentHash = hash, success = true)
 
         assertFalse(outcome.wasQuickPay)
+        assertTrue(outcome.isShownByQuickPay)
         assertEquals(0L, spentCents())
         assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
     }

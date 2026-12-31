@@ -1356,6 +1356,9 @@ data class QuickPayCompletionOutcome(
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE
 
+    /** Whether QuickPay's screen shows how the payment ended, also when it isn't counted against the limit. */
+    val isShownByQuickPay: Boolean get() = wasQuickPay || requestId != null
+
     /** Whether the failure was an earlier payment's of the invoice, which the payment of [requestId] still pays. */
     val isOfEarlierPayment: Boolean get() = !wasQuickPay && requestId != null
 
