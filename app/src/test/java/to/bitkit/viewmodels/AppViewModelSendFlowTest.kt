@@ -7804,6 +7804,70 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    /** A request that can be paid at once, opened while a hardware wallet's own Send tells of an earlier payment. */
+    private suspend fun TestScope.stubRequestOverEarlierSend(): PaykitDestination {
+        val uri = openHardwareSend()
+        KnownSend.PAID_ACTIVITY.stub()
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+        stubLightningScan(bolt11 = "lnbcrt1overrefusal", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        return lightningDestination("lnbcrt1overrefusal")
+    }
+
+    @Test
+    fun `reading of an earlier payment empties no payment request opened before Send is emptied`() = test {
+        val destination = stubRequestOverEarlierSend()
+        val held = CompletableDeferred<Unit>()
+        val heldSettings = flow {
+            held.await()
+            emit(settingsData.value)
+        }
+        whenever(settingsStore.data).thenReturn(heldSettings, settingsData)
+
+        sut.onEarlierSendRead()
+        runCurrent()
+        sut.openPaymentRequest(incomingRequest(), persistentListOf(), listOf(destination))
+        advanceTimeBy(5.seconds)
+        val review = sut.sendUiState.value
+        assertEquals(2_000uL, review.amount)
+        assertNotNull(review.contactPaymentId)
+        held.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(review, sut.sendUiState.value)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+    }
+
+    @Test
+    fun `reading of an earlier payment leaves a payment request about to open`() = test {
+        val destination = stubRequestOverEarlierSend()
+        val held = CompletableDeferred<Unit>()
+        var isHeld = true
+        whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer {
+            if (isHeld) {
+                isHeld = false
+                held.await()
+            }
+            false
+        }
+
+        sut.openPaymentRequest(incomingRequest(), persistentListOf(), listOf(destination))
+        runCurrent()
+        assertNotNull(sut.sendUiState.value.refusedByEarlierSend, "Its Send isn't open yet")
+        sut.onEarlierSendRead()
+        runCurrent()
+        held.complete(Unit)
+        advanceUntilIdle()
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertNotNull(sheet.request)
+        assertFalse(sheet.isPreparing)
+        assertEquals(2_000uL, sut.sendUiState.value.amount)
+        assertNotNull(sut.sendUiState.value.contactPaymentId)
+    }
+
     @Test
     fun `a hardware wallet pays a code whose invoice wasn't sent or nobody can tell about`() = test {
         val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
@@ -7933,11 +7997,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an earlier payment found after a hardware wallet's Send ended isn't told in the next`() = test {
-        for ((isClosed, isBeforeSigning) in listOf(true to true, false to true, true to false)) {
-            val name = "Closed: $isClosed, before signing: $isBeforeSigning"
+    fun `what is found of a code after a hardware wallet's Send ended counts for nothing`() = test {
+        val cases = listOf(true to true, false to true, true to false).flatMap { listOf(it to true, it to false) }
+        for ((moment, wasPaid) in cases) {
+            val (isClosed, isBeforeSigning) = moment
+            val name = "Closed: $isClosed, before signing: $isBeforeSigning, paid: $wasPaid"
             val uri = openHardwareSend()
-            val paid = KnownSend.PAID_ON_A_RAIL.stub()
+            val paid = KnownSend.PAID_ON_A_RAIL.stub().takeIf { wasPaid }
             null.stub()
             val answer = CompletableDeferred<Result<EarlierSend?>>()
             var maySign: Deferred<Boolean>? = null
@@ -7961,6 +8027,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertNull(sut.sendUiState.value.refusedByEarlierSend, name)
             assertNotEquals(true, maySign?.await(), name)
+            if (!isBeforeSigning) assertEquals("", sut.sendUiState.value.address, name)
+            if (isClosed) assertNull(sut.currentSheet.value, name)
             sut.hideSheet()
             advanceUntilIdle()
         }

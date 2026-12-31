@@ -5034,7 +5034,23 @@ class LightningRepoTest : BaseUnitTest() {
         latestUpdateTimestamp = updatedAt.toULong(),
     )
 
-    private fun repoWith(store: CacheStore) = LightningRepo(
+    private fun sparkRepoOn(sparkService: SparkService) = SparkRepo(
+        bgDispatcher = testDispatcher,
+        sparkService = sparkService,
+        activityRepo = { mock() },
+        cacheStore = cacheStore,
+        pendingPaymentRepo = PendingPaymentRepo(),
+        clock = Clock.System,
+        coreService = { coreService },
+        settingsStore = settingsStore,
+        contactResolver = { mock() },
+        payoutChain = mock(),
+        watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
+        nodeServiceFgState = NodeServiceFgState(),
+        connectionRecovery = connectionRecoveryFixture(settingsStore),
+    )
+
+    private fun repoWith(store: CacheStore, spark: SparkRepo = sparkRepo) = LightningRepo(
         bgDispatcher = testDispatcher,
         lightningService = lightningService,
         settingsStore = settingsStore,
@@ -5049,7 +5065,7 @@ class LightningRepoTest : BaseUnitTest() {
         vssClients = vssClients,
         urlValidator = urlValidator,
         electrumProbeService = electrumProbeService,
-        sparkRepo = sparkRepo,
+        sparkRepo = spark,
         profileRemovalStore = profileRemovalStore,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
         nodeStopWork = nodeStopWork,
@@ -5149,6 +5165,34 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier send that one rail knows of is told while the other can't tell or takes long`() = test {
+        suspend fun earlierSend() = sut.earlierSend("bolt11", "hash")
+        val incomplete = AppCacheData(ldkSendHashesSeeded = true)
+        whenever(cacheStore.data).thenReturn(flowOf(incomplete))
+        val sends = listOf(EarlierSend.Pending("hash"), EarlierSend.Paid("hash"))
+        for (send in sends) {
+            whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(send)
+            assertEquals(send, earlierSend().getOrThrow(), "The node isn't running and its kept sends can lack one")
+        }
+
+        startNodeForTesting()
+        var isNodeSlow = true
+        whenever(lightningService.listPayments()).doSuspendableAnswer {
+            if (isNodeSlow) awaitCancellation()
+            listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED))
+        }
+        for (send in sends) {
+            whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(send)
+            assertEquals(send, withTimeout(1.seconds) { earlierSend() }.getOrThrow(), "The node takes long")
+        }
+
+        isNodeSlow = false
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).doSuspendableAnswer { awaitCancellation() }
+        val paid = withTimeout(1.seconds) { earlierSend() }.getOrThrow()
+        assertEquals(EarlierSend.Paid("bolt11"), paid, "Spark takes long")
+    }
+
+    @Test
     fun `an earlier send of an invoice from before a restore can't be told by its expiry`() = test {
         startNodeForTesting()
         whenever(lightningService.listPayments()).thenReturn(emptyList())
@@ -5165,6 +5209,30 @@ class LightningRepoTest : BaseUnitTest() {
 
         isShownUnsent = true
         assertNull(sut.earlierSend("bolt11", "hash").getOrThrow())
+    }
+
+    @Test
+    fun `an earlier send from before a restore that only spark's operators show is told`() = test {
+        val sparkService = mock<SparkService>()
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val restored = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = 1L, sparkRestoredAt = 200L)
+        whenever(cacheStore.data).thenReturn(flowOf(restored))
+        val invoice = lightningInvoice("bolt11").copy(timestampSeconds = 100uL, expirySeconds = 60uL)
+        whenever(coreService.decode("bolt11")).thenReturn(Scanner.Lightning(invoice))
+        sut = repoWith(cacheStore, sparkRepoOn(sparkService))
+        suspend fun earlierSend() = sut.earlierSend("bolt11", "hash")
+
+        whenever { sparkService.lightningSendStatus("bolt11") }.thenReturn(SparkPaymentStatus.PENDING)
+        assertEquals(EarlierSend.Pending("hash"), earlierSend().getOrThrow())
+        whenever { sparkService.lightningSendStatus("bolt11") }.thenReturn(SparkPaymentStatus.COMPLETED)
+        assertEquals(EarlierSend.Paid("hash"), earlierSend().getOrThrow())
+
+        whenever { sparkService.lightningSendStatus("bolt11") }.thenReturn(null)
+        assertNull(earlierSend().getOrThrow())
+        whenever { sparkService.lightningSendStatus("bolt11") }
+            .doSuspendableAnswer { throw AppError("operators unreachable") }
+        assertIs<SparkError.RestoredInvoiceUnverified>(earlierSend().exceptionOrNull())
     }
 
     @Test
@@ -5203,42 +5271,8 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val sending = CompletableDeferred<Payment>()
         whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { sending.await() }
-        val spark = SparkRepo(
-            bgDispatcher = testDispatcher,
-            sparkService = sparkService,
-            activityRepo = { mock() },
-            cacheStore = cacheStore,
-            pendingPaymentRepo = PendingPaymentRepo(),
-            clock = Clock.System,
-            coreService = { coreService },
-            settingsStore = settingsStore,
-            contactResolver = { mock() },
-            payoutChain = mock(),
-            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
-            nodeServiceFgState = NodeServiceFgState(),
-            connectionRecovery = connectionRecoveryFixture(settingsStore),
-        )
-        sut = LightningRepo(
-            bgDispatcher = testDispatcher,
-            lightningService = lightningService,
-            settingsStore = settingsStore,
-            coreService = coreService,
-            keychain = keychain,
-            lnurlService = lnurlService,
-            cacheStore = cacheStore,
-            preActivityMetadataRepo = preActivityMetadataRepo,
-            onchainSendAttemptStore = onchainSendAttemptStore,
-            connectivityRepo = connectivityRepo,
-            vssBackupClientLdk = vssBackupClientLdk,
-            vssClients = vssClients,
-            urlValidator = urlValidator,
-            electrumProbeService = electrumProbeService,
-            sparkRepo = spark,
-            profileRemovalStore = profileRemovalStore,
-            watchOnlyAccountsWork = watchOnlyAccountsWork,
-            nodeStopWork = nodeStopWork,
-            addressReservationRepo = { addressReservationRepo },
-        )
+        val spark = sparkRepoOn(sparkService)
+        sut = repoWith(cacheStore, spark)
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
         runCurrent()

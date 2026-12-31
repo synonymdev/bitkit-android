@@ -2891,7 +2891,7 @@ class SparkRepo @Inject constructor(
     /**
      * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when
      * created before the restore and not yet expired, or when its times are unknown, is refused with
-     * [SparkError.RestoredInvoiceUnverified] unless [isUnsentPerOperators].
+     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, see [isUnsent].
      */
     private suspend fun refuseUnverifiedRestoredInvoice(
         bolt11: String,
@@ -2903,22 +2903,23 @@ class SparkRepo @Inject constructor(
         val isHeld = sparkService.isSupported &&
             (invoiceCreatedAt ?: 0L) < restoredAt &&
             (invoiceExpiresAt == null || clock.now().epochSeconds < invoiceExpiresAt)
-        if (!isHeld || isUnsentPerOperators(bolt11, isFailedUnsent)) return
+        if (!isHeld) return
+        val status = runSuspendCatching {
+            if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
+            sparkService.lightningSendStatus(bolt11)
+        }.onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
+        if (status.isSuccess && isUnsent(bolt11, status.getOrNull(), isFailedUnsent)) return
         Logger.warn("Refused a send of a pre-restore invoice the Spark operators can't show unsent", context = TAG)
-        throw SparkError.RestoredInvoiceUnverified()
+        throw SparkError.RestoredInvoiceUnverified(status.getOrNull())
     }
 
     /**
-     * Whether the Spark operators confirm this wallet never sent [bolt11] over Lightning, and it can't have been paid
-     * by a direct Spark transfer, which they don't see: false when they show a send completed or pending, or can't be
-     * asked. A failed one counts as unsent when [isFailedUnsent], as they show it failed only once every attempt at the
-     * hash was returned.
+     * Whether [status] of the Spark operators confirms this wallet never sent [bolt11] over Lightning, and it can't
+     * have been paid by a direct Spark transfer, which they don't see: false when they show a send completed or
+     * pending. A failed one counts as unsent when [isFailedUnsent], as they show it failed only once every attempt at
+     * the hash was returned.
      */
-    private suspend fun isUnsentPerOperators(bolt11: String, isFailedUnsent: Boolean = true): Boolean {
-        if (!sparkService.isConnected) return false
-        val status = runSuspendCatching { sparkService.lightningSendStatus(bolt11) }
-            .onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
-            .getOrElse { return false }
+    private fun isUnsent(bolt11: String, status: PaymentStatus?, isFailedUnsent: Boolean): Boolean {
         if (status != null && (status != PaymentStatus.FAILED || !isFailedUnsent)) {
             Logger.info("Found a '$status' Spark operator send of the invoice", context = TAG)
             return false

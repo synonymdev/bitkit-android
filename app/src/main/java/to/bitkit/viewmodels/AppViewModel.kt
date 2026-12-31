@@ -8861,15 +8861,15 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Empties Send for the next payment. Without [startsPayment] none begins yet, so no rates are loaded and a payment
-     * being prepared goes on.
+     * Empties Send for the next payment. With [onlyIf] it only ends the last one: while that still holds, without
+     * loading rates, and a payment being prepared goes on.
      */
     suspend fun resetSendState(
         hardwareWalletId: String? = activeHardwareWalletId,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         payment: ContactPaymentContext? = null,
         selectedTags: ImmutableList<String> = persistentListOf(),
-        startsPayment: Boolean = true,
+        onlyIf: (() -> Boolean)? = null,
     ): Boolean {
         val request = payment?.request
         if (!canPrepareSend(walletGeneration)) return false
@@ -8877,11 +8877,13 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other opens while they
         // load.
-        if (hardwareWalletId != null && startsPayment) blocktankRepo.refreshInfo()
+        if (hardwareWalletId != null && onlyIf == null) blocktankRepo.refreshInfo()
         val rates = if (hardwareWalletId != null) knownFeeRates() else null
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
         if (!canPrepareSend(walletGeneration)) return false
-        if (payment == null && startsPayment) dropPaymentPreparation()
+        // Nothing suspends from here on, so no payment opened meanwhile is emptied.
+        if (onlyIf?.invoke() == false) return false
+        if (payment == null && onlyIf == null) dropPaymentPreparation()
         sendStateGeneration++
         endSendSession()
         cancelPreparedFeeReview()
@@ -9572,8 +9574,8 @@ class AppViewModel @Inject constructor(
         _sendUiState.update { it.copy(refusedByEarlierSend = null) }
         setSendEffect(SendEffect.ReturnToCodeEntry)
         viewModelScope.launch {
-            // Another payment opened meanwhile resets it itself
-            scanMutex.withLock { if (!isSendOver(state.session, visit)) resetSendState(startsPayment = false) }
+            // Another payment opened meanwhile empties it itself
+            scanMutex.withLock { resetSendState(onlyIf = { !isSendOver(state.session, visit) }) }
         }
     }
 
