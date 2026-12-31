@@ -10339,12 +10339,17 @@ class PaykitWalletRequestsTest {
     private fun payAgain(vararg attemptIds: String) =
         PaykitPayAgain(OWN_BYTES.toHex(), PAYER_BYTES.toHex(), attemptIds.toSet())
 
-    private suspend fun PaykitWalletRequests.payAgain(agreed: PaykitPayAgain): PaykitPayResult {
+    private suspend fun PaykitWalletRequests.payAgain(
+        asked: PaykitPayAgain,
+        isAgreed: Boolean = true,
+        plan: PaykitPaymentPlan = byHand,
+        destination: PaykitDestination = reviewed,
+    ): PaykitPayResult {
         val screen = object : PaykitPaymentScreen {
-            override val payAgain = agreed
+            override val payAgain = asked.copy(isAgreed = isAgreed)
             override fun isShown() = true
         }
-        return payContact(PAYER, byHand, reviewed, screen).result
+        return payContact(PAYER, plan, destination, screen).result
     }
 
     @Test
@@ -10384,15 +10389,60 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment the user agreed to goes out once the first failed, but not once that went through`() = runTest {
-        stubContactPayments(CompletableDeferred(pendingPayment()))
-        val sut = createSut(canPayWithoutRequest = true)
-        sut.journal.begin(contactAttempt().copy(state = PaykitMethodAttempt.State.PAID))
-        assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payAgain(payAgain("attempt")))
-        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+    fun `a payment the user was asked about first pays nothing once that went through, unlike once it failed`() =
+        runTest {
+            stubContactPayments(CompletableDeferred(pendingPayment()), CompletableDeferred(pendingPayment()))
+            val sut = createSut(canPayWithoutRequest = true)
+            val asked = payAgain("attempt")
+            sut.journal.begin(contactAttempt())
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(refused, sut.payAgain(asked, isAgreed = false))
+            assertEquals(PaykitContactHold.Open(asked), sut.contactHold(PAYER, asked))
+            assertNull(sut.contactHold(PAYER, asked.copy(isAgreed = true)))
 
-        sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
-        assertEquals(pendingPayment().payResult(), sut.payAgain(payAgain("attempt")))
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            for (isAgreed in listOf(true, false)) {
+                assertEquals(refused, sut.payAgain(asked, isAgreed), "$isAgreed")
+                assertEquals(PaykitContactHold.Over, sut.contactHold(PAYER, asked.copy(isAgreed = isAgreed)))
+            }
+            verify(wallet, never()).payWithoutRequest(any(), any(), any())
+            assertNull(sut.contactHold(PAYER), "A payment opened since then is one of its own")
+
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+            for (isAgreed in listOf(true, false)) {
+                assertEquals(pendingPayment().payResult(), sut.payAgain(asked, isAgreed), "$isAgreed")
+            }
+        }
+
+    @Test
+    fun `an earlier payment is looked at again right before the next one is handed over`() = runTest {
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val file = File(folder.root, "journal.json")
+        val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+        val changes = mapOf<String, suspend (PaykitMethodJournal) -> Unit>(
+            "paid" to { it.update("attempt") { paid -> paid.copy(state = PaykitMethodAttempt.State.PAID) } },
+            "another one" to { it.begin(contactAttempt().copy(attemptId = "second")) },
+            "unreadable" to { file.writeText("unreadable") },
+            "still open" to { },
+        )
+        for ((name, change) in changes) {
+            file.delete()
+            stubContactPayments(CompletableDeferred(pendingPayment()))
+            val invoice = CompletableDeferred<String>()
+            whenever { rails.invoice(any(), any(), anyOrNull()) }.doSuspendableAnswer { invoice.await() }
+            val sut = createSut(canPayWithoutRequest = true)
+            sut.journal.begin(contactAttempt())
+            val payment = async { sut.payAgain(payAgain("attempt"), plan = plan, destination = lnurl) }
+            runCurrent()
+
+            change(sut.journal)
+            invoice.complete("lnbcrt1")
+
+            val expected = if (name == "still open") pendingPayment().payResult() else refused
+            assertEquals(expected, payment.await(), name)
+        }
+        verify(wallet).payWithoutRequest(any(), any(), any())
     }
 
     @Test
