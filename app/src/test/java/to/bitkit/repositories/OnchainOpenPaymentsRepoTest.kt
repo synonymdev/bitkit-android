@@ -166,12 +166,20 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         entries += entry("xx")
         listed()
 
-        sut.markPaidOtherwise(listOf("aa"))
+        assertTrue(sut.markPaidOtherwise(listOf("aa")))
+        assertFalse(sut.markPaidOtherwise(listOf("aa")))
         assertEquals(listOf(true, false), sut.openPayments.value.map { it.isPaidOtherwise })
 
         sut = repo()
         listed()
         assertEquals(listOf(true, false), sut.openPayments.value.map { it.isPaidOtherwise })
+
+        // Taken back, as that payment was not made
+        assertTrue(sut.markPaidOtherwise(listOf("aa"), isPaidOtherwise = false))
+        assertEquals(listOf(false, false), sut.openPayments.value.map { it.isPaidOtherwise })
+        sut = repo()
+        listed()
+        assertEquals(listOf(false, false), sut.openPayments.value.map { it.isPaidOtherwise })
     }
 
     @Test

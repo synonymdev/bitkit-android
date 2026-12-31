@@ -321,18 +321,29 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         }
     }
 
-    /** Notes at the open payment with [txids] that the user made another payment instead. */
-    suspend fun markPaidOtherwise(txids: List<String>) = withContext(bgDispatcher) {
+    /**
+     * Notes at the open payment with [txids] whether the user made another payment instead. True when that was not
+     * noted so before.
+     */
+    suspend fun markPaidOtherwise(
+        txids: List<String>,
+        isPaidOtherwise: Boolean = true,
+    ): Boolean = withContext(bgDispatcher) {
         turn.withLock {
+            var isChanged = false
             cacheStore.update { data ->
-                val marked = data.openPayments.map { if (it.isOf(txids)) it.copy(isPaidOtherwise = true) else it }
+                isChanged = data.openPayments.any { it.isOf(txids) && it.isPaidOtherwise != isPaidOtherwise }
+                val marked = data.openPayments.map {
+                    if (it.isOf(txids)) it.copy(isPaidOtherwise = isPaidOtherwise) else it
+                }
                 data.copy(openPayments = marked)
             }
             _openPayments.update { payments ->
                 payments.map { payment ->
-                    if (payment.txids.any { it in txids }) payment.copy(isPaidOtherwise = true) else payment
+                    if (payment.txids.any { it in txids }) payment.copy(isPaidOtherwise = isPaidOtherwise) else payment
                 }
             }
+            isChanged
         }
     }
 

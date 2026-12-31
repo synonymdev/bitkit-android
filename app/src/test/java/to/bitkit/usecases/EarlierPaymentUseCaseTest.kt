@@ -279,13 +279,29 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         activity()
         open()
         val question = requireNotNull(sut.questionBefore(new()))
-        whenever(openPayments.markPaidOtherwise(any())).doSuspendableAnswer { error("disk") }
+        whenever(openPayments.markPaidOtherwise(any(), any())).doSuspendableAnswer { error("disk") }
         whenever(allowanceRepo.markManualOnly(any())).thenReturn(Result.failure(IllegalStateException("disk")))
 
-        sut.onPayAnyway(question, new())
+        assertFalse(sut.onPayAnyway(question, new()))
 
-        verify(openPayments).markPaidOtherwise(listOf("aa", "bb"))
+        verify(openPayments).markPaidOtherwise(listOf("aa", "bb"), true)
         verify(allowanceRepo).markManualOnly(request)
+    }
+
+    @Test
+    fun `the note of a payment that was not made goes again, and its request stays with the user`() = test {
+        activity()
+        open()
+        val question = requireNotNull(sut.questionBefore(new()))
+        whenever(allowanceRepo.markManualOnly(any())).thenReturn(Result.success(Unit))
+        for (isNew in listOf(true, false)) {
+            whenever(openPayments.markPaidOtherwise(any(), any())).thenReturn(isNew)
+            assertEquals(isNew, sut.onPayAnyway(question, new()))
+        }
+
+        sut.takeBackPayAnyway(question)
+        verify(openPayments).markPaidOtherwise(listOf("aa", "bb"), false)
+        verify(allowanceRepo, times(2)).markManualOnly(request)
     }
 
     @Test
@@ -444,7 +460,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         bumped()
         val question = requireNotNull(sut.questionBefore(new(), listOf(coin("11"))))
         sut.onPayAnyway(question, new())
-        verify(openPayments, never()).markPaidOtherwise(any())
+        verify(openPayments, never()).markPaidOtherwise(any(), any())
         verify(allowanceRepo).markManualOnly(request)
     }
     // endregion

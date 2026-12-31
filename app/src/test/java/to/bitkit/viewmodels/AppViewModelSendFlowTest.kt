@@ -1032,6 +1032,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever { quickPayRepo.canApply(any<ULong>()) }.thenReturn(Result.success(false))
         whenever { earlierPayment.isOpenTo(any()) }.thenReturn(false)
+        whenever { earlierPayment.onPayAnyway(any(), any()) }.thenReturn(true)
         whenever { earlierPayment.coinsToReplace(any()) }.thenReturn(emptyList())
         whenever { quickPayRepo.hasOpen(any()) }.thenReturn(false)
         whenever(quickPayRepo.unhandledFailures).thenReturn(quickPayUnhandledFailures)
@@ -22589,9 +22590,111 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyOnchainSendCount(1)
         verify(earlierPayment).onPayAnyway(eq(question), any())
+        verify(earlierPayment, never()).takeBackPayAnyway(any())
 
         sut.resetSendState()
         askedOnReview(question)
+    }
+
+    @Test
+    fun `the note of another payment goes again when that one ends before it is sent`() = test {
+        val question = earlierQuestion()
+        val refused = IllegalStateException("no fee rate")
+        // Nothing went out in the first two, the outcome of the third is open
+        val ends = listOf(
+            Triple(refused, false, true),
+            Triple(OnchainSendNotDispatchedError(refused), true, true),
+            Triple(refused, true, false),
+        )
+        for ((error, isAttempted, isTakenBack) in ends) {
+            clearInvocations(earlierPayment)
+            sut.resetSendState()
+            askedOnReview(question)
+            stubOnchainSend("bcrt1qasked", 1_000u, Result.failure(error), invokeBeforeSendAttempt = isAttempted)
+            sut.setSendEvent(SendEvent.PayAnyway)
+            advanceUntilIdle()
+            acceptWarnings()
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            verify(earlierPayment).onPayAnyway(eq(question), any())
+            verify(earlierPayment, times(if (isTakenBack) 1 else 0)).takeBackPayAnyway(question)
+        }
+    }
+
+    @Test
+    fun `a note that was there before stays when the payment ends before it is sent`() = test {
+        val question = earlierQuestion()
+        askedOnReview(question)
+        whenever(earlierPayment.onPayAnyway(any(), any())).thenReturn(false)
+        stubOnchainSend(
+            "bcrt1qasked",
+            1_000u,
+            Result.failure(IllegalStateException("no fee rate")),
+            invokeBeforeSendAttempt = false,
+        )
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+        acceptWarnings()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(earlierPayment).onPayAnyway(eq(question), any())
+        verify(earlierPayment, never()).takeBackPayAnyway(any())
+    }
+
+    @Test
+    fun `a hardware payment is noted when it goes out, and not any more when its time is over before`() = test {
+        val question = earlierQuestion()
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        sut.setIsAuthenticated(true)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qhardware",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                hardwareWalletId = "hardware-wallet",
+            ),
+        )
+        assertTrue(sut.asksAboutEarlierPayment())
+        assertTrue(sut.paysUsdtAnyway())
+        // Signing can be cancelled
+        verify(earlierPayment, never()).onPayAnyway(any(), any())
+
+        assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
+        verify(earlierPayment).onPayAnyway(eq(question), any())
+
+        sut.onHardwarePaymentDeadlineExpired(hasAttemptedBroadcast = true)
+        verify(earlierPayment, never()).takeBackPayAnyway(any())
+        sut.onHardwarePaymentDeadlineExpired(hasAttemptedBroadcast = false)
+        verify(earlierPayment).takeBackPayAnyway(question)
+    }
+
+    @Test
+    fun `the note of another payment goes again when a USDT payment ends before it is sent`() = test {
+        val question = earlierQuestion()
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        sut.setIsAuthenticated(true)
+        setActiveContactPaymentContext(testPublicKey)
+        setSendState(SendUiState(paykitUsesUsdt = true, paykitAmount = "5"))
+        assertTrue(sut.asksAboutEarlierPayment())
+        assertTrue(sut.paysUsdtAnyway())
+        whenever(paykitUsdtPayments.prepare(any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.failure(UsdtException.QuoteExpired()))
+        assertTrue(runCatching { sut.sendPaykitUsdt(mock()) }.isFailure)
+        verify(earlierPayment).takeBackPayAnyway(question)
+
+        // After the last check the outcome is open
+        clearInvocations(earlierPayment)
+        whenever(paykitUsdtPayments.prepare(any(), any(), anyOrNull(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(paykitUsdtPayments.send(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            Result.failure(IllegalStateException("timeout"))
+        }
+        assertTrue(runCatching { sut.sendPaykitUsdt(mock()) }.isFailure)
+        verify(earlierPayment).onPayAnyway(eq(question), any())
+        verify(earlierPayment, never()).takeBackPayAnyway(any())
     }
 
     @Test

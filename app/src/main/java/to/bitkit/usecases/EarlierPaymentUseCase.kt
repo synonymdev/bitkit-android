@@ -296,17 +296,29 @@ class EarlierPaymentUseCase @Inject constructor(
         }
     }
 
-    /** To be called once the user approved [new] instead, right before it is handed over. Nothing here stops it. */
-    suspend fun onPayAnyway(question: EarlierPaymentQuestion, new: NewPayment) {
+    /**
+     * To be called once the user approved [new] instead, right before it is handed over. Nothing here stops it. True
+     * when the note at the earlier payment is new: [takeBackPayAnyway] removes it when nothing was handed over.
+     */
+    suspend fun onPayAnyway(question: EarlierPaymentQuestion, new: NewPayment): Boolean {
         // A payment that replaces the earlier one is noted once it is prepared, see [onPrepared]
-        if (!question.isReplaced) {
+        val isNoted = !question.isReplaced && runSuspendCatching {
             Logger.info("Paying although an earlier payment can still go through", context = TAG)
-            runSuspendCatching { openPayments.markPaidOtherwise(question.txids) }
-                .onFailure { Logger.warn("Failed to note another payment: ${redacted(it)}", context = TAG) }
+            openPayments.markPaidOtherwise(question.txids)
+        }.onFailure {
+            Logger.warn("Failed to note another payment: ${redacted(it)}", context = TAG)
+        }.getOrDefault(false)
+        new.request?.let { request ->
+            paykitAllowanceRepo.markManualOnly(request)
+                .onFailure { Logger.warn("Failed to leave a request to the user: ${redacted(it)}", context = TAG) }
         }
-        val request = new.request ?: return
-        paykitAllowanceRepo.markManualOnly(request)
-            .onFailure { Logger.warn("Failed to leave a request to the user: ${redacted(it)}", context = TAG) }
+        return isNoted
+    }
+
+    /** Removes the note of [onPayAnyway], as the other payment was not made. Its request stays with the user. */
+    suspend fun takeBackPayAnyway(question: EarlierPaymentQuestion) {
+        runSuspendCatching { openPayments.markPaidOtherwise(question.txids, isPaidOtherwise = false) }
+            .onFailure { Logger.warn("Failed to take back a note: ${redacted(it)}", context = TAG) }
     }
 
     /** The activity of the payment [txid], null when there is none. */
