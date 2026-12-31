@@ -35,7 +35,6 @@ import to.bitkit.onchain.OnchainReadinessState
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainWalletPhase
-import to.bitkit.onchain.toReading
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
@@ -592,7 +591,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
         givenNode(beforeSync)
         whenever { lightningRepo.getSavingsReading() }
-            .thenReturn(beforeSync.toReading().onchain, afterSync.toReading().onchain, afterSync.toReading().onchain)
+            .thenReturn(beforeSync.toSavings(), afterSync.toSavings(), afterSync.toSavings())
         whenever(lightningRepo.walletTxids()).thenReturn(emptySet(), setOf("sweep-txid"))
 
         val balanceState = derive().getOrThrow()
@@ -994,10 +993,12 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
     private suspend fun derive(previous: BalanceState? = null) = sut(previous, node)
 
+    private fun BalanceDetails.toSavings() = OnchainBalance(totalOnchainBalanceSats, spendableOnchainBalanceSats)
+
     /** What the node tells, and savings of the same size. */
     private fun givenNode(balance: BalanceDetails) {
         node = balance
-        whenever { lightningRepo.getSavingsReading() }.thenReturn(balance.toReading().onchain)
+        whenever { lightningRepo.getSavingsReading() }.thenReturn(balance.toSavings())
     }
 
     private fun givenQuote(maximumSats: Result<ULong>) {

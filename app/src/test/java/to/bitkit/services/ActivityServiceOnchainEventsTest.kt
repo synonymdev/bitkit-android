@@ -19,8 +19,7 @@ import org.mockito.MockedStatic
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
-import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
@@ -55,8 +54,6 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
             mock(),
             cache,
             lightning,
-            mock(),
-            mock(),
             Provider { mock() },
         )
     }
@@ -320,7 +317,7 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
 
         assertEquals(empty, sut.getTransactionDetails(LONG_TXID))
 
-        verify(lightning, never()).getTransactionDetails(any(), any())
+        verifyNoInteractions(lightning)
     }
 
     @Test
@@ -331,6 +328,6 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
 
         assertEquals(stored, sut.getTransactionDetails(LONG_TXID))
 
-        verify(lightning, never()).getTransactionDetails(any(), any())
+        verifyNoInteractions(lightning)
     }
 }

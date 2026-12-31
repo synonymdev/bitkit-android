@@ -11955,12 +11955,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             receiveHandler = NotifyPaymentReceivedHandler(
                 ioDispatcher = testDispatcher,
                 activityRepo = activityRepo,
-                backupRepo = backupRepo,
-                migrationService = migrationService,
-                settingsStore = settingsStore,
-                clock = Clock.System,
                 receivedNotificationContent = mock(),
-                sparkRepo = mock(),
             ),
         )
     }

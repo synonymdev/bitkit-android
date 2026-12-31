@@ -5,6 +5,7 @@ import org.junit.Test
 import to.bitkit.data.SettingsData
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.models.SettingsBackupV1
 import to.bitkit.test.BaseUnitTest
 import java.io.ByteArrayInputStream
 import kotlin.test.assertEquals
@@ -35,5 +36,17 @@ class SettingsSerializerTest : BaseUnitTest() {
         )
 
         assertEquals(Env.electrumServerUrl, result.electrumServer)
+    }
+
+    @Test
+    fun `a file and a backup with the restore fields of a released version are read`() = test {
+        val stored = json.encodeToString(SettingsData(selectedCurrency = "EUR"))
+            .replaceFirst("{", "{\"pendingRestoreActivitySeenSince\":1700000000,\"restoreSyncedBlockHeight\":900,")
+
+        val file = SettingsSerializer.readFrom(ByteArrayInputStream(stored.encodeToByteArray()))
+        val backup = json.decodeFromString<SettingsBackupV1>("{\"createdAt\":1,\"settings\":$stored}")
+
+        assertEquals("EUR", file.selectedCurrency)
+        assertEquals("EUR", backup.settings.selectedCurrency)
     }
 }

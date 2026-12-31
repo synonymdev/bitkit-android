@@ -771,6 +771,48 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertEquals(setOf(OnchainAccount(AddressType.P2WPKH, 2u)), accounts.loaded)
     }
 
+    @Test
+    fun `a replaced account is unloaded and forgotten also when another account does not load`() = test {
+        val replaced = account().copy(id = "replaced", accountIndex = 5)
+        accounts.loaded += OnchainAccount(AddressType.P2WPKH, 5u)
+        accounts.errors["add 1"] = IllegalStateException("store busy")
+        val store = storeOf(account(), pendingRemoval = listOf(replaced))
+        val sut = repository(store, mock())
+
+        assertFailsWith<IllegalStateException> { sut.reconcileWithWallet() }
+
+        assertEquals(emptySet(), accounts.loaded.toSet())
+        verifyBlocking(store) { completeReconciliation(0) }
+    }
+
+    @Test
+    fun `the reconciliation waits for a change of the accounts and reads them after it`() = test {
+        val coordinator = WatchOnlyAccountLifecycleCoordinator()
+        var records = listOf(account())
+        val store = mock<WatchOnlyAccountStore>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = records)))
+        whenever(store.loadReconciliationState())
+            .thenAnswer { WatchOnlyAccountReconciliationState(records, emptyList()) }
+        val sut = repository(store, mock(), coordinator)
+        val release = CompletableDeferred<Unit>()
+        val change = launch {
+            coordinator.withLock {
+                release.await()
+                records = listOf(account().copy(isTrackingEnabled = false))
+            }
+        }
+        runCurrent()
+
+        val reconciliation = launch { sut.reconcileWithWallet() }
+        runCurrent()
+        assertFalse(reconciliation.isCompleted)
+        release.complete(Unit)
+        change.join()
+        reconciliation.join()
+
+        assertEquals(emptyList(), accounts.calls)
+    }
+
     private fun repository(
         store: WatchOnlyAccountStore,
         lightningService: LightningService,

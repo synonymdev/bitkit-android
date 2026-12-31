@@ -208,6 +208,18 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send is still built and handed over at its exact deadline`() = test {
+        val deadline = clock.instant
+        val core = prepared()
+        wallet.send = { _, _, _ -> core }
+
+        val send = sut.prepareSend(open, ADDRESS, 1_000uL, 3uL, null, deadline)
+
+        assertEquals(OnchainSendOutcome.Accepted(FIRST, feeSats = 141uL), send.broadcast())
+        verify(core).broadcast()
+    }
+
+    @Test
     fun `release frees a send that was never sent and never one that may have been`() = test {
         val unsent = prepared()
         sut.wrap(open, unsent, ADDRESS, deadline = null).release()

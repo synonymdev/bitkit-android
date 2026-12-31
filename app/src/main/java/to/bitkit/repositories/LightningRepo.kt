@@ -4055,9 +4055,6 @@ class LightningRepo @Inject constructor(
         return _lightningState.value.nodeLifecycleState.isRunning() && lightningService.canReceive()
     }
 
-    /** Whether the wallet's own events link a fee bump to what it replaced, so the app records nothing itself. */
-    val onchainEventsLinkReplacements: Boolean get() = onchainBackend.linksReplacements
-
     /**
      * A transaction of the send that is still unresolved is not boosted: Payment Pending has the retry, which
      * keeps the send's record.
@@ -4758,13 +4755,6 @@ sealed interface ProbeOutcome {
         val routeFeeMsat: ULong?,
     ) : ProbeOutcome
 }
-
-/**
- * The sync requested for a check proves a fresh view once it succeeds. Otherwise only a sync that finished later than
- * the one read before the request counts; one finished in the same second may predate it.
- */
-internal fun isOnchainSyncAfter(latest: ULong?, previous: ULong, requestedSyncSucceeded: Boolean = false): Boolean =
-    requestedSyncSucceeded || (latest ?: 0uL) > previous
 
 /** The Lightning rail a send went out on. */
 enum class LightningRail { Ldk, Spark }

@@ -24,7 +24,6 @@ import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
@@ -209,19 +208,6 @@ fun releaseOutbids(receipt: OnchainPreparedReceipt, attempt: OnchainSendAttempt)
     val fee = receipt.miningFeeSats ?: return false
     if (receipt.inputs.none { it in original }) return false
     return fee > attempt.highestCandidateFee
-}
-
-/**
- * The coin sets a release tries, smallest first: the original's coins alone, then with the wallet's other coins added
- * one at a time, largest first. Each set holds every spendable original coin, so no candidate can confirm, while a
- * small payment's coins alone may not cover the release's output and higher fee. Growing one coin at a time stops at
- * the first set that can pay, so dust coins join only when nothing smaller would.
- */
-fun releaseInputSets(spendable: List<OnchainUtxo>, original: Set<OnchainOutpoint>): List<List<OnchainUtxo>> {
-    val (originals, others) = spendable.partition { it.outpoint in original }
-    if (originals.isEmpty()) return emptyList()
-    val byValue = others.sortedByDescending { it.valueSats }
-    return (0..byValue.size).map { originals + byValue.take(it) }
 }
 
 /**

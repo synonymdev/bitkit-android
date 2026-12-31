@@ -5,7 +5,6 @@ import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
-import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.BtOrderState2
 import com.synonym.bitkitcore.CJitStateEnum
@@ -71,44 +70,29 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
-import org.lightningdevkit.ldknode.ChannelDetails
-import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
-import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
-import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
 import to.bitkit.ext.channelId
 import to.bitkit.ext.create
-import to.bitkit.ext.latestSpendingTxid
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.walletId
-import to.bitkit.models.ALL_ADDRESS_TYPES
-import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.Network
 import to.bitkit.models.WalletScope
-import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.msatFloorOf
-import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
-import to.bitkit.models.toSettingsString
-import to.bitkit.onchain.OnchainAccount
-import to.bitkit.onchain.OnchainAddress
-import to.bitkit.onchain.OnchainBackend
-import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPaidActivity
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainStoredTransaction
-import to.bitkit.onchain.toCoreDetails
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -123,16 +107,13 @@ import com.synonym.bitkitcore.applyOnchainWalletEvents as coreApplyOnchainWallet
 import com.synonym.bitkitcore.getLnurlInvoiceForPayData as coreGetLnurlInvoiceForPayData
 import com.synonym.bitkitcore.getTransactionDetails as getBitkitCoreTransactionDetails
 import com.synonym.bitkitcore.markActivityAsSeen as coreMarkActivityAsSeen
-import com.synonym.bitkitcore.recordRbfBoost as coreRecordRbfBoost
 
 // region Core
 
 @Singleton
 class CoreService @Inject constructor(
     private val lightningService: LightningService,
-    private val onchainBackend: OnchainBackend,
     private val cacheStore: CacheStore,
-    private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
     internal var walletIndex: Int = 0
@@ -143,8 +124,6 @@ class CoreService @Inject constructor(
             coreService = this,
             cacheStore = cacheStore,
             lightningService = lightningService,
-            onchainBackend = onchainBackend,
-            settingsStore = settingsStore,
             privatePaykitContactResolver = privatePaykitContactResolver,
         )
     }
@@ -403,27 +382,10 @@ private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
 private fun AppCacheData.isOnchainActivityDeleted(txid: String, walletId: String): Boolean =
     isActivityDeleted(txid, walletId) || isActivityDeleted(txid.chunked(2).reversed().joinToString(""), walletId)
 
-/**
- * Applies an on-chain confirmation state to the stored activity.
- *
- * A block time earlier than the first-seen [OnchainActivity.timestamp] moves the timestamp down to it,
- * so `confirmTimestamp >= timestamp` holds as bitkit-core requires.
- */
-internal fun OnchainActivity.withConfirmation(
-    isConfirmed: Boolean,
-    confirmTimestamp: ULong?,
-): OnchainActivity = copy(
-    confirmed = isConfirmed,
-    confirmTimestamp = confirmTimestamp,
-    timestamp = if (confirmTimestamp != null && confirmTimestamp < timestamp) confirmTimestamp else timestamp,
-)
-
 class ActivityService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
     private val cacheStore: CacheStore,
     private val lightningService: LightningService,
-    private val onchainBackend: OnchainBackend,
-    private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
     private val defaultWalletId = WalletScope.default
@@ -480,18 +442,6 @@ class ActivityService(
     suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         upsertActivity(activity)
-    }
-
-    suspend fun recordRbfBoost(
-        originalActivityId: String,
-        replacementTxId: String,
-        feeRate: ULong,
-        walletId: String = defaultWalletId,
-    ) = ServiceQueue.CORE.background {
-        val original = getActivityById(walletId, originalActivityId) as? Activity.Onchain
-        if (original?.v1?.confirmed == true) throw RbfOriginalConfirmed()
-        invalidatePaykitContactBackfill()
-        coreRecordRbfBoost(walletId, originalActivityId, replacementTxId, feeRate)
     }
 
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {
@@ -1355,468 +1305,6 @@ class ActivityService(
             true
         }
 
-    /**
-     * Check pre-activity metadata for addresses in the transaction
-     * Returns the first address found in pre-activity metadata that matches a transaction output
-     */
-    private suspend fun fetchTransactionDetails(txid: String): BitkitCoreTransactionDetails? = runCatching {
-        ServiceQueue.CORE.background {
-            getBitkitCoreTransactionDetails(walletId = defaultWalletId, txId = txid)
-        }
-    }.onFailure {
-        Logger.warn("Failed to fetch stored transaction details", it, context = TAG)
-    }.getOrNull()
-
-    private suspend fun findAddressInPreActivityMetadata(details: BitkitCoreTransactionDetails): String? {
-        val selectedType = settingsStore.data.first().selectedAddressType
-        val outputsByPriority = details.outputs.sortedBy { output ->
-            val address = output.scriptpubkeyAddress ?: return@sortedBy Int.MAX_VALUE
-            val typeStr = address.addressTypeFromAddress() ?: return@sortedBy Int.MAX_VALUE
-            if (typeStr == selectedType) 0 else 1
-        }
-        for (output in outputsByPriority) {
-            val address = output.scriptpubkeyAddress ?: continue
-            val metadata = coreService.activity.getPreActivityMetadata(
-                searchKey = address,
-                searchByAddress = true
-            )
-            if (metadata != null && metadata.isReceive) {
-                return address
-            }
-        }
-        return null
-    }
-
-    private suspend fun resolveAddressForInboundPayment(
-        kind: PaymentKind.Onchain,
-        payment: PaymentDetails,
-        details: BitkitCoreTransactionDetails?,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ): String? {
-        if (payment.direction != PaymentDirection.INBOUND) return null
-
-        if (details == null) {
-            Logger.verbose(
-                "Skipped address resolution because transaction details are unavailable for '${kind.txid}'",
-                context = TAG,
-            )
-            return null
-        }
-
-        val currentWalletAddress = cacheStore.data.first().onchainAddress
-        val selectedAddressType = settingsStore.data.first().selectedAddressType.toAddressType() ?: DEFAULT_ADDRESS_TYPE
-
-        return findAddressInPreActivityMetadata(details)
-            ?: searchReceivingAddressWithLdk(
-                details = details,
-                value = payment.amountSats ?: 0u,
-                currentWalletAddress = currentWalletAddress,
-                selectedAddressType = selectedAddressType,
-            )
-            ?: findPrivateReservedAddress(details, receipt)
-    }
-
-    private suspend fun findPrivateReservedAddress(
-        details: BitkitCoreTransactionDetails,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ): String? {
-        for (output in details.outputs) {
-            val address = output.scriptpubkeyAddress ?: continue
-            if (receipt.isReservedReceiveAddress(address)) return address
-        }
-        return null
-    }
-
-    private suspend fun searchReceivingAddressWithLdk(
-        details: BitkitCoreTransactionDetails,
-        value: ULong,
-        currentWalletAddress: String,
-        selectedAddressType: AddressType,
-    ): String? {
-        if (currentWalletAddress.isNotBlank() && matchesTransaction(details, currentWalletAddress)) {
-            return currentWalletAddress
-        }
-
-        val accounts = runSuspendCatching { onchainBackend.accounts() }
-            .onFailure { Logger.warn("Failed to list onchain wallet accounts", it, context = TAG) }
-            .getOrNull()
-        val loadedPrimaryTypes = accounts?.filter { it.accountIndex == 0u }
-            ?.map { it.addressType }?.toSet()
-        val primaryTypes = prioritizedAddressTypes(selectedAddressType)
-            .filter { loadedPrimaryTypes == null || it in loadedPrimaryTypes }
-
-        for (isChange in listOf(false, true)) {
-            for (addressType in primaryTypes) {
-                searchReceivingAddressForType(
-                    details = details,
-                    value = value,
-                    currentWalletAddress = currentWalletAddress,
-                    addressType = addressType,
-                    isChange = isChange,
-                )?.let { return it }
-            }
-        }
-
-        val companionAccounts = accounts.orEmpty().filter { it.accountIndex != 0u }
-        for (isChange in listOf(false, true)) {
-            for (account in companionAccounts) {
-                searchReceivingAddressForType(
-                    details = details,
-                    value = value,
-                    currentWalletAddress = "",
-                    addressType = account.addressType,
-                    isChange = isChange,
-                    accountIndex = account.accountIndex,
-                )?.let { return it }
-            }
-        }
-
-        return null
-    }
-
-    private suspend fun searchReceivingAddressForType(
-        details: BitkitCoreTransactionDetails,
-        value: ULong,
-        currentWalletAddress: String,
-        addressType: AddressType,
-        isChange: Boolean,
-        accountIndex: UInt = 0u,
-    ): String? {
-        val addressTypeKey = addressType.toSettingsString().let {
-            if (accountIndex == 0u) it else "$it:account:$accountIndex"
-        }
-        val endIndex = addressSearchEndIndex(lastUsedAddressSearchIndex(addressTypeKey, isChange))
-
-        var index = 0
-        var currentAddressBatch: Int? = null
-        while (index < endIndex) {
-            val count = minOf(ADDRESS_SEARCH_BATCH_SIZE, endIndex - index)
-            val addressInfos = fetchAddressSearchBatch(
-                addressType, isChange, index, count, accountIndex,
-            ) ?: return null
-            val addresses = addressInfos.map { it.address }
-
-            if (
-                currentWalletAddress.isNotBlank() &&
-                currentAddressBatch == null &&
-                currentWalletAddress in addresses
-            ) {
-                currentAddressBatch = index
-            }
-
-            findAddressSearchMatch(details, value, addresses)?.let {
-                val matchedIndex = addressInfos.first { info -> info.address == it }.index.toInt()
-                saveLastUsedAddressSearchIndex(addressTypeKey, isChange, matchedIndex)
-                return it
-            }
-
-            if (shouldStopAfterCurrentAddressBatch(currentAddressBatch, index)) return null
-
-            index += count
-        }
-
-        return null
-    }
-
-    private suspend fun fetchAddressSearchBatch(
-        addressType: AddressType,
-        isChange: Boolean,
-        index: Int,
-        count: Int,
-        accountIndex: UInt,
-    ): List<OnchainAddress>? {
-        val scope = if (isChange) "change" else "receive"
-        return runSuspendCatching {
-            onchainBackend.addresses(
-                account = OnchainAccount(addressType, accountIndex),
-                keychain = if (isChange) OnchainKeychain.CHANGE else OnchainKeychain.RECEIVE,
-                start = index.toUInt(),
-                count = count.toUInt(),
-            )
-        }.onFailure {
-            Logger.warn(
-                "Skipping '$scope' address search batch '$index'",
-                it,
-                context = TAG,
-            )
-        }.getOrNull()
-    }
-
-    private fun findAddressSearchMatch(
-        details: BitkitCoreTransactionDetails,
-        value: ULong,
-        addresses: List<String>,
-    ): String? {
-        val exactAddress = details.outputs
-            .firstOrNull { it.value.toULong() == value }
-            ?.scriptpubkeyAddress
-        if (exactAddress != null && exactAddress in addresses) {
-            return exactAddress
-        }
-
-        return addresses.firstOrNull { matchesTransaction(details, it) }
-    }
-
-    private fun matchesTransaction(details: BitkitCoreTransactionDetails, address: String): Boolean {
-        return details.outputs.any { it.scriptpubkeyAddress == address }
-    }
-
-    private fun addressSearchEndIndex(lastUsed: Int?): Int {
-        return lastUsed?.let {
-            if (it > Int.MAX_VALUE - ADDRESS_SEARCH_WINDOW - 1) Int.MAX_VALUE else it + ADDRESS_SEARCH_WINDOW + 1
-        } ?: ADDRESS_SEARCH_WINDOW
-    }
-
-    private fun shouldStopAfterCurrentAddressBatch(currentAddressBatch: Int?, index: Int): Boolean {
-        val found = currentAddressBatch ?: return false
-        val stopIndex = if (found > Int.MAX_VALUE - ADDRESS_SEARCH_BATCH_SIZE) {
-            Int.MAX_VALUE
-        } else {
-            found + ADDRESS_SEARCH_BATCH_SIZE
-        }
-        return index >= stopIndex
-    }
-
-    private suspend fun lastUsedAddressSearchIndex(addressTypeKey: String, isChange: Boolean): Int? {
-        val cache = cacheStore.data.first()
-        return if (isChange) {
-            cache.addressSearchLastUsedChangeIndexes[addressTypeKey]
-        } else {
-            cache.addressSearchLastUsedReceiveIndexes[addressTypeKey]
-        }
-    }
-
-    private suspend fun saveLastUsedAddressSearchIndex(
-        addressTypeKey: String,
-        isChange: Boolean,
-        index: Int,
-    ) {
-        cacheStore.update {
-            if (isChange) {
-                val updatedIndexes = it.addressSearchLastUsedChangeIndexes + (addressTypeKey to index)
-                it.copy(
-                    addressSearchLastUsedChangeIndexes = updatedIndexes,
-                )
-            } else {
-                val updatedIndexes = it.addressSearchLastUsedReceiveIndexes + (addressTypeKey to index)
-                it.copy(
-                    addressSearchLastUsedReceiveIndexes = updatedIndexes,
-                )
-            }
-        }
-    }
-
-    private fun prioritizedAddressTypes(selectedAddressType: AddressType): List<AddressType> {
-        return listOf(selectedAddressType) + ALL_ADDRESS_TYPES.filter { it != selectedAddressType }
-    }
-
-    private data class ConfirmationData(
-        val isConfirmed: Boolean,
-        val confirmedTimestamp: ULong?,
-        val timestamp: ULong,
-    )
-
-    private fun getConfirmationStatus(
-        kind: PaymentKind.Onchain,
-        timestamp: ULong,
-    ): ConfirmationData {
-        var isConfirmed = false
-        var blockTimestamp: ULong? = null
-
-        val status = kind.status
-        if (status is ConfirmationStatus.Confirmed) {
-            isConfirmed = true
-            blockTimestamp = status.timestamp
-        }
-
-        return ConfirmationData(isConfirmed, blockTimestamp, timestamp)
-    }
-
-    private fun buildUpdatedOnchainActivity(
-        existingActivity: Activity.Onchain,
-        confirmationData: ConfirmationData,
-        ldkValue: ULong,
-        ldkFeeMsat: ULong,
-        resolvedAddress: String?,
-        contact: String?,
-        channelId: String? = null,
-    ): OnchainActivity {
-        var preservedIsTransfer = existingActivity.v1.isTransfer
-        var preservedChannelId = existingActivity.v1.channelId
-
-        if ((preservedChannelId == null || !preservedIsTransfer) && channelId != null) {
-            preservedChannelId = channelId
-            preservedIsTransfer = true
-        }
-
-        val finalDoesExist = if (confirmationData.isConfirmed) true else existingActivity.v1.doesExist
-
-        val preservedValue = if (existingActivity.v1.value > ldkValue) {
-            existingActivity.v1.value
-        } else {
-            ldkValue
-        }
-
-        val ldkFeeSats = msatFloorOf(ldkFeeMsat)
-        val updatedFee = if (existingActivity.v1.fee == 0uL && ldkFeeSats > 0uL) ldkFeeSats else existingActivity.v1.fee
-
-        val updatedOnChain = existingActivity.v1.withConfirmation(
-            isConfirmed = confirmationData.isConfirmed,
-            confirmTimestamp = confirmationData.confirmedTimestamp,
-        ).copy(
-            doesExist = finalDoesExist,
-            updatedAt = confirmationData.timestamp,
-            isTransfer = preservedIsTransfer,
-            channelId = preservedChannelId,
-            address = resolvedAddress ?: existingActivity.v1.address,
-            contact = contact ?: existingActivity.v1.contact,
-            value = preservedValue,
-            fee = updatedFee,
-        )
-
-        return updatedOnChain
-    }
-
-    private fun buildNewOnchainActivity(
-        payment: PaymentDetails,
-        kind: PaymentKind.Onchain,
-        confirmationData: ConfirmationData,
-        resolvedAddress: String?,
-        contact: String?,
-        channelId: String? = null,
-    ): OnchainActivity {
-        val isTransfer = channelId != null
-        val paymentTimestamp = confirmationData.timestamp
-        val blockTimestamp = confirmationData.confirmedTimestamp
-
-        val activityTimestamp = if (blockTimestamp != null && blockTimestamp < paymentTimestamp) {
-            blockTimestamp
-        } else {
-            paymentTimestamp
-        }
-
-        return OnchainActivity.create(
-            id = payment.id,
-            txType = payment.direction.toPaymentType(),
-            txId = kind.txid,
-            value = payment.amountSats ?: 0u,
-            fee = msatFloorOf(payment.feePaidMsat ?: 0u),
-            address = resolvedAddress ?: "Loading...",
-            timestamp = activityTimestamp,
-            confirmed = confirmationData.isConfirmed,
-            isTransfer = isTransfer,
-            confirmTimestamp = blockTimestamp,
-            channelId = channelId,
-            contact = contact,
-            seenAt = null,
-        )
-    }
-
-    private suspend fun processOnchainPayment(
-        kind: PaymentKind.Onchain,
-        payment: PaymentDetails,
-        forceUpdate: Boolean,
-        channelId: String? = null,
-        transactionDetails: BitkitCoreTransactionDetails? = null,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ) {
-        receipt.requireCurrent()
-        val timestamp = payment.latestUpdateTimestamp
-        val confirmationData = getConfirmationStatus(kind, timestamp)
-
-        var resolvedChannelId = channelId
-
-        // Check if this transaction is a channel transfer
-        if (resolvedChannelId == null) {
-            val foundChannelId = findChannelForTransaction(
-                txid = kind.txid,
-                direction = payment.direction,
-                transactionDetails = transactionDetails
-            )
-            if (foundChannelId != null) {
-                resolvedChannelId = foundChannelId
-            }
-        }
-
-        val details = transactionDetails ?: payment.takeIf { it.direction == PaymentDirection.INBOUND }
-            ?.let { fetchTransactionDetails(kind.txid) }
-        val resolvedAddress = resolveAddressForInboundPayment(kind, payment, details, receipt)
-        val resolvedContact = if (
-            payment.direction == PaymentDirection.INBOUND && payment.status != PaymentStatus.FAILED &&
-            !details?.outputs.isNullOrEmpty()
-        ) {
-            val contactCache = cacheStore.data.first()
-            val snapshot =
-                (getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Onchain)?.v1
-                    ?: getActivityByTxId(walletId = defaultWalletId, txId = kind.txid)
-            if (
-                snapshot?.contact != null ||
-                contactCache.isContactDetached(snapshot?.id ?: payment.id, defaultWalletId)
-            ) {
-                null
-            } else {
-                receipt.contactForAddresses(
-                    receivingAddress = resolvedAddress,
-                    addresses = details.outputs.mapNotNull { it.scriptpubkeyAddress },
-                )
-            }
-        } else {
-            null
-        }
-
-        receipt.requireCurrent()
-        val cache = cacheStore.data.first()
-        receipt.commit {
-            val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)
-                ?: getActivityByTxId(walletId = defaultWalletId, txId = kind.txid)?.let { Activity.Onchain(it) }
-            val existingOnchainActivity = existingActivity as? Activity.Onchain
-            if (existingOnchainActivity != null &&
-                (existingOnchainActivity.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
-                !(existingOnchainActivity.v1.contact == null && payment.direction == PaymentDirection.INBOUND)
-            ) {
-                return@commit
-            }
-            val activityId = existingOnchainActivity?.v1?.id ?: payment.id
-            val contact = existingOnchainActivity?.v1?.contact ?: resolvedContact.takeUnless {
-                cache.isContactDetached(activityId, defaultWalletId)
-            }
-
-            val ldkValue = payment.amountSats ?: 0u
-            val onChain = if (existingOnchainActivity != null) {
-                buildUpdatedOnchainActivity(
-                    existingActivity = existingOnchainActivity,
-                    confirmationData = confirmationData,
-                    ldkValue = ldkValue,
-                    ldkFeeMsat = payment.feePaidMsat ?: 0u,
-                    resolvedAddress = resolvedAddress,
-                    contact = contact,
-                    channelId = resolvedChannelId,
-                )
-            } else {
-                buildNewOnchainActivity(
-                    payment = payment,
-                    kind = kind,
-                    confirmationData = confirmationData,
-                    resolvedAddress = resolvedAddress,
-                    contact = contact,
-                    channelId = resolvedChannelId,
-                )
-            }
-
-            if (cache.isActivityDeleted(onChain.id, onChain.walletId) && !forceUpdate) {
-                Logger.verbose("Activity ${onChain.id} was already deleted, skipping", context = TAG)
-                return@commit
-            }
-
-            if (existingActivity != Activity.Onchain(onChain)) paykitActivityRevision++
-            if (existingActivity is Activity.Onchain) {
-                upsertOnchainActivityPreservingFeeRate(onChain)
-            } else {
-                upsertActivity(Activity.Onchain(onChain))
-            }
-        }
-    }
-
     private fun PaymentDirection.toPaymentType(): PaymentType =
         if (this == PaymentDirection.OUTBOUND) PaymentType.SENT else PaymentType.RECEIVED
 
@@ -2004,76 +1492,6 @@ class ActivityService(
             check(restored.fee == fee && restored.feeRate == feeRate)
         }
 
-    suspend fun handleOnchainTransactionReceived(txid: String, details: TransactionDetails) =
-        withReceiptOperation { receipt ->
-            ServiceQueue.CORE.background {
-                receipt.requireCurrent()
-                runSuspendCatching {
-                    val coreDetails = details.toCoreDetails(txid)
-                    invalidatePaykitContactBackfill()
-                    receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
-
-                    val payments = lightningService.listPayments() ?: run {
-                        Logger.warn("No payments available for transaction", context = TAG)
-                        return@runSuspendCatching
-                    }
-
-                    val payment = payments.firstOrNull { payment ->
-                        (payment.kind as? PaymentKind.Onchain)?.txid == txid
-                    } ?: run {
-                        Logger.warn("Payment not found for transaction", context = TAG)
-                        return@runSuspendCatching
-                    }
-
-                    processOnchainPayment(
-                        kind = payment.kind as PaymentKind.Onchain,
-                        payment = payment,
-                        forceUpdate = false,
-                        channelId = null,
-                        transactionDetails = coreDetails,
-                        receipt = receipt,
-                    )
-                }.onFailure { e ->
-                    Logger.error("Error handling onchain transaction received", e, context = TAG)
-                }
-            }
-        }
-
-    suspend fun handleOnchainTransactionConfirmed(txid: String, details: TransactionDetails) =
-        withReceiptOperation { receipt ->
-            ServiceQueue.CORE.background {
-                receipt.requireCurrent()
-                runSuspendCatching {
-                    val coreDetails = details.toCoreDetails(txid)
-                    invalidatePaykitContactBackfill()
-                    receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
-
-                    val payments = lightningService.listPayments() ?: run {
-                        Logger.warn("No payments available for transaction", context = TAG)
-                        return@runSuspendCatching
-                    }
-
-                    val payment = payments.firstOrNull { payment ->
-                        (payment.kind as? PaymentKind.Onchain)?.txid == txid
-                    } ?: run {
-                        Logger.warn("Payment not found for transaction", context = TAG)
-                        return@runSuspendCatching
-                    }
-
-                    processOnchainPayment(
-                        kind = payment.kind as PaymentKind.Onchain,
-                        payment = payment,
-                        forceUpdate = false,
-                        channelId = null,
-                        transactionDetails = coreDetails,
-                        receipt = receipt,
-                    )
-                }.onFailure { e ->
-                    Logger.error("Error handling onchain transaction confirmed", e, context = TAG)
-                }
-            }
-        }
-
     suspend fun publishRbfBoost(originalTxId: String, replacementTxId: String): Activity.Onchain =
         withReceiptOperation { receipt ->
             ServiceQueue.CORE.background {
@@ -2107,36 +1525,6 @@ class ActivityService(
             }
         }
 
-    suspend fun handleOnchainTransactionReplaced(txid: String, conflicts: List<String>) =
-        withReceiptOperation { receipt ->
-            ServiceQueue.CORE.background {
-                receipt.requireCurrent()
-                runSuspendCatching {
-                    receipt.commit { markReplacedActivity(getActivityByTxId(defaultWalletId, txid), conflicts) }
-                    for (conflictTxid in conflicts) {
-                        runSuspendCatching {
-                            getOrCreateReplacementActivity(conflictTxid, receipt) ?: return@runSuspendCatching
-                            val cache = cacheStore.data.first()
-                            receipt.commit {
-                                val replacedActivity = getActivityByTxId(defaultWalletId, txid)
-                                val replacement = getActivityByTxId(defaultWalletId, conflictTxid) ?: return@commit
-                                updateReplacementActivity(
-                                    txid,
-                                    replacement,
-                                    replacedActivity,
-                                    cache.isContactDetached(replacement.id, defaultWalletId),
-                                )
-                            }
-                        }.onFailure {
-                            Logger.error("Failed to handle replacement", it, context = TAG)
-                        }
-                    }
-                }.onFailure {
-                    Logger.error("Failed to handle replacement", it, context = TAG)
-                }
-            }
-        }
-
     private fun markReplacedActivity(
         replacedActivity: OnchainActivity?,
         conflicts: List<String>,
@@ -2164,25 +1552,6 @@ class ActivityService(
         }
     }
 
-    private suspend fun getOrCreateReplacementActivity(
-        conflictTxid: String,
-        receipt: PrivatePaykitContactResolver.Receipt,
-    ): OnchainActivity? {
-        receipt.requireCurrent()
-        getActivityByTxId(defaultWalletId, conflictTxid)?.let { return it }
-        val payment = lightningService.listPayments()?.firstOrNull {
-            (it.kind as? PaymentKind.Onchain)?.txid == conflictTxid
-        } ?: return null
-        processOnchainPayment(
-            kind = payment.kind as PaymentKind.Onchain,
-            payment = payment,
-            forceUpdate = false,
-            channelId = null,
-            receipt = receipt,
-        )
-        return getActivityByTxId(defaultWalletId, conflictTxid)
-    }
-
     private fun updateReplacementActivity(
         txid: String,
         replacementActivity: OnchainActivity,
@@ -2206,104 +1575,6 @@ class ActivityService(
         upsertOnchainActivityPreservingFeeRate(updated.v1)
         Logger.info("Updated replacement with boostTxId", context = TAG)
         return updated
-    }
-
-    suspend fun handleOnchainTransactionReorged(txid: String) {
-        ServiceQueue.CORE.background {
-            runCatching {
-                val onchain = getOnchainActivityByTxId(txid) ?: run {
-                    Logger.warn("Activity not found for reorged transaction", context = TAG)
-                    return@background
-                }
-
-                val updatedActivity = onchain.copy(
-                    confirmed = false,
-                    confirmTimestamp = null,
-                    updatedAt = System.currentTimeMillis().toULong() / 1000u
-                )
-
-                invalidatePaykitContactBackfill()
-                upsertOnchainActivityPreservingFeeRate(updatedActivity)
-            }.onFailure { e ->
-                Logger.error("Error handling onchain transaction reorged", e, context = TAG)
-            }
-        }
-    }
-
-    suspend fun handleOnchainTransactionEvicted(txid: String) {
-        ServiceQueue.CORE.background {
-            runCatching {
-                val onchain = getOnchainActivityByTxId(txid) ?: run {
-                    Logger.warn("Activity not found for evicted transaction", context = TAG)
-                    return@background
-                }
-
-                val updatedActivity = onchain.copy(
-                    doesExist = false,
-                    updatedAt = System.currentTimeMillis().toULong() / 1000u
-                )
-
-                invalidatePaykitContactBackfill()
-                upsertOnchainActivityPreservingFeeRate(updatedActivity)
-            }.onFailure { e ->
-                Logger.error("Error handling onchain transaction evicted", e, context = TAG)
-            }
-        }
-    }
-
-    suspend fun shouldShowReceivedSheet(txid: String, value: ULong): Boolean {
-        return ServiceQueue.CORE.background {
-            if (value == 0uL) {
-                return@background false
-            }
-
-            if (findClosedChannelForTransaction(txid, null) != null) {
-                return@background false
-            }
-
-            runCatching {
-                val onchain = getOnchainActivityByTxId(txid) ?: return@background true
-
-                if (onchain.isTransfer) {
-                    Logger.info("Skipping received sheet for transfer transaction", context = TAG)
-                    return@background false
-                }
-
-                if (onchain.channelId != null) {
-                    Logger.info("Skipping received sheet for channel transaction", context = TAG)
-                    return@background false
-                }
-
-                // Check if activity has already been seen
-                if (onchain.seenAt != null) {
-                    Logger.info(
-                        "Skipping received sheet for transaction - already seen at ${onchain.seenAt}",
-                        context = TAG
-                    )
-                    return@background false
-                }
-
-                if (onchain.boostTxIds.isEmpty()) {
-                    return@background true
-                }
-
-                for (replacedTxid in onchain.boostTxIds) {
-                    val replaced = getOnchainActivityByTxId(replacedTxid)
-                    if (replaced != null && replaced.value == value) {
-                        Logger.info(
-                            "Skipping received sheet for replacement transaction " +
-                                "with same value as replaced transaction",
-                            context = TAG
-                        )
-                        return@background false
-                    }
-                }
-            }.onFailure { e ->
-                Logger.error("Failed to check existing activities for replacement", e, context = TAG)
-            }
-
-            return@background true
-        }
     }
 
     suspend fun isActivitySeen(
@@ -2330,20 +1601,6 @@ class ActivityService(
         val timestamp = seenAt ?: nowTimestamp().epochSecond.toULong()
         coreMarkActivityAsSeen(walletId = walletId, activityId = activityId, seenAt = timestamp)
         Logger.info("Marked activity as seen at $timestamp", context = TAG)
-    }
-
-    suspend fun markOnchainActivityAsSeen(
-        txid: String,
-        walletId: String = defaultWalletId,
-        seenAt: ULong? = null,
-    ) {
-        val activity = ServiceQueue.CORE.background {
-            getOnchainActivityByTxId(txid, walletId)
-        } ?: run {
-            Logger.warn("Cannot mark onchain activity as seen - activity not found", context = TAG)
-            return
-        }
-        markActivityAsSeen(activity.id, walletId = activity.walletId, seenAt = seenAt)
     }
 
     /**
@@ -2438,118 +1695,8 @@ class ActivityService(
         }
     }
 
-    private suspend fun findChannelForTransaction(
-        txid: String,
-        direction: PaymentDirection,
-        transactionDetails: BitkitCoreTransactionDetails? = null,
-    ): String? {
-        return when (direction) {
-            PaymentDirection.INBOUND -> {
-                // Check if this transaction is a channel close by checking if it spends
-                // a closed channel's funding UTXO
-                findClosedChannelForTransaction(txid, transactionDetails)
-            }
-
-            PaymentDirection.OUTBOUND -> {
-                // Check if this transaction is a channel open by checking if it's
-                // the funding transaction for an open channel
-                findOpenChannelForTransaction(txid)
-            }
-        }
-    }
-
-    private suspend fun findOpenChannelForTransaction(txid: String): String? {
-        val channels = lightningService.channels ?: return null
-        if (channels.isEmpty()) return null
-
-        // First, check if the transaction matches any channel's funding transaction directly
-        val directMatch = channels.firstOrNull { channel ->
-            channel.fundingTxo?.txid == txid
-        }
-        if (directMatch != null) {
-            return directMatch.channelId
-        }
-
-        // If no direct match, check Blocktank orders for payment transactions
-        return findChannelFromBlocktankOrders(txid, channels)
-    }
-
-    private suspend fun findChannelFromBlocktankOrders(
-        txid: String,
-        channels: List<ChannelDetails>,
-    ): String? {
-        return runCatching {
-            val blocktank = coreService.blocktank
-            val orders = blocktank.orders(orderIds = null, filter = null)
-            val matchingOrder = orders.firstOrNull { order ->
-                order.payment?.onchain?.transactions?.any { transaction -> transaction.txId == txid } == true
-            } ?: return null
-
-            val orderChannel = matchingOrder.channel ?: return null
-            channels.firstOrNull { channel ->
-                channel.fundingTxo?.txid == orderChannel.fundingTx.id
-            }?.channelId
-        }.onFailure { e ->
-            Logger.warn("Failed to fetch Blocktank orders: $e", context = TAG)
-        }.getOrNull()
-    }
-
-    suspend fun findClosedChannelForTransaction(
-        txid: String,
-        transactionDetails: BitkitCoreTransactionDetails? = null,
-    ): String? {
-        return runCatching {
-            // Check if this transaction is a pending sweep from a channel closure
-            val pendingSweeps = lightningService.balances?.pendingBalancesFromChannelClosures
-            val matchingSweep = pendingSweeps?.firstOrNull { it.latestSpendingTxid() == txid }
-            if (matchingSweep != null) return matchingSweep.channelId()
-
-            val closedChannelsList = closedChannels(SortDirection.DESC)
-            if (closedChannelsList.isEmpty()) return null
-
-            // Use provided transaction details if available, otherwise fetch from bitkitcore
-            val details = transactionDetails ?: fetchTransactionDetails(txid) ?: run {
-                Logger.warn("Transaction details not available", context = TAG)
-                return null
-            }
-
-            // Check if any input spends a closed channel's funding UTXO (commitment tx)
-            findChannelByFundingUtxo(details, closedChannelsList)
-                // Check if any input's parent transaction is a channel-related activity
-                // (e.g., sweep tx spending from commitment tx)
-                ?: findChannelByParentActivity(details)
-        }.onFailure { e ->
-            Logger.warn("Failed to check if transaction spends closed channel funding UTXO", e, context = TAG)
-        }.getOrNull()
-    }
-
-    private fun findChannelByFundingUtxo(
-        details: BitkitCoreTransactionDetails,
-        closedChannels: List<ClosedChannelDetails>,
-    ): String? {
-        for (input in details.inputs) {
-            val matchingChannel = closedChannels.firstOrNull { channel ->
-                channel.fundingTxoTxid == input.txid && channel.fundingTxoIndex == input.vout
-            }
-            if (matchingChannel != null) return matchingChannel.channelId
-        }
-        return null
-    }
-
-    private suspend fun findChannelByParentActivity(
-        details: BitkitCoreTransactionDetails,
-    ): String? {
-        for (input in details.inputs) {
-            val parentActivity = getOnchainActivityByTxId(input.txid)
-            if (parentActivity?.channelId != null) return parentActivity.channelId
-        }
-        return null
-    }
-
     companion object {
         private const val TAG = "ActivityService"
-        private const val ADDRESS_SEARCH_BATCH_SIZE = 200
-        private const val ADDRESS_SEARCH_WINDOW = 1_000
     }
 }
 

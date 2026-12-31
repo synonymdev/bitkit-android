@@ -28,9 +28,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
@@ -229,39 +226,6 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    /**
-     * Checks if a transaction is inbound (received) by looking up the payment direction.
-     */
-    suspend fun isReceivedTransaction(txid: String): Boolean = withContext(bgDispatcher) {
-        lightningRepo.getPayments().getOrNull()?.let { payments ->
-            payments.firstOrNull { (it.kind as? PaymentKind.Onchain)?.txid == txid }
-        }?.direction == PaymentDirection.INBOUND
-    }
-
-    /**
-     * Checks if a transaction was replaced (RBF) by checking if the activity exists but `doesExist=false`.
-     */
-    suspend fun wasTransactionReplaced(txid: String): Boolean = withContext(bgDispatcher) {
-        val onchainActivity = getOnchainActivityByTxId(txid) ?: return@withContext false
-        return@withContext !onchainActivity.doesExist
-    }
-
-    suspend fun handleOnchainTransactionReceived(
-        txid: String,
-        details: TransactionDetails,
-    ) {
-        coreService.activity.handleOnchainTransactionReceived(txid, details)
-        notifyActivitiesChanged()
-    }
-
-    suspend fun handleOnchainTransactionConfirmed(
-        txid: String,
-        details: TransactionDetails,
-    ) {
-        coreService.activity.handleOnchainTransactionConfirmed(txid, details)
-        notifyActivitiesChanged()
-    }
-
     suspend fun persistHwSnapshot(
         walletId: String,
         activities: List<Activity>,
@@ -311,9 +275,6 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    fun isLocalRbfBoost(txid: String): Boolean =
-        scopedActivityId(WalletScope.default, txid) in publishedRbfReplacements.value.replacements
-
     fun resolvePublishedRbfActivity(activity: Activity): Activity {
         val replacements = publishedRbfReplacements.value.replacements
         val visited = mutableSetOf<String>()
@@ -327,47 +288,12 @@ class ActivityRepo @Inject constructor(
         return current
     }
 
-    suspend fun handleOnchainTransactionReplaced(txid: String, conflicts: List<String>) {
-        coreService.activity.handleOnchainTransactionReplaced(txid, conflicts)
-        notifyActivitiesChanged(tagsChanged = true)
-    }
-
-    suspend fun handleOnchainTransactionReorged(txid: String) {
-        coreService.activity.handleOnchainTransactionReorged(txid)
-        notifyActivitiesChanged()
-    }
-
-    suspend fun handleOnchainTransactionEvicted(txid: String) {
-        coreService.activity.handleOnchainTransactionEvicted(txid)
-        notifyActivitiesChanged()
-    }
-
     suspend fun handlePaymentEvent(paymentHash: String) {
         coreService.activity.handlePaymentEvent(paymentHash)
         notifyActivitiesChanged()
     }
 
     suspend fun notifyPaymentActivityChanged() = notifyActivitiesChanged()
-
-    suspend fun recordRbfBoost(
-        original: OnchainActivity,
-        replacementTxId: String,
-        feeRate: ULong,
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            coreService.activity.recordRbfBoost(
-                originalActivityId = original.id,
-                replacementTxId = replacementTxId,
-                feeRate = feeRate,
-                walletId = original.walletId,
-            )
-            notifyActivitiesChanged(tagsChanged = true)
-        }
-    }
-
-    suspend fun shouldShowReceivedSheet(txid: String, value: ULong): Boolean {
-        return coreService.activity.shouldShowReceivedSheet(txid, value)
-    }
 
     suspend fun isActivitySeen(
         activityId: String,
@@ -381,14 +307,6 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ) {
         coreService.activity.markActivityAsSeen(activityId, walletId = walletId)
-        notifyActivitiesChanged()
-    }
-
-    suspend fun markOnchainActivityAsSeen(
-        txid: String,
-        walletId: String = WalletScope.default,
-    ) {
-        coreService.activity.markOnchainActivityAsSeen(txid, walletId = walletId)
         notifyActivitiesChanged()
     }
 

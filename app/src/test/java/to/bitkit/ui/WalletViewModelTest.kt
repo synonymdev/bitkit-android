@@ -664,17 +664,6 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreWallet should release the received sheet hold when the restore fails`() = test {
-        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.failure(AppError("restore failed")))
-        val settingsData = stubSettingsUpdate()
-
-        sut.restoreWallet("test_mnemonic", null)
-        advanceUntilIdle()
-
-        assertFalse(settingsData.value.pendingRestoreActivitySeen)
-    }
-
-    @Test
     fun `addTagToSelected should call walletRepo addTagToSelected`() = test {
         sut.addTagToSelected("test_tag")
 
@@ -766,17 +755,6 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
-    }
-
-    @Test
-    fun `onRestoreContinue should not arm the received sheet hold, the restore already did`() = test {
-        // Regression: arming it here left the node replaying historical txs before the hold existed.
-        val settingsData = stubSettingsUpdate()
-
-        sut.onRestoreContinue()
-        advanceUntilIdle()
-
-        assertFalse(settingsData.value.pendingRestoreActivitySeen)
     }
 
     @Test
@@ -2134,7 +2112,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a restore that a wipe ends holds nothing back afterwards`() = test {
-        val settingsData = stubSettingsUpdate()
         whenever(walletRepo.restoreWallet(any(), anyOrNull())).doSuspendableAnswer {
             throw CancellationException("Wallet wipe started")
         }
@@ -2143,7 +2120,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
         verify(backupRepo).setRestorePending(true)
         verify(backupRepo).setRestorePending(false)
-        assertEquals(0L, settingsData.value.pendingRestoreActivitySeenSince)
         assertFalse(sut.isSettingUpWallet.value)
     }
 

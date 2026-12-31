@@ -59,7 +59,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
-import kotlin.time.Instant
 
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class ActivityRepoTest : BaseUnitTest() {
@@ -186,12 +185,10 @@ class ActivityRepoTest : BaseUnitTest() {
         val tagsBefore = sut.activityTagsChanged.value
         val pending = async { sut.publishRbfBoost("tx-a", "tx-b") }
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
         assertEquals(tagsBefore, sut.activityTagsChanged.value)
         published.complete(Unit)
         assertTrue(pending.await().isSuccess)
         assertEquals(replacement, sut.resolvePublishedRbfActivity(original))
-        assertTrue(sut.isLocalRbfBoost("tx-a"))
         assertTrue(sut.activityTagsChanged.value > tagsBefore)
         whenever(coreService.activity.publishRbfBoost("tx-b", "tx-c")).thenReturn(latest)
         sut.publishRbfBoost("tx-b", "tx-c").getOrThrow()
@@ -202,7 +199,6 @@ class ActivityRepoTest : BaseUnitTest() {
         assertEquals(foreign, sut.resolvePublishedRbfActivity(foreign))
         sut.resetState()
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
     }
 
     @Test
@@ -231,7 +227,8 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.resetState()
         published.complete(Unit)
         assertTrue(pending.await().isFailure)
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
+        val original = createOnchainActivity(txId = "tx-a", walletId = WalletScope.default)
+        assertEquals(original, sut.resolvePublishedRbfActivity(original))
     }
 
     @Test
@@ -243,7 +240,6 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(sut.publishRbfBoost("tx-a", "tx-b").isFailure)
         assertEquals(before, sut.activitiesChanged.value)
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
         assertFailsWith<CancellationException> { sut.publishRbfBoost("tx-a", "tx-b") }
         assertEquals(before, sut.activitiesChanged.value)
     }
@@ -463,44 +459,6 @@ class ActivityRepoTest : BaseUnitTest() {
             assertEquals(index + 1, importedPaymentLists.count { it == payments })
             assertFalse(sut.isSyncingLdkNodePayments.value)
         }
-    }
-
-    @Test
-    fun `recordRbfBoost passes scoped identifiers and rate to core without rewriting the original`() = test {
-        val original = createOnchainActivity(walletId = "trezor:test").v1
-        whenever(clock.now()).thenReturn(Instant.fromEpochSeconds(200))
-
-        val result = sut.recordRbfBoost(original, "replacement-tx", 25uL)
-
-        assertTrue(result.isSuccess)
-        verify(coreService.activity).recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId)
-        verify(coreService.activity, never()).update(any(), any())
-        assertEquals(200_000L, sut.activitiesChanged.value)
-        assertEquals(200_000L, sut.activityTagsChanged.value)
-    }
-
-    @Test
-    fun `recordRbfBoost propagates storage failure without notifying observers`() = test {
-        val original = createOnchainActivity().v1
-        val failure = AppError(message = "storage unavailable")
-        whenever(coreService.activity.recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId))
-            .thenAnswer { throw failure }
-
-        val result = sut.recordRbfBoost(original, "replacement-tx", 25uL)
-
-        assertEquals(failure, result.exceptionOrNull())
-        assertEquals(0L, sut.activitiesChanged.value)
-        assertEquals(0L, sut.activityTagsChanged.value)
-    }
-
-    @Test
-    fun `recordRbfBoost preserves coroutine cancellation`() = test {
-        val original = createOnchainActivity().v1
-        whenever(coreService.activity.recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId))
-            .thenThrow(CancellationException("cancelled"))
-
-        assertFailsWith<CancellationException> { sut.recordRbfBoost(original, "replacement-tx", 25uL) }
-        assertEquals(0L, sut.activitiesChanged.value)
     }
 
     @Test

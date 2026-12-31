@@ -4,6 +4,8 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainWalletEvent
+import com.synonym.bitkitcore.OnchainWalletEventKind.Evicted
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
@@ -16,11 +18,8 @@ import com.synonym.bitkitcore.updateActivity
 import com.synonym.bitkitcore.upsertActivity
 import com.synonym.bitkitcore.upsertOnchainActivityPreservingFeeRate
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -28,7 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -37,11 +35,8 @@ import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
@@ -58,7 +53,6 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
-import to.bitkit.onchain.LdkOnchainBackend
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.LightningRepo
@@ -71,18 +65,13 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo.ReceiptAssignm
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
-import to.bitkit.utils.AppError
 import java.io.IOException
 import java.util.UUID
 import javax.inject.Provider
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import org.lightningdevkit.ldknode.AddressType as LdkAddressType
-import org.lightningdevkit.ldknode.TransactionDetails as LdkTransactionDetails
-import org.lightningdevkit.ldknode.TxOutput as LdkTxOutput
 
 class ActivityServicePaykitContactsTest : BaseUnitTest() {
     private val contacts = mock<PaykitReceivedPaymentContacts>()
@@ -113,8 +102,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             coreService,
             cacheStore,
             lightningService,
-            LdkOnchainBackend(lightningService),
-            settingsStore,
             Provider { resolver },
         )
     }
@@ -407,7 +394,9 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         val resolvedOutputs = listOf(output("request-address"))
         details = mock { on { outputs }.thenReturn(resolvedOutputs) }
-        sut.handleOnchainTransactionConfirmed("transaction", mock())
+        sut.applyOnchainWalletEvents(
+            listOf(OnchainWalletEvent(1uL, "transaction", own = false, history = false, kind = Evicted)),
+        )
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(2, activityReads)
     }
@@ -445,57 +434,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `live received payment rejects a request matching an unrelated output`() = coreTest {
-        sharedAddresses("request-address" to BUYER)
-
-        receive("wallet-address", "request-address")
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals("wallet-address", row.address)
-        assertNull(row.contact)
-    }
-
-    @Test
-    fun `live received payment attributes a positively matched wallet destination`() = coreTest {
-        sharedAddresses("wallet-address" to BUYER)
-
-        receive("wallet-address", "unrelated-address")
-
-        assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
-    }
-
-    @Test
-    fun `live received payment rejects conflicting request outputs`() = coreTest {
-        sharedAddresses("wallet-address" to BUYER, "request-address" to OTHER_BUYER)
-
-        receive("wallet-address", "request-address")
-
-        assertNull((updates.single() as Activity.Onchain).v1.contact)
-    }
-
-    @Test
-    fun `shared request destination alone cannot resolve the receiving address`() = coreTest {
-        sharedAddresses("request-address" to BUYER)
-
-        receive("request-address")
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals("Loading...", row.address)
-        assertNull(row.contact)
-    }
-
-    @Test
-    fun `local reservation can resolve and attribute a received destination`() = coreTest {
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(BUYER)
-
-        receive("reserved-address")
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals("reserved-address", row.address)
-        assertEquals(BUYER, row.contact)
-    }
-
-    @Test
     fun `reservation derivation failure preserves receipt accounting and retries contact backfill`() = coreTest {
         val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
         cacheData.value = cacheData.value.copy(onchainAddress = address)
@@ -530,236 +468,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
         assertEquals(2, activityReads)
-    }
-
-    @Test
-    fun `unavailable invoice attribution still records a high reserved receiving address`() = coreTest {
-        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
-        val store = mock<PrivatePaykitReservationStore>()
-        whenever(store.data).thenReturn(
-            flowOf(
-                PrivatePaykitReservationData(reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(9000)))
-            ),
-        )
-        val derivation = mock<LightningRepo>()
-        whenever(derivation.addressInfoForType(addressType = AddressType.P2WPKH, receiveIndex = 9000)).thenReturn(
-            Result.success(OnchainAddress(address, 9000u, OnchainKeychain.RECEIVE)),
-        )
-        receiptReservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher, store, settingsStore, coreService, derivation, cacheStore, mock(),
-        )
-        whenever(privateCacheStore.data).thenReturn(flowOf(PrivatePaykitCacheData(receiptSourceReadable = false)))
-        whenever(lightningService.addressInfosForType(any(), any(), any(), any(), any())).thenReturn(emptyList())
-
-        receive(address)
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals(address, row.address)
-        assertEquals(15_000uL, row.value)
-        assertNull(row.contact)
-        assertFalse(sut.backfillPaykitContacts())
-    }
-
-    @Test
-    fun `held incoming search uses its captured high index reservation after profile cleanup`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u)),
-        )
-        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
-        val ledger = MutableStateFlow(
-            PrivatePaykitReservationData(
-                contactAssignments = mapOf(BUYER to PrivatePaykitStoredAssignmentData("nativeSegwit", 9000, address)),
-            )
-        )
-        val store = mock<PrivatePaykitReservationStore>()
-        whenever(store.data).thenReturn(ledger)
-        whenever(store.update(any())).thenAnswer {
-            val transform: (PrivatePaykitReservationData) -> PrivatePaykitReservationData = it.getArgument(0)
-            ledger.value = transform(ledger.value)
-        }
-        receiptReservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher, store, settingsStore, coreService, mock(), cacheStore, mock(),
-        )
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(lightningService.addressInfosForType(any(), any(), any(), any(), any())).doSuspendableAnswer {
-            entered.complete(Unit)
-            release.await()
-            emptyList()
-        }
-        coroutineScope {
-            val incoming = async { receive(address) }
-            entered.await()
-            val id = UUID.randomUUID().toString()
-            profileRemovalStore.withAccess(id) {
-                profileRemovalStore.begin(id)
-                profileRemovalStore.withReceiptCleanup { receiptReservations.clearContactAssignments(emptySet()) }
-                profileRemovalStore.complete(id)
-            }
-            assertTrue(ledger.value.contactAssignments.isEmpty())
-            release.complete(Unit)
-            incoming.await()
-        }
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals(address, row.address)
-        assertEquals(BUYER, row.contact)
-        assertEquals(15_000uL, row.value)
-    }
-
-    @Test
-    fun `registered companion account resolves request destination with scoped search indexes`() = coreTest {
-        sharedAddresses("server-address" to BUYER)
-        cacheData.value = cacheData.value.copy(
-            addressSearchLastUsedReceiveIndexes = mapOf("nativeSegwit" to 600),
-        )
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(
-                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u),
-                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u),
-            ),
-        )
-        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 200, 200, 5u))
-            .thenReturn(listOf(AddressDerivationInfo("server-address", 203)))
-
-        receive("change-address", "server-address")
-
-        val row = (updates.single() as Activity.Onchain).v1
-        assertEquals("server-address", row.address)
-        assertEquals(BUYER, row.contact)
-        assertEquals(
-            mapOf("nativeSegwit" to 600, "nativeSegwit:account:5" to 203),
-            cacheData.value.addressSearchLastUsedReceiveIndexes,
-        )
-        for (type in listOf(AddressType.P2PKH, AddressType.P2SH, AddressType.P2TR)) {
-            verify(lightningService, never()).addressInfosForType(eq(type), any(), any(), any(), any())
-        }
-        inOrder(lightningService) {
-            verify(lightningService).listOnchainWalletAccounts()
-            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 1600, 1, 0u)
-            verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 800, 200, 0u)
-            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 200, 200, 5u)
-        }
-    }
-
-    @Test
-    fun `loaded primaries retain selected type and change priority over companion receive`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(
-                OnchainWalletAccount(LdkAddressType.LEGACY, 0u),
-                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u),
-                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u),
-            ),
-        )
-        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, true, 0, 200, 0u))
-            .thenReturn(listOf(AddressDerivationInfo("primary-change", 3)))
-        whenever(lightningService.addressInfosForType(AddressType.P2PKH, true, 0, 200, 0u))
-            .thenReturn(listOf(AddressDerivationInfo("legacy-change", 4)))
-        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 5u))
-            .thenReturn(listOf(AddressDerivationInfo("companion-receive", 5)))
-
-        receive("companion-receive", "legacy-change", "primary-change")
-
-        assertEquals("primary-change", (updates.single() as Activity.Onchain).v1.address)
-        assertEquals(mapOf("nativeSegwit" to 3), cacheData.value.addressSearchLastUsedChangeIndexes)
-        inOrder(lightningService) {
-            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u)
-            verify(lightningService).addressInfosForType(AddressType.P2PKH, false, 0, 200, 0u)
-            verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 0, 200, 0u)
-        }
-        verify(lightningService, times(11)).addressInfosForType(any(), any(), any(), any(), any())
-    }
-
-    @Test
-    fun `account listing failure preserves primary address discovery`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw AppError("Unavailable") }
-        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u))
-            .thenReturn(listOf(AddressDerivationInfo("primary-receive", 8)))
-
-        receive("primary-receive")
-
-        assertEquals("primary-receive", (updates.single() as Activity.Onchain).v1.address)
-        assertEquals(mapOf("nativeSegwit" to 8), cacheData.value.addressSearchLastUsedReceiveIndexes)
-    }
-
-    @Test
-    fun `account listing cancellation does not fall back to derivation or write activity`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenThrow(CancellationException("Cancelled"))
-
-        assertFailsWith<CancellationException> { receive("primary-receive") }
-
-        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
-        assertTrue(updates.isEmpty())
-        assertTrue(cacheData.value.addressSearchLastUsedReceiveIndexes.isEmpty())
-        assertTrue(cacheData.value.addressSearchLastUsedChangeIndexes.isEmpty())
-    }
-
-    @Test
-    fun `empty loaded accounts skip derivation and the next search reads newly loaded accounts`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            emptyList(),
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u)),
-        )
-        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u))
-            .thenReturn(listOf(AddressDerivationInfo("primary-receive", 8)))
-
-        receive("primary-receive")
-
-        assertEquals("Loading...", (updates.single() as Activity.Onchain).v1.address)
-        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
-
-        receive("primary-receive")
-
-        assertEquals("primary-receive", (updates.last() as Activity.Onchain).v1.address)
-        verify(lightningService, times(2)).listOnchainWalletAccounts()
-        verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u)
-    }
-
-    @Test
-    fun `current receiving address resolves without listing accounts`() = coreTest {
-        receive("wallet-address")
-
-        assertEquals("wallet-address", (updates.single() as Activity.Onchain).v1.address)
-        verify(lightningService, never()).listOnchainWalletAccounts()
-        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
-    }
-
-    @Test
-    fun `companion account search advances from the matched index through the next window`() = coreTest {
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u)),
-        )
-        for (index in listOf(999, 1999)) {
-            val address = "server-address-$index"
-            sharedAddresses(address to BUYER)
-            whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, index - 199, 200, 5u))
-                .thenReturn(listOf(AddressDerivationInfo(address, index)))
-
-            receive("change-address", address)
-
-            val row = (updates.last() as Activity.Onchain).v1
-            assertEquals(address, row.address)
-            assertEquals(BUYER, row.contact)
-            assertEquals(index, cacheData.value.addressSearchLastUsedReceiveIndexes["nativeSegwit:account:5"])
-        }
-    }
-
-    @Test
-    fun `companion account search keeps its own bounded receive and change windows`() = coreTest {
-        cacheData.value = cacheData.value.copy(
-            addressSearchLastUsedReceiveIndexes = mapOf("nativeSegwit" to 600),
-            addressSearchLastUsedChangeIndexes = mapOf("nativeSegwit:account:5" to 200),
-        )
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u)),
-        )
-
-        receive("unowned-address")
-
-        verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 800, 200, 5u)
-        verify(lightningService, never()).addressInfosForType(AddressType.P2WPKH, false, 1000, 200, 5u)
-        verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 1000, 200, 5u)
-        verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 1200, 1, 5u)
-        verify(lightningService, never()).addressInfosForType(AddressType.P2WPKH, true, 1400, 200, 5u)
     }
 
     @Test
@@ -902,29 +610,14 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the node's payment sync writes no on-chain payment and asks for no details`() = coreTest {
+    fun `the node's payment sync writes no on-chain payment and reads no details`() = coreTest {
         val txid = "ab".repeat(32)
         val incoming = payment().copy(kind = PaymentKind.Onchain(txid, ConfirmationStatus.Unconfirmed))
 
         repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(incoming) }) }
 
         assertTrue(updates.isEmpty())
-        verify(lightningService, never()).getTransactionDetails(any(), any())
-        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
-    }
-
-    private suspend fun receive(vararg addresses: String) {
-        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
-        sut.handleOnchainTransactionReceived(
-            "transaction",
-            LdkTransactionDetails(
-                amountSats = 15_000,
-                inputs = emptyList(),
-                outputs = addresses.mapIndexed { index, address ->
-                    LdkTxOutput("", "", address, 15_000, index.toUInt())
-                },
-            ),
-        )
+        assertEquals(0, detailReads)
     }
 
     private fun payment() = PaymentDetails(
@@ -953,8 +646,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         }
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(coreService.activity).thenReturn(mock())
-        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(lightningService.addressInfosForType(any(), any(), any(), any(), any())).thenReturn(emptyList())
         ServiceQueue.CORE.background {
             mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { native ->
                 native.`when`<List<Activity>> {

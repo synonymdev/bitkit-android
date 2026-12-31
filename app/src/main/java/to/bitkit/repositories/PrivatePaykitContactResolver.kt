@@ -109,18 +109,6 @@ class PrivatePaykitContactResolver @Inject constructor(
                     .mapNotNull(PubkyPublicKeyFormat::normalized).distinct().singleOrNull() == contact
             }
         }
-
-        suspend fun isReservedReceiveAddress(address: String): Boolean {
-            requireCurrent()
-            return lookupAssociations {
-                val source = snapshot
-                if (source == null) {
-                    addressReservationRepo.get().isUnavailableForReusableReceive(address)
-                } else {
-                    addressReservationRepo.get().contactsForReceipt(address, source.assignments).isNotEmpty()
-                }
-            } ?: false
-        }
     }
 
     internal data class ReceiptSnapshot(
@@ -139,11 +127,6 @@ class PrivatePaykitContactResolver @Inject constructor(
 
     internal suspend fun hasProfileAccess(): Boolean =
         runSuspendCatching { profileRemovalStore.requireNoPending() }.isSuccess
-
-    /** Wallet address accounting is independent of whether its old profile may be attributed. */
-    internal suspend fun isReservedReceiveAddress(address: String): Boolean = withContext(ioDispatcher) {
-        addressReservationRepo.get().contactPublicKeyForReservedAddress(address) != null
-    }
 
     internal val receivedPaymentContacts: PaykitReceivedPaymentContacts
         get() = paymentRequestRepo.get().receivedPaymentContacts

@@ -76,19 +76,8 @@ class ActivityServiceRbfTest : BaseUnitTest() {
 
     private val cache = mock<CacheStore>()
     private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), Provider { resolver }) }
+    private val sut by lazy { ActivityService(mock(), cache, lightning, Provider { resolver }) }
     private val genericWrites = mutableListOf<String>()
-
-    @Test
-    fun `recordRbfBoost calls the atomic core API with the requested wallet and rate`() = test {
-        val record = binding.methods.single { it.name.startsWith("recordRbfBoost") }
-        ServiceQueue.CORE.background {
-            mockStatic(binding).use { native ->
-                sut.recordRbfBoost("payment-a", "b", 25uL, "trezor:test")
-                native.verify { record.invoke(null, "trezor:test", "payment-a", "b", 25L) }
-            }
-        }
-    }
 
     @Test
     fun `publication keeps the recorded replacement fee rate`() = test {
@@ -104,38 +93,12 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     @Test
-    fun `external replacement keeps the recorded replacement fee rate`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        withActivities { saved, _ ->
-            saved["b"] = saved.getValue("b").copy(feeRate = 25uL)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
-            assertEquals(25uL, saved.getValue("b").feeRate)
-            assertTrue(saved.getValue("b").isBoosted)
-            assertFalse(saved.getValue("a").doesExist)
-            assertEquals(emptyList(), genericWrites)
-        }
-    }
-
-    @Test
     fun `the node's payment sync leaves an on-chain activity to the wallet`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
         withActivities { saved, _ ->
             val before = saved.toMap()
             sut.syncLdkNodePaymentsToActivities({ listOf(payment("b")) })
             assertEquals(before, saved.toMap())
-            assertEquals(emptyList(), genericWrites)
-        }
-    }
-
-    @Test
-    fun `reorg and eviction keep the recorded fee rate`() = test {
-        withActivities { saved, _ ->
-            saved["b"] = saved.getValue("b").copy(feeRate = 25uL, confirmed = true)
-            sut.handleOnchainTransactionReorged("b")
-            assertFalse(saved.getValue("b").confirmed)
-            sut.handleOnchainTransactionEvicted("b")
-            assertFalse(saved.getValue("b").doesExist)
-            assertEquals(25uL, saved.getValue("b").feeRate)
             assertEquals(emptyList(), genericWrites)
         }
     }
@@ -247,16 +210,16 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     @Test
-    fun `duplicate and delayed events preserve retired successors and repair partial tag writes`() = test {
+    fun `publishing again repairs a partial tag write and keeps retired successors`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
         withActivities(failFirstTagWrite = true) { saved, tags ->
             assertFailsWith<Exception> { sut.publishRbfBoost("a", "b") }
             assertFalse(saved.getValue("b").isBoosted)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
+            sut.publishRbfBoost("a", "b")
             assertEquals(setOf("original-tag", "replacement-tag"), tags.getValue("payment-b"))
             sut.publishRbfBoost("b", "c")
             saved["b"] = saved.getValue("b").copy(contact = "later-contact")
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
+            sut.publishRbfBoost("a", "b")
             assertFalse(saved.getValue("a").doesExist)
             assertFalse(saved.getValue("b").doesExist)
             assertEquals("later-contact", saved.getValue("b").contact)
@@ -267,87 +230,15 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     @Test
-    fun `duplicate replacement event preserves edits made after completed publication`() = test {
+    fun `publishing again preserves edits made after completed publication`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
         withActivities { saved, tags ->
             sut.publishRbfBoost("a", "b")
             tags["payment-b"] = setOf("replacement-tag")
             saved["b"] = saved.getValue("b").copy(contact = null)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
+            sut.publishRbfBoost("a", "b")
             assertEquals(setOf("replacement-tag"), tags.getValue("payment-b"))
             assertEquals(null, saved.getValue("b").contact)
-        }
-    }
-
-    @Test
-    fun `external replacement retires original even if metadata fails and repairs on retry`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        withActivities(failFirstTagWrite = true) { saved, tags ->
-            saved["a"] = saved.getValue("a").copy(txType = PaymentType.RECEIVED)
-            saved["b"] = saved.getValue("b").copy(txType = PaymentType.RECEIVED)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
-            assertFalse(saved.getValue("a").doesExist)
-            assertFalse(saved.getValue("b").isBoosted)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
-            assertTrue(saved.getValue("b").isBoosted)
-            assertEquals(PaymentType.RECEIVED, saved.getValue("b").txType)
-            assertEquals(setOf("original-tag", "replacement-tag"), tags.getValue("payment-b"))
-        }
-    }
-
-    @Test
-    fun `external replacement metadata failures do not skip later conflicts and remain repairable`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        for (failRead in listOf(false, true)) {
-            withActivities(failFirstTagWrite = !failRead, failFirstTagRead = failRead) { saved, tags ->
-                sut.handleOnchainTransactionReplaced("a", listOf("b", "c"))
-                assertFalse(saved.getValue("a").doesExist)
-                assertFalse(saved.getValue("b").isBoosted)
-                assertEquals(emptyList(), saved.getValue("b").boostTxIds)
-                assertTrue(saved.getValue("c").isBoosted)
-                assertEquals(listOf("a"), saved.getValue("c").boostTxIds)
-                assertEquals("original", saved.getValue("c").contact)
-                assertEquals(setOf("original-tag"), tags.getValue("payment-c"))
-                saved["c"] = saved.getValue("c").copy(contact = "edited-contact")
-                tags["payment-c"] = setOf("edited-tag")
-                sut.handleOnchainTransactionReplaced("a", listOf("b", "c"))
-                assertTrue(saved.getValue("b").isBoosted)
-                assertEquals(listOf("a"), saved.getValue("b").boostTxIds)
-                assertEquals(setOf("original-tag", "replacement-tag"), tags.getValue("payment-b"))
-                assertEquals("edited-contact", saved.getValue("c").contact)
-                assertEquals(setOf("edited-tag"), tags.getValue("payment-c"))
-                assertEquals(141uL, saved.getValue("a").fee)
-                assertEquals(422uL, saved.getValue("c").fee)
-            }
-        }
-    }
-
-    @Test
-    fun `external replacement discovery failure does not skip an available later conflict`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        whenever(lightning.listPayments()).thenThrow(IllegalStateException("payments unavailable"))
-        withActivities { saved, tags ->
-            saved.remove("b")
-            sut.handleOnchainTransactionReplaced("a", listOf("b", "c"))
-            assertFalse(saved.getValue("a").doesExist)
-            assertFalse("b" in saved)
-            assertTrue(saved.getValue("c").isBoosted)
-            assertEquals(listOf("a"), saved.getValue("c").boostTxIds)
-            assertEquals("original", saved.getValue("c").contact)
-            assertEquals(setOf("original-tag"), tags.getValue("payment-c"))
-        }
-    }
-
-    @Test
-    fun `external replacement cancellation stops processing later conflicts`() = test {
-        whenever(cache.data).thenReturn(flow { throw CancellationException("cancelled") })
-        withActivities { saved, _ ->
-            assertFailsWith<CancellationException> {
-                sut.handleOnchainTransactionReplaced("a", listOf("b", "c"))
-            }
-            assertFalse(saved.getValue("a").doesExist)
-            assertFalse(saved.getValue("b").isBoosted)
-            assertFalse(saved.getValue("c").isBoosted)
         }
     }
 
@@ -378,8 +269,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
             assertFailsWith<Exception> { sut.publishRbfBoost("a", "b") }
             assertEquals(original, saved.getValue("a"))
             assertFalse("b" in saved)
-            sut.handleOnchainTransactionReplaced("a", listOf("b"))
-            assertFalse(saved.getValue("a").doesExist)
         }
     }
 
@@ -414,7 +303,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
 
     private suspend fun withActivities(
         failFirstTagWrite: Boolean = false,
-        failFirstTagRead: Boolean = false,
         block: suspend CoroutineScope.(MutableMap<String, OnchainActivity>, MutableMap<String, Set<String>>) -> Unit,
     ) = ServiceQueue.CORE.background {
         prepareReceipt()
@@ -428,7 +316,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
         }.toMutableMap()
         val tags = mutableMapOf("payment-a" to setOf("original-tag"), "payment-b" to setOf("replacement-tag"))
         var failTags = failFirstTagWrite
-        var failTagRead = failFirstTagRead
         val getByTx = binding.getMethod("getActivityByTxId", String::class.java, String::class.java)
         val update = binding.getMethod("updateActivity", String::class.java, Activity::class.java)
         val upsert = binding.getMethod("upsertActivity", Activity::class.java)
@@ -465,10 +352,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
                     ?.let { Activity.Onchain(it) }
             }
             native.`when`<Any?> { getTags.invoke(null, anyString(), anyString()) }.thenAnswer {
-                if (failTagRead) {
-                    failTagRead = false
-                    error("tag read failed")
-                }
                 tags[it.getArgument<String>(1)].orEmpty().toList()
             }
             native.`when`<Any?> { addTags.invoke(null, anyString(), anyString(), any<List<String>>()) }.thenAnswer {
