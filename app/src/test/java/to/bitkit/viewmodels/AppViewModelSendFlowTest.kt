@@ -8234,6 +8234,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         null.stub()
         var told: Result<EarlierSend?>? = null
         whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { told ?: awaitCancellation() }
+        var hasBegun = false
+        whenever(lightningRepo.hasSparkSendSince(any(), eq(hash))).thenAnswer { hasBegun }
 
         // Waits out Spark's silence apart from the test, which would go on inside the resumed wait otherwise.
         suspend fun maySign(): Boolean {
@@ -8263,7 +8265,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 assertTrue(maySign(), "$name, kept: $isKept")
             }
 
+            whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenAnswer {
+                hasBegun = true
+                false
+            }
+            assertFalse(maySign(), "$name, one begins during the look")
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+
             whenever(lightningRepo.isKeptSparkSendOpen(hash)).thenReturn(true)
+            hasBegun = false
             assertFalse(maySign(), name)
             assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, name)
             sut.onEarlierSendRead()

@@ -8031,9 +8031,10 @@ class AppViewModel @Inject constructor(
             asked.cancel()
         }
         if (told.getOrNull() != null) return told
+        // The kept ones are read first, as a payment can begin while they are.
         val isOpen = forHardware && (
-            lightningRepo.isNodeSendOpen(hash) || lightningRepo.hasSparkSendSince(sparkMark, hash) ||
-                told.isFailure && lightningRepo.isKeptSparkSendOpen(hash)
+            told.isFailure && lightningRepo.isKeptSparkSendOpen(hash) ||
+                lightningRepo.isNodeSendOpen(hash) || lightningRepo.hasSparkSendSince(sparkMark, hash)
             )
         // It can go through, or be found pending, while it is looked for.
         val known = recordedSend(hash) ?: EarlierSend.Pending(hash).takeIf { isOpen }

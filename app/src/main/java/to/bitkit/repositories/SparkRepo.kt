@@ -2837,7 +2837,7 @@ class SparkRepo @Inject constructor(
                 null
             }
             if (payments == null) {
-                startedSend(paymentHash)?.let { return@withContext EarlierSend.Pending(it) }
+                (retried() ?: startedSend(paymentHash))?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, local = null)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
                 return@withContext null
@@ -2963,14 +2963,16 @@ class SparkRepo @Inject constructor(
     /**
      * Whether a send of [paymentHash] kept from before may still go through, also after a restart, for when the last
      * [earlierLightningSend] of it got no answer from Spark. One that Spark answered isn't open, or whose failure it
-     * told before, doesn't count.
+     * told before, doesn't count. When the kept ones can't be read, one may be open.
      */
-    suspend fun isKeptSendOpen(paymentHash: String): Boolean {
+    suspend fun isKeptSendOpen(paymentHash: String): Boolean = runSuspendCatching {
         val hash = paymentHash.lowercase()
-        if (hash in uncertainSendHashes()) return true
+        if (hash in uncertainSendHashes()) return@runSuspendCatching true
         val isToldUnsent = toldUnsentAt[hash]?.let { hash !in recordedSince(it) } == true
-        return !isToldUnsent && startedSend(hash) != null
+        !isToldUnsent && startedSend(hash) != null
     }
+        .onFailure { Logger.warn("Failed to read the kept Spark sends", it, context = TAG) }
+        .getOrDefault(true)
 
     private suspend fun startedSend(paymentHash: String?): String? {
         val hash = paymentHash?.lowercase() ?: return null
