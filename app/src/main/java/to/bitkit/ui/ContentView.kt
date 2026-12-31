@@ -225,6 +225,7 @@ import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
 import to.bitkit.ui.sheets.QuickPayIntroSheet
+import to.bitkit.ui.sheets.SavingsWaitSheet
 import to.bitkit.ui.sheets.SendSheet
 import to.bitkit.ui.sheets.TransferUnavailableSheet
 import to.bitkit.ui.sheets.UpdateSheet
@@ -254,6 +255,7 @@ import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.CurrencyViewModel
 import to.bitkit.viewmodels.MainScreenEffect
 import to.bitkit.viewmodels.RestoreState
+import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SettingsViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
@@ -722,6 +724,14 @@ fun ContentView(
                         Sheet.TransferUnavailable -> TransferUnavailableSheet(
                             onContinue = { appViewModel.hideSheet() },
                         )
+
+                        Sheet.SavingsWait -> {
+                            val savingsWait by appViewModel.savingsWait.collectAsStateWithLifecycle()
+                            SavingsWaitSheet(
+                                isLong = savingsWait == SavingsWait.LONG,
+                                onClose = { appViewModel.hideSheet() },
+                            )
+                        }
 
                         is Sheet.BTCPayConnection -> BTCPayConnectionSheet(sheet, appViewModel)
                         is Sheet.QrScanner -> QrScanningSheet(sheet, appViewModel)

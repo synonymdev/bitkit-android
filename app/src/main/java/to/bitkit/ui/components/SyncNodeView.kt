@@ -22,6 +22,7 @@ import to.bitkit.ui.utils.withAccent
 fun SyncNodeView(
     modifier: Modifier = Modifier,
     variant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
+    text: String = stringResource(variant.textRes),
 ) {
     Column(
         modifier = modifier,
@@ -50,7 +51,7 @@ fun SyncNodeView(
         VerticalSpacer(8.dp)
 
         BodyM(
-            text = stringResource(variant.textRes),
+            text = text,
             color = Colors.White64,
             modifier = Modifier
                 .fillMaxWidth()

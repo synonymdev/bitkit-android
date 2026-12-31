@@ -99,6 +99,9 @@ sealed interface Sheet {
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
 
+    /** A payment opened outside the Send sheet waits for savings that catch up. Closing it drops the payment. */
+    data object SavingsWait : Sheet
+
     /**
      * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [pairNodeId] the sheet opens on a
      * pairing with that connected watch, as from the prompt to pair it.
