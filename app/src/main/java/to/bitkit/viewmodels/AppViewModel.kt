@@ -7450,8 +7450,9 @@ class AppViewModel @Inject constructor(
                 if (review == null && !prepareCoinSelection(session)) return@whileSendSwipeRuns
                 val amount = _sendUiState.value.amount
 
-                // Asked before a send is prepared; one under fee review passed it at its first swipe
-                if (review == null && (asksForHigherFee(session) || asksAboutEarlierPayment(session))) {
+                // Asked before a send is prepared; one under fee review passed it at its first swipe. The question
+                // comes first: its answer decides whether the fee has to pay for a replacement
+                if (review == null && (asksAboutEarlierPayment(session) || asksForHigherFee(session))) {
                     return@whileSendSwipeRuns
                 }
                 handleSanityChecks(session, amount, preparedFeeSats = review?.feeSats)

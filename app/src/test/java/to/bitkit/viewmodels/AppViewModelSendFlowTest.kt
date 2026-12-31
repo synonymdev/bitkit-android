@@ -22827,6 +22827,41 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the earlier payment is asked about before a fee that is too low to replace it`() = test {
+        val question = earlierQuestion().copy(isReplaced = true)
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(OnchainWalletException.ReplacementFeeTooLow(1_001uL)))
+        sut.setIsAuthenticated(true)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qnew",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        sut.setTransactionSpeed(TransactionSpeed.Slow)
+        advanceUntilIdle()
+        assertNotNull(sut.sendUiState.value.feeRefusal)
+
+        sut.sendEffect.test {
+            swipeToPay()
+            advanceUntilIdle()
+            // From here the earlier payment can be sent again without another fee
+            assertEquals(question, sut.sendUiState.value.earlierPaymentQuestion)
+            expectNoEvents()
+
+            sut.setSendEvent(SendEvent.PayAnyway)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToFeeCustom, expectMostRecentItem())
+        }
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verify(earlierPayment, never()).onPayAnyway(any(), any())
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
     fun `a send of everything that would not replace is not sent, and asked again without replacing`() = test {
         val address = "bcrt1qnew"
         val question = earlierQuestion()
