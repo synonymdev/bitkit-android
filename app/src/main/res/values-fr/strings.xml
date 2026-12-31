@@ -1077,6 +1077,7 @@
     <string name="wallet__send_fee_error_max">Impossible d\'augmenter davantage les frais. Sinon, cela dépasserait la moitié du solde d\'entrée actuel.</string>
     <string name="wallet__send_fee_changed_not_sent">Les frais de réseau sont plus élevés que ceux que vous avez confirmés, le paiement n\'a donc pas été envoyé. Veuillez réessayer.</string>
     <string name="wallet__send_amount_changed">L\'épargne peut maintenant envoyer {amount}, et non le montant affiché au départ. Rien n\'a été envoyé. Glissez à nouveau pour confirmer.</string>
+    <string name="wallet__send_server_unreachable">Bitkit n\'a pas pu joindre le serveur. Rien n\'a été envoyé. Veuillez réessayer.</string>
     <string name="wallet__send_amount_changed_title">Montant modifié</string>
     <string name="wallet__send_fee_custom">Fixer des frais personnalisés</string>
     <string name="wallet__send_fee_total">₿ {feeSats} pour cette transaction</string>

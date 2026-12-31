@@ -1160,6 +1160,7 @@
     <string name="wallet__send_fee_and_speed">Velocitat i comissió</string>
     <string name="wallet__send_fee_changed_not_sent">La comissió de xarxa és més alta que la que has confirmat, així que el pagament no s\'ha enviat. Si us plau, torna-ho a provar.</string>
     <string name="wallet__send_amount_changed">Els estalvis ara poden enviar {amount}, no el que es va mostrar inicialment. No s\'ha enviat res. Torna a desplaçar per confirmar.</string>
+    <string name="wallet__send_server_unreachable">Bitkit no ha pogut connectar amb el servidor. No s\'ha enviat res. Si us plau, torna-ho a provar.</string>
     <string name="wallet__send_amount_changed_title">L\'import ha canviat</string>
     <string name="wallet__send_fee_custom">Estableix una tarifa personalitzada</string>
     <string name="wallet__send_fee_error">Comissió no vàlida</string>

@@ -1140,6 +1140,7 @@
     <string name="wallet__send_fee_and_speed">Ταχύτητα και τέλος</string>
     <string name="wallet__send_fee_changed_not_sent">Το τέλος δικτύου είναι υψηλότερο από αυτό που επιβεβαίωσες, οπότε η πληρωμή δεν στάλθηκε. Δοκίμασε ξανά.</string>
     <string name="wallet__send_amount_changed">Οι αποταμιεύσεις μπορούν τώρα να στείλουν {amount}, όχι το ποσό που εμφανίστηκε αρχικά. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.</string>
+    <string name="wallet__send_server_unreachable">Το Bitkit δεν μπόρεσε να συνδεθεί με τον διακομιστή. Δεν στάλθηκε τίποτα. Δοκίμασε ξανά.</string>
     <string name="wallet__send_amount_changed_title">Το ποσό άλλαξε</string>
     <string name="wallet__send_fee_custom">Ορισμός προσαρμοσμένου τέλους</string>
     <string name="wallet__send_fee_error">Μη έγκυρο τέλος</string>
