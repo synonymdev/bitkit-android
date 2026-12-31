@@ -188,10 +188,18 @@ import kotlin.time.Instant
 class BackupRepoTest : BaseUnitTest() {
     private val onchainStarter = idleOnchainStarter()
     private var floorsError: Throwable? = null
+    private var floorsWriteError: Throwable? = null
     private val floorData = InMemoryDataStore(OnchainRevealFloorData())
     private val floorStore = OnchainRevealFloorStore(
         object : DataStore<OnchainRevealFloorData> by floorData {
             override val data = floorData.data.onEach { floorsError?.let { error -> throw error } }
+
+            override suspend fun updateData(
+                transform: suspend (OnchainRevealFloorData) -> OnchainRevealFloorData,
+            ): OnchainRevealFloorData {
+                floorsWriteError?.let { throw it }
+                return floorData.updateData(transform)
+            }
         }
     )
 
@@ -6182,6 +6190,20 @@ class BackupRepoTest : BaseUnitTest() {
             sut.performFullRestoreFromLatestBackup().getOrThrow()
             assertEquals(wiped, floorStore.load(0))
         }
+    }
+
+    @Test
+    fun `a wallet restores although its receive indexes cannot be written`() = test {
+        val wiped = OnchainWalletFloors(restored = true)
+        floorStore.update(0) { wiped }
+        stubStoredWallet("""{"createdAt": 1, "transfers": [], "onchainReceiveIndexes": {"nativeSegwit": 29}}""")
+        floorsWriteError = IOException("disk")
+
+        assertFalse(BackupCategory.WALLET in sut.performFullRestoreFromLatestBackup().getOrThrow())
+
+        // What comes after the indexes was restored as well
+        verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        assertEquals(wiped, floorStore.load(0))
     }
 
     @Test

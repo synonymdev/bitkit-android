@@ -298,11 +298,17 @@ data class OnchainWalletFloors(
         it in floors || it in refusedIndex || it in unreadIndex || it in backupIndexes || isImportOwed(account)
     }
 
-    /** The receive indexes of a restored backup, by address type. They are decided when the wallet is open. */
-    fun withBackupIndexes(indexes: Map<AddressType, UInt>): OnchainWalletFloors = copy(
-        backupIndexes = indexes.mapKeys { OnchainAccount(it.key).floorKey() },
-        backupIndexSyncs = emptyMap(),
-    )
+    /**
+     * The receive indexes of a restored backup, by address type. They are decided when the wallet is open. Only the
+     * record that a restore starts with takes them, not one of a wallet that was opened already.
+     */
+    fun withBackupIndexes(indexes: Map<AddressType, UInt>): OnchainWalletFloors {
+        if (!restored || isStoreCreated || walletTag != null) return this
+        return copy(
+            backupIndexes = indexes.mapKeys { OnchainAccount(it.key).floorKey() },
+            backupIndexSyncs = emptyMap(),
+        )
+    }
 
     /** Whether it is not decided yet if the index the backup has for [account] becomes its floor. */
     fun isBackupIndexOpen(account: OnchainAccount): Boolean = account.floorKey() in backupIndexes
