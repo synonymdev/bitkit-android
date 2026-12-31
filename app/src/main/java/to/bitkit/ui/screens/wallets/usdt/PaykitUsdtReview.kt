@@ -127,7 +127,9 @@ fun PaykitUsdtReview(
     if (isFirstPaymentPaid) {
         SubscriptionSuccess(onClose = onDone, paymentType = null, usdtAmount = transfer.amount)
     } else if (details && transfer != null) {
-        UsdtActivityDetail(transfer, settings.hideBalance, wallet.address) { details = false }
+        UsdtActivityDetail(transfer, settings.hideBalance, wallet.address, containerColor = Colors.Gray7) {
+            details = false
+        }
     } else {
         Box {
             Column(

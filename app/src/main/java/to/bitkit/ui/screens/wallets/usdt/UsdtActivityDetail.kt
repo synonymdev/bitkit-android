@@ -144,6 +144,7 @@ internal fun UsdtActivityDetail(
     transfer: UsdtTransfer,
     hideBalance: Boolean,
     walletAddress: String,
+    containerColor: Color = Colors.Black,
     onBack: () -> Unit,
 ) {
     val app = appViewModel
@@ -151,7 +152,7 @@ internal fun UsdtActivityDetail(
     var showDetails by rememberSaveable(transfer.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     LaunchedEffect(transfer.id, showDetails) { scrollState.scrollTo(0) }
-    Column(modifier = Modifier.fillMaxSize().background(Colors.Black).navigationBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(containerColor).navigationBarsPadding()) {
         AppTopBar(
             titleText = stringResource(
                 transfer.detailTitleResource
