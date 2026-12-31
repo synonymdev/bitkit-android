@@ -2407,6 +2407,7 @@ class AppViewModel @Inject constructor(
         }
         // A speed picked for a Lightning payment moves it to Savings.
         if (!isStillReviewed() || staysOnLightning() || !isStillReviewed()) return
+        updateCanSwitchWallet()
         if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
             val generation = sendStateGeneration
             val walletGeneration = connectionRecovery.currentGeneration()
@@ -5288,6 +5289,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun updateCanSwitchWallet() {
+        dropExpiredInvoice()
         val state = _sendUiState.value
         val canSwitchWallet = if (state.hardwareWalletId != null || !state.isUnified) {
             false
@@ -5379,6 +5381,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun switchFundingSource(requested: SendFundingSource?) {
         val resets = amountResets
+        if (dropExpiredInvoice()) updateCanSwitchWallet()
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
         val nextSource = nextFundingSource(current, requested) ?: return
@@ -5459,6 +5462,17 @@ class AppViewModel @Inject constructor(
     /** Drops an expired invoice as its code is paid to the address instead, which it is once known as not sent. */
     private fun SendUiState.withoutExpiredInvoice() =
         if (unifiedInvoice()?.hasExpiredByNow() == true) copy(decodedInvoice = null, isUnified = false) else this
+
+    /**
+     * Drops the invoice of a code that another balance pays once it expired, so Spending is neither offered nor taken
+     * for it again. Tells whether it did.
+     */
+    private fun dropExpiredInvoice(): Boolean {
+        val state = _sendUiState.value
+        if (state.payMethod == SendMethod.LIGHTNING || state.unifiedInvoice()?.hasExpiredByNow() != true) return false
+        _sendUiState.update { if (it.session == state.session) it.withoutExpiredInvoice() else it }
+        return true
+    }
 
     /** Keeps what Spending pays for when it is picked again, as the address asks for an amount of its own. */
     private fun SendUiState.leavingSpending(): SendUiState {
@@ -5641,6 +5655,7 @@ class AppViewModel @Inject constructor(
 
     fun switchToLightning() {
         viewModelScope.launch {
+            if (dropExpiredInvoice()) return@launch updateCanSwitchWallet()
             sendStateGeneration++
             val previous = _sendUiState.value
             val amount = lightningAmount(previous)

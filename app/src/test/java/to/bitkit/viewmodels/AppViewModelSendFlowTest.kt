@@ -10381,6 +10381,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that expires while another balance pays its code is neither offered nor taken again`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        val hardware = SendFundingSource.Hardware(HARDWARE_WALLET_ID)
+        val returns = mapOf(
+            "balances" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+            "fee picker" to { sut.setSendEvent(SendEvent.SpeedAndFee) },
+        )
+        for (source in listOf(SendFundingSource.Savings, hardware)) {
+            for ((name, returnToSpending) in returns) {
+                val case = "$source, $name"
+                showUnifiedReview("lnbcrt1expiresaway")
+                var isExpired = false
+                val invoice = spy(lightningInvoice("lnbcrt1expiresaway", 2_000u))
+                whenever(invoice.isExpired).thenAnswer { isExpired }
+                setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice, fixedOnchainAmount = 3_000uL))
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
+                advanceUntilIdle()
+                assertTrue(isSpendingOffered(), case)
+                assertEquals(source == SendFundingSource.Savings, sut.sendUiState.value.canSwitchWallet, case)
+
+                isExpired = true
+                returnToSpending()
+                advanceUntilIdle()
+
+                val state = sut.sendUiState.value
+                assertEquals(SendMethod.ONCHAIN, state.payMethod, case)
+                assertEquals(HARDWARE_WALLET_ID.takeIf { source == hardware }, state.hardwareWalletId, case)
+                assertEquals("bcrt1qtest" to 3_000uL, state.address to state.amount, case)
+                assertFalse(isSpendingOffered(), case)
+                assertFalse(state.canSwitchWallet, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    private fun isSpendingOffered() =
+        sut.sendUiState.value.fundingOptions.single { it.source == SendFundingSource.Spending }.enabled
+
+    @Test
     fun `an amount entered for an amountless invoice comes back with spending also after savings failed`() = test {
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
         whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
