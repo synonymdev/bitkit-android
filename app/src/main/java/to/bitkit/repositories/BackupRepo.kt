@@ -2600,7 +2600,6 @@ class BackupRepo @Inject constructor(
         private const val BACKUP_CHECK_INTERVAL = 60 * 1000L // 1 minute
         private const val FAILED_BACKUP_CHECK_TIME = 30 * 60 * 1000L // 30 minutes
         private const val FAILED_BACKUP_NOTIFICATION_INTERVAL = 10 * 60 * 1000L // 10 minutes
-        private const val SYNC_STATUS_DEBOUNCE = 500L // 500ms debounce for sync status updates
 
         /** First wait before retrying a backup that failed on a temporary storage error, doubled per retry. */
         private val TEMPORARY_FAILURE_RETRY_DELAY = 10.seconds
