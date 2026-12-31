@@ -75,7 +75,7 @@ class StoredLightningPayments @Inject constructor(
             activity.isFailure || spark == SparkLightningSend.Unavailable || isKept(paymentHash) -> PaymentState.PENDING
             found != null -> found.status.toPaymentState()
             stored == StoredLightningPayment.Failed && !isFailedRowFinal(activity.getOrNull()) -> null
-            else -> stored?.toPaymentState()
+            else -> stored.toPaymentState()
         }
         return LightningSend(
             paymentHash = paymentHash,
