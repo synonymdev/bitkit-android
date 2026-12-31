@@ -89,6 +89,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.wallets.send.HwSendRequest
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
+import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
@@ -121,6 +122,14 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         private const val ALLOWANCE_ID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
         private val PREIMAGE = "00".repeat(32)
         private val WINNER = "ab".repeat(32)
+        private val FIRST_TXID = "cd".repeat(32)
+        private val CLOSED_PAYMENT = OnchainSendAgain(
+            address = ONCHAIN_ADDRESS,
+            amountSats = 1_000uL,
+            txids = listOf(FIRST_TXID, WINNER),
+            requestId = PaykitPaymentRequestId(PAYMENT_REQUEST_ID, COUNTERPARTY),
+            payerIdentity = LOCAL_IDENTITY,
+        )
     }
 
     @get:Rule
@@ -2277,6 +2286,89 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             ).isFailure
         )
         assertEquals(listOf(proof), storedProofs)
+    }
+
+    @Test
+    fun `a closed payment is authorized by its stored or its delivered proof`() = test {
+        val stored = closedProof(FIRST_TXID)
+        val cases = mapOf(
+            "stored" to (listOf(stored) to emptyList()),
+            "stored on an older version" to (listOf(stored.copy(proofData = null)) to emptyList()),
+            "delivered" to (emptyList<PendingPaykitPaymentProof>() to listOf(deliveredProof(WINNER))),
+            "on its way" to (listOf(stored) to listOf(deliveredProof(FIRST_TXID))),
+        )
+        for ((name, proofs) in cases) {
+            storedProofs = proofs.first
+            whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord(proofs.second)))
+
+            assertTrue(authorizeClosed().isSuccess, name)
+        }
+    }
+
+    @Test
+    fun `a closed payment is refused without a proof, or when a proof names another payment`() = test {
+        val other = "ef".repeat(32)
+        val stored = closedProof(FIRST_TXID)
+        val none = emptyList<PendingPaykitPaymentProof>()
+        val cases = mapOf(
+            "no proof" to (none to emptyList()),
+            "stored for another" to (listOf(closedProof(other)) to emptyList()),
+            "delivered for another" to (none to listOf(deliveredProof(other))),
+            "the places differ" to (listOf(stored) to listOf(deliveredProof(other))),
+            "two delivered" to (none to listOf(deliveredProof(FIRST_TXID), deliveredProof(other))),
+            "started without a transaction" to
+                (listOf(stored, stored.copy(paymentIdentifier = null, proofData = null)) to emptyList()),
+            "another payer" to (listOf(stored.copy(identity = COUNTERPARTY)) to emptyList()),
+            "another address" to (listOf(stored.copy(onchainAddress = "bcrt1qother")) to emptyList()),
+        )
+        for ((name, proofs) in cases) {
+            storedProofs = proofs.first
+            whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord(proofs.second)))
+
+            assertTrue(authorizeClosed().isFailure, name)
+        }
+    }
+
+    @Test
+    fun `a closed payment is refused for another payer or amount, and when the record cannot be read`() = test {
+        storedProofs = listOf(closedProof(FIRST_TXID))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        assertTrue(authorizeClosed(CLOSED_PAYMENT.copy(payerIdentity = COUNTERPARTY)).isFailure)
+        assertTrue(authorizeClosed(CLOSED_PAYMENT.copy(payerIdentity = null)).isFailure)
+        assertTrue(authorizeClosed(CLOSED_PAYMENT.copy(amountSats = 999uL)).isFailure)
+
+        whenever(paykitSdkService.paymentRequests()).thenReturn(emptyList())
+        assertTrue(authorizeClosed().isFailure)
+        whenever(paykitSdkService.paymentRequests()).thenThrow(IllegalStateException("closed"))
+        assertTrue(authorizeClosed().isFailure)
+    }
+
+    private suspend fun authorizeClosed(payment: OnchainSendAgain = CLOSED_PAYMENT) =
+        paymentProofRepo().authorizeClosedOnchainPayment(paymentRequest(MethodId.P2wpkh.rawValue), payment)
+
+    private fun closedProof(txid: String) = PendingPaykitPaymentProof(
+        identity = LOCAL_IDENTITY,
+        requestId = paymentRequest(MethodId.P2wpkh.rawValue).id,
+        paymentEndpointIdentifier = MethodId.P2wpkh.rawValue,
+        paymentAppId = "bitkit",
+        kind = PaykitPaymentProofKind.Onchain,
+        paymentStarted = true,
+        paymentIdentifier = txid,
+        proofData = txid,
+        onchainAddress = ONCHAIN_ADDRESS,
+        onchainAmountSats = 1_000uL,
+        onchainWalletId = WalletScope.default,
+        onchainAcceptanceVerified = true,
+    )
+
+    private fun deliveredProof(txid: String): PaymentProofRecord {
+        val exported = mock<PrivateJsonObject> {
+            on { exportText() }.thenReturn("""{"type":"bitcoin-onchain-txid","data":"$txid"}""")
+        }
+        return mock {
+            on { proof }.thenReturn(exported)
+            on { paymentEndpointIdentifier }.thenReturn(MethodId.P2wpkh.rawValue)
+        }
     }
 
     @Test

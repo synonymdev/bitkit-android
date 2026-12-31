@@ -1297,6 +1297,18 @@ class PaykitPaymentRequestRepo @Inject constructor(
         }
     }
 
+    /**
+     * Allows sending the payment of [request] again after it closed, which can be after its proof was delivered:
+     * while the request was not ended, its deadline has not passed and its contact is not blocked.
+     */
+    suspend fun ensureClosedPaymentAllowed(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (request.lifecycleState in DECLINED_STATES) throw PaykitPaymentRequestError.RequestUnavailable
+            if (request.isPaymentDeadlineExpired(clock.now())) throw PaykitPaymentRequestError.RequestExpired
+            if (isBlocked(request)) throw PaykitPaymentRequestError.RequestUnavailable
+        }
+    }
+
     private suspend fun isBlocked(request: PaykitPaymentRequest): Boolean = paykitSdkService.linkedPeers().any {
         it.state == LinkedPeerState.BLOCKED && PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
     }

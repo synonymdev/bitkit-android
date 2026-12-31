@@ -309,9 +309,12 @@ import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.removeAccentTags
+import to.bitkit.usecases.AuthorizeSendAgainUseCase
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
+import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
+import to.bitkit.usecases.TransferUnavailableError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ClipboardPromptValidator
 import to.bitkit.utils.Logger
@@ -407,6 +410,7 @@ class AppViewModel @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
+    private val authorizeSendAgain: AuthorizeSendAgainUseCase,
     private val onchainReadiness: OnchainReadiness,
     private val onchainEffects: OnchainEffectsRouter,
     private val onchainStarter: OnchainWalletStarter,
@@ -8198,25 +8202,18 @@ class AppViewModel @Inject constructor(
         feeRateSatsPerVByte: ULong,
         approvePrepared: suspend (OnchainPreparedReceipt, List<SanityWarning>) -> Unit = { _, _ -> },
     ): Result<OnchainSendOutcome> {
-        // Blocktank no longer sells channels, so an unpaid order is never paid again.
-        if (original.orderId != null) {
+        // Kept for the end: an accepted payment can take its request off the lists
+        val request = original.requestId?.let { id ->
+            (paykitPaymentRequestRepo.pendingRequests.value + paykitPaymentRequestRepo.paymentRequestHistory.value)
+                .firstOrNull { it.id == id }
+        }
+        val paymentDeadline = authorizeSendAgain(OnchainSendAgain(original)).getOrElse {
+            if (it !is TransferUnavailableError) return Result.failure(it)
             Logger.warn("Stopped retrying a transfer to spending: transfers are unavailable", context = TAG)
             showSheet(Sheet.TransferUnavailable)
             return Result.failure(
                 IllegalStateException(context.getString(R.string.lightning__transfer_unavailable__nav_title))
             )
-        }
-        val request = original.requestId?.let { id ->
-            (paykitPaymentRequestRepo.pendingRequests.value + paykitPaymentRequestRepo.paymentRequestHistory.value)
-                .firstOrNull { it.id == id }
-        }
-        if (original.requestId != null && request == null) {
-            return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        }
-        val paymentDeadline = request?.let {
-            paykitPaymentProofRepo.authorizeOnchainRecovery(it, original).getOrElse { error ->
-                return Result.failure(error)
-            }
         }
         val result = lightningRepo.retryOriginalOnchainSend(
             original.attemptId,
@@ -8238,20 +8235,7 @@ class AppViewModel @Inject constructor(
                 attempt.attemptId == original.attemptId && attempt.requestId == original.requestId &&
                     attempt.orderId == original.orderId && attempt.payerIdentity == original.payerIdentity
             )
-            // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
-            sparkExitRepo.authorizePayAgain(attempt)
-            if (request != null) {
-                val currentRequest =
-                    (
-                        paykitPaymentRequestRepo.pendingRequests.value +
-                            paykitPaymentRequestRepo.paymentRequestHistory.value
-                        )
-                        .firstOrNull { it.id == attempt.requestId }
-                        ?: throw PaykitPaymentRequestError.RequestUnavailable
-                check(currentRequest.paymentDeadlineAt == request.paymentDeadlineAt)
-                paykitPaymentRequestRepo.ensurePaymentAllowed(currentRequest).getOrThrow()
-                paykitPaymentProofRepo.authorizeOnchainRecovery(currentRequest, attempt).getOrThrow()
-            }
+            check(authorizeSendAgain(OnchainSendAgain(attempt)).getOrThrow() == paymentDeadline)
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {

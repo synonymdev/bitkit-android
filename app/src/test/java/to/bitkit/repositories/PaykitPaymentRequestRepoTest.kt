@@ -1705,6 +1705,30 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a closed payment is allowed after its proof, not once its request ended or its contact is blocked`() = test {
+        val request = requireNotNull(
+            paymentRequestRecord(state = PaymentRequestLifecycleState.PROOF_SUBMITTED)
+                .toPaykitPaymentRequestHistory(clock.now()),
+        )
+        sut.ensureClosedPaymentAllowed(request).getOrThrow()
+
+        val late = request.copy(paymentDeadlineAt = clock.now() - 1.seconds)
+        assertEquals(
+            PaykitPaymentRequestError.RequestExpired,
+            sut.ensureClosedPaymentAllowed(late).exceptionOrNull(),
+        )
+        for (state in listOf(PaymentRequestLifecycleState.CANCELED, PaymentRequestLifecycleState.REJECTED)) {
+            assertTrue(sut.ensureClosedPaymentAllowed(request.copy(lifecycleState = state)).isFailure)
+        }
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.BLOCKED)),
+        )
+        assertTrue(sut.ensureClosedPaymentAllowed(request).isFailure)
+        whenever(paykitSdkService.linkedPeers()).thenThrow(IllegalStateException("closed"))
+        assertTrue(sut.ensureClosedPaymentAllowed(request).isFailure)
+    }
+
+    @Test
     fun `accept rejects a replacement proposal even when its terms match`() = test {
         val original = paymentRequestRecord().copy(proposalStreamItemId = 41uL)
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(original))
