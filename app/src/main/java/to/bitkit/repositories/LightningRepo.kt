@@ -230,9 +230,6 @@ class LightningRepo @Inject constructor(
     /** The rail holding each invoice's admitted sends and their count, by send key, guarded by itself. */
     private val admittedSends = HashMap<String, Pair<LightningRail, Int>>()
 
-    @Volatile
-    private var lastKnownNodeId: String? = null
-
     private val channelCache = ConcurrentHashMap<String, ChannelDetails>()
     private val sweepCache = ConcurrentHashMap<String, String>()
     private val probeOutcomeCache = ConcurrentHashMap<PaymentId, ProbeOutcome>()
@@ -1532,7 +1529,6 @@ class LightningRepo @Inject constructor(
         lifecycleMutex.withLock {
             stopLocked().mapCatching {
                 Logger.debug("node stopped, calling wipeStorage", context = TAG)
-                lastKnownNodeId = null
                 lightningService.wipeStorage(walletIndex)
                 sparkRepo.wipe(walletIndex).getOrThrow()
                 clearProbeOutcomes()
@@ -4207,22 +4203,10 @@ class LightningRepo @Inject constructor(
 
     fun getNodeId(): String? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) {
-            lightningService.nodeId?.also { lastKnownNodeId = it }
+            lightningService.nodeId
         } else {
             null
         }
-
-    /**
-     * Node id of the current node, falling back to the one observed while it last ran.
-     * The id is derived from the wallet mnemonic and only cleared on storage wipe, which is the
-     * single path to another mnemonic, so it always belongs to the active wallet.
-     */
-    fun getLastKnownNodeId(): String? = getNodeId() ?: lastKnownNodeId
-
-    suspend fun awaitNodeId(): String? = lastKnownNodeId
-        ?: executeWhenNodeRunning("awaitNodeId", NODE_ID_WAIT_TIMEOUT) {
-            runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
-        }.getOrNull()?.also { lastKnownNodeId = it }
 
     /** The balances for a support log. Null when neither the node nor the wallet tells any. */
     suspend fun getSupportBalances(): OnchainBalanceReading? = withContext(bgDispatcher) {
@@ -4837,9 +4821,6 @@ class LightningRepo @Inject constructor(
         /** How often the review of a higher fee looks whether its send can still be submitted. */
         private val REVIEW_POLL_DELAY = 500.milliseconds
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
-
-        /** Max time to wait for a starting node before its id is treated as unavailable. */
-        private val NODE_ID_WAIT_TIMEOUT = 15.seconds
 
         val SEND_LN_TIMEOUT = 10.seconds
         private val PROBE_TIMEOUT = 60.seconds

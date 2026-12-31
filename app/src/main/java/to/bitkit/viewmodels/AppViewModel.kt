@@ -4130,30 +4130,20 @@ class AppViewModel @Inject constructor(
         walletRepo.balanceState.value.onchainAmountCapSats >= amountSats.coerceAtLeast(1u)
 
     /**
-     * Whether this wallet created the invoice: the node is its payee, or it pays the wallet's Spark balance, which
-     * the phone and a paired watch share. On a cold start the node id is known only once the node runs, so that wait
-     * is shown.
+     * Whether this wallet created the invoice, so it pays the wallet's own Spark balance, which the phone and a paired
+     * watch share. It is known without a connection.
      */
-    private suspend fun LightningInvoice.isOwnInvoice(): Boolean = isPayee(
-        lightningRepo.getLastKnownNodeId() ?: showingNodeWait { lightningRepo.awaitNodeId() }
-    ) || isOwnSparkInvoice()
-
-    private suspend fun LightningInvoice.isOwnSparkInvoice(): Boolean =
+    private suspend fun LightningInvoice.isOwnInvoice(): Boolean =
         lightningRepo.isOwnSparkInvoice(bolt11, paymentHash.toHex())
 
     private suspend fun LightningInvoice.hasOpenQuickPay(): Boolean =
         paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
 
-    private fun LightningInvoice.isPayee(nodeId: String?): Boolean {
-        val payee = payeeNodeId?.toHex() ?: return false
-        return nodeId != null && payee.equals(nodeId, ignoreCase = true)
-    }
-
     private suspend fun hasOwnLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ): Boolean = decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
-        ?.let { it.isPayee(lightningRepo.getLastKnownNodeId()) || it.isOwnSparkInvoice() } == true
+        ?.let { it.isOwnInvoice() } == true
 
     private suspend fun decodeLightningParam(params: Map<String, String>?): LightningInvoice? =
         params?.get("lightning")?.let { bolt11 ->
@@ -7167,8 +7157,7 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
         // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
         // channels, so it skips the waits. Its invoice can have expired since, which does not end a payment in flight.
-        // This wallet is paying it, so it is not the wallet's own invoice either, and the node id that check waits for
-        // on a cold start is not needed.
+        // This wallet is paying it, so it is not the wallet's own invoice either.
         val replaysOpenQuickPay = hasOpenQuickPay ?: invoice.hasOpenQuickPay()
         requireCurrentPaymentPreparation(walletGeneration)
         if (invoice.isExpired && !replaysOpenQuickPay) {

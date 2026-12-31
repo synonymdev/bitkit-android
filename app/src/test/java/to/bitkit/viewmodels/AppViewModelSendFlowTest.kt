@@ -5943,7 +5943,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualwait"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         sut.showSheet(Sheet.Send())
 
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
@@ -5962,7 +5961,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualreconnect"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
         whenever(lightningRepo.lightningState).thenReturn(
             MutableStateFlow(
@@ -5988,7 +5986,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualusable"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val usable = createChannelDetails().copy(channelId = "usable", isUsable = true)
         whenever(lightningRepo.lightningState).thenReturn(
             MutableStateFlow(
@@ -6010,7 +6007,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualstale"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val usable = createChannelDetails().copy(channelId = "dropped", isUsable = true)
         val state = MutableStateFlow(
             LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
@@ -6037,7 +6033,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1scanwait"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
 
         sut.onScanResult(bolt11)
         advanceUntilIdle()
@@ -6054,7 +6049,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1scantoast"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val nodeStarted = CompletableDeferred<Unit>()
         whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
         whenever(context.getString(R.string.lightning__sync_connecting))
@@ -6086,7 +6080,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualspark"
         stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
         whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         sut.showSheet(Sheet.Send())
 
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
@@ -6101,7 +6094,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualrunning"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         sut.showSheet(Sheet.Send())
@@ -6118,7 +6110,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1manualclosed"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val nodeReady = CompletableDeferred<Unit>()
         whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
         sut.showSheet(Sheet.Send())
@@ -13689,15 +13680,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning node identity wait cannot reject a replacement wallet`() = test {
+    fun `an own invoice check that ends late cannot reject a replacement wallet`() = test {
         val input = "lnbcrt1heldscan"
-        stubLightningScan(bolt11 = input, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
+        stubLightningScan(bolt11 = input, amountSats = 500u)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.awaitNodeId()).doSuspendableAnswer {
+        whenever(lightningRepo.isOwnSparkInvoice(input, "010203")).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
-            OWN_NODE_ID
+            true
         }
         sut.setIsAuthenticated(true)
         sut.onScanResult(input)
@@ -13813,34 +13804,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning scan of own invoice shows self payment toast without paying`() = test {
-        val bolt11 = "lnbcrt1ownquickpay"
-        enableQuickPay()
-        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        sut.setIsAuthenticated(true)
-        runCurrent()
-        clearInvocations(toastManager)
-
-        sut.onScanResult(bolt11)
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
-        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
-        verify(lightningRepo, never()).canSend(any())
-        verify(quickPayRepo, never()).canApply(any<ULong>())
-        assertNull(sut.quickPayData.value)
-        assertNull(sut.sendUiState.value.decodedInvoice)
-        assertNull(sut.currentSheet.value)
-    }
-
-    @Test
     fun `lightning scan of own spark invoice shows self payment toast without paying`() = test {
         val bolt11 = "lnbcrt1ownsparkquickpay"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
         sut.setIsAuthenticated(true)
         runCurrent()
@@ -13864,7 +13831,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1ownsparkunified"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
         sut.setIsAuthenticated(true)
 
@@ -13883,8 +13849,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
         sut.setIsAuthenticated(true)
         runCurrent()
@@ -13905,7 +13869,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1foreignquickpay"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         sut.setIsAuthenticated(true)
 
         sut.onScanResult(bolt11)
@@ -13916,120 +13879,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lightning scan waits for starting node id before QuickPay`() = test {
-        val bolt11 = "lnbcrt1ownstartingquickpay"
-        enableQuickPay()
-        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).doSuspendableAnswer {
-            delay(5.seconds)
-            OWN_NODE_ID
-        }
-        sut.setIsAuthenticated(true)
-        runCurrent()
-        clearInvocations(toastManager)
-
-        sut.onScanResult(bolt11)
-        runCurrent()
-
-        assertNull(sut.quickPayData.value)
-        assertNull(sut.currentSheet.value)
-
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
-        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
-        verify(quickPayRepo, never()).canApply(any<ULong>())
-        assertNull(sut.quickPayData.value)
-        assertNull(sut.currentSheet.value)
-    }
-
-    @Test
-    fun `lightning scan waits for starting node id before confirm`() = test {
-        val bolt11 = "lnbcrt1ownstartingconfirm"
-        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).doSuspendableAnswer {
-            delay(5.seconds)
-            OWN_NODE_ID
-        }
-        sut.setIsAuthenticated(true)
-        runCurrent()
-        clearInvocations(toastManager)
-
-        sut.onScanResult(bolt11)
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
-        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
-        verify(lightningRepo, never()).waitForUsableChannels()
-        verify(lightningRepo, never()).canSend(any())
-        assertNull(sut.sendUiState.value.decodedInvoice)
-        assertNull(sut.currentSheet.value)
-    }
-
-    @Test
-    fun `lightning scan is not blocked when node id is unavailable`() = test {
-        val bolt11 = "lnbcrt1ownnodestopped"
-        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(null)
-        sut.setIsAuthenticated(true)
-
-        sut.onScanResult(bolt11)
-        advanceUntilIdle()
-
-        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
-        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
-        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
-    }
-
-    @Test
-    fun `unified scan with own lightning invoice falls back to onchain`() = test {
-        val bolt11 = "lnbcrt1ownunified"
-        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
-        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        sut.setIsAuthenticated(true)
-
-        sut.onScanResult(uri)
-        advanceUntilIdle()
-
-        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
-        assertNull(sut.sendUiState.value.decodedInvoice)
-        assertFalse(sut.sendUiState.value.isUnified)
-        verify(lightningRepo, never()).canSend(any())
-    }
-
-    @Test
-    fun `unified scan with own lightning invoice and no savings shows self payment toast`() = test {
-        val bolt11 = "lnbcrt1ownunifiednosavings"
-        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
-        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = OWN_NODE_ID.fromHex())
-        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
-        sut.setIsAuthenticated(true)
-        runCurrent()
-        clearInvocations(toastManager)
-
-        sut.onScanResult(uri)
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
-        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
-        verify(lightningRepo, never()).canSend(any())
-        assertNull(sut.sendUiState.value.decodedInvoice)
-    }
-
-    @Test
     fun `unified fallback reads savings published during its lightning wait`() = test {
         val bolt11 = "lnbcrt1foreignunifiedfreshsavings"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.009&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 900_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 799_821u)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(lightningRepo.lightningState).thenReturn(
             MutableStateFlow(
@@ -14057,8 +13911,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
@@ -14154,10 +14006,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `manual input of unified own lightning invoice with no savings shows self payment toast`() = test {
         val bolt11 = "lnbcrt1ownunifiedmanual"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
-        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = OWN_NODE_ID.fromHex())
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
-        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
         runCurrent()
         clearInvocations(toastManager)
 
@@ -14175,7 +14026,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1foreignunified"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(1uL))
         sut.setIsAuthenticated(true)
 
@@ -14192,7 +14042,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1spendingempty"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
@@ -14211,7 +14060,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a unified scan with a stopped node is paid from savings that cover it, else it keeps lightning`() = test {
         val bolt11 = "lnbcrt1nodestopped"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)))
         whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(1uL))
@@ -14247,7 +14095,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubUnifiedScan(uri, bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         val lightning = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(lightning)
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(1uL))
         val paymentHash = lightningInvoice(bolt11, 1_000u).paymentHash.toHex()
         whenever(lightningRepo.payInvoice(any(), anyOrNull()))
@@ -14300,8 +14147,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `manual input of own lightning invoice shows self payment toast`() = test {
         val bolt11 = "lnbcrt1ownmanual"
-        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = OWN_NODE_ID.fromHex())
-        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
         runCurrent()
         clearInvocations(toastManager)
 
@@ -14454,8 +14301,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
-        // On a cold start the node id is not known yet; the own-invoice check that waits for it is skipped
-        verify(lightningRepo, never()).awaitNodeId()
     }
 
     @Test
@@ -14489,7 +14334,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
-        verify(lightningRepo, never()).awaitNodeId()
     }
 
     @Test
@@ -31515,7 +31359,6 @@ private const val SWAP_DEBIT_SATS = 20_100uL
 /** More than the reads of its state a payment makes until it goes out. */
 private const val REPLACED_SEND_READS = 12
 private const val SWAP_NEXT_CONTACT_PUBLIC_KEY = "pubky8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo"
-private const val OWN_NODE_ID = "02abababababababababababababababababababababababababababababababab"
 private const val FOREIGN_NODE_ID = "03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 
 /** The send state that calls [onRead] right before it is read for the [read]th time. */
