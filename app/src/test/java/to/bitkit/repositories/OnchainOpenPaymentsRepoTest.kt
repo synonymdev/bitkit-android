@@ -213,6 +213,57 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the newest version is the one no other replaces, also when the wallet lists it first`() = test {
+        // The wallet sorts by second and id, so a bump in the same second can come before what it replaces
+        entries += entry("aa", State.DROPPED, Kind.FEE_BUMP, replaces = "zz")
+        entries += entry("zz", State.UNKNOWN)
+        sut.refresh()
+
+        val payment = sut.openPayments.value.single()
+        assertEquals("aa", payment.txid)
+        assertEquals(OnchainOpenPayment.State.DROPPED, payment.state)
+        assertEquals(listOf("zz", "aa"), payment.txids)
+
+        // Before the wallet is open, the last id of the copy is the newest one
+        sut = repo()
+        entriesError = OnchainWalletNotOpen()
+        assertEquals(listOf("aa"), listed())
+    }
+
+    @Test
+    fun `a version the journal lacks has its place before the one that replaced it`() = test {
+        attempt = attempt("zz", "aa")
+        entries += entry("aa", State.DROPPED, Kind.FEE_BUMP, replaces = "mm")
+        entries += entry("mm", State.UNKNOWN, Kind.FEE_BUMP, replaces = "zz")
+        entries += entry("zz", State.UNKNOWN)
+        sut.refresh()
+
+        val payment = sut.openPayments.value.single()
+        assertEquals("aa", payment.txid)
+        assertEquals(OnchainOpenPayment.State.DROPPED, payment.state)
+        assertEquals(listOf("zz", "mm", "aa"), payment.txids)
+    }
+
+    @Test
+    fun `a version without a record does not split its payment`() = test {
+        entries += entry("aa", State.DROPPED)
+        entries += entry("bb", State.UNKNOWN, Kind.FEE_BUMP, replaces = "aa")
+        entries += entry("cc", State.UNKNOWN, Kind.FEE_BUMP, replaces = "bb")
+        assertEquals(listOf("cc"), listed())
+
+        entries.removeAt(1)
+        for (open in listOf(null, attempt("aa"))) {
+            attempt = open
+            sut.refresh()
+            val payment = sut.openPayments.value.single()
+            assertEquals("cc", payment.txid)
+            assertEquals(OnchainOpenPayment.State.UNKNOWN, payment.state)
+            assertEquals(listOf("aa", "bb", "cc"), payment.txids)
+        }
+        assertEquals(1, cache.data.first().openPayments.size)
+    }
+
+    @Test
     fun `an attempt and its entries are one payment, and the newest version with an entry decides`() = test {
         attempt = attempt("AA", "bb")
         entries += entry("aa", State.UNKNOWN)

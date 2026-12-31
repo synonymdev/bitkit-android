@@ -143,8 +143,14 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                     Logger.warn("Failed to read the broadcast records: ${redacted(it)}", context = TAG)
                 }
                 .getOrNull()
-            val read = if (entries != null && journal.isSuccess) read(entries, attempt) else kept(stored, attempt)
-            val payments = read.map { payment -> payment.withStored(stored.filter { it.isOf(payment.txids) }) }
+            val read = if (entries != null && journal.isSuccess) {
+                read(entries, attempt, stored)
+            } else {
+                kept(stored, attempt)
+            }
+            val payments = read.map { payment ->
+                payment.copy(isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) })
+            }
             // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
             cacheStore.update { data ->
@@ -230,12 +236,17 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private suspend fun read(
         entries: List<OnchainPendingBroadcastEntry>,
         attempt: OnchainSendAttempt?,
+        stored: List<StoredOnchainOpenPayment>,
     ): List<OnchainOpenPayment> {
         val byTxid = entries.associateBy { it.txid }
+        val versions = attempt?.versions.orEmpty()
+        // What each version replaced: as the wallet's records name it, else the one before it in the journal
+        val replaced = versions.zipWithNext { older, newer -> newer to older }.toMap() +
+            entries.mapNotNull { entry -> entry.replacesTxid?.let { entry.txid to it } }
 
-        // The versions before an entry, oldest first, as far as the records name them
-        fun before(entry: OnchainPendingBroadcastEntry): List<String> =
-            generateSequence(entry.replacesTxid) { byTxid[it]?.replacesTxid }.take(entries.size).toList().reversed()
+        // A version after all the ones before it, as far as they are known
+        fun chainOf(txid: String): List<String> =
+            generateSequence(txid) { replaced[it] }.take(replaced.size + 1).toList().reversed()
 
         val open = entries.filter { entry ->
             val isPayment = entry.kind != OnchainPendingBroadcastEntry.Kind.CPFP &&
@@ -243,39 +254,49 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             // While a server lists a version before it, that one is the payment
             val isBumpOfAccepted = entry.kind == OnchainPendingBroadcastEntry.Kind.FEE_BUMP &&
                 entry.state == OnchainPendingBroadcastEntry.State.UNKNOWN &&
-                before(entry).any { byTxid[it]?.state == OnchainPendingBroadcastEntry.State.ACCEPTED }
+                chainOf(entry.txid).any { byTxid[it]?.state == OnchainPendingBroadcastEntry.State.ACCEPTED }
             isPayment && !isBumpOfAccepted && entry.txid != attempt?.releaseTxid?.lowercase()
+        }.map { it.txid }
+        val parts = listOfNotNull(versions.ifEmpty { null }) + open.map { listOf(it) }
+        val payments = groupVersions(parts, stored, ::chainOf)
+        val own = payments.firstOrNull().takeIf { attempt != null }
+        val others = payments.drop(if (own == null) 0 else 1).mapNotNull { txids ->
+            val newest = byTxid.getValue(txids.last { it in open })
+            if (paysOwnWallet(newest)) return@mapNotNull null
+            OnchainOpenPayment(newest.txid, txids, newest.openState(), isTransfer = isTransfer(txids, null))
         }
-        val versions = attempt?.versions.orEmpty().toMutableSet()
-        val others = mutableListOf<Versions>()
-        for (entry in open) {
-            val chain = before(entry) + entry.txid
-            if (chain.any { it in versions }) {
-                versions += chain
-                continue
-            }
-            val known = others.find { payment -> chain.any { it in payment.txids } }
-                ?: Versions(entry).also { others += it }
-            known.txids += chain
-            known.newest = entry
-        }
-        val payments = others.filterNot { paysOwnWallet(it.newest) }.map {
-            val txids = it.txids.toList()
-            OnchainOpenPayment(it.newest.txid, txids, it.newest.openState(), isTransfer = isTransfer(txids, null))
-        }
-        if (attempt == null) return payments
-        val newest = versions.reversed().firstNotNullOfOrNull { byTxid[it] }
-        return payments + OnchainOpenPayment(
-            txid = newest?.txid ?: versions.last(),
-            txids = versions.toList(),
+        if (attempt == null || own == null) return others
+        val newest = own.reversed().firstNotNullOfOrNull { byTxid[it] }
+        return others + OnchainOpenPayment(
+            txid = newest?.txid ?: own.last(),
+            txids = own,
             state = newest?.openState() ?: OnchainOpenPayment.State.UNKNOWN,
             attempt = attempt,
-            isTransfer = isTransfer(versions.toList(), attempt),
+            isTransfer = isTransfer(own, attempt),
         )
     }
 
-    private class Versions(var newest: OnchainPendingBroadcastEntry) {
-        val txids = linkedSetOf<String>()
+    // The versions of each payment, the newest last. The stored copy links the ones around a version whose record the
+    // wallet no longer has.
+    private fun groupVersions(
+        parts: List<List<String>>,
+        stored: List<StoredOnchainOpenPayment>,
+        chainOf: (String) -> List<String>,
+    ): List<List<String>> {
+        val groups = mutableListOf<LinkedHashSet<String>>()
+        for (part in parts) {
+            val chain = part.flatMap(chainOf)
+            val known = stored.filter { it.isOf(chain) }.flatMap { it.txids }
+            val txids = (known + chain).flatMap(chainOf)
+            val linked = groups.filter { group -> txids.any { it in group } }
+            val group = linked.firstOrNull() ?: LinkedHashSet<String>().also { groups += it }
+            linked.drop(1).forEach { other ->
+                group += other
+                groups.removeAll { it === other }
+            }
+            group += txids
+        }
+        return groups.map { it.toList() }
     }
 
     // A cancel, or another payment to an own address: the wallet loses the fee and nothing else
@@ -297,11 +318,6 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private suspend fun activitiesOf(txids: List<String>): List<OnchainActivity> =
         runSuspendCatching { coreService.activity.onchainActivitiesByTxId(txids).values.toList() }
             .getOrDefault(emptyList())
-
-    private fun OnchainOpenPayment.withStored(records: List<StoredOnchainOpenPayment>) = copy(
-        txids = (records.flatMap { it.txids } + txids).distinct(),
-        isPaidOtherwise = records.any { it.isPaidOtherwise },
-    )
 
     private fun OnchainPendingBroadcastEntry.openState() = when (state) {
         OnchainPendingBroadcastEntry.State.DROPPED -> OnchainOpenPayment.State.DROPPED
