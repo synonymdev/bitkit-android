@@ -279,7 +279,7 @@ private fun DetailsSheet(
     onDisconnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BottomSheet(onDismissRequest = onDismiss) {
+    BottomSheet(onDismissRequest = onDismiss, containerColor = Colors.Black) {
         DetailsContent(
             app = app,
             isDisconnecting = isDisconnecting,
