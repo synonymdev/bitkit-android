@@ -50,6 +50,7 @@ class SendSheetNavigationTest {
     private val wallet = mock<WalletViewModel> {
         on { lightningState } doReturn MutableStateFlow(LightningState())
         on { sparkState } doReturn MutableStateFlow(SparkState())
+        on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
     }
     private val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
 
@@ -61,6 +62,7 @@ class SendSheetNavigationTest {
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
             on { this.savingsWait } doReturn savingsWait
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { isRetryingInitialSubscriptionPayment } doReturn MutableStateFlow(false)
             on { pubkyContacts } doReturn MutableStateFlow(emptyList())
             on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
             on { sendEffect } doReturn MutableSharedFlow()
