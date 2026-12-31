@@ -731,8 +731,17 @@ class PaykitAllowanceExecutor @Inject constructor(
                 Logger.info("Kept an incoming request manual: paused after a wallet restore", context = TAG)
                 return@withContext PaykitAllowanceAutoPayResult.MANUAL
             }
+            runSuspendCatching { ensureReconciled(identity) }.onFailure {
+                Logger.warn("Kept an incoming request: the ledger is not usable now", it, context = TAG)
+                // What cannot be read now is asked again in a later pass. A ledger behind this wallet was read
+                val isRead = it is PaykitAllowanceError.LedgerBehind
+                return@withContext if (isRead) {
+                    PaykitAllowanceAutoPayResult.MANUAL
+                } else {
+                    PaykitAllowanceAutoPayResult.DEFERRED
+                }
+            }
             runSuspendCatching {
-                ensureReconciled(identity)
                 // Survive a cancelled caller: stopping after the acceptance would leave the request unpaid.
                 withContext(NonCancellable) { admitAndPay(request, allowances, identity, activation) }
             }.getOrElse {
@@ -874,7 +883,10 @@ class PaykitAllowanceExecutor @Inject constructor(
      * sees an automatic payment. Null when nothing speaks against paying it.
      */
     private suspend fun holdForOpenPayment(request: PaykitPaymentRequest): PaykitAllowanceAutoPayResult? {
-        val ledger = paykitSdkService.allowanceAccountingState()
+        val ledger = runSuspendCatching { paykitSdkService.allowanceAccountingState() }.getOrElse {
+            Logger.warn("Deferred an incoming request: the ledger cannot be read", it, context = TAG)
+            return PaykitAllowanceAutoPayResult.DEFERRED
+        }
         if (ledger?.occurrenceOf(request)?.disposition == PaymentDisposition.ManualOnly) {
             Logger.info("Kept an incoming request manual: it is left to the user", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL

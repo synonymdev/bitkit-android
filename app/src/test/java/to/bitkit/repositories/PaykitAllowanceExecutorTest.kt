@@ -317,6 +317,27 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request waits for a later pass while the ledger cannot be read or reconciled`() = test {
+        // The first read reconciles, the second looks for the mark that leaves a request to the user
+        for (failing in 1..2) {
+            var reads = 0
+            whenever(sdk.allowanceAccountingState()).thenAnswer {
+                if (++reads == failing) throw TestAllowanceError("read")
+                accountingState
+            }
+            assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay(), "read $failing")
+        }
+
+        whenever(sdk.allowanceAccountingState()).thenAnswer { accountingState }
+        accountingState = accountingState?.copy(requiresReconciliation = true)
+        whenever(sdk.reconcileAllowanceAccounting(any())).doSuspendableAnswer { throw TestAllowanceError("write") }
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verify(openPayments, never()).unattendedPaymentConflict(any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
     fun `a request waits for a later pass while the open payments or the mark fail`() = test {
         openPaymentConflict = Result.failure(OnchainOpenPaymentsUnreadable())
         assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
@@ -847,13 +868,13 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a floor that cannot be saved keeps the request manual`() = test {
+    fun `a request waits for a later pass while the floor cannot be saved`() = test {
         accountingState = fixtures.accountingState(revision = 7uL)
         failSave = { it.contains("\"ledgerRevisionFloor\":7") }
 
         val result = sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
 
-        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, result)
         verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
         verifyNoInteractions(payer)
     }
