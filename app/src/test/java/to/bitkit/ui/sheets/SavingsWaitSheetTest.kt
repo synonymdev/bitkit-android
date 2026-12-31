@@ -10,11 +10,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SavingsWait
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @Config(sdk = [34], qualifiers = "w360dp-h640dp")
 @RunWith(RobolectricTestRunner::class)
@@ -32,6 +35,8 @@ class SavingsWaitSheetTest {
         composeRule.mainClock.advanceTimeBy(500)
 
         composeRule.onNodeWithText("still syncing", substring = true).assertIsDisplayed()
+        // The button ignores a click in the first moments of the system clock
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithTag("SavingsWaitClose").assertIsDisplayed().performClick()
         composeRule.mainClock.advanceTimeBy(500)
         assertEquals(1, closed)
