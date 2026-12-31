@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
@@ -175,6 +176,31 @@ class OnchainSendCoordinator(
             prepared.release()
         }
     }
+
+    /**
+     * The lowest whole rate in sat/vB the wallet names when it refuses a retry of [attempt] at [feeRateSatsPerVByte]
+     * for paying too little, else null. Only the wallet knows it: it counts the fee and the size of every version, so
+     * 1 sat/vB more than the last rate can be too little. The retry is built to ask and freed again, and nothing is
+     * written or sent. While another call works on the attempt nothing is asked.
+     */
+    suspend fun namedRetryFeeRate(attempt: OnchainSendAttempt, feeRateSatsPerVByte: ULong): ULong? =
+        withContext(ioDispatcher + NonCancellable) {
+            if (!mutex.tryLock()) return@withContext null
+            try {
+                val current = store.current()
+                if (current?.attemptId != attempt.attemptId || !current.isUnresolved) return@withContext null
+                val refusal = runSuspendCatching {
+                    sender.prepareRecovery(current, feeRateSatsPerVByte, paymentDeadlineAt = null).releaseAndWait()
+                }.exceptionOrNull()
+                when (val error = refusal?.let { OnchainError.of(it) }) {
+                    is OnchainError.ReplacementFeeTooLow -> error.minSatsPerVByte
+                    is OnchainError.FeeRateTooLow -> error.minSatsPerVByte
+                    else -> null
+                }
+            } finally {
+                mutex.unlock()
+            }
+        }
 
     suspend fun retryOriginal(
         attemptId: String,

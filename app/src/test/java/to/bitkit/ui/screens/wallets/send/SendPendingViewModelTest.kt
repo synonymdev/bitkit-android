@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -1166,6 +1167,59 @@ class SendPendingViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
             assertNull(sut.uiState.value.droppedFeeRate)
         }
+    }
+
+    @Test
+    fun `a retry is offered at the rate the wallet takes, also when one more is too little`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        // 501 and 1,001 sat per 1,000 weight units are a little more than 2 and 4 sat/vB
+        whenever(lightningRepo.namedRetryFeeRate(original, 2uL)).thenReturn(3uL)
+        whenever(lightningRepo.namedRetryFeeRate(original, 4uL)).thenReturn(5uL)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        assertEquals(3uL, sut.findRetryFeeRate())
+        assertFalse(sut.uiState.value.isFindingRate)
+        assertNull(sut.uiState.value.recoveryError)
+
+        sut.retryOriginal(3uL) { _, _ -> Result.success(OnchainSendOutcome.Unknown("ef".repeat(32))) }
+        advanceUntilIdle()
+        assertEquals(5uL, sut.findRetryFeeRate())
+    }
+
+    @Test
+    fun `a second tap on retry asks nothing and offers nothing while the wallet is asked`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val answer = CompletableDeferred<ULong?>()
+        whenever(lightningRepo.namedRetryFeeRate(any(), any())).doSuspendableAnswer { answer.await() }
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        val first = async { sut.findRetryFeeRate() }
+        runCurrent()
+        assertNull(sut.findRetryFeeRate())
+        assertTrue(sut.uiState.value.isFindingRate)
+
+        answer.complete(3uL)
+        assertEquals(3uL, first.await())
+        assertFalse(sut.uiState.value.isFindingRate)
+        verify(lightningRepo).namedRetryFeeRate(any(), any())
+    }
+
+    @Test
+    fun `a retry starts from the known rate when the wallet takes it or does not answer in time`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.namedRetryFeeRate(any(), any())).thenReturn(null)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(2uL, sut.findRetryFeeRate())
+
+        whenever(lightningRepo.namedRetryFeeRate(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        assertEquals(2uL, sut.findRetryFeeRate())
+        assertFalse(sut.uiState.value.isFindingRate)
     }
 
     @Test
