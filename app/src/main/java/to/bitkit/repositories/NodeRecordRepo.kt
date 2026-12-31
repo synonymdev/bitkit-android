@@ -62,7 +62,7 @@ class NodeRecordRepo @Inject constructor(
         if (!hasAskedForChannels.compareAndSet(false, true)) return
         scope.launch {
             runSuspendCatching {
-                if (cacheStore.data.first().nodeRecord?.channels != null) return@launch
+                if (cacheStore.data.first().nodeRecord?.channels != null) return@runSuspendCatching
                 // A wipe ends this, so the channels of one wallet never get into the record of the next
                 vssClients.withWallet {
                     val names = vssBackupClientLdk.listMonitorNames().getOrThrow()

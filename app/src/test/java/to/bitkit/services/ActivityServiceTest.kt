@@ -36,7 +36,6 @@ class ActivityServiceTest : BaseUnitTest() {
     companion object {
         private const val WALLET_ID = "bitkit"
         private const val ACTIVITY_ID = "activity"
-        private const val CHANNEL_ID = "channel"
         private const val SEEN_AT = 1_790_000_000uL
     }
 

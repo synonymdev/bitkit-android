@@ -66,8 +66,8 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -139,7 +139,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -2863,7 +2862,6 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
 
         assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
-
     }
 
     @Test

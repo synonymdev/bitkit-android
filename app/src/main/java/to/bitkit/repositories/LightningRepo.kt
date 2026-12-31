@@ -2395,7 +2395,7 @@ class LightningRepo @Inject constructor(
                 .onSuccess { sparkSends.add(it.lowercase()) }
                 .onFailure {
                     if (it is PaymentPendingException && !isRefused) {
-                        sparkSends.add(it.paymentHash.lowercase())
+                        it.paymentHash?.let { hash -> sparkSends.add(hash.lowercase()) }
                     } else if (isAdmitted && !wasSentBefore) {
                         // Spark sent nothing, so an earlier attempt of the node stays the latest.
                         sparkSends.remove(paymentHash)
