@@ -27,7 +27,10 @@ data class SparkExitEarlierAddress(
     val atMillis: Long,
     /** A read worked at or after the end of [WATCH_PERIOD]; until then the address is read. */
     val isReadAfterPeriod: Boolean = false,
-    /** The address of an ended exit a new one replaced: shown only while it holds coins. */
+    /**
+     * The address of an ended exit a new one replaced, kept for a late payment that nothing announces: shown only
+     * while it holds coins.
+     */
     val isHiddenWhileEmpty: Boolean = false,
 ) {
     /** [backupName] is how both apps' metadata backups name the kind. */
@@ -91,7 +94,7 @@ data class SparkExitEarlierAddress(
 
         /**
          * The funding address of an ended exit a new exit replaces, while a late payment to it is still looked for or
-         * a savings send to it is unresolved.
+         * a savings send to it is unresolved. With such a send it is shown also when it is empty.
          */
         fun endedExit(
             record: SparkExitRecord?,
@@ -103,7 +106,7 @@ data class SparkExitEarlierAddress(
             val isSendOpen = unresolvedSendAddress != null &&
                 record.funding.firstOrNull()?.address == unresolvedSendAddress
             if (record.isAddressWatchOver && !isSendOpen) return null
-            return cancelledFunding(record, network, atMillis)?.copy(isHiddenWhileEmpty = true)
+            return cancelledFunding(record, network, atMillis)?.copy(isHiddenWhileEmpty = !isSendOpen)
         }
     }
 }

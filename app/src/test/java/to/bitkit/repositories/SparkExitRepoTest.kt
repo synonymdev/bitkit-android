@@ -1298,6 +1298,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val listed = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0))).load().single()
         assertEquals(endedAddress, listed.address)
         assertEquals(SparkExitEarlierAddress.Kind.CANCELLED_FUNDING, listed.kind)
+        assertTrue(listed.isShown, "an empty address a send may still reach is hidden")
         assertEquals(listOf(listed), sut.state.value.earlierAddresses)
     }
 
