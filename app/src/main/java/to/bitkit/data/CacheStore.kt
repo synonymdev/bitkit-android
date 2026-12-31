@@ -175,7 +175,10 @@ class CacheStore internal constructor(
         store.updateData {
             it.copy(
                 sparkSendHashes = it.sparkSendHashes - hash + hash,
-                sparkSendExpiries = it.sparkSendExpiries.with(hash, expiresAt),
+                sparkSendExpiries = when (expiresAt) {
+                    null -> it.sparkSendExpiries
+                    else -> it.sparkSendExpiries + (hash to expiresAt)
+                },
             )
         }
     }
