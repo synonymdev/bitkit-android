@@ -68,7 +68,7 @@ class WalletStartTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { sparkRepo.start(any()) }.doSuspendableAnswer { connectSpark() }
+        whenever { sparkRepo.start(any(), any()) }.doSuspendableAnswer { connectSpark() }
         whenever { starter.ensureOpen(any()) }.doSuspendableAnswer { openSavings() }
         whenever { walletRepo.refreshBip21IfShown() }.thenReturn(Result.success(Unit))
     }
@@ -259,7 +259,7 @@ class WalletStartTest : BaseUnitTest() {
             }
         }
         advanceUntilIdle()
-        verify(sparkRepo, never()).start(any())
+        verify(sparkRepo, never()).start(any(), any())
 
         hold.complete(Unit)
         advanceUntilIdle()

@@ -362,7 +362,7 @@ class SparkExitRepoTest : BaseUnitTest() {
     /** Spark in a process the worker woke: not connected until the run starts it, which never touches the node. */
     private suspend fun coldSpark(sdk: FakeSparkExitRecovering, connects: Boolean = true): SparkService {
         var isConnected = false
-        whenever(sparkRepo.start(any())).thenAnswer {
+        whenever(sparkRepo.start(any(), any())).thenAnswer {
             isConnected = connects
             Result.success(Unit)
         }
@@ -416,7 +416,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val spark = coldSpark(FakeSparkExitRecovering(), connects = false)
         val gate = CompletableDeferred<Unit>()
         var isCancelled = false
-        whenever(sparkRepo.start(any())).doSuspendableAnswer {
+        whenever(sparkRepo.start(any(), any())).doSuspendableAnswer {
             runCatching { gate.await() }.onFailure { isCancelled = true }.getOrThrow()
             Result.success(Unit)
         }
@@ -673,7 +673,7 @@ class SparkExitRepoTest : BaseUnitTest() {
 
         createSut(spark, regtestMempool(mutableListOf())).runInBackground().getOrThrow()
 
-        verify(sparkRepo, never()).start(any())
+        verify(sparkRepo, never()).start(any(), any())
         verify(work, atLeastOnce()).schedulePeriodic()
         verify(work, never()).cancelAll()
     }

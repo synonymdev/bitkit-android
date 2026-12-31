@@ -378,6 +378,12 @@ class WalletViewModel @Inject constructor(
                     updateRestoreState { RestoreState.BackupFailed(1) }
                 }
 
+                // The screen of a restore was closed by the system, and nothing it had to bring is owed
+                RestoreState.Initial if !walletGate.state.value.isRestoreAnswered -> {
+                    updateRestoreState { it }
+                    pubkyRepo.scheduleInitializationAfterRestore()
+                }
+
                 else -> Unit
             }
         }
@@ -491,6 +497,8 @@ class WalletViewModel @Inject constructor(
                     if (_restoreState.value !is RestoreState.BackupFailed) return@commitCurrentState
                     _isWalletInitializing.update { false }
                     updateRestoreState { RestoreState.Settled }
+                    // The restore may have stored the credentials before it failed
+                    pubkyRepo.scheduleInitializationAfterRestore()
                 }
             }
         }.onFailure { Logger.error("Proceed without restore admission failed", it, context = TAG) }
@@ -636,6 +644,7 @@ class WalletViewModel @Inject constructor(
         walletRepo.createWallet(bip39Passphrase)
             .onSuccess {
                 // The acknowledged new wallet must not inherit a cancelled restore's screen state.
+                backupRepo.setRestoreUnread(false)
                 updateRestoreState { RestoreState.Initial }
                 closeConnectionRecovery()
                 backupRepo.scheduleFullBackup()
@@ -674,6 +683,7 @@ class WalletViewModel @Inject constructor(
         // The settings change long before the backup is read, so ordinary uploads are held from here rather than from
         // the restore itself, which would upload over the backup it has not read.
         backupRepo.setRestorePending(true)
+        backupRepo.setRestoreUnread(true)
 
         var isRestored = false
         try {
@@ -688,8 +698,12 @@ class WalletViewModel @Inject constructor(
 
     private fun releaseRestoreHolds() {
         _isWalletInitializing.update { false }
-        // No wallet came of it: one that is created next has no backup to restore
-        updateRestoreState { RestoreState.Initial }
+        // A screen that closed right after the seed was stored leaves its restore owed
+        if (!runCatching { walletRepo.walletExists() }.getOrDefault(true)) {
+            // No wallet came of it: one that is created next has no backup to restore
+            backupRepo.setRestoreUnread(false)
+            updateRestoreState { RestoreState.Initial }
+        }
         // Nothing reaches restoreFromBackup when the wallet was never created, so release here.
         backupRepo.setRestorePending(false)
     }

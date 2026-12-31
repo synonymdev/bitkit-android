@@ -51,6 +51,27 @@ class WalletGateTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an exit that runs passes recovery mode and an open restore, and no wipe or missing wallet`() = test {
+        stored += Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name
+        sut.setRestoreAnswered(false)
+        assertIs<WalletBackupRestorePendingError>(sut.refusal())
+        assertNull(sut.refusal(WalletOpening.RESTORE))
+
+        sut.setRecoveryMode(true)
+        assertIs<RecoveryModeError>(sut.refusal(WalletOpening.RESTORE))
+        assertNull(sut.refusal(WalletOpening.EXIT))
+
+        sut.setWiping(true)
+        assertIs<WipeInProgressError>(sut.refusal(WalletOpening.EXIT))
+        sut.setWiping(false)
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+        assertIs<WipeInProgressError>(sut.refusal(WalletOpening.EXIT))
+        whenever(keychain.loadWipePending()).thenReturn(null)
+        stored.clear()
+        assertIs<ServiceError.MnemonicNotFound>(sut.refusal(WalletOpening.EXIT))
+    }
+
+    @Test
     fun `no wallet stored refuses`() = test {
         stored.clear()
         assertIs<ServiceError.MnemonicNotFound>(sut.refusal())

@@ -31,6 +31,7 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.RecoveryModeError
 import to.bitkit.data.WalletGate
+import to.bitkit.data.WalletOpening
 import to.bitkit.data.WipeInProgressError
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -58,18 +59,19 @@ class SparkServiceTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `connect is refused during a wallet wipe and in recovery mode, also for a restore`() = runTest {
+    fun `connect is refused during a wallet wipe and in recovery mode`() = runTest {
         val keychain = mock<Keychain> { on { exists(Keychain.Key.BIP39_MNEMONIC.name) } doReturn true }
         val gate = WalletGate(keychain, ProfileRemovalStore.inMemoryForTesting())
         val sut = SparkService(keychain, gate)
 
-        for (isRestoring in listOf(false, true)) {
+        for (opening in WalletOpening.entries) {
             gate.setWiping(true)
-            assertFailsWith<WipeInProgressError> { sut.connect(0, isRestoring = isRestoring) }
+            assertFailsWith<WipeInProgressError> { sut.connect(0, opening = opening) }
             gate.setWiping(false)
-            gate.setRecoveryMode(true)
-            assertFailsWith<RecoveryModeError> { sut.connect(0, isRestoring = isRestoring) }
-            gate.setRecoveryMode(false)
+        }
+        gate.setRecoveryMode(true)
+        for (opening in listOf(WalletOpening.START, WalletOpening.RESTORE)) {
+            assertFailsWith<RecoveryModeError> { sut.connect(0, opening = opening) }
         }
 
         verify(keychain, never()).loadString(any())

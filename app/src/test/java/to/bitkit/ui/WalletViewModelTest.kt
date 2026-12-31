@@ -2,6 +2,7 @@ package to.bitkit.ui
 
 import android.content.Context
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -1023,6 +1024,65 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen that closes after the wallet backup was read leaves the wallet open to the next one`() = test {
+        sut.viewModelScope.cancel()
+        for (isFailed in listOf(false, true)) {
+            clearInvocations(pubkyRepo)
+            val closing = createViewModel()
+            whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
+                if (!isFailed) awaitCancellation()
+                Result.failure(AppError("activities unavailable"))
+            }
+            closing.onRestoreRetry()
+            runCurrent()
+            assertEquals(isFailed, closing.restoreState.value is RestoreState.BackupFailed)
+            closing.viewModelScope.cancel()
+            runCurrent()
+            assertFalse(walletGate.state.value.isRestoreAnswered)
+            verify(pubkyRepo, never()).scheduleInitializationAfterRestore()
+
+            stubWalletExists()
+            val next = createViewModel()
+            runCurrent()
+
+            assertEquals(RestoreState.Initial, next.restoreState.value)
+            assertTrue(walletGate.state.value.isRestoreAnswered)
+            verify(pubkyRepo).scheduleInitializationAfterRestore()
+            next.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun `a screen that closes while its restore is still owed keeps the wallet closed for the next one`() = test {
+        var isOwed = false
+        whenever(backupRepo.setRestoreUnread(any())).thenAnswer {
+            isOwed = it.getArgument(0)
+            Unit
+        }
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer { isOwed }
+        // The seed is stored and the screen closes before the restore began to read
+        whenever(walletRepo.walletExists()).thenReturn(true)
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).doSuspendableAnswer { awaitCancellation() }
+        val closing = sut.viewModelScope.launch { sut.restoreWallet("mnemonic", null) }
+        runCurrent()
+        closing.cancel()
+        sut.viewModelScope.cancel()
+        runCurrent()
+        assertTrue(isOwed)
+
+        stubWalletExists()
+        val next = createViewModel()
+        runCurrent()
+
+        assertTrue(assertIs<RestoreState.BackupFailed>(next.restoreState.value).hasPendingWalletRestore)
+        assertFalse(walletGate.state.value.isRestoreAnswered)
+        next.onProceedWithoutRestore()
+        advanceUntilIdle()
+        assertFalse(walletGate.state.value.isRestoreAnswered)
+        verify(pubkyRepo, never()).scheduleInitializationAfterRestore()
+    }
+
+    @Test
     fun `admitted editor cancellation permits explicit fresh owner capture`() = test {
         val starting = CompletableDeferred<Unit>()
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
@@ -1178,6 +1238,8 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.onProceedWithoutRestore()
         advanceUntilIdle()
         assertEquals(RestoreState.Settled, sut.restoreState.value)
+        // The restore may have stored the credentials before it failed
+        verify(pubkyRepo).scheduleInitializationAfterRestore()
         verify(backupRepo, times(2)).performFullRestoreFromLatestBackup(any(), anyOrNull())
     }
 

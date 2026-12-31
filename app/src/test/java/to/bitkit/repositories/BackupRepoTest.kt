@@ -3397,6 +3397,18 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restore is owed from its announcement on, until its own markers take over or a wipe begins`() = test {
+        sut.setRestoreUnread(true)
+        assertTrue(sut.hasPendingWalletRestore())
+        sut.performFullRestoreFromLatestBackup()
+        assertFalse(sut.hasPendingWalletRestore())
+
+        sut.setRestoreUnread(true)
+        sut.setWiping(true)
+        assertFalse(sut.hasPendingWalletRestore())
+    }
+
+    @Test
     fun `pending public address restore blocks metadata uploads after the transient gate clears`() = test {
         val reservationStore = stubPublicAddressRestore(
             "bcrt1qpublic",

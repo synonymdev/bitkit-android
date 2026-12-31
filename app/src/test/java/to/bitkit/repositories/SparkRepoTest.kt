@@ -90,6 +90,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WalletOpening
 import to.bitkit.data.WipeInProgressError
 import to.bitkit.data.backup.RESTORE_CALL_LIMIT
 import to.bitkit.env.Env
@@ -3219,7 +3220,7 @@ class SparkRepoTest : BaseUnitTest() {
         val result = sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0)
 
         assertTrue(result.isSuccess)
-        verify(sparkService).connect(0, isExiting = false, isRestoring = true)
+        verify(sparkService).connect(0, isExiting = false, opening = WalletOpening.RESTORE)
         verify(sparkService, never()).importExitState(any())
         assertTrue(File(Env.sparkExitRestorePath(0)).exists())
     }
@@ -3515,8 +3516,26 @@ class SparkRepoTest : BaseUnitTest() {
 
         sut.reconnectForExit()
 
-        verify(sparkService, times(2)).connect(0, true)
+        verify(sparkService, times(2)).connect(0, true, WalletOpening.EXIT)
         assertTrue(sut.state.value.isReady, "Spark read as not ready once it connected again")
+    }
+
+    @Test
+    fun `only an exit that runs connects spark past the gate`() = test {
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
+        val sut = createSut()
+
+        sut.setExiting(true, reconnect = true)
+        verify(sparkService).connect(0, true, WalletOpening.EXIT)
+
+        // Spark can send again after the exit
+        sut.setExiting(false, reconnect = true)
+        verify(sparkService).connect(0, false, WalletOpening.START)
+
+        // The background run asks for an exit, and none is active
+        clearInvocations(sparkService)
+        sut.start(0, WalletOpening.EXIT)
+        verify(sparkService).connect(0, false, WalletOpening.START)
     }
 
     @Test

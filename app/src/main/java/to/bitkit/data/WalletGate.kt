@@ -47,14 +47,16 @@ class WalletGate @Inject constructor(
      */
     fun setRestoreAnswered(isAnswered: Boolean) = _state.update { it.copy(isRestoreAnswered = isAnswered) }
 
-    /** Why nothing may open the wallet now, or null when it may. */
-    suspend fun refusal(): Throwable? {
+    /** Why nothing may open the wallet for [opening] now, or null when it may. */
+    suspend fun refusal(opening: WalletOpening = WalletOpening.START): Throwable? {
         val unavailable = runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.exceptionOrNull()
         if (unavailable != null) return unavailable
         if (keychain.isWipePendingOrUnreadable()) return WipeInProgressError()
         val stored = runCatching {
             when {
-                keychain.hasPendingWalletRestore() -> WalletBackupRestorePendingError()
+                opening == WalletOpening.START && keychain.hasPendingWalletRestore() ->
+                    WalletBackupRestorePendingError()
+
                 !keychain.exists(Keychain.Key.BIP39_MNEMONIC.name) -> ServiceError.MnemonicNotFound()
                 else -> null
             }
@@ -63,11 +65,23 @@ class WalletGate @Inject constructor(
         val state = _state.value
         return when {
             state.isWiping -> WipeInProgressError()
-            state.isRecoveryMode -> RecoveryModeError()
-            !state.isRestoreAnswered -> WalletBackupRestorePendingError()
+            state.isRecoveryMode && opening != WalletOpening.EXIT -> RecoveryModeError()
+            !state.isRestoreAnswered && opening == WalletOpening.START -> WalletBackupRestorePendingError()
             else -> stored
         }
     }
+}
+
+/** What the wallet is opened for. A wipe, a profile removal and a missing seed refuse each of them. */
+enum class WalletOpening {
+    /** For use: also refused in recovery mode and until a restore is answered. */
+    START,
+
+    /** By the restore itself, to read what it stored. Refused in recovery mode. */
+    RESTORE,
+
+    /** For an emergency exit that runs: it pays the user's own address, and nothing else is sent meanwhile. */
+    EXIT,
 }
 
 class RecoveryModeError : AppError("The app is in recovery mode, the wallet stays closed")

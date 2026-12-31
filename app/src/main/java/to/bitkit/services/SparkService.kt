@@ -57,8 +57,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import to.bitkit.data.WalletGate
+import to.bitkit.data.WalletOpening
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import to.bitkit.ext.runSuspendCatching
@@ -229,12 +229,12 @@ class SparkService @Inject constructor(
     suspend fun connect(
         walletIndex: Int,
         isExiting: Boolean = false,
-        isRestoring: Boolean = false,
+        opening: WalletOpening = WalletOpening.START,
     ): Boolean = mutex.withLock {
         if (sdk != null) return@withLock false
         // Here once more, as a wipe can have begun since the caller asked: it waits for this lock before it deletes,
         // and nothing may create the storage again after it did
-        walletGate.refusal()?.takeUnless { isRestoring && it is WalletBackupRestorePendingError }?.let { throw it }
+        walletGate.refusal(opening)?.let { throw it }
         val network = sparkNetwork() ?: throw SparkError.Unsupported()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
