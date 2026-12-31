@@ -1394,6 +1394,10 @@
     <string name="wallet__boost_success_title">Impulsada!</string>
     <string name="wallet__boost_swipe">Deslizar para impulsar</string>
     <string name="wallet__boost_title">Potenciar Transacción</string>
+    <string name="wallet__contact_pay_again_check">Ver la actividad</string>
+    <string name="wallet__contact_pay_again_continue">Continuar de todos modos</string>
+    <string name="wallet__contact_pay_again_text">Tu pago anterior a este contacto todavía podría completarse. Si envías otro pago, podrías pagar dos veces.</string>
+    <string name="wallet__contact_pay_again_title">Pago anterior pendiente</string>
     <string name="wallet__contact_pay_clock_behind">El reloj de tu dispositivo va atrasado. Corrígelo e inténtalo de nuevo.</string>
     <string name="wallet__contact_pay_refused">Este pago no se puede hacer ahora mismo. No se ha enviado nada.</string>
     <string name="wallet__details_transfer_subtitle">Transferencia entrante: </string>

@@ -1393,6 +1393,10 @@
     <string name="wallet__boost_success_title">Potenziata!</string>
     <string name="wallet__boost_swipe">Scorri per Potenziare</string>
     <string name="wallet__boost_title">Potenzia transazione</string>
+    <string name="wallet__contact_pay_again_check">Controlla l’attività</string>
+    <string name="wallet__contact_pay_again_continue">Continua comunque</string>
+    <string name="wallet__contact_pay_again_text">Il tuo pagamento precedente a questo contatto potrebbe ancora andare a buon fine. Inviando un altro pagamento potresti pagare due volte.</string>
+    <string name="wallet__contact_pay_again_title">Pagamento precedente in sospeso</string>
     <string name="wallet__contact_pay_clock_behind">L\'orologio del tuo dispositivo è indietro. Correggilo e riprova.</string>
     <string name="wallet__contact_pay_refused">Questo pagamento non può essere effettuato al momento. Non è stato inviato nulla.</string>
     <string name="wallet__details_transfer_subtitle">Trasferimento in Arrivo: </string>

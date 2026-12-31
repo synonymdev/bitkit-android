@@ -1315,6 +1315,10 @@
     <string name="wallet__activity_assign_contact_title">Kontakt zuweisen</string>
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Trennen</string>
+    <string name="wallet__contact_pay_again_check">Aktivität prüfen</string>
+    <string name="wallet__contact_pay_again_continue">Trotzdem fortfahren</string>
+    <string name="wallet__contact_pay_again_text">Deine vorherige Zahlung an diesen Kontakt kann noch durchgehen. Wenn du eine weitere Zahlung sendest, zahlst du möglicherweise doppelt.</string>
+    <string name="wallet__contact_pay_again_title">Vorherige Zahlung ausstehend</string>
     <string name="wallet__contact_pay_clock_behind">Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.</string>
     <string name="wallet__contact_pay_refused">Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.</string>
     <string name="wallet__drawer__wallet">Wallet</string>

@@ -479,6 +479,21 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an invoice that another payment may still pay is left out of the review of a payment for no request`() {
+        for (paidFor in listOf("other", null)) {
+            keepAttempt(paidFor, PaykitMethodAttempt.State.SUBMITTING)
+            assertEquals(listOf(2u), reviewed(paysFor = null), "$paidFor")
+            assertTrue(reviewed(paysFor = null, listOf(listedInvoice)).isEmpty(), "$paidFor")
+
+            keepAttempt(paidFor, PaykitMethodAttempt.State.SUBMITTING, paymentHash = OTHER_HASH)
+            assertEquals(listOf(1u, 2u), reviewed(paysFor = null), "$paidFor")
+
+            keepAttempt(paidFor, PaykitMethodAttempt.State.FAILED)
+            assertEquals(listOf(1u, 2u), reviewed(paysFor = null), "$paidFor")
+        }
+    }
+
+    @Test
     fun `the review offers an invoice unless another payment paid it`() {
         keepAttempt("this", PaykitMethodAttempt.State.PAID)
         assertEquals(listOf(1u, 2u), reviewed("this"))

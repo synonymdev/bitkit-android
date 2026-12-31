@@ -60,14 +60,8 @@ class PaykitRefusalTest {
 
         assertEquals(R.string.slashtags__error_pay_title, refusal.title(isRequest = false))
         assertEquals(R.string.usdt__error_pending, refusal.description(isRequest = false))
-    }
-
-    @Test
-    fun `an earlier payment without an end is told in words that name Activity, not a failure`() {
-        val refusal = PaykitRefusal.EARLIER_UNCLEAR
-
-        assertEquals(R.string.slashtags__error_pay_title, refusal.title(isRequest = false))
-        assertEquals(R.string.usdt__error_sent_earlier, refusal.description(isRequest = false))
+        assertTrue(refusal.keepsReview)
+        assertTrue(refusal.endsUsdtReview(isRequest = false), "The review itself says or asks what holds it back")
     }
 
     @Test

@@ -1381,6 +1381,10 @@
     <string name="wallet__boost_success_title">Ενισχύθηκε!</string>
     <string name="wallet__boost_swipe">Σύρε για ενίσχυση</string>
     <string name="wallet__boost_title">Ενίσχυση συναλλαγής</string>
+    <string name="wallet__contact_pay_again_check">Έλεγχος δραστηριότητας</string>
+    <string name="wallet__contact_pay_again_continue">Συνέχεια ούτως ή άλλως</string>
+    <string name="wallet__contact_pay_again_text">Η προηγούμενη πληρωμή σου σε αυτή την επαφή μπορεί ακόμα να ολοκληρωθεί. Αν στείλεις άλλη πληρωμή, μπορεί να πληρώσεις δύο φορές.</string>
+    <string name="wallet__contact_pay_again_title">Προηγούμενη πληρωμή σε εκκρεμότητα</string>
     <string name="wallet__contact_pay_clock_behind">Το ρολόι της συσκευής σας πάει πίσω. Διορθώστε το και δοκιμάστε ξανά.</string>
     <string name="wallet__contact_pay_refused">Αυτή η πληρωμή δεν μπορεί να γίνει αυτή τη στιγμή. Δεν στάλθηκε τίποτα.</string>
     <string name="wallet__details_transfer_subtitle">Εισερχόμενη μεταφορά: </string>
