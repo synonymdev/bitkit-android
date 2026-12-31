@@ -10393,6 +10393,44 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a phone's clock set back ends no wait for a contact's payment, nor counts that one as told`() = runTest {
+        val nowMs = 10.days.inWholeMilliseconds
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        val sut = createSut(canPayWithoutRequest = true, clock = clock)
+        val day = 1.days.inWholeMilliseconds
+        sut.journal.begin(contactAttempt().copy(attemptId = "old", createdAtMs = nowMs - day))
+        sut.journal.begin(contactAttempt().copy(attemptId = "new", createdAtMs = nowMs + 5.seconds.inWholeMilliseconds))
+        assertEquals(PaykitContactHold.OPEN, sut.contactHold(PAYER))
+
+        sut.noteToldUnclear(PAYER)
+
+        assertEquals(PaykitContactHold.OPEN, sut.contactHold(PAYER))
+        assertEquals(listOf("old"), sut.journal.attempts().filter { it.isToldUnclear }.map { it.attemptId })
+
+        sut.journal.update("new") { it.copy(createdAtMs = nowMs + day) }
+        assertEquals(PaykitContactHold.UNCLEAR, sut.contactHold(PAYER), "The clock is a day off or more")
+    }
+
+    @Test
+    fun `a contact isn't paid while the journal can't tell of an earlier payment`() = runTest {
+        stubContactPayments(CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        sut.journal.begin(contactAttempt())
+        val file = File(folder.root, "journal.json")
+        val saved = file.readText()
+        file.writeText("unreadable")
+
+        assertNull(sut.contactHold(PAYER))
+        assertIs<PaykitRailNotSent>(runCatching { sut.payContact(PAYER, byHand) }.exceptionOrNull())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+
+        file.writeText(saved)
+        assertEquals(PaykitContactHold.OPEN, sut.contactHold(PAYER), "Nothing is noted as told")
+    }
+
+    @Test
     fun `the open payments that left on the node are shown, but none that ended or is still being sent`() = runTest {
         val shown = mutableListOf<String>()
         val effects = recordingEffects(onShow = { shown += it.attemptId }) { _, _ -> }

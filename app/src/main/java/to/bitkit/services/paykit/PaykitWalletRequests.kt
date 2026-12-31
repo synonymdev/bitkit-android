@@ -113,6 +113,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
+import kotlin.math.absoluteValue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -2447,28 +2448,33 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun contactHold(publicKey: String): PaykitContactHold? {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return null
-        return if (contactPayments.containsKey(payee)) PaykitContactHold.OPEN else holdOfOpenPayments(payee)
+        if (contactPayments.containsKey(payee)) return PaykitContactHold.OPEN
+        // Paying asks again, and refuses while the journal can't be read.
+        return runSuspendCatching { holdOfOpenPayments(payee) }
+            .onFailure { Logger.warn("Failed to read the open payments to a contact", it, context = TAG) }
+            .getOrNull()
     }
 
     private suspend fun holdOfOpenPayments(payee: String): PaykitContactHold? = withContext(ioDispatcher) {
-        // While the journal can't be read no payment begins either.
-        val open = runSuspendCatching { journal.openTo(payee) }
-            .onFailure { Logger.warn("Failed to read the open payments to a contact", it, context = TAG) }
-            .getOrDefault(emptyList())
-        val nowMs = clock.nowMs()
-        val longest = PaykitWalletPaymentMethod.LONGEST_COMPLETION.inWholeMilliseconds
+        val open = journal.openTo(payee)
         when {
             open.isEmpty() -> null
-            open.any { nowMs - it.createdAtMs in 0 until longest } -> PaykitContactHold.OPEN
+            open.any { canStillEnd(it) } -> PaykitContactHold.OPEN
             else -> PaykitContactHold.UNCLEAR
         }
     }
 
+    // The phone's clock can be set back meanwhile, so an attempt can also seem to begin in the future.
+    private fun canStillEnd(attempt: PaykitMethodAttempt): Boolean =
+        (clock.nowMs() - attempt.createdAtMs).absoluteValue <
+            PaykitWalletPaymentMethod.LONGEST_COMPLETION.inWholeMilliseconds
+
     /** The user was told of the payments behind [PaykitContactHold.UNCLEAR], and decides whether to pay again. */
     suspend fun noteToldUnclear(publicKey: String) = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return@withContext
-        runSuspendCatching { journal.openTo(payee).forEach { journal.noteToldUnclear(it.attemptId) } }
-            .onFailure { Logger.warn("Failed to save that an open payment was told", it, context = TAG) }
+        runSuspendCatching {
+            journal.openTo(payee).filterNot { canStillEnd(it) }.forEach { journal.noteToldUnclear(it.attemptId) }
+        }.onFailure { Logger.warn("Failed to save that an open payment was told", it, context = TAG) }
         Unit
     }
 
@@ -2510,7 +2516,12 @@ class PaykitWalletRequests internal constructor(
         if (contactPayments.putIfAbsent(key, call) != null) return refusedForEarlier()
         var noting: Job? = null
         try {
-            return if (holdOfOpenPayments(key) == null) pay { noting = it } else refusedForEarlier()
+            // Refused like a payment whose attempt can't be saved.
+            val hold = runSuspendCatching { holdOfOpenPayments(key) }.getOrElse {
+                Logger.warn("Failed to read the open payments to a contact", it, context = TAG)
+                throw PaykitRailNotSent("journal unavailable")
+            }
+            return if (hold == null) pay { noting = it } else refusedForEarlier()
         } finally {
             val free: CompletionHandler = { contactPayments.remove(key, call) }
             noting?.invokeOnCompletion(free) ?: free(null)
