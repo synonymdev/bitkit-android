@@ -15,7 +15,6 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
-import to.bitkit.models.WalletScope
 import to.bitkit.repositories.OnchainOpenPayment
 import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.OnchainOpenPaymentsUnreadable
@@ -52,7 +51,7 @@ class RaiseOnchainFeeUseCaseTest : BaseUnitTest() {
 
     private val dropped = OnchainOpenPayment("bb", listOf("aa", "bb"), OnchainOpenPayment.State.DROPPED)
     private val activity = OnchainActivity.create(
-        walletId = WalletScope.default,
+        walletId = "wallet0",
         id = "bb",
         txId = "bb",
         txType = PaymentType.SENT,
