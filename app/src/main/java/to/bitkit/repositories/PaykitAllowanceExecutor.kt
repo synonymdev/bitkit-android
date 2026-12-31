@@ -1015,10 +1015,12 @@ class PaykitAllowanceExecutor @Inject constructor(
             val reason = (reservation as? PaymentAttemptDecision.Blocked)?.reason
             Logger.info("Kept an incoming request manual: the reservation is blocked by '$reason'", context = TAG)
             runSuspendCatching { paykitSdkService.markPaymentManualOnly(occurrence) }
-                .onFailure { Logger.warn(
-                    "Failed to mark an allowance payment manual only: ${redacted(it)}",
-                    context = TAG,
-                ) }
+                .onFailure {
+                    Logger.warn(
+                        "Failed to mark an allowance payment manual only: ${redacted(it)}",
+                        context = TAG,
+                    )
+                }
             // Only a capacity block means the request is above the allowance; other blocks just keep it manual.
             if (reason.isCapacityBlock()) notifyLimitReached(request, identity)
             return PaykitAllowanceAutoPayResult.MANUAL
@@ -1074,10 +1076,12 @@ class PaykitAllowanceExecutor @Inject constructor(
         // Begin fetches nothing, so pull the link first: an End or a cancellation must be seen before the handoff.
         runSuspendCatching {
             paykitSdkService.receivePrivateMessages(request.counterparty)
-        }.onFailure { Logger.warn(
-            "Failed to receive private messages before an allowance payment: ${redacted(it)}",
-            context = TAG,
-        ) }
+        }.onFailure {
+            Logger.warn(
+                "Failed to receive private messages before an allowance payment: ${redacted(it)}",
+                context = TAG,
+            )
+        }
         // An End saved while this attempt was admitted stops it; one saved later reaches the SDK after this handoff.
         val allowanceKey = PaykitAllowance.key(request.counterparty, prepared.allowanceId)
         val handoff = handoffMutex.withLock {
@@ -1198,10 +1202,12 @@ class PaykitAllowanceExecutor @Inject constructor(
                     record(entry.attemptId, outcome, identity)
                     // A payment the node gave up on paid nothing, so the payee's list stays usable for the manual one.
                     if (!succeeded && entry.isAutomatic) releasePaymentList(entry, identity)
-                }.onFailure { Logger.warn(
-                    "Failed to record an allowance payment outcome: ${redacted(it)}",
-                    context = TAG,
-                ) }
+                }.onFailure {
+                    Logger.warn(
+                        "Failed to record an allowance payment outcome: ${redacted(it)}",
+                        context = TAG,
+                    )
+                }
             }
         }
     }
@@ -1282,10 +1288,12 @@ class PaykitAllowanceExecutor @Inject constructor(
         // Nothing was sent yet, so a failed journal write releases the attempt instead of blocking a retry.
         attemptId.onFailure {
             runSuspendCatching { record(prepared.attemptId, PaymentOutcome.FAILED, identity) }
-                .onFailure { Logger.warn(
-                    "Failed to release a manual allowance attempt: ${redacted(it)}",
-                    context = TAG,
-                ) }
+                .onFailure {
+                    Logger.warn(
+                        "Failed to release a manual allowance attempt: ${redacted(it)}",
+                        context = TAG,
+                    )
+                }
         }
         return attemptId.getOrThrow()
     }
@@ -1364,10 +1372,12 @@ class PaykitAllowanceExecutor @Inject constructor(
                 if (stage == Stage.SUCCEEDED || stage == Stage.FAILED) return@withLock
                 transactionId?.let { txid -> updateJournalEntry(attemptId, identity) { it.copy(transactionId = txid) } }
                 runSuspendCatching { record(attemptId, outcome, identity) }
-                    .onFailure { Logger.warn(
-                        "Failed to record a manual payment outcome: ${redacted(it)}",
-                        context = TAG,
-                    ) }
+                    .onFailure {
+                        Logger.warn(
+                            "Failed to record a manual payment outcome: ${redacted(it)}",
+                            context = TAG,
+                        )
+                    }
             }
         }
     }
@@ -1431,10 +1441,12 @@ class PaykitAllowanceExecutor @Inject constructor(
     private suspend fun sendQueuedMessages(counterparty: String) {
         runSuspendCatching {
             paykitSdkService.processOutboundPrivateMessages(counterparty)
-        }.onFailure { Logger.warn(
-            "Failed to send the automatic acceptance right away: ${redacted(it)}",
-            context = TAG,
-        ) }
+        }.onFailure {
+            Logger.warn(
+                "Failed to send the automatic acceptance right away: ${redacted(it)}",
+                context = TAG,
+            )
+        }
     }
 
     /**
