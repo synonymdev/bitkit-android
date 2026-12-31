@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -39,6 +40,8 @@ import to.bitkit.onchain.waitAfter
 import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainOpenPayment
+import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAbandonPendingError
 import to.bitkit.repositories.OnchainSendAbandonSyncError
@@ -60,6 +63,7 @@ class SendPendingViewModel @Inject constructor(
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
     private val onchainReadiness: OnchainReadiness,
     private val onchainWalletStarter: Provider<OnchainWalletStarter>,
+    private val openPayments: OnchainOpenPaymentsRepo,
 ) : ViewModel() {
 
     companion object {
@@ -78,6 +82,13 @@ class SendPendingViewModel @Inject constructor(
     private var scanHold: AutoCloseable? = null
 
     init {
+        viewModelScope.launch {
+            combine(openPayments.openPayments, uiState.map { it.recoveryAttempt?.attemptId }) { payments, attemptId ->
+                payments.find { attemptId != null && it.attempt?.attemptId == attemptId }
+                    ?.takeIf { it.state == OnchainOpenPayment.State.DROPPED }
+                    ?.let { it.attempt?.rateOf(it.txid) }
+            }.distinctUntilChanged().collect { rate -> _uiState.update { it.copy(droppedFeeRate = rate) } }
+        }
         viewModelScope.launch {
             // An owed scan would refuse the cancel for as long as it runs
             uiState.map { it.abandonableAttempt != null }.distinctUntilChanged().collect { offersCancel ->
@@ -484,18 +495,20 @@ data class SendPendingUiState(
     val sentFeeRate: ULong = 0uL,
     /** The lowest rate the wallet named when it refused a retry, 0 when it named none. */
     val namedFeeRate: ULong = 0uL,
+    /** The rate of the payment's newest transaction while the network has dropped it, else null. */
+    val droppedFeeRate: ULong? = null,
 ) {
     /**
      * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every
      * transaction of the payment, and at least what the wallet named. A payment of everything has no coins left for a
-     * higher fee, so it starts from its own rate.
+     * higher fee, so it starts from its own rate. One that was dropped is sent again as it is, at the rate it has.
      */
     val retryFeeRate: ULong?
         get() {
             val attempt = recoveryAttempt ?: return null
             val own = attempt.feeRateSatsPerVByte
             val highest = maxOf(own, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL, sentFeeRate)
-            val next = if (attempt.isMaxAmount) own else highest + 1uL
+            val next = droppedFeeRate ?: if (attempt.isMaxAmount) own else highest + 1uL
             return maxOf(next, namedFeeRate).coerceAtMost(OnchainRecoveryFeeRate.maximum)
         }
 

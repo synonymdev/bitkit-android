@@ -110,6 +110,7 @@ class SendPendingPinTest {
             proofRepo,
             readyOnchainReadiness(),
             { mock() },
+            mock { on { openPayments } doReturn MutableStateFlow(emptyList()) },
         )
     }
 
