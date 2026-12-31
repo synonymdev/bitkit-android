@@ -1648,6 +1648,7 @@
     <string name="settings__addr_type__disabled_native_required">مطلوب محفظة Native SegWit أو Taproot واحدة على الأقل لقنوات Lightning.</string>
     <string name="settings__addr_type__disabled_open_payment">تستخدم دفعة غير مؤكدة عملات من هذا النوع. أوقفه بعد تأكيد الدفعة أو بعد إنفاق عملاتها.</string>
     <string name="settings__addr_type__disabled_verify_failed">لا يمكن تعطيل المراقبة: فشل التحقق من الرصيد</string>
+    <string name="settings__addr_type__found_on">تم تفعيل عناوين {types} من جديد، لأن هذه المحفظة لديها عملات أو دفعة غير مؤكدة هناك.</string>
     <string name="settings__addr_type__monitoring">مراقبة أنواع العناوين</string>
     <string name="settings__addr_type__now_using">يتم الآن استخدام عناوين {type}.</string>
     <string name="settings__addr_type__on_again">تم تفعيل عناوين {type} من جديد، لأن دفعة أسقطتها الشبكة أعادت عملات إليها.</string>

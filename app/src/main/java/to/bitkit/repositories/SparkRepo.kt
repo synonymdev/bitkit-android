@@ -286,6 +286,12 @@ class SparkRepo @Inject constructor(
     /** The sent deposits the network dropped: not pending and not followed until they are seen again. */
     private val droppedDeposits = ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * The transactions handed on in this process that may go out and that the wallet did not list yet. Not saved: one
+     * the wallet does not list after a restart never went out.
+     */
+    private val depositVersionsGoingOut = ConcurrentHashMap.newKeySet<String>()
+
     private val sentDepositsMutex = Mutex()
 
     private val depositsLock = Any()
@@ -402,6 +408,7 @@ class SparkRepo @Inject constructor(
                 sentDeposits.clear()
                 broadcastDeposits.clear()
                 droppedDeposits.clear()
+                depositVersionsGoingOut.clear()
                 _depositClaims.update { emptyMap() }
             }
             hasRestoredSentDeposits = false
@@ -1357,8 +1364,16 @@ class SparkRepo @Inject constructor(
                     sentDeposits.computeIfPresent(txid) { _, sent -> sent.copy(versions = earlier.versions) }
                     throw it
                 }
+                depositVersionsGoingOut += replacement.txid
                 object : OnchainHandedOn {
-                    override suspend fun onNotSent() = takeBackDeposit(replacement.txid)
+                    override suspend fun onNotSent() {
+                        depositVersionsGoingOut -= replacement.txid
+                        takeBackDeposit(replacement.txid)
+                    }
+
+                    override suspend fun onRefused() {
+                        depositVersionsGoingOut -= replacement.txid
+                    }
                 }
             }
         }
@@ -2445,7 +2460,10 @@ class SparkRepo @Inject constructor(
             val hasEntry = entries.orEmpty().any { entry -> versions.any { it.equals(entry.txid, ignoreCase = true) } }
             // Spark never listed it in the time a deposit is kept, and the wallet no longer waits for it
             val isOver = listedVersion == null && entries != null && !hasEntry && sent.isExpired()
-            val isGone = entries != null && fundings.any { it.second == DepositFunding.Gone }
+            fundings.filter { it.second != DepositFunding.Unseen }.forEach { depositVersionsGoingOut -= it.first }
+            // The wallet can let an earlier one go before it lists the one that replaces it
+            val isGoingOut = versions.any { it in depositVersionsGoingOut }
+            val isGone = entries != null && !isGoingOut && fundings.any { it.second == DepositFunding.Gone }
             ifOwned(owner) {
                 when {
                     live != null && !isOver -> {

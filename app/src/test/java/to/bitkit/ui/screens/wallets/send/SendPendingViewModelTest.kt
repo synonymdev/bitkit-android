@@ -550,11 +550,52 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(original, sut.uiState.value.abandonableAttempt)
         assertEquals(true, sut.uiState.value.isSpentElsewhere)
+        assertFalse(sut.uiState.value.canRetry)
 
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()
         assertEquals(true, sut.uiState.value.abandoned)
         assertNull(sut.uiState.value.recoveryAttempt)
+    }
+
+    @Test
+    fun `the retry is back when the removal finds that the coins are not spent any more`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.canRetry)
+
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).thenReturn(false)
+        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
+            .thenReturn(Result.failure(IllegalStateException("its request is open")))
+        // Without a complete view the look tells nothing, so the offer stays
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.canRetry)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+        assertEquals(AbandonError.MayStillConfirm, sut.uiState.value.abandonError)
+
+        // The dialog opens while the look reads: what it asks stays until it is closed
+        var isOpened = false
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).doSuspendableAnswer {
+            if (!isOpened) sut.askCancel()
+            isOpened = true
+            false
+        }
+        syncEnds(atSecs = 1)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isAskingCancel)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        sut.dismissCancel()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.canRetry)
+        assertFalse(sut.uiState.value.isSpentElsewhere)
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertEquals(AbandonError.MayStillConfirm, sut.uiState.value.abandonError)
     }
 
     @Test

@@ -6968,17 +6968,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `entries that cannot be read take no deposit away`() = test {
         cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to savedDeposit))
-        val gone = OnchainActivity.create(
-            id = "txid",
-            txType = ActivityPaymentType.SENT,
-            txId = "txid",
-            value = 50_000uL,
-            fee = 200uL,
-            address = "bcrt1q",
-            timestamp = 1uL,
-            doesExist = false,
-        )
-        whenever { activityRepo.getOnchainActivityByTxId(eq("txid"), any()) }.thenReturn(gone)
+        whenever { activityRepo.getOnchainActivityByTxId(eq("txid"), any()) }.thenReturn(goneActivity("txid"))
         var entries: () -> List<OnchainPendingBroadcastEntry> = { throw IllegalStateException("no wallet") }
         whenever { onchainBackend.pendingBroadcasts() }.thenAnswer { entries() }
         whenever(sparkService.isConnected).thenReturn(true)
@@ -6991,6 +6981,71 @@ class SparkRepoTest : BaseUnitTest() {
         entries = { emptyList() }
         sut.refreshState().getOrThrow()
         advanceUntilIdle()
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    private fun goneActivity(txid: String) = OnchainActivity.create(
+        id = txid,
+        txType = ActivityPaymentType.SENT,
+        txId = txid,
+        value = 50_000uL,
+        fee = 200uL,
+        address = "bcrt1q",
+        timestamp = 1uL,
+        doesExist = false,
+    )
+
+    @Test
+    fun `a deposit stays while the wallet let its transaction go and does not list the new one yet`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("old", accepted)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(sut.handOnDeposit(replacementOf("old")))
+
+        // Read before the wallet wrote the new transaction, and the earlier activity after it
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("new", accepted)))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        assertEquals(setOf("new"), cacheData.value.sparkSentDeposits.keys)
+
+        // Listed once, so it is waited for no longer
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("new"), any()) }.thenReturn(goneActivity("new"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
+    fun `a deposit goes with its transaction when the replacement was refused`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("old", accepted)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(sut.handOnDeposit(replacementOf("old"))).onRefused()
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+
         assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
     }
 
