@@ -111,6 +111,9 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         sut.open(0)
     }
 
+    /** What the receive screen shows. */
+    private suspend fun addressWait() = OnchainReadiness().also { it.set(sut.facts()) }.state.value.addressWait()
+
     private suspend fun syncAndScan() {
         sut.sync()
         assertTrue(sut.runOwedScan())
@@ -207,9 +210,12 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
             restore(AddressType.P2WPKH to index)
             wallet.paid = 2_000u
             syncAndScan()
-            sut.sync()
-            assertEquals(mapOf(SEGWIT.floorKey() to index), record().backupIndexes)
             assertTrue(sut.facts().syncOwed)
+            sut.sync()
+            // The next sync is an ordinary one
+            assertFalse(sut.facts().syncOwed)
+            assertEquals(OnchainAddressWait.LOADING, addressWait())
+            assertEquals(mapOf(SEGWIT.floorKey() to index), record().backupIndexes)
             assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
 
             hasDetails = true
@@ -239,6 +245,7 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         assertEquals(2_001u, sut.newAddress().index)
         assertEquals(emptyMap(), record().backupIndexes)
         assertEquals(emptyMap(), record().backupIndexSyncs)
+        assertEquals(OnchainAddressWait.NONE, addressWait())
     }
 
     @Test

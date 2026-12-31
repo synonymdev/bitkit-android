@@ -307,6 +307,13 @@ data class OnchainWalletFloors(
     /** Whether it is not decided yet if the index the backup has for [account] becomes its floor. */
     fun isBackupIndexOpen(account: OnchainAccount): Boolean = account.floorKey() in backupIndexes
 
+    /**
+     * Whether the index of the backup for [account] asks for a sync by itself: the scan left it open, and no sync was
+     * counted since. The later ones are the ordinary ones, so that what is missing gets time to come.
+     */
+    fun isBackupIndexSyncOwed(account: OnchainAccount): Boolean =
+        isBackupIndexOpen(account) && !isScanOwed(account) && account.floorKey() !in backupIndexSyncs
+
     /** The index of the backup for [account] became its floor, or says nothing true. */
     fun withoutBackupIndex(account: OnchainAccount): OnchainWalletFloors = copy(
         backupIndexes = backupIndexes - account.floorKey(),

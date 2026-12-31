@@ -227,6 +227,7 @@ data class OnchainWalletOpenResult(
  * @property scanOwed A loaded account owes a full scan, or the types that are off wait to be loaded for theirs.
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
  * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
+ * @property isAddressUndecided The primary account waits for the index of a restored backup to be decided.
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
  * @property isRestored The wallet was restored on this phone or imported from the React Native app.
  */
@@ -236,6 +237,7 @@ data class OnchainWalletFacts(
     val scanOwed: Boolean,
     val importOwed: Boolean,
     val syncOwed: Boolean,
+    val isAddressUndecided: Boolean = false,
     val handsOutBeforeScan: Boolean = false,
     val isRestored: Boolean = false,
 )
@@ -1100,8 +1102,8 @@ class OnchainWalletService @Inject constructor(
             scanOwed = loaded.any(floors::isScanOwed) ||
                 (floors.isTypeLookOwed() && open.typeLook?.isLoaded != true),
             importOwed = loaded.any(floors::isImportOwed),
-            // After its scan an account waits for the next events that are read, which come with a sync
-            syncOwed = loaded.any { floors.isSyncOwed(it) || (floors.isBackupIndexOpen(it) && !floors.isScanOwed(it)) },
+            syncOwed = loaded.any { floors.isSyncOwed(it) || floors.isBackupIndexSyncOwed(it) },
+            isAddressUndecided = floors.isBackupIndexOpen(primary),
             handsOutBeforeScan = floors.isScanOwed(primary) && floors.mayHandOut(primary),
             isRestored = floors.restored,
         )
@@ -1658,7 +1660,7 @@ class OnchainWalletService @Inject constructor(
     }
 
     private fun OnchainWalletFloors.isNearFloor(account: OnchainAccount, index: UInt): Boolean =
-        index <= (floorOf(account) ?: 0u) + BACKUP_INDEX_REACH
+        index <= MAX_REVEAL_INDEX && index <= (floorOf(account) ?: 0u) + BACKUP_INDEX_REACH
 
     private suspend fun takeBackupIndex(open: OpenedWallet, account: OnchainAccount, index: UInt, isLoaded: Boolean) {
         if (record(open).floorOf(account)?.let { index <= it } == true) {
