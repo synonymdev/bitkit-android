@@ -215,15 +215,22 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     suspend fun openPaymentConflict(payment: OnchainPaymentEvidence): OnchainOpenPaymentConflict =
         withContext(bgDispatcher) {
             if (!isLoaded) refresh()
-            val open = openPayments.value.filterNot { it.isTransfer || it.isReplaced }.reversed()
-            if (open.isEmpty()) return@withContext OnchainOpenPaymentConflict.None
-            // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
-            val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
-            val answers = open.map { compare(payment, it, proofs) }
-            answers.firstOrNull { it is OnchainOpenPaymentConflict.Same }
-                ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
-                ?: OnchainOpenPaymentConflict.Other
+            conflictOf(payment) { runSuspendCatching { proofStore.load() }.getOrDefault(emptyList()) }
         }
+
+    private suspend fun conflictOf(
+        payment: OnchainPaymentEvidence,
+        loadProofs: suspend () -> List<PendingPaykitPaymentProof>,
+    ): OnchainOpenPaymentConflict {
+        val open = openPayments.value.filterNot { it.isTransfer || it.isReplaced }.reversed()
+        if (open.isEmpty()) return OnchainOpenPaymentConflict.None
+        // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
+        val proofs = loadProofs()
+        val answers = open.map { compare(payment, it, proofs) }
+        return answers.firstOrNull { it is OnchainOpenPaymentConflict.Same }
+            ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
+            ?: OnchainOpenPaymentConflict.Other
+    }
 
     /** The dropped payments to the person of [payment] whose send is closed, the newest first. */
     suspend fun droppedToSame(payment: OnchainPaymentEvidence): List<OnchainOpenPayment> = withContext(bgDispatcher) {
@@ -235,13 +242,19 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     }
 
     /**
-     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the journal, or the wallet's
-     * records and their stored copy, cannot be read.
+     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the journal, the wallet's
+     * records and their stored copy, or what tells to whom an open payment went cannot be read.
      */
     suspend fun unattendedPaymentConflict(payment: OnchainPaymentEvidence): Result<OnchainOpenPaymentConflict> =
-        runSuspendCatching {
-            if (!refresh()) throw OnchainOpenPaymentsUnreadable()
-            openPaymentConflict(payment)
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (!refresh()) throw OnchainOpenPaymentsUnreadable()
+                conflictOf(payment) {
+                    // Read once more by the comparison, which takes what it cannot read for nothing
+                    openPayments.value.forEach { coreService.activity.onchainActivitiesByTxId(it.txids) }
+                    proofStore.load()
+                }
+            }
         }
 
     /** Notes that the allowance left [requestId] to the user as [payment] was open. The latest note counts. */

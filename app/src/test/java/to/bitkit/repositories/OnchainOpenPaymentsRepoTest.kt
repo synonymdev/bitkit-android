@@ -585,6 +585,24 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         assertIs<OnchainOpenPaymentsUnreadable>(sut.unattendedPaymentConflict(new).exceptionOrNull())
     }
 
+    @Test
+    fun `a payment no user sees fails while it cannot be read to whom an open one went`() = test {
+        val new = OnchainPaymentEvidence(contactPublicKey = ALICE)
+        entries += entry("aa")
+        activity("aa", contact = BOB)
+        assertEquals(OnchainOpenPaymentConflict.Other, sut.unattendedPaymentConflict(new).getOrThrow())
+
+        activitiesError = IllegalStateException("activities")
+        assertTrue(sut.unattendedPaymentConflict(new).isFailure)
+        activitiesError = null
+
+        // The proof can name another person than the activity
+        whenever(proofStore.load()).thenThrow(IllegalStateException("proofs"))
+        assertTrue(sut.unattendedPaymentConflict(new).isFailure)
+        // With a user at the screen the rest still counts
+        assertEquals(OnchainOpenPaymentConflict.Other, sut.openPaymentConflict(new))
+    }
+
     private suspend fun conflict(
         address: String? = null,
         contact: String? = null,
