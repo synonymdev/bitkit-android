@@ -71,6 +71,10 @@ import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainBackend
+import to.bitkit.onchain.OnchainHandedOn
+import to.bitkit.onchain.OnchainPendingBroadcastEntry
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
@@ -109,6 +113,7 @@ class SparkRepo @Inject constructor(
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val clock: Clock,
     private val coreService: Provider<CoreService>,
+    private val onchainBackend: Provider<OnchainBackend>,
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
@@ -131,6 +136,7 @@ class SparkRepo @Inject constructor(
 
         /** How long an accepted funding waits for its deposit to be saved. */
         private val DEPOSIT_SAVE_TIMEOUT = 5.seconds
+        private val HAND_ON_TIMEOUT = 20.seconds
 
         private val SEND_STATUS_PRIORITY = listOf(PaymentStatus.COMPLETED, PaymentStatus.PENDING, PaymentStatus.FAILED)
 
@@ -277,6 +283,9 @@ class SparkRepo @Inject constructor(
      */
     private val sentDeposits = ConcurrentHashMap<String, SparkSentDeposit>()
 
+    /** The sent deposits the network dropped: not pending and not followed until they are seen again. */
+    private val droppedDeposits = ConcurrentHashMap.newKeySet<String>()
+
     private val sentDepositsMutex = Mutex()
 
     private val depositsLock = Any()
@@ -392,6 +401,7 @@ class SparkRepo @Inject constructor(
                 depositsOwner = if (sparkService.isWiping) null else Any()
                 sentDeposits.clear()
                 broadcastDeposits.clear()
+                droppedDeposits.clear()
                 _depositClaims.update { emptyMap() }
             }
             hasRestoredSentDeposits = false
@@ -1174,11 +1184,12 @@ class SparkRepo @Inject constructor(
     }
 
     /**
-     * Follows the claim of the deposit in [txid] that the user sent at [speed]. Instant claims it early as soon as
+     * Follows the claim of the deposit in [sentTxid] that the user sent at [speed]. Instant claims it early as soon as
      * Spark offers that within [ceilingSats], and asks the user when it costs more; Later leaves it to the claim at
      * maturity. Runs in the app scope, so leaving the transfer screens does not drop an Instant claim.
      */
-    fun followDepositClaim(txid: String, speed: SparkClaimSpeed, ceilingSats: ULong) {
+    fun followDepositClaim(sentTxid: String, speed: SparkClaimSpeed, ceilingSats: ULong) {
+        val txid = followedVersion(sentTxid)
         claimJobs.remove(txid)?.cancel()
         sentDeposits.computeIfPresent(txid) { _, sent -> sent.copy(ceilingSats = ceilingSats) }
         when (speed) {
@@ -1193,18 +1204,17 @@ class SparkRepo @Inject constructor(
     /** Accepts the repriced Instant claim of [txid], at the fee the provider asks now. */
     fun payRepricedClaim(txid: String) {
         val repriced = _depositClaims.value[txid] as? SparkDepositClaim.Repriced ?: return
-        _claimChoices.update { it + (txid to SparkClaimChoice.Approved) }
+        setClaimChoice(txid, SparkClaimChoice.Approved)
         followDepositClaim(txid, SparkClaimSpeed.Instant, repriced.offer.earlyFeeSats)
     }
 
     /**
-     * Leaves the deposit in [txid] to the claim at 3 confirmations, clearing the fee cap an early claim attempt left on
+     * Leaves the deposit in [sentTxid] to the claim at 3 confirmations, clearing the fee cap an early claim left on
      * it, so Spark doesn't still claim it early.
      */
-    fun waitForMatureClaim(txid: String) {
-        if (_depositClaims.value[txid] is SparkDepositClaim.Repriced) {
-            _claimChoices.update { it + (txid to SparkClaimChoice.Waited) }
-        }
+    fun waitForMatureClaim(sentTxid: String) {
+        val txid = followedVersion(sentTxid)
+        if (_depositClaims.value[txid] is SparkDepositClaim.Repriced) setClaimChoice(txid, SparkClaimChoice.Waited)
         claimJobs.remove(txid)?.cancel()
         setDepositClaim(txid, SparkDepositClaim.Later)
         releaseEarlyClaimCap(txid)
@@ -1283,12 +1293,30 @@ class SparkRepo @Inject constructor(
         sparkService.listUnclaimedDeposits().none { it.txid.equals(txid, ignoreCase = true) }
     }.onFailure { Logger.warn("Failed to list unclaimed Spark deposits", it, context = TAG) }.getOrDefault(false)
 
-    private fun isClaimed(txid: String): Boolean =
-        _state.value.deposits.any { it.isClaimed && it.txid.equals(txid, ignoreCase = true) }
+    private fun isClaimed(txid: String): Boolean {
+        val versions = versionsOf(txid)
+        return _state.value.deposits.any { deposit ->
+            deposit.isClaimed && versions.any { it.equals(deposit.txid, true) }
+        }
+    }
+
+    /** Every transaction of the sent deposit followed as [txid], oldest first. */
+    private fun versionsOf(txid: String): List<String> = sentDeposits[txid]?.versionsOf(txid) ?: listOf(txid)
+
+    /** The transaction the sent deposit with the version [txid] is followed as, or [txid] when none is kept. */
+    private fun followedVersion(txid: String): String = sentDepositWith(listOf(txid)) ?: txid
+
+    private fun sentDepositWith(txids: List<String>): String? = sentDeposits.entries.firstOrNull { (key, sent) ->
+        sent.versionsOf(key).any { version -> txids.any { it.equals(version, ignoreCase = true) } }
+    }?.key
+
+    // A screen can show the deposit by any of its versions
+    private fun setClaimChoice(txid: String, choice: SparkClaimChoice) =
+        _claimChoices.update { choices -> choices + versionsOf(txid).associateWith { choice } }
 
     private fun setDepositClaim(txid: String, claim: SparkDepositClaim) {
         Logger.debug("Set claim of Spark deposit '$txid' to '$claim'", context = TAG)
-        _depositClaims.update { it + (txid to claim) }
+        _depositClaims.update { claims -> claims + versionsOf(txid).associateWith { claim } }
         if (claim == SparkDepositClaim.Claimed) sentDeposits.remove(txid)
         saveSentDeposits()
     }
@@ -1301,13 +1329,67 @@ class SparkRepo @Inject constructor(
     private suspend fun writeSentDeposits() = sentDepositsMutex.withLock {
         // Before Spark started these are not read yet, and a write would leave the new deposit alone in their place
         if (!readSentDeposits()) return@withLock
+        runSuspendCatching { persistSentDeposits() }
+            .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
+    }
+
+    private suspend fun persistSentDeposits() {
         val claims = _depositClaims.value
         val choices = _claimChoices.value
         val saved = sentDeposits.mapValues { (txid, sent) ->
             sent.withClaim(claims[txid], choices[txid], earlyClaimVouts[txid])
         }
-        runSuspendCatching { cacheStore.update { it.copy(sparkSentDeposits = saved) } }
-            .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
+        cacheStore.update { it.copy(sparkSentDeposits = saved) }
+    }
+
+    /**
+     * Saves the new transaction of a sent deposit beside its earlier ones, before it goes out. The deposit is followed
+     * as before until the wallet or Spark knows the new one. Null when the payment is no sent deposit; throws when that
+     * cannot be read or the new transaction cannot be saved.
+     */
+    suspend fun handOnDeposit(replacement: OnchainReplacement): OnchainHandedOn? =
+        withContext(bgDispatcher + NonCancellable) {
+            withSentDepositsInTime {
+                val txid = sentDepositWith(replacement.earlierTxids) ?: return@withSentDepositsInTime null
+                val earlier = checkNotNull(sentDeposits[txid]) { "The sent Spark deposit is gone" }
+                sentDeposits.computeIfPresent(txid) { _, sent -> sent.withVersion(txid, replacement.txid) }
+                runSuspendCatching { persistSentDeposits() }.onFailure {
+                    sentDeposits.computeIfPresent(txid) { _, sent -> sent.copy(versions = earlier.versions) }
+                    throw it
+                }
+                object : OnchainHandedOn {
+                    override suspend fun onNotSent() = takeBackDeposit(replacement.txid)
+                }
+            }
+        }
+
+    /** Nothing is sent while this waits, so it ends after [HAND_ON_TIMEOUT] with an error. */
+    private suspend fun <T> withSentDepositsInTime(block: suspend () -> T): T {
+        var isLocked = false
+        var isRead = false
+        try {
+            withTimeoutOrNull(HAND_ON_TIMEOUT) {
+                sentDepositsMutex.lock()
+                isLocked = true
+                isRead = readSentDeposits()
+            }
+            check(isRead) { "The sent Spark deposits could not be read" }
+            return block()
+        } finally {
+            if (isLocked) sentDepositsMutex.unlock()
+        }
+    }
+
+    private suspend fun takeBackDeposit(version: String) = withContext(bgDispatcher + NonCancellable) {
+        sentDepositsMutex.withLock {
+            val txid = sentDepositWith(listOf(version)) ?: return@withLock
+            sentDeposits.computeIfPresent(txid) { _, sent ->
+                sent.copy(versions = (sent.versions - version).takeIf { it.size > 1 }.orEmpty())
+            }
+            runSuspendCatching { persistSentDeposits() }
+                .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
+        }
+        Unit
     }
 
     private suspend fun restoreSentDeposits() = sentDepositsMutex.withLock { readSentDeposits() }
@@ -1317,35 +1399,41 @@ class SparkRepo @Inject constructor(
         if (hasRestoredSentDeposits) return true
         // What is saved belongs to the wallet that goes
         if (sparkService.isWiping) return false
-        val keptSince = clock.now().epochSeconds - SENT_DEPOSIT_LIFETIME.inWholeSeconds
         val saved = runSuspendCatching { cacheStore.data.first().sparkSentDeposits }
             .onFailure { Logger.warn("Failed to read the sent Spark deposits", it, context = TAG) }
             .getOrElse { return false }
         hasRestoredSentDeposits = true
-        saved.filterValues { it.sentAt >= keptSince }.forEach { (txid, sent) ->
+        saved.forEach { (txid, sent) ->
             sentDeposits.putIfAbsent(txid, sent)?.let { own ->
                 // A deposit sent in this process already follows its own claim.
                 if (txid in _depositClaims.value) return@forEach
                 // One handed over before this read keeps the claim that was saved for it
-                sentDeposits[txid] = sent.copy(amountSats = own.amountSats)
+                sentDeposits[txid] = sent.copy(
+                    amountSats = own.amountSats,
+                    versions = (sent.versions + own.versions).distinct(),
+                )
             }
             broadcastDeposits.putIfAbsent(txid, sent.amountSats)
             sent.earlyClaimVout?.let { earlyClaimVouts.putIfAbsent(txid, it) }
-            sent.choice?.let { choice -> _claimChoices.update { it + (txid to choice) } }
+            sent.choice?.let { choice -> setClaimChoice(txid, choice) }
             // A deposit whose claim the transfer flow never saved shows as pending but isn't followed again.
-            sent.toDepositClaim()?.let { claim -> _depositClaims.update { it + (txid to claim) } }
+            sent.toDepositClaim()?.let { claim ->
+                _depositClaims.update { claims -> claims + sent.versionsOf(txid).associateWith { claim } }
+            }
         }
         _state.update { it.withBroadcastDeposits() }
-        if (saved.size != sentDeposits.size) saveSentDeposits()
         return true
     }
+
+    private fun SparkSentDeposit.isExpired() =
+        sentAt < clock.now().epochSeconds - SENT_DEPOSIT_LIFETIME.inWholeSeconds
 
     // Instant claims a relaunch cut short start again at the approved ceiling; caps of those left to 3 confirmations
     // are cleared again.
     private fun resumeSentDeposits() {
         if (hasResumedSentDeposits || !hasRestoredSentDeposits) return
         hasResumedSentDeposits = true
-        sentDeposits.forEach { (txid, sent) ->
+        sentDeposits.filterKeys { it !in droppedDeposits }.forEach { (txid, sent) ->
             when (_depositClaims.value[txid]) {
                 SparkDepositClaim.Looking if !claimJobs.containsKey(txid) ->
                     followDepositClaim(txid, SparkClaimSpeed.Instant, sent.ceilingSats)
@@ -2008,13 +2096,25 @@ class SparkRepo @Inject constructor(
         (owner != null && owner === depositsOwner).also { if (it) block() }
     }
 
-    private fun takeDeposit(owner: Any?, txid: String, amountSats: ULong, walletId: String? = null) {
+    private fun takeDeposit(
+        owner: Any?,
+        sentTxid: String,
+        amountSats: ULong,
+        walletId: String? = null,
+        versions: List<String> = emptyList(),
+    ) {
         val isTaken = ifOwned(owner) {
+            val txid = followedVersion(sentTxid)
             broadcastDeposits[txid] = amountSats
             // A recovered funding the transfer screen already follows keeps its ceiling and claim.
             sentDeposits.compute(txid) { _, sent ->
-                sent?.copy(amountSats = amountSats)
-                    ?: SparkSentDeposit(amountSats, sentAt = clock.now().epochSeconds, walletId = walletId)
+                sent?.copy(amountSats = amountSats, versions = (sent.versions + versions).distinct())
+                    ?: SparkSentDeposit(
+                        amountSats,
+                        sentAt = clock.now().epochSeconds,
+                        walletId = walletId,
+                        versions = versions,
+                    )
             }
         }
         if (!isTaken) {
@@ -2035,15 +2135,20 @@ class SparkRepo @Inject constructor(
      * Takes over the accepted funding [txid] and returns once it is saved, so the send that made it can be closed. A
      * claim that is followed or saved stays, any other is left to 3 confirmations. A save that fails or takes long is
      * logged and holds nothing up, and the deposit is pending in any case, unless a wipe took the wallet meanwhile.
+     * [versions] are all transactions of the funding when there is more than one, as another one can still confirm.
      */
-    suspend fun handOverDeposit(txid: String, amountSats: ULong) = withContext(bgDispatcher) {
+    suspend fun handOverDeposit(
+        txid: String,
+        amountSats: ULong,
+        versions: List<String> = emptyList(),
+    ) = withContext(bgDispatcher) {
         val owner = depositsOwner
         var isPending = false
         val isDone = withTimeoutOrNull(DEPOSIT_SAVE_TIMEOUT) {
             // First, as the claim an earlier process saved for this deposit is kept only when it is known
             restoreSentDeposits()
             isPending = true
-            takeDeposit(owner, txid, amountSats)
+            takeDeposit(owner, txid, amountSats, versions = versions)
             ifOwned(owner) { followShownDeposit(txid) }
             writeSentDeposits()
             true
@@ -2051,7 +2156,7 @@ class SparkRepo @Inject constructor(
         if (isDone) return@withContext
         Logger.warn("Saving a sent Spark deposit takes long, going on", context = TAG)
         if (isPending) return@withContext
-        takeDeposit(owner, txid, amountSats)
+        takeDeposit(owner, txid, amountSats, versions = versions)
         scope.launch {
             restoreSentDeposits()
             ifOwned(owner) { followShownDeposit(txid) }
@@ -2237,7 +2342,12 @@ class SparkRepo @Inject constructor(
             .filter { (it.txid.lowercase() to it.vout) !in claimedOutputs }
             .map { SparkDeposit(txid = it.txid, amountSats = it.amountSats, isClaimed = false) }
         (pending + claimed).forEach { broadcastDeposits.remove(it.txid) }
-        dropReplacedSentDeposits(listed = (pending + claimed).mapTo(mutableSetOf()) { it.txid.lowercase() })
+        // A claim of one version claims the payment, so none of its others is pending
+        val claimedTxids = claimed.map { it.txid.lowercase() }.toSet()
+        sentDeposits.toMap().map { (txid, sent) -> sent.versionsOf(txid) + txid }
+            .filter { versions -> versions.any { it.lowercase() in claimedTxids } }
+            .forEach { versions -> versions.forEach { broadcastDeposits.remove(it) } }
+        val changedDeposits = updateSentDeposits(pending, claimed)
         // The open journal's withdrawal pays a contact, also before its send activity is written.
         val journal = cacheStore.data.first().pendingSparkWithdrawal
         val transfers = payments.filterNot { journal?.matches(it) == true }.toWithdrawals()
@@ -2284,28 +2394,135 @@ class SparkRepo @Inject constructor(
         // Off the refresh, so a slow Electrum server never holds a send that waits for it.
         scope.launch { confirmMinedPayouts(payments) }
         markTransfers(payments)
+        followChangedDeposits(changedDeposits)
         // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
         resumeSentDeposits()
     }
 
-    // A sent deposit Spark doesn't list whose funding a fee bump replaced or the mempool dropped leaves the banner and
-    // the pending amount: its activity no longer exists.
-    private suspend fun dropReplacedSentDeposits(listed: Set<String>) {
-        val replaced = sentDeposits.filter { (txid, sent) ->
-            txid.lowercase() !in listed && !doesFundingExist(txid, sent.walletId ?: WalletScope.default)
-        }.keys
-        if (replaced.isEmpty()) return
-        Logger.info("Dropped '${replaced.size}' replaced Spark deposits", context = TAG)
-        replaced.forEach { txid ->
-            sentDeposits.remove(txid)
-            broadcastDeposits.remove(txid)
+    /** The sent deposits whose claim is looked for again, and those whose claim is not followed any more. */
+    private data class SentDepositChanges(val followed: Set<String>, val stopped: Set<String>)
+
+    /** What the wallet knows of one transaction of a sent deposit. */
+    private enum class DepositFunding { Live, Dropped, Gone, Unseen }
+
+    /**
+     * Follows each sent deposit as the version that can confirm: the one Spark lists, else the newest one the wallet
+     * knows. One the network dropped leaves the banner and the pending amount and comes back once it is seen again. One
+     * whose funding a fee bump replaced or the mempool dropped for good goes: its activity no longer exists.
+     */
+    private suspend fun updateSentDeposits(
+        pending: List<SparkDeposit>,
+        claimed: List<SparkDeposit>,
+    ): SentDepositChanges = sentDepositsMutex.withLock {
+        val owner = depositsOwner
+        val listed = pending.mapTo(mutableSetOf()) { it.txid.lowercase() }
+        val claimedTxids = claimed.mapTo(mutableSetOf()) { it.txid.lowercase() }
+        val followed = mutableSetOf<String>()
+        val stopped = mutableSetOf<String>()
+        var isChanged = false
+        val open = sentDeposits.toMap().filter { (txid, sent) ->
+            sent.versionsOf(txid).none { it.lowercase() in claimedTxids }
         }
-        saveSentDeposits()
+        val asksWallet = open.any { (txid, sent) ->
+            sent.walletId == null && sent.versionsOf(txid).none { it.lowercase() in listed }
+        }
+        val entries = if (asksWallet) {
+            runSuspendCatching { onchainBackend.get().pendingBroadcasts() }
+                .onFailure { Logger.debug("Skipped the dropped Spark deposits, no wallet to ask", context = TAG) }
+                .getOrNull()
+        } else {
+            emptyList()
+        }
+        open.forEach { (txid, sent) ->
+            val versions = sent.versionsOf(txid)
+            val listedVersion = versions.lastOrNull { it.lowercase() in listed }
+            val unlisted = versions.takeIf { listedVersion == null }.orEmpty()
+            val fundings = unlisted.map { it to fundingOf(it, sent, entries) }
+            val live = listedVersion ?: fundings.lastOrNull { it.second == DepositFunding.Live }?.first
+            val hasEntry = entries.orEmpty().any { entry -> versions.any { it.equals(entry.txid, ignoreCase = true) } }
+            // Spark never listed it in the time a deposit is kept, and the wallet no longer waits for it
+            val isOver = listedVersion == null && entries != null && !hasEntry && sent.isExpired()
+            val isGone = entries != null && fundings.any { it.second == DepositFunding.Gone }
+            ifOwned(owner) {
+                when {
+                    live != null && !isOver -> {
+                        val isBack = droppedDeposits.remove(txid)
+                        val isMoved = live != txid
+                        val isPending = isBack || (isMoved && broadcastDeposits.containsKey(txid))
+                        if (isMoved) moveDeposit(txid, live)
+                        if (isPending && listedVersion == null) broadcastDeposits[live] = sent.amountSats
+                        if (isMoved) stopped += txid
+                        if (isMoved || isBack) followed += live
+                        isChanged = isChanged || isMoved
+                    }
+
+                    fundings.any { it.second == DepositFunding.Dropped } -> {
+                        broadcastDeposits.remove(txid)
+                        if (droppedDeposits.add(txid)) stopped += txid
+                    }
+
+                    // With a wallet that could not be asked nothing is taken away
+                    isGone || isOver -> {
+                        Logger.info("Dropped a Spark deposit whose funding is gone", context = TAG)
+                        sentDeposits.remove(txid)
+                        broadcastDeposits.remove(txid)
+                        droppedDeposits.remove(txid)
+                        stopped += txid
+                        isChanged = true
+                    }
+                }
+            }
+        }
+        if (isChanged) saveSentDeposits()
+        SentDepositChanges(followed, stopped)
     }
 
-    private suspend fun doesFundingExist(txid: String, walletId: String) =
-        runSuspendCatching { activityRepo.get().getOnchainActivityByTxId(txid, walletId) }
-            .getOrNull()?.doesExist != false
+    private suspend fun fundingOf(
+        txid: String,
+        sent: SparkSentDeposit,
+        entries: List<OnchainPendingBroadcastEntry>?,
+    ): DepositFunding {
+        val entry = entries?.takeIf { sent.walletId == null }?.firstOrNull { it.txid.equals(txid, ignoreCase = true) }
+        if (entry != null) {
+            val isDropped = entry.state == OnchainPendingBroadcastEntry.State.DROPPED
+            return if (isDropped) DepositFunding.Dropped else DepositFunding.Live
+        }
+        val activity = runSuspendCatching {
+            activityRepo.get().getOnchainActivityByTxId(txid, sent.walletId ?: WalletScope.default)
+        }.getOrNull() ?: return DepositFunding.Unseen
+        return if (activity.doesExist) DepositFunding.Live else DepositFunding.Gone
+    }
+
+    /** Follows the sent deposit [from] as its version [to]. The caller holds [depositsLock]. */
+    private fun moveDeposit(from: String, to: String) {
+        val sent = sentDeposits.remove(from) ?: return
+        sentDeposits[to] = sent
+        broadcastDeposits.remove(from)
+        _depositClaims.update { claims -> claims[from]?.let { claims + (to to it) } ?: claims }
+        _claimChoices.update { choices -> choices[from]?.let { choices + (to to it) } ?: choices }
+        Logger.info("Following another transaction of a sent Spark deposit", context = TAG)
+    }
+
+    /**
+     * Looks again for the Instant claim of deposits that changed, within the fee the user approved; one left to 3
+     * confirmations stays so. Last in a refresh, as the claim that runs it can be one that ends here.
+     */
+    private fun followChangedDeposits(changes: SentDepositChanges) {
+        changes.followed.forEach { txid ->
+            val sent = sentDeposits[txid] ?: return@forEach
+            val claim = _depositClaims.value[txid] ?: return@forEach
+            if (claim == SparkDepositClaim.Later || claim == SparkDepositClaim.Claimed) return@forEach
+            followDepositClaim(txid, SparkClaimSpeed.Instant, sent.ceilingSats)
+        }
+        changes.stopped.forEach { txid ->
+            val job = claimJobs.remove(txid)
+            // Saved as looking, so a relaunch looks again once the deposit is back
+            val claim = _depositClaims.value[txid]
+            val isLeft = claim == null || claim == SparkDepositClaim.Later || claim == SparkDepositClaim.Claimed
+            if (txid in droppedDeposits && !isLeft) setDepositClaim(txid, SparkDepositClaim.Looking)
+            job?.cancel()
+        }
+    }
 
     /**
      * Spark lists a withdrawal completed once its provider took the payout on, which can be before the payout
@@ -2342,7 +2559,10 @@ class SparkRepo @Inject constructor(
             ?.takeIf { it.txType == PaymentType.SENT && !it.confirmed }
 
     private fun markClaimedDeposits(claimed: List<SparkDeposit>) {
-        val claimedTxids = claimed.map { it.txid.lowercase() }.toSet()
+        val listed = claimed.map { it.txid.lowercase() }.toSet()
+        // One version claimed is the deposit claimed: none of its others can confirm any more
+        val versions = sentDeposits.toMap().map { (txid, sent) -> sent.versionsOf(txid).map { it.lowercase() } }
+        val claimedTxids = listed + versions.filter { all -> all.any { it in listed } }.flatten()
         _depositClaims.update { claims ->
             claims.mapValues { (txid, claim) ->
                 if (txid.lowercase() in claimedTxids) SparkDepositClaim.Claimed else claim
@@ -2378,7 +2598,9 @@ class SparkRepo @Inject constructor(
         cacheStore.data.first().sentSparkWithdrawals.map { it.txid }
 
     /** The txids of the deposits the transfer flow sent that Spark has not claimed, also from an earlier process. */
-    suspend fun sentDepositTxids(): Set<String> = sentDeposits.keys + cacheStore.data.first().sparkSentDeposits.keys
+    suspend fun sentDepositTxids(): Set<String> =
+        (sentDeposits.toMap().entries + cacheStore.data.first().sparkSentDeposits.entries)
+            .flatMapTo(mutableSetOf()) { (txid, sent) -> sent.versionsOf(txid) + txid }
 
     private suspend fun markTransfers(payments: List<Payment>) {
         val activities = activityRepo.get()
@@ -3205,7 +3427,17 @@ data class SparkSentDeposit(
     val choice: SparkClaimChoice? = null,
     /** The output an early claim was attempted for, whose fee cap Wait clears. */
     val earlyClaimVout: UInt? = null,
+    /**
+     * Every transaction of the funding, oldest first, when there is more than one. At most one confirms. The deposit is
+     * kept under the one that is followed.
+     */
+    val versions: List<String> = emptyList(),
 ) {
+    fun versionsOf(followedTxid: String): List<String> = versions.ifEmpty { listOf(followedTxid) }
+
+    fun withVersion(followedTxid: String, txid: String) =
+        copy(versions = (versionsOf(followedTxid) + txid).distinctBy { it.lowercase() })
+
     /** Where a saved claim stood; a claimed deposit is no longer kept. */
     enum class Step { Looking, Adding, Repriced, Unavailable, Later, NotSeen }
 
