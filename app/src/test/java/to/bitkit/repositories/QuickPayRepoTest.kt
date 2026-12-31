@@ -120,6 +120,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     private val dataStore = RefundFailingDataStore(InMemoryDataStore(AppCacheData()))
     private val cacheStore = CacheStore(dataStore)
     private val watchGuards = FakeWatchGuardState()
+    private val openPayments: OnchainOpenPaymentsRepo = mock()
     private val settingsStore: SettingsStore = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val lightningRepo: LightningRepo = mock()
@@ -1412,6 +1413,29 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a code whose address an earlier payment may reach falls back to confirm, an unknown one does not`() = test {
+        val (bolt11, _) = testInvoice()
+        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        val request = QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u, onchainAddress = "bcrt1qearlier")
+        val earlier = OnchainOpenPayment("aa", listOf("aa"), OnchainOpenPayment.State.DROPPED)
+        whenever(openPayments.openPaymentConflict(OnchainPaymentEvidence("bcrt1qearlier")))
+            .thenReturn(OnchainOpenPaymentConflict.Same(earlier))
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, request)
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+            verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            assertEquals(0L, spentCents())
+
+            whenever(openPayments.openPaymentConflict(any())).thenReturn(OnchainOpenPaymentConflict.Unknown(earlier))
+            sut.payNow(session, request)
+            verify(lightningRepo).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `disabled quickpay falls back to confirm and does not pay`() = test {
         val (bolt11, _) = testInvoice()
         stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
@@ -2294,6 +2318,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             clock = clock,
             watchGuards = watchGuards,
+            openPayments = openPayments,
         )
     }
 

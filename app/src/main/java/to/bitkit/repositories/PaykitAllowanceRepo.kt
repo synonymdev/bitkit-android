@@ -791,6 +791,9 @@ class PaykitAllowanceRepo @Inject constructor(
 
     suspend fun manualLightningPaymentRefused(attemptId: String) = executor.manualLightningPaymentRefused(attemptId)
 
+    /** See [PaykitAllowanceExecutor.markManualOnly]. */
+    suspend fun markManualOnly(request: PaykitPaymentRequest): Result<Unit> = executor.markManualOnly(request)
+
     /** [succeeded] null = outcome unknown (pending). */
     suspend fun finishManualPayment(attemptId: String, succeeded: Boolean?, transactionId: String? = null) {
         val outcome = when (succeeded) {

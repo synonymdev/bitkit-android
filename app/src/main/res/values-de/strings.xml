@@ -232,6 +232,8 @@
     <string name="lightning__transfer__nav_title">Übertrage Guthaben</string>
     <string name="lightning__transfer__confirm">Bitte\n&lt;accent&gt;bestätige&lt;/accent&gt;</string>
     <string name="lightning__transfer__swipe">Swipe zum Übertragen</string>
+    <string name="lightning__transfer_earlier_continue">Trotzdem übertragen</string>
+    <string name="lightning__transfer_earlier_text">Eine frühere Übertragung von {amount} kann noch ankommen. Dann gehen beide Beträge auf das Ausgabenkonto.</string>
     <string name="lightning__transfer_from_savings_button">Von Sparkonto übertragen</string>
     <string name="lightning__transfer_hw__address">Adresse (am Gerät bestätigen)</string>
     <string name="lightning__transfer_hw__open_connect">Trezor Connect öffnen</string>
@@ -1031,6 +1033,8 @@
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_retry_not_sent">Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf andere Weise zahlst.</string>
     <string name="wallet__send_to">An</string>
+    <string name="wallet__send_unknown_prompt_text">Du hast {amount} an {recipient} gesendet und Bitkit weiß noch nicht, ob die Zahlung das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und Bitkit weiß noch nicht, ob sie das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
     <string name="wallet__recipient_contact">Kontakt</string>
     <string name="wallet__recipient_invoice">Rechnung einfügen</string>
     <string name="wallet__recipient_manual">Manuell eingeben</string>
@@ -1041,9 +1045,13 @@
     <string name="wallet__send_clipboard_empty_text">Bitte kopiere eine Adresse oder eine Rechnung.</string>
     <string name="wallet__send_address_placeholder">Gib eine Rechnung, Adresse oder Profilschlüssel ein</string>
     <string name="wallet__send_again_coins_spent">Eine andere Zahlung hat diese Coins verwendet, daher kann diese nicht erneut gesendet werden. Warte, bis die andere bestätigt ist.</string>
+    <string name="wallet__send_again_failed">Bitkit konnte die frühere Zahlung nicht erneut senden. Prüfe ihren Status, bevor du auf andere Weise zahlst.</string>
     <string name="wallet__send_again_later">Die Coins dieser Zahlung werden gerade verwendet. Versuche es gleich noch einmal.</string>
     <string name="wallet__send_again_not_dropped">Der Status dieser Zahlung hat sich geändert, daher wurde sie nicht erneut gesendet.</string>
     <string name="wallet__send_again_refused">Das Netzwerk hat diese Transaktion abgelehnt. Ihre Gebühr ist möglicherweise zu niedrig.</string>
+    <string name="wallet__send_again_sent">Zahlung erneut gesendet</string>
+    <string name="wallet__send_again_title">Frühere Zahlung</string>
+    <string name="wallet__send_again_unknown">Erneut gesendet. Bitkit prüft, ob das Netzwerk sie hat.</string>
     <string name="wallet__send_amount">Bitcoin Betrag</string>
     <string name="wallet__send_available">Verfügbar</string>
     <string name="wallet__send_available_spending">Verfügbar (ausgeben)</string>
@@ -1063,6 +1071,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Es scheint, dass du über 50% deines USDT-Guthabens sendest. Möchtest du fortfahren?</string>
     <string name="wallet__send_dialog3">Die Transaktionsgebühr scheint über 50% des gesendeten Betrags zu liegen. Möchtest du fortfahren?</string>
     <string name="wallet__send_dialog4">Die Transaktionsgebühr scheint über $10 zu liegen. Möchtest du fortfahren?</string>
+    <string name="wallet__send_dropped_prompt_again">Frühere Zahlung erneut senden</string>
+    <string name="wallet__send_dropped_prompt_continue">Trotzdem zahlen</string>
+    <string name="wallet__send_dropped_prompt_text">Du hast {amount} an {recipient} gesendet und das Netzwerk hat die Zahlung nicht mehr. Sie kann noch ankommen. Sende sie erneut, statt ein zweites Mal zu zahlen.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und das Netzwerk hat sie nicht mehr. Sie kann noch ankommen. Sende sie erneut, statt ein zweites Mal zu zahlen.</string>
+    <string name="wallet__send_dropped_prompt_title">Eine frühere Zahlung hat das Netzwerk nicht erreicht</string>
     <string name="wallet__send_dropped_prompt_view">Frühere Zahlung ansehen</string>
     <string name="wallet__send_error_address_unsettled">Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Bitte um eine neue Adresse oder versuche es in etwa einer Stunde erneut.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Bei dieser Gebühr kostet das Senden der Coins mehr, als sie wert sind. Wähle eine niedrigere Gebühr.</string>
@@ -1859,6 +1872,7 @@
     <string name="wallet__send_amount_exceeded__title">Unzureichendes Guthaben</string>
     <string name="wallet__send_contact_empty">Du hast noch keine Kontakte.</string>
     <string name="wallet__send_from">Von</string>
+    <string name="wallet__send_held_request_note">Du hast am {date} {amount} gesendet, vielleicht für dasselbe.</string>
     <string name="wallet__send_pending__blocked_new_send">Die neue Zahlung wurde nicht gesendet. Schließe die vorherige Zahlung ab, bevor du es erneut versuchst.</string>
     <string name="wallet__send_pending__onchain_description">Das Ergebnis der Transaktion ist ungeklärt. Überprüfe ihren Status, bevor du es erneut versuchst. Andere Zahlungen bleiben blockiert. Falls verfügbar, nutze „Ursprüngliche Zahlung wiederholen“, um eine Gebühr für dieselbe Zahlung zu autorisieren.</string>
     <string name="wallet__send_pending__refusal">Übertragung verweigert: %1$s</string>

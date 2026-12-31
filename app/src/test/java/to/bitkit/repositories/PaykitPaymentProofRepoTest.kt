@@ -2343,6 +2343,21 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(authorizeClosed().isFailure)
     }
 
+    @Test
+    fun `the request of a payment is found in the stored and in the delivered proofs, by any version`() = test {
+        val id = paymentRequest(MethodId.P2wpkh.rawValue).id
+        whenever(paykitSdkService.paymentRequests()).thenReturn(emptyList())
+        assertNull(paymentProofRepo().requestOfOnchainPayment(listOf(FIRST_TXID)).getOrThrow())
+
+        storedProofs = listOf(closedProof(FIRST_TXID))
+        val found = paymentProofRepo().requestOfOnchainPayment(listOf("other", FIRST_TXID)).getOrThrow()
+        assertEquals(id to LOCAL_IDENTITY, found)
+
+        storedProofs = emptyList()
+        whenever(paykitSdkService.paymentRequests()).thenThrow(IllegalStateException("closed"))
+        assertTrue(paymentProofRepo().requestOfOnchainPayment(listOf(FIRST_TXID)).isFailure)
+    }
+
     private suspend fun authorizeClosed(payment: OnchainSendAgain = CLOSED_PAYMENT) =
         paymentProofRepo().authorizeClosedOnchainPayment(paymentRequest(MethodId.P2wpkh.rawValue), payment)
 

@@ -1962,6 +1962,22 @@ class LightningRepo @Inject constructor(
     private suspend fun coinsOf(attempt: OnchainSendAttempt): List<OnchainOutpoint> =
         attempt.originalInputs?.takeIf { it.isNotEmpty() } ?: attempt.txid?.let { coinsOf(it) }.orEmpty()
 
+    /**
+     * Whether a coin of the dropped payment [txid] was spent or is held by another one. False when that cannot be
+     * told: a coin of an address type that is off is missing in the list too.
+     */
+    suspend fun hasLostCoin(txid: Txid): Boolean = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val spendable = onchainBackend.spendableOutputs().map { it.outpoint }.toSet()
+            val settings = settingsStore.data.first()
+            val typesOn = settings.addressTypesToMonitor + settings.selectedAddressType
+            coinsOf(txid).filter { it !in spendable }
+                .any { coin -> addressTypesOf(listOf(coin)).any { it != null && it.toSettingsString() in typesOn } }
+        }.onFailure {
+            Logger.warn("Failed to read the coins of a payment: ${redacted(it)}", context = TAG)
+        }.getOrDefault(false)
+    }
+
     /** The address types [coins] were paid to, with null for a coin whose stored transaction does not tell it. */
     private suspend fun addressTypesOf(coins: List<OnchainOutpoint>): Set<AddressType?> = coins.map { coin ->
         val paidBy = runSuspendCatching { coreService.activity.storedOnchainTransaction(coin.txid) }.getOrNull()

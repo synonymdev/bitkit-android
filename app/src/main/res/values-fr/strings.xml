@@ -231,6 +231,8 @@
     <string name="lightning__transfer__nav_title">Transfert de fonds</string>
     <string name="lightning__transfer__confirm">Veuillez\n&lt;accent&gt;confirmer&lt;/accent&gt;</string>
     <string name="lightning__transfer__swipe">Glissez pour transférer</string>
+    <string name="lightning__transfer_earlier_continue">Transférer quand même</string>
+    <string name="lightning__transfer_earlier_text">Un transfert précédent de {amount} peut encore aboutir. Les deux montants passeront alors dans les dépenses.</string>
     <string name="lightning__transfer_from_savings_button">Transfert depuis l\'épargne</string>
     <string name="lightning__transfer_hw__address">Adresse (confirmez sur l\'appareil)</string>
     <string name="lightning__transfer_hw__open_connect">Ouvrir Trezor Connect</string>
@@ -1032,6 +1034,8 @@
     <string name="wallet__send_pending__abandon_transfer_note">Les transferts vers le solde de dépenses ne sont plus disponibles. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce transfert vers votre portefeuille afin que le transfert d\'origine ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_retry_not_sent">Cette tentative n’a pas été envoyée. Votre premier paiement peut encore aboutir. Vérifiez à nouveau avant de payer autrement.</string>
     <string name="wallet__send_to">Pour</string>
+    <string name="wallet__send_unknown_prompt_text">Vous avez envoyé {amount} à {recipient} et Bitkit ne sait pas encore si le paiement a atteint le réseau. Attendez-le au lieu de payer une seconde fois.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Vous avez envoyé un paiement précédent à {recipient} et Bitkit ne sait pas encore s\'il a atteint le réseau. Attendez-le au lieu de payer une seconde fois.</string>
     <string name="wallet__recipient_contact">Contact</string>
     <string name="wallet__recipient_invoice">Coller la facture</string>
     <string name="wallet__recipient_manual">Entrer manuellement</string>
@@ -1040,9 +1044,13 @@
     <string name="wallet__send_invoice">Facture</string>
     <string name="wallet__send_address_placeholder">Saisissez une facture, une adresse ou une clé de profil</string>
     <string name="wallet__send_again_coins_spent">Un autre paiement a utilisé ces pièces, celui-ci ne peut donc pas être renvoyé. Attendez que l\'autre soit confirmé.</string>
+    <string name="wallet__send_again_failed">Bitkit n\'a pas pu renvoyer le paiement précédent. Vérifiez son état avant de payer autrement.</string>
     <string name="wallet__send_again_later">Les pièces de ce paiement sont en cours d\'utilisation. Réessayez dans un instant.</string>
     <string name="wallet__send_again_not_dropped">L\'état de ce paiement a changé, il n\'a donc pas été renvoyé.</string>
     <string name="wallet__send_again_refused">Le réseau a refusé cette transaction. Ses frais sont peut-être trop bas.</string>
+    <string name="wallet__send_again_sent">Paiement renvoyé</string>
+    <string name="wallet__send_again_title">Paiement précédent</string>
+    <string name="wallet__send_again_unknown">Renvoyé. Bitkit vérifie si le réseau l\'a reçu.</string>
     <string name="wallet__send_clipboard_empty_title">Presse-papiers vide</string>
     <string name="wallet__send_clipboard_empty_text">Veuillez copier une adresse ou une facture.</string>
     <string name="wallet__send_amount">Montant en bitcoins</string>
@@ -1064,6 +1072,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Il apparaît que vous envoyez plus de 50 % de votre solde USDT. Voulez-vous continuer ?</string>
     <string name="wallet__send_dialog3">Les frais de transaction semblent être supérieurs à 50 % du montant que vous envoyez. Voulez-vous continuer ?</string>
     <string name="wallet__send_dialog4">Les frais de transaction s\'élèvent à plus de 10 $. Voulez-vous continuer ?</string>
+    <string name="wallet__send_dropped_prompt_again">Renvoyer le paiement précédent</string>
+    <string name="wallet__send_dropped_prompt_continue">Payer quand même</string>
+    <string name="wallet__send_dropped_prompt_text">Vous avez envoyé {amount} à {recipient} et le réseau n\'a plus ce paiement. Il peut encore aboutir. Renvoyez-le au lieu de payer une seconde fois.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Vous avez envoyé un paiement précédent à {recipient} et le réseau ne l\'a plus. Il peut encore aboutir. Renvoyez-le au lieu de payer une seconde fois.</string>
+    <string name="wallet__send_dropped_prompt_title">Un paiement précédent n\'a pas atteint le réseau</string>
     <string name="wallet__send_dropped_prompt_view">Voir le paiement précédent</string>
     <string name="wallet__send_error_address_unsettled">Un paiement précédent à cette adresse n\'est pas encore réglé. Demandez une nouvelle adresse ou réessayez dans environ une heure.</string>
     <string name="wallet__send_error_coins_not_worth_fee">À ce niveau de frais, l\'envoi des pièces coûte plus que leur valeur. Choisissez des frais plus bas.</string>
@@ -1862,6 +1875,7 @@
     <string name="wallet__send_amount_exceeded__title">Solde insuffisant</string>
     <string name="wallet__send_contact_empty">Vous n\'avez pas encore de contacts.</string>
     <string name="wallet__send_from">De</string>
+    <string name="wallet__send_held_request_note">Vous avez envoyé {amount} le {date}, peut-être pour la même chose.</string>
     <string name="wallet__send_pending__blocked_new_send">Le nouveau paiement n\'a pas été envoyé. Terminez le paiement précédent avant de réessayer.</string>
     <string name="wallet__send_pending__onchain_description">Le résultat de la transaction n\'est pas résolu. Vérifiez son état avant de réessayer. Les autres paiements restent bloqués. Si disponible, utilisez Réessayer le paiement d\'origine pour autoriser des frais pour ce même paiement.</string>
     <string name="wallet__send_pending__refusal">Diffusion refusée : %1$s</string>

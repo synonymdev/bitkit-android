@@ -295,6 +295,8 @@
     <string name="lightning__transfer__confirm">Por favor,\n&lt;accent&gt;confirme&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Transferir fondos</string>
     <string name="lightning__transfer__swipe">Desliza para enviar</string>
+    <string name="lightning__transfer_earlier_continue">Transferir de todos modos</string>
+    <string name="lightning__transfer_earlier_text">Una transferencia anterior de {amount} todavía puede completarse. En ese caso, ambos montos pasan a gastos.</string>
     <string name="lightning__transfer_from_savings_button">Transferir desde Ahorros</string>
     <string name="lightning__transfer_hw__address">Dirección (confirma en el dispositivo)</string>
     <string name="lightning__transfer_hw__open_connect">Abrir Trezor Connect</string>
@@ -1148,9 +1150,13 @@
     <string name="wallet__send">Enviar</string>
     <string name="wallet__send_address_placeholder">Introduzca una factura, una dirección o una clave de perfil</string>
     <string name="wallet__send_again_coins_spent">Otro pago usó estas monedas, así que este no se puede enviar de nuevo. Espera a que el otro se confirme.</string>
+    <string name="wallet__send_again_failed">Bitkit no pudo enviar de nuevo el pago anterior. Comprueba su estado antes de pagar de otra forma.</string>
     <string name="wallet__send_again_later">Las monedas de este pago están en uso. Inténtalo de nuevo en un momento.</string>
     <string name="wallet__send_again_not_dropped">El estado de este pago cambió, así que no se envió de nuevo.</string>
     <string name="wallet__send_again_refused">La red rechazó esta transacción. Es posible que su comisión sea demasiado baja.</string>
+    <string name="wallet__send_again_sent">Pago enviado de nuevo</string>
+    <string name="wallet__send_again_title">Pago anterior</string>
+    <string name="wallet__send_again_unknown">Enviado de nuevo. Bitkit está comprobando si la red lo tiene.</string>
     <string name="wallet__send_amount">Cantidad de Bitcoin</string>
     <string name="wallet__send_available">Disponible</string>
     <string name="wallet__send_available_spending">Disponible (para gastos)</string>
@@ -1165,6 +1171,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Parece que está enviando más del 50% de su saldo de USDT. ¿Desea continuar?</string>
     <string name="wallet__send_dialog3">La comisión de transacción parece ser superior al 50% del importe que está enviando. ¿Desea continuar?</string>
     <string name="wallet__send_dialog4">La tasa de transacción parece ser superior a 10 dólares. ¿Desea continuar?</string>
+    <string name="wallet__send_dropped_prompt_again">Enviar de nuevo el pago anterior</string>
+    <string name="wallet__send_dropped_prompt_continue">Pagar de todos modos</string>
+    <string name="wallet__send_dropped_prompt_text">Enviaste {amount} a {recipient} y la red ya no tiene el pago. Todavía puede completarse. Envíalo de nuevo en lugar de pagar por segunda vez.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y la red ya no lo tiene. Todavía puede completarse. Envíalo de nuevo en lugar de pagar por segunda vez.</string>
+    <string name="wallet__send_dropped_prompt_title">Un pago anterior no llegó a la red</string>
     <string name="wallet__send_dropped_prompt_view">Ver el pago anterior</string>
     <string name="wallet__send_error_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Pide una dirección nueva o inténtalo de nuevo en una hora aproximadamente.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Con esta comisión, enviar las monedas cuesta más de lo que valen. Elige una comisión más baja.</string>
@@ -1221,6 +1232,8 @@
     <string name="wallet__send_swap_route">Ruta</string>
     <string name="wallet__send_swipe">Deslizar para pagar</string>
     <string name="wallet__send_to">Para</string>
+    <string name="wallet__send_unknown_prompt_text">Enviaste {amount} a {recipient} y Bitkit aún no sabe si el pago llegó a la red. Espera en lugar de pagar por segunda vez.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y Bitkit aún no sabe si llegó a la red. Espera en lugar de pagar por segunda vez.</string>
     <string name="wallet__send_yes">Sí, enviar</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Enviar\nbitcoin&lt;/accent&gt;\na su\nsaldo de gastos</string>
     <string name="wallet__spending__title">Gasto</string>
@@ -1862,6 +1875,7 @@
     <string name="wallet__send_amount_exceeded__title">Saldo insuficiente</string>
     <string name="wallet__send_contact_empty">Aún no tiene contactos.</string>
     <string name="wallet__send_from">Desde</string>
+    <string name="wallet__send_held_request_note">Enviaste {amount} el {date}, quizá por lo mismo.</string>
     <string name="wallet__send_pending__blocked_new_send">El nuevo pago no se envió. Termine el pago anterior antes de volver a intentarlo.</string>
     <string name="wallet__send_pending__onchain_description">El resultado de la transacción no está resuelto. Revise su estado antes de volver a intentarlo. Los demás pagos siguen bloqueados. Si está disponible, use Reintentar pago original para autorizar una comisión para el mismo pago.</string>
     <string name="wallet__send_pending__refusal">Transmisión rechazada: %1$s</string>

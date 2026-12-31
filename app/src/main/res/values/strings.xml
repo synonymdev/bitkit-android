@@ -476,6 +476,8 @@
     <string name="lightning__transfer__confirm">Please\n&lt;accent&gt;confirm&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Transfer Funds</string>
     <string name="lightning__transfer__swipe">Swipe To Transfer</string>
+    <string name="lightning__transfer_earlier_continue">Transfer anyway</string>
+    <string name="lightning__transfer_earlier_text">An earlier transfer of {amount} may still go through. Then both amounts move to spending.</string>
     <string name="lightning__transfer_from_savings_button">Transfer From Savings</string>
     <string name="lightning__transfer_hw__address">Address (confirm on device)</string>
     <string name="lightning__transfer_hw__open_connect">Open Trezor Connect</string>
@@ -1726,9 +1728,13 @@
     <string name="wallet__send">Send</string>
     <string name="wallet__send_address_placeholder">Enter an invoice, address, or profile key</string>
     <string name="wallet__send_again_coins_spent">Another payment used these coins, so this one cannot be sent again. Wait until the other one is confirmed.</string>
+    <string name="wallet__send_again_failed">Bitkit could not send the earlier payment again. Check its status before you pay in another way.</string>
     <string name="wallet__send_again_later">The coins of this payment are in use. Try again in a moment.</string>
     <string name="wallet__send_again_not_dropped">The status of this payment changed, so it was not sent again.</string>
     <string name="wallet__send_again_refused">The network refused this transaction. Its fee may be too low.</string>
+    <string name="wallet__send_again_sent">Payment sent again</string>
+    <string name="wallet__send_again_title">Earlier payment</string>
+    <string name="wallet__send_again_unknown">Sent again. Bitkit is checking if the network has it.</string>
     <string name="wallet__send_amount">Bitcoin Amount</string>
     <string name="wallet__send_amount_exceeded__description">The amount exceeds your available balance.</string>
     <string name="wallet__send_amount_exceeded__title">Insufficient balance</string>
@@ -1746,6 +1752,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">It appears you are sending over 50% of your USDT balance. Do you want to continue?</string>
     <string name="wallet__send_dialog3">The transaction fee appears to be over 50% of the amount you are sending. Do you want to continue?</string>
     <string name="wallet__send_dialog4">The transaction fee appears to be over $10. Do you want to continue?</string>
+    <string name="wallet__send_dropped_prompt_again">Send earlier payment again</string>
+    <string name="wallet__send_dropped_prompt_continue">Pay anyway</string>
+    <string name="wallet__send_dropped_prompt_text">You sent {amount} to {recipient} and the network no longer has it. It can still go through. Send it again instead of paying a second time.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">You sent an earlier payment to {recipient} and the network no longer has it. It can still go through. Send it again instead of paying a second time.</string>
+    <string name="wallet__send_dropped_prompt_title">An earlier payment did not reach the network</string>
     <string name="wallet__send_dropped_prompt_view">View earlier payment</string>
     <string name="wallet__send_error_address_unsettled">An earlier payment to this address is not settled yet. Ask for a new address, or try again in about an hour.</string>
     <string name="wallet__send_error_coins_not_worth_fee">At this fee the coins cost more to send than they hold. Choose a lower fee.</string>
@@ -1768,6 +1779,7 @@
     <string name="wallet__send_fee_total">₿ {feeSats} for this transaction</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} for this transaction ({fiatSymbol}{fiatFormatted})</string>
     <string name="wallet__send_from">From</string>
+    <string name="wallet__send_held_request_note">You sent {amount} on {date}, maybe for the same thing.</string>
     <string name="wallet__send_instant_failed">Payment Failed</string>
     <string name="wallet__send_invoice">Invoice</string>
     <string name="wallet__send_invoice_expiration">Invoice expiration</string>
@@ -1816,6 +1828,8 @@
     <string name="wallet__send_swap_route_provider" translatable="false">Pubky Swaps · %1$s</string>
     <string name="wallet__send_swipe">Swipe To Pay</string>
     <string name="wallet__send_to">To</string>
+    <string name="wallet__send_unknown_prompt_text">You sent {amount} to {recipient} and Bitkit does not know yet if it reached the network. Wait for it instead of paying a second time.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">You sent an earlier payment to {recipient} and Bitkit does not know yet if it reached the network. Wait for it instead of paying a second time.</string>
     <string name="wallet__send_yes">Yes, Send</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Send\nbitcoin&lt;/accent&gt;\nto your\nspending balance</string>
     <string name="wallet__spending__title">Spending</string>

@@ -66,7 +66,7 @@ class SendFeeViewModel @Inject constructor(
 
         viewModelScope.launch {
             maxFee = getFeeLimit()
-            val custom = when (val speed = sendUiState.speed) {
+            val chosen = when (val speed = sendUiState.speed) {
                 is TransactionSpeed.Custom -> speed
                 else -> {
                     val settingsSpeed = settingsStore.data.first().defaultTransactionSpeed
@@ -77,6 +77,9 @@ class SendFeeViewModel @Inject constructor(
                     TransactionSpeed.Custom(satsPerVByte)
                 }
             }
+            // The user still has to continue with it
+            val minimum = sendUiState.minFeeRate?.coerceAtMost(UInt.MAX_VALUE.toULong())?.toUInt() ?: 0u
+            val custom = TransactionSpeed.Custom(maxOf(chosen.satsPerVByte, minimum))
             calculateMaxSatPerVByte()
             val disabledRates = fees.filter { it.value.toULong() > maxFee }.keys.toImmutableSet()
             _uiState.update {

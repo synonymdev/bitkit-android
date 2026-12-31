@@ -48,6 +48,7 @@ import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.USD
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
+import to.bitkit.onchain.redacted
 import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -74,6 +75,7 @@ class QuickPayRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     clock: Clock,
     private val watchGuards: WatchGuardState,
+    private val openPayments: OnchainOpenPaymentsRepo,
 ) {
     companion object {
         private const val TAG = "QuickPayRepo"
@@ -295,11 +297,22 @@ class QuickPayRepo @Inject constructor(
             PreparePayResult.FRESH -> {
                 val job = currentCoroutineContext()[Job]
                 val op = mutex.withLock { opsByKey[invoiceHash]?.takeIf { it.job === job } } ?: return
+                if ((request as? QuickPayPayRequest.Bolt11)?.onchainAddress?.let { isPaidEarlier(it) } == true) {
+                    Logger.info("Asking for a review, an earlier payment is open", context = TAG)
+                    fallBackBeforeDispatch(op)
+                    return
+                }
                 dispatchBolt11(invoice, op, canDispatch)
                 awaitCompletionOrPending(op)
             }
         }
     }
+
+    /** Whether an earlier payment from Savings to [address] can still go through. */
+    private suspend fun isPaidEarlier(address: String): Boolean = runSuspendCatching {
+        openPayments.openPaymentConflict(OnchainPaymentEvidence(address)) is OnchainOpenPaymentConflict.Same
+    }.onFailure { Logger.warn("Failed to look for an earlier payment: ${redacted(it)}", context = TAG) }
+        .getOrDefault(false)
 
     internal suspend fun hasOpen(paymentHash: String): Boolean = mutex.withLock {
         if (opsByKey[paymentHash] != null) return@withLock true
@@ -1145,9 +1158,11 @@ data class QuickPaySession(val id: String = UUID.randomUUID().toString())
 sealed interface QuickPayPayRequest {
     val amountSats: ULong
 
+    /** @property onchainAddress The address the same code offers. */
     data class Bolt11(
         val bolt11: String,
         override val amountSats: ULong,
+        val onchainAddress: String? = null,
     ) : QuickPayPayRequest
 
     data class LnurlPay(

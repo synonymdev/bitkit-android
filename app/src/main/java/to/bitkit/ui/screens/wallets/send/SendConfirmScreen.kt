@@ -61,13 +61,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.ext.DatePattern
 import to.bitkit.ext.commentAllowed
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.formatInvoiceExpiryRelative
+import to.bitkit.ext.formatted
+import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.FeeRate
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.ui.appViewModel
@@ -79,6 +83,7 @@ import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
+import to.bitkit.ui.components.EarlierPaymentDialog
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountDisplay
@@ -110,8 +115,10 @@ import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendRefusal
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.canSwipeToPay
+import java.time.Instant
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -232,7 +239,7 @@ fun SendConfirmScreen(
         isSwipeReleased = false
     }
 
-    val isApproving = isSwipeReleased || isLocked || showBiometrics || uiState.showSanityWarningDialog != null
+    val isApproving = isSwipeReleased || isLocked || showBiometrics || uiState.isAsking
     DisposableEffect(isApproving) {
         onApprovalChange(isApproving)
         onDispose { onApprovalChange(false) }
@@ -290,7 +297,7 @@ internal fun rememberConfirmLock(
     uiState: SendUiState,
     showBiometrics: Boolean = false,
 ): Boolean {
-    val isAnswering = showBiometrics || uiState.showSanityWarningDialog != null
+    val isAnswering = showBiometrics || uiState.isAsking
     // Keyed so a new run, or a closed prompt, locks from its first composition, before the effect resets it.
     var isSwipeIdle by remember(isLoading, isSwipeRunning, uiState.shouldConfirmPay, isAnswering) {
         mutableStateOf(false)
@@ -422,6 +429,18 @@ internal fun SendConfirmContent(
             )
         }
 
+        uiState.earlierPaymentQuestion?.takeUnless { isPreparing }?.let { question ->
+            EarlierPaymentDialog(
+                question = question,
+                onSendAgain = { onEvent(SendEvent.SendEarlierPaymentAgain) },
+                onView = { onEvent(SendEvent.ViewEarlierPayment) },
+                onPayAnyway = { onEvent(SendEvent.PayAnyway) },
+                onCancel = { onEvent(SendEvent.DismissEarlierPayment) },
+            )
+        }
+
+        uiState.refusal?.takeUnless { isPreparing }?.let { SendRefusalDialog(it, onEvent) }
+
         uiState.showSanityWarningDialog?.takeUnless { isPreparing }?.let { dialog ->
             AppAlertDialog(
                 title = stringResource(dialog.title),
@@ -443,6 +462,22 @@ internal fun SendConfirmContent(
             )
         }
     }
+}
+
+@Composable
+internal fun SendRefusalDialog(refusal: SendRefusal, onEvent: (SendEvent) -> Unit) {
+    val hasPayment = refusal.activityId != null
+    AppAlertDialog(
+        title = stringResource(R.string.wallet__error_sending_title),
+        text = refusal.text,
+        confirmText = stringResource(
+            if (hasPayment) R.string.wallet__send_dropped_prompt_view else R.string.common__ok
+        ),
+        dismissText = stringResource(R.string.common__cancel),
+        onConfirm = { onEvent(if (hasPayment) SendEvent.ViewRefusingPayment else SendEvent.DismissRefusal) },
+        onDismiss = { onEvent(SendEvent.DismissRefusal) },
+        modifier = Modifier.testTag("SendRefusalDialog"),
+    )
 }
 
 @Composable
@@ -584,6 +619,17 @@ private fun ContentRunning(
                     )
                 }
             }
+        }
+
+        uiState.heldRequestNote?.takeUnless { isPreparing }?.let {
+            VerticalSpacer(16.dp)
+            BodyS(
+                text = stringResource(R.string.wallet__send_held_request_note)
+                    .replace("{amount}", "$BITCOIN_SYMBOL ${it.amountSats.formatToModernDisplay()}")
+                    .replace("{date}", Instant.ofEpochSecond(it.timestamp.toLong()).formatted(DatePattern.DATE_FORMAT)),
+                color = Colors.White64,
+                modifier = Modifier.testTag("HeldRequestNote")
+            )
         }
 
         if ((!isLnurlPay || uiState.isPaymentRequest) && !isPreparing) {

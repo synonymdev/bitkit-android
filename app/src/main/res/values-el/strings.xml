@@ -288,6 +288,8 @@
     <string name="lightning__transfer__confirm">Παρακαλώ\n&lt;accent&gt;επιβεβαίωσε&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Μεταφορά κεφαλαίων</string>
     <string name="lightning__transfer__swipe">Σύρε για μεταφορά</string>
+    <string name="lightning__transfer_earlier_continue">Μεταφορά παρ\' όλα αυτά</string>
+    <string name="lightning__transfer_earlier_text">Μια προηγούμενη μεταφορά {amount} μπορεί ακόμη να ολοκληρωθεί. Τότε και τα δύο ποσά μεταφέρονται στις δαπάνες.</string>
     <string name="lightning__transfer_from_savings_button">Μεταφορά από αποταμιεύσεις</string>
     <string name="lightning__transfer_hw__address">Διεύθυνση (επιβεβαίωσε στη συσκευή)</string>
     <string name="lightning__transfer_hw__open_connect">Άνοιγμα Trezor Connect</string>
@@ -1123,9 +1125,13 @@
     <string name="wallet__send">Αποστολή</string>
     <string name="wallet__send_address_placeholder">Εισάγαγε τιμολόγιο, διεύθυνση ή κλειδί προφίλ</string>
     <string name="wallet__send_again_coins_spent">Μια άλλη πληρωμή χρησιμοποίησε αυτά τα νομίσματα, οπότε αυτή δεν μπορεί να σταλεί ξανά. Περιμένετε να επιβεβαιωθεί η άλλη.</string>
+    <string name="wallet__send_again_failed">Το Bitkit δεν μπόρεσε να στείλει ξανά την προηγούμενη πληρωμή. Ελέγξτε την κατάστασή της πριν πληρώσετε με άλλον τρόπο.</string>
     <string name="wallet__send_again_later">Τα νομίσματα αυτής της πληρωμής χρησιμοποιούνται. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="wallet__send_again_not_dropped">Η κατάσταση αυτής της πληρωμής άλλαξε, οπότε δεν στάλθηκε ξανά.</string>
     <string name="wallet__send_again_refused">Το δίκτυο απέρριψε αυτή τη συναλλαγή. Η χρέωσή της ίσως είναι πολύ χαμηλή.</string>
+    <string name="wallet__send_again_sent">Η πληρωμή στάλθηκε ξανά</string>
+    <string name="wallet__send_again_title">Προηγούμενη πληρωμή</string>
+    <string name="wallet__send_again_unknown">Στάλθηκε ξανά. Το Bitkit ελέγχει αν την έχει το δίκτυο.</string>
     <string name="wallet__send_amount">Ποσό Bitcoin</string>
     <string name="wallet__send_available">Διαθέσιμα</string>
     <string name="wallet__send_available_spending">Διαθέσιμα (δαπάνες)</string>
@@ -1139,6 +1145,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Φαίνεται ότι στέλνεις πάνω από 50% του υπολοίπου σου σε USDT. Θέλεις να συνεχίσεις;</string>
     <string name="wallet__send_dialog3">Το τέλος συναλλαγής φαίνεται να είναι πάνω από 50% του ποσού που στέλνεις. Θέλεις να συνεχίσεις;</string>
     <string name="wallet__send_dialog4">Το τέλος συναλλαγής φαίνεται να είναι πάνω από $10. Θέλεις να συνεχίσεις;</string>
+    <string name="wallet__send_dropped_prompt_again">Αποστολή προηγούμενης πληρωμής ξανά</string>
+    <string name="wallet__send_dropped_prompt_continue">Πληρωμή παρ\' όλα αυτά</string>
+    <string name="wallet__send_dropped_prompt_text">Στείλατε {amount} σε {recipient} και το δίκτυο δεν έχει πλέον την πληρωμή. Μπορεί ακόμη να ολοκληρωθεί. Στείλτε την ξανά αντί να πληρώσετε δεύτερη φορά.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Στείλατε μια προηγούμενη πληρωμή σε {recipient} και το δίκτυο δεν την έχει πλέον. Μπορεί ακόμη να ολοκληρωθεί. Στείλτε την ξανά αντί να πληρώσετε δεύτερη φορά.</string>
+    <string name="wallet__send_dropped_prompt_title">Μια προηγούμενη πληρωμή δεν έφτασε στο δίκτυο</string>
     <string name="wallet__send_dropped_prompt_view">Προβολή προηγούμενης πληρωμής</string>
     <string name="wallet__send_error_address_unsettled">Μια προηγούμενη πληρωμή σε αυτή τη διεύθυνση δεν έχει διευθετηθεί ακόμη. Ζητήστε νέα διεύθυνση ή δοκιμάστε ξανά σε περίπου μία ώρα.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Με αυτή τη χρέωση, η αποστολή των νομισμάτων κοστίζει περισσότερο από την αξία τους. Επιλέξτε χαμηλότερη χρέωση.</string>
@@ -1193,6 +1204,8 @@
     <string name="wallet__send_swap_route">Διαδρομή</string>
     <string name="wallet__send_swipe">Σύρε για πληρωμή</string>
     <string name="wallet__send_to">Προς</string>
+    <string name="wallet__send_unknown_prompt_text">Στείλατε {amount} σε {recipient} και το Bitkit δεν γνωρίζει ακόμη αν η πληρωμή έφτασε στο δίκτυο. Περιμένετε αντί να πληρώσετε δεύτερη φορά.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Στείλατε μια προηγούμενη πληρωμή σε {recipient} και το Bitkit δεν γνωρίζει ακόμη αν έφτασε στο δίκτυο. Περιμένετε αντί να πληρώσετε δεύτερη φορά.</string>
     <string name="wallet__send_yes">Ναι, Στείλε</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Στείλε\nbitcoin&lt;/accent&gt;\nστο υπόλοιπο\nδαπανών</string>
     <string name="wallet__spending__title">Δαπάνες</string>
@@ -1855,6 +1868,7 @@
     <string name="wallet__send_contact_empty">Δεν έχεις ακόμα επαφές.</string>
     <string name="wallet__send_contact_title">Επιλογή επαφής</string>
     <string name="wallet__send_from">Από</string>
+    <string name="wallet__send_held_request_note">Στείλατε {amount} στις {date}, ίσως για το ίδιο πράγμα.</string>
     <string name="wallet__send_pending__blocked_new_send">Η νέα πληρωμή δεν στάλθηκε. Ολοκλήρωσε την προηγούμενη πληρωμή πριν δοκιμάσεις ξανά.</string>
     <string name="wallet__send_pending__description">Αυτή η πληρωμή διαρκεί λίγο περισσότερο από το αναμενόμενο. Μπορείς να συνεχίσεις να χρησιμοποιείς το Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Πληρωμή σε εκκρεμότητα</string>

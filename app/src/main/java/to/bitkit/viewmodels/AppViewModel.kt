@@ -187,10 +187,14 @@ import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.onchain.OnchainAddressWait
 import to.bitkit.onchain.OnchainEffectsRouter
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainListedTransaction
+import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainRebroadcastOutcome
+import to.bitkit.onchain.OnchainRefusal
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUtxo
@@ -198,7 +202,11 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.addressWait
+import to.bitkit.onchain.redacted
+import to.bitkit.onchain.refusalOnSend
+import to.bitkit.onchain.refusalOnSendAgain
 import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.textOf
 import to.bitkit.onchain.wait
 import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
@@ -218,6 +226,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
+import to.bitkit.repositories.OnchainPaymentEvidence
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -312,8 +321,12 @@ import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.usecases.AuthorizeSendAgainUseCase
+import to.bitkit.usecases.EarlierPaymentQuestion
+import to.bitkit.usecases.EarlierPaymentUseCase
 import to.bitkit.usecases.FormatMoneyValue
+import to.bitkit.usecases.HeldRequestNote
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
+import to.bitkit.usecases.NewPayment
 import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
 import to.bitkit.usecases.TransferUnavailableError
@@ -413,6 +426,7 @@ class AppViewModel @Inject constructor(
     private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
     private val authorizeSendAgain: AuthorizeSendAgainUseCase,
+    private val earlierPayment: EarlierPaymentUseCase,
     private val onchainReadiness: OnchainReadiness,
     private val onchainEffects: OnchainEffectsRouter,
     private val onchainStarter: OnchainWalletStarter,
@@ -571,6 +585,14 @@ class AppViewModel @Inject constructor(
 
     /** Whether the last swipe hasn't passed its checks, or was cancelled at its warning or PIN: it confirms nothing. */
     private var isSwipeUnchecked = false
+
+    /** The question the user answered with paying anyway, for the send it was asked on. */
+    @Volatile
+    private var paidAnyway: EarlierPaymentAnswer? = null
+
+    /** The earlier payment that goes out again in the place of the send under review, once PIN or biometrics pass. */
+    @Volatile
+    private var sendsEarlierAgain: EarlierPaymentAnswer? = null
 
     /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
@@ -1783,6 +1805,7 @@ class AppViewModel @Inject constructor(
             releaseCoverage()
         }
         return result.onSuccess {
+            earlierPayment.keepNotesOf(paykitPaymentRequestRepo.pendingRequests.value)
             paykitAllowanceRepo.acceptOffersFromAllowers(
                 canAnnounce = { !privatePaykitRepo.isProfileDeletionInProgress.value },
                 canContinue = { !(onlyWhileActive && isPaymentRequestPollingStopped.value) },
@@ -3619,7 +3642,16 @@ class AppViewModel @Inject constructor(
 
                         SendEvent.PayConfirmed -> onConfirmPay()
                         SendEvent.ClearPayConfirmation -> _sendUiState.update { s -> s.copy(shouldConfirmPay = false) }
-                        SendEvent.CancelPayConfirmation -> isSwipeUnchecked = true
+                        SendEvent.CancelPayConfirmation -> {
+                            isSwipeUnchecked = true
+                            sendsEarlierAgain = null
+                        }
+                        SendEvent.SendEarlierPaymentAgain -> onSendEarlierPaymentAgain()
+                        SendEvent.ViewEarlierPayment -> onViewEarlierPayment()
+                        SendEvent.PayAnyway -> onPayAnyway()
+                        SendEvent.DismissEarlierPayment -> onDismissEarlierPayment()
+                        SendEvent.ViewRefusingPayment -> onViewRefusingPayment()
+                        SendEvent.DismissRefusal -> onDismissRefusal()
                         SendEvent.BackToAmount -> setSendEffect(SendEffect.PopBack(SendRoute.Amount))
                         SendEvent.NavToAddress -> setSendEffect(SendEffect.NavigateToAddress)
                         SendEvent.Contacts -> {
@@ -4573,6 +4605,7 @@ class AppViewModel @Inject constructor(
         val reviewedAmount = paykitReviewedAmount
         val paymentTerms = paykitPaymentTerms
         try {
+            notePaidAnyway(sendSession)
             paykitUsdtPayments.prepare(current, quote, reviewedAmount, paymentTerms).getOrThrow()
             if (synchronized(contactPaymentContextLock) { activeContactPaymentContext } != current ||
                 !prepareContactPayment(current) ||
@@ -4988,6 +5021,7 @@ class AppViewModel @Inject constructor(
                 payMethod = SendMethod.ONCHAIN,
                 speed = speed,
                 onchainFeeUi = it.onchainFeeUi.copy(isLoading = true),
+                minFeeRate = null,
             )
         }
         if (!reviewPaykitMethodChange(previous)) {
@@ -6658,6 +6692,7 @@ class AppViewModel @Inject constructor(
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
+                onchainAddress = invoice.address,
                 fromMainScanner = fromMainScanner,
                 suppressQuickPay = suppressQuickPay,
                 walletGeneration = walletGeneration,
@@ -7305,6 +7340,7 @@ class AppViewModel @Inject constructor(
         suppressQuickPay: Boolean,
         lnurlPay: LnurlPayData? = null,
         invoice: LightningInvoice? = null,
+        onchainAddress: String? = null,
         hasOpenQuickPay: Boolean = false,
         walletGeneration: Long?,
     ): Boolean {
@@ -7318,6 +7354,8 @@ class AppViewModel @Inject constructor(
             return false
         }
         if (hasActiveContactPaymentContext()) return false
+        // The review asks about it, which QuickPay skips
+        if (onchainAddress != null && earlierPayment.isOpenTo(onchainAddress)) return false
         val canApply = hasOpenQuickPay || canApplyQuickPay(amountSats)
         requireCurrentPaymentPreparation(walletGeneration)
         if (!canApply) return false
@@ -7336,7 +7374,7 @@ class AppViewModel @Inject constructor(
 
             else -> {
                 val decodedInvoice = requireNotNull(invoice)
-                QuickPayData.Bolt11(sats = amountSats, bolt11 = decodedInvoice.bolt11)
+                QuickPayData.Bolt11(amountSats, decodedInvoice.bolt11, onchainAddress)
             }
         }
 
@@ -7398,12 +7436,15 @@ class AppViewModel @Inject constructor(
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
         swipedOnchainFee = session to _sendUiState.value.onchainFeeUi.sats
         isSwipeUnchecked = true
+        sendsEarlierAgain = null
         viewModelScope.launch {
             whileSendSwipeRuns(session) {
                 val review = preparedFeeReview
                 if (review == null && !prepareCoinSelection(session)) return@whileSendSwipeRuns
                 val amount = _sendUiState.value.amount
 
+                // Asked before a send is prepared; one under fee review passed it at its first swipe
+                if (review == null && asksAboutEarlierPayment(session)) return@whileSendSwipeRuns
                 handleSanityChecks(session, amount, preparedFeeSats = review?.feeSats)
                 if (session != sendSession) return@whileSendSwipeRuns
                 // await for dialog UI interaction
@@ -7416,6 +7457,216 @@ class AppViewModel @Inject constructor(
             }
         }
     }
+
+    // region an earlier payment that can still go through
+
+    private fun newPayment(state: SendUiState): NewPayment {
+        val contact = currentContactPaymentContext()
+        val request = contact?.incomingPaymentRequest
+        return NewPayment(
+            evidence = OnchainPaymentEvidence(
+                address = state.address.takeIf { it.isNotBlank() },
+                contactPublicKey = contact?.publicKey ?: state.contactPaymentProfile?.publicKey,
+                requestId = request?.id,
+            ),
+            isFromSavings = state.payMethod == SendMethod.ONCHAIN && state.hardwareWalletId == null &&
+                !state.paykitUsesUsdt,
+            recipientName = state.contactPaymentProfile?.name,
+            request = request,
+        )
+    }
+
+    /** Shows the question of an earlier payment to the same person, once per send; true while it waits. */
+    private suspend fun asksAboutEarlierPayment(session: Long): Boolean {
+        if (_sendUiState.value.earlierPaymentQuestion != null) return true
+        val new = newPayment(_sendUiState.value)
+        val question = earlierPayment.questionBefore(new) ?: run {
+            paidAnyway = null
+            return false
+        }
+        if (paidAnyway?.isFor(session, new, question) == true) return false
+        if (session != sendSession) return true
+        Logger.info("Asking about an earlier payment to the same recipient", context = TAG)
+        _sendUiState.update { if (it.session == session) it.copy(earlierPaymentQuestion = question) else it }
+        return true
+    }
+
+    /** Whether a USDT payment to the contact under review waits for the answer about an earlier one. */
+    suspend fun asksAboutEarlierPayment(): Boolean = asksAboutEarlierPayment(sendSession)
+
+    /** Takes the answer to pay a contact in USDT although an earlier payment can still go through. */
+    fun paysUsdtAnyway(): Boolean = takePayAnyway()
+
+    private fun takeEarlierPaymentQuestion(): EarlierPaymentQuestion? {
+        val question = _sendUiState.value.earlierPaymentQuestion ?: return null
+        if (!_isAuthenticated.value || _sendUiState.value.session != sendSession) return null
+        _sendUiState.update { it.copy(earlierPaymentQuestion = null) }
+        return question
+    }
+
+    private fun takePayAnyway(): Boolean {
+        val question = takeEarlierPaymentQuestion()?.takeIf { it.canPayAnyway } ?: return false
+        paidAnyway = EarlierPaymentAnswer(sendSession, newPayment(_sendUiState.value), question)
+        return true
+    }
+
+    private fun onPayAnyway() {
+        if (takePayAnyway()) onSwipeToPay(sendSession)
+    }
+
+    private fun onDismissEarlierPayment() {
+        _sendUiState.update { it.copy(earlierPaymentQuestion = null) }
+        setSendEffect(SendEffect.ReviewAgain)
+    }
+
+    private fun onViewEarlierPayment() {
+        val question = takeEarlierPaymentQuestion() ?: return
+        when (val way = question.wayOut) {
+            is EarlierPaymentQuestion.WayOut.ViewPending -> {
+                clearCancelledContactContext(currentContactPaymentContext())
+                showUnresolvedOnchainSend(way.txid, way.amountSats, requestId = way.requestId)
+            }
+
+            else -> question.activityId?.let { navigateToActivity(it) }
+        }
+    }
+
+    private fun onSendEarlierPaymentAgain() {
+        val question = takeEarlierPaymentQuestion() ?: return
+        if (question.wayOut != EarlierPaymentQuestion.WayOut.SendAgain) return
+        val session = sendSession
+        val answer = EarlierPaymentAnswer(session, newPayment(_sendUiState.value), question)
+        viewModelScope.launch {
+            whileSendSwipeRuns(session) {
+                earlierPayment.checkSendAgain(question).onFailure {
+                    showSendAgainFailure(it, answer)
+                    return@whileSendSwipeRuns
+                }
+                if (session != sendSession) return@whileSendSwipeRuns
+                // PIN or biometrics are asked as for the send under review
+                sendsEarlierAgain = answer
+                isSwipeUnchecked = false
+                _sendUiState.update { if (it.session == session) it.copy(shouldConfirmPay = true) else it }
+            }
+        }
+    }
+
+    private fun sendEarlierPaymentAgain(answer: EarlierPaymentAnswer) {
+        viewModelScope.launch {
+            whileSendSwipeRuns(answer.session) {
+                val outcome = earlierPayment.sendAgain(answer.question, answer.new).getOrElse {
+                    showSendAgainFailure(it, answer)
+                    return@whileSendSwipeRuns
+                }
+                val (type, text) = when (outcome) {
+                    OnchainRebroadcastOutcome.Accepted -> Toast.ToastType.SUCCESS to R.string.wallet__send_again_sent
+                    OnchainRebroadcastOutcome.Unknown -> Toast.ToastType.INFO to R.string.wallet__send_again_unknown
+                    is OnchainRebroadcastOutcome.Refused ->
+                        Toast.ToastType.ERROR to R.string.wallet__send_again_refused
+                }
+                val title = R.string.wallet__send_again_title
+                toast(type, context.getString(title), context.getString(text), testTag = "SendAgainToast")
+                if (answer.session != sendSession) return@whileSendSwipeRuns
+                val activityId = answer.question.activityId
+                if (outcome is OnchainRebroadcastOutcome.Refused || activityId == null) {
+                    setSendEffect(SendEffect.ReviewAgain)
+                } else {
+                    navigateToActivity(activityId)
+                }
+            }
+        }
+    }
+
+    private suspend fun showSendAgainFailure(error: Throwable, answer: EarlierPaymentAnswer) {
+        Logger.warn("Did not send an earlier payment again: ${redacted(error)}", context = TAG)
+        val isSendCurrent = answer.session == sendSession
+        if (error is TransferUnavailableError) {
+            if (isSendCurrent) showSheet(Sheet.TransferUnavailable)
+            return
+        }
+        val request = answer.new.request
+        if (error is PaykitAllowanceError.PaymentAlreadyRecorded && request != null) {
+            // The person is being paid through the request, so both ways to pay are closed
+            val isPaid = paykitAllowanceRepo.hasSentPayment(request) &&
+                !paykitAllowanceRepo.isPayingAutomatically(request)
+            val text = if (isPaid) {
+                R.string.subscriptions__allowance_request_already_paid
+            } else {
+                R.string.subscriptions__allowance_payment_in_progress
+            }
+            toast(Toast.ToastType.WARNING, context.getString(R.string.wallet__send_again_title), context.getString(text))
+            if (isSendCurrent) hideSheet()
+            return
+        }
+        val refusal = if (error is OnchainPaymentNoLongerDropped) {
+            OnchainRefusal(R.string.wallet__send_again_not_dropped)
+        } else {
+            OnchainError.of(error)?.refusalOnSendAgain()
+        }
+        if (isSendCurrent) setSendEffect(SendEffect.ReviewAgain)
+        if (refusal?.earlierTxid != null && isSendCurrent) {
+            showRefusalOf(refusal, answer.session)
+            return
+        }
+        val fallback = if (error.isPaykitError()) R.string.other__try_again else R.string.wallet__send_again_failed
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__send_again_title),
+            description = refusal?.let { context.textOf(it) }
+                ?: context.refusalText(context.getString(fallback), savingsWait(hardwareWalletId = null, error)),
+        )
+    }
+
+    /** A refusal that ends only once another payment is dealt with, with the way to that one. */
+    private suspend fun showRefusalOf(refusal: OnchainRefusal, session: Long) {
+        val activityId = refusal.earlierTxid?.let { earlierPayment.activityIdOf(it) }
+        val shown = SendRefusal(context.textOf(refusal), activityId)
+        _sendUiState.update { if (it.session == session) it.copy(refusal = shown) else it }
+    }
+
+    private fun onViewRefusingPayment() {
+        val activityId = _sendUiState.value.refusal?.activityId
+        _sendUiState.update { it.copy(refusal = null) }
+        activityId?.let { navigateToActivity(it) }
+    }
+
+    private fun onDismissRefusal() {
+        _sendUiState.update { it.copy(refusal = null) }
+        setSendEffect(SendEffect.ReviewAgain)
+    }
+
+    /** Shows why bitkit-core refused the send on the review, where the user can act on it; false for other reasons. */
+    private suspend fun showRefusalOnReview(reason: OnchainError, session: Long): Boolean {
+        val refusal = reason.refusalOnSend() ?: return false
+        val minFeeRate = refusal.minFeeRate
+        when {
+            reason is OnchainError.UnsettledPayment || reason is OnchainError.DroppedPayment -> {
+                val txid = requireNotNull(refusal.earlierTxid)
+                val question = earlierPayment.questionAfterRefusal(txid, newPayment(_sendUiState.value)) ?: return false
+                _sendUiState.update { if (it.session == session) it.copy(earlierPaymentQuestion = question) else it }
+            }
+
+            refusal.earlierTxid != null -> showRefusalOf(refusal, session)
+            minFeeRate != null -> {
+                toast(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.wallet__error_sending_title),
+                    description = context.textOf(refusal),
+                    testTag = "SendFeeRefusedToast",
+                )
+                _sendUiState.update { if (it.session == session) it.copy(minFeeRate = minFeeRate) else it }
+                viewModelScope.launch {
+                    // In order: the review gets its swipe back, then the fee opens over it
+                    setSendEffect(SendEffect.ReviewAgain).join()
+                    setSendEffect(SendEffect.NavigateToFeeCustom)
+                }
+            }
+
+            else -> return false
+        }
+        return true
+    }
+    // endregion
 
     private fun isSwipeOfEarlierSend() = swipedOnchainFee?.let { it.first != sendSession } == true
 
@@ -7446,8 +7697,10 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             val isFeeKnown = awaitAutomaticOnchainFee()
             if (generation != sendStateGeneration) return@launch
+            val hasQuestion = earlierPayment.questionBefore(newPayment(_sendUiState.value)) != null
+            if (generation != sendStateGeneration) return@launch
             // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores
-            if (!isFeeKnown || !_sendUiState.value.isAmountInputValid) {
+            if (!isFeeKnown || !_sendUiState.value.isAmountInputValid || hasQuestion) {
                 _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
                 return@launch
             }
@@ -7687,6 +7940,7 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        notePaidAnyway(session)
         val allowanceAttemptId = beginManualAllowancePayment(
             preparedPaymentProofRequest,
             contactPaymentContext,
@@ -7781,6 +8035,12 @@ class AppViewModel @Inject constructor(
         releasePrivatePaymentListIfNeeded(contactPaymentContext)
         cancelPaymentProofPreparation(preparedPaymentProofRequest)
         return true
+    }
+
+    /** Before the hand-over: an app that ends in between keeps a note too many and never a payment without its note. */
+    private suspend fun notePaidAnyway(session: Long) {
+        val answer = paidAnyway?.takeIf { it.session == session } ?: return
+        earlierPayment.onPayAnyway(answer.question, answer.new)
     }
 
     /**
@@ -8079,14 +8339,19 @@ class AppViewModel @Inject constructor(
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
         val isSendCurrent = session == sendSession
-        if (isSendCurrent && contactPaymentContext?.isInitialSubscriptionPayment == true) {
-            setSendEffect(SendEffect.NavigateToError(error.toSendFailureDetails(context, _sendUiState.value.address)))
+        val hasOwnScreen = contactPaymentContext?.isInitialSubscriptionPayment != true
+        val reason = OnchainError.of(error)
+        if (reason != null && hasOwnScreen && isSendShown(session) && showRefusalOnReview(reason, session)) return
+        val refusalText = reason?.refusalOnSend()?.let { context.textOf(it) }
+        if (isSendCurrent && !hasOwnScreen) {
+            val shown = refusalText?.let { AppError(it, error) } ?: error
+            setSendEffect(SendEffect.NavigateToError(shown.toSendFailureDetails(context, _sendUiState.value.address)))
         } else {
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__error_sending_title),
                 description = context.refusalText(
-                    error.message ?: context.getString(R.string.common__error_body),
+                    refusalText ?: error.message ?: context.getString(R.string.common__error_body),
                     savingsWait(hardwareWalletId = null, error),
                 ),
             )
@@ -9916,6 +10181,7 @@ class AppViewModel @Inject constructor(
         paykitReviewedAmount = null
         paykitAmountConversion = PaykitAmountConversion()
         paykitPaymentTerms = null
+        val heldRequestNote = incomingPaymentRequestId?.let { earlierPayment.noteOnRequest(it) }
         _sendUiState.update {
             SendUiState(
                 session = sendSession,
@@ -9938,6 +10204,7 @@ class AppViewModel @Inject constructor(
                 requiresAmountReview = activeIncomingPaymentRequest()?.pricing?.conversion != null,
                 incomingPaymentRequestId = incomingPaymentRequestId,
                 selectedTags = selectedTags,
+                heldRequestNote = heldRequestNote,
             )
         }
         return true
@@ -10474,6 +10741,14 @@ class AppViewModel @Inject constructor(
     private fun onConfirmPay() {
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
         val session = swipedOnchainFee?.first ?: sendSession
+        sendsEarlierAgain?.takeIf { it.session == sendSession && !isSwipeUnchecked }?.let {
+            sendsEarlierAgain = null
+            // Another confirmation needs another swipe
+            isSwipeUnchecked = true
+            _sendUiState.update { state -> state.copy(shouldConfirmPay = false) }
+            sendEarlierPaymentAgain(it)
+            return
+        }
         // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
         if (isSwipeUnchecked || isSwipeOfEarlierSend()) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
@@ -10505,7 +10780,10 @@ class AppViewModel @Inject constructor(
         isSubmittingPaymentRequest = contactPaymentContext?.incomingPaymentRequest != null
         if (_sendUiState.value.hardwareWalletId != null) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
-            setSendEffect(SendEffect.NavigateToHardwareSign(session))
+            viewModelScope.launch {
+                notePaidAnyway(session)
+                setSendEffect(SendEffect.NavigateToHardwareSign(session))
+            }
             return
         }
         isSoftwarePaymentSubmissionActive = true
@@ -11769,6 +12047,14 @@ data class SendUiState(
     val showSanityWarningDialog: SanityWarning? = null,
     val confirmedWarnings: ImmutableList<SanityWarning> = persistentListOf(),
     val shouldConfirmPay: Boolean = false,
+    /** Asked before this send is made, as an earlier payment to the same person can still go through. */
+    val earlierPaymentQuestion: EarlierPaymentQuestion? = null,
+    /** Why this send was refused, while the review is the place to act on it. */
+    val refusal: SendRefusal? = null,
+    /** The lowest rate in sat/vB the wallet asked for, which the custom fee starts from. */
+    val minFeeRate: ULong? = null,
+    /** The earlier payment for which an allowance left this request to the user. */
+    val heldRequestNote: HeldRequestNote? = null,
     /** The confirmation shows a prepared send's actual mining fee, above the one first reviewed, for approval. */
     val isPreparedFeeReview: Boolean = false,
     val selectedUtxos: ImmutableList<OnchainUtxo>? = null,
@@ -11810,6 +12096,10 @@ data class SendUiState(
     val paykitSwapRoute: PaykitSwapRouteUi? = null,
     val paykitRoute: PaykitRouteUi? = null,
 ) {
+    /** Whether a dialog waits for the user, so the swipe neither runs nor holds the review. */
+    val isAsking: Boolean
+        get() = showSanityWarningDialog != null || earlierPaymentQuestion != null || refusal != null
+
     /** The swap route while Spending pays: picking another funding source pays that source directly. */
     val activePaykitSwapRoute: PaykitSwapRouteUi?
         get() = paykitSwapRoute?.takeIf { payMethod == SendMethod.LIGHTNING && hardwareWalletId == null }
@@ -11878,6 +12168,20 @@ data class SendUiState(
     val shouldAutomaticallyPay: Boolean
         get() = isInitialSubscriptionPayment && hardwareWalletId == null &&
             !initialSubscriptionPaymentNeedsConfirmation && !requiresAmountReview
+}
+
+/** A send that was refused until another payment is dealt with, the one of [activityId]. */
+@Immutable
+data class SendRefusal(val text: String, val activityId: String?)
+
+/** An answer to [question], for the send of [session] as it was then. */
+private data class EarlierPaymentAnswer(
+    val session: Long,
+    val new: NewPayment,
+    val question: EarlierPaymentQuestion,
+) {
+    fun isFor(session: Long, new: NewPayment, question: EarlierPaymentQuestion) =
+        session == this.session && new.evidence == this.new.evidence && question.txid == this.question.txid
 }
 
 /** A Paykit payment routed through a Pubky Swaps provider: the endpoint, the route once quoted, and its provider. */
@@ -12161,6 +12465,12 @@ sealed interface SendEvent {
     data object PayConfirmed : SendEvent
     data object ClearPayConfirmation : SendEvent
     data object CancelPayConfirmation : SendEvent
+    data object SendEarlierPaymentAgain : SendEvent
+    data object ViewEarlierPayment : SendEvent
+    data object PayAnyway : SendEvent
+    data object DismissEarlierPayment : SendEvent
+    data object ViewRefusingPayment : SendEvent
+    data object DismissRefusal : SendEvent
     data object BackToAmount : SendEvent
     data object NavToAddress : SendEvent
     data object Contacts : SendEvent
@@ -12226,8 +12536,13 @@ sealed interface LnurlParams {
 sealed interface QuickPayData {
     val sats: ULong
 
+    /** @property onchainAddress The address the same code offers. */
     @Stable
-    data class Bolt11(override val sats: ULong, val bolt11: String) : QuickPayData
+    data class Bolt11(
+        override val sats: ULong,
+        val bolt11: String,
+        val onchainAddress: String? = null,
+    ) : QuickPayData
 
     @Stable
     data class LnurlPay(override val sats: ULong, val data: LnurlPayData) : QuickPayData

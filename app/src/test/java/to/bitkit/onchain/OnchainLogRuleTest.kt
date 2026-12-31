@@ -19,6 +19,7 @@ class OnchainLogRuleTest {
         "data/SparkPayoutChain.kt",
         "repositories/ActivityRepo.kt",
         "repositories/LightningRepo.kt",
+        "repositories/OnchainOpenPaymentsRepo.kt",
         "repositories/PaykitPaymentProofRepo.kt",
         "repositories/PreActivityMetadataRepo.kt",
         "repositories/RbfBoostRepo.kt",
@@ -33,6 +34,7 @@ class OnchainLogRuleTest {
         "ui/screens/transfer/SparkFundingViewModel.kt",
         "ui/screens/wallets/send/SendCoinSelectionViewModel.kt",
         "ui/screens/wallets/send/SendPendingViewModel.kt",
+        "usecases/EarlierPaymentUseCase.kt",
         "viewmodels/ActivityDetailViewModel.kt",
         "viewmodels/AppViewModel.kt",
     )

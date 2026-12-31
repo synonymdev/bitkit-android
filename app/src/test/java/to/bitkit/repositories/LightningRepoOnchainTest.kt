@@ -449,6 +449,28 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a coin that is missing is gone only while its address type is on and the coins can be read`() = test {
+        payment("txid", SEGWIT)
+        settings.value = settings.value.copy(
+            selectedAddressType = "nativeSegwit",
+            addressTypesToMonitor = listOf("nativeSegwit"),
+        )
+        whenever(backend.spendableOutputs()).thenReturn(emptyList())
+        assertTrue(sut.hasLostCoin("txid"))
+
+        settings.value = settings.value.copy(
+            selectedAddressType = "taproot",
+            addressTypesToMonitor = listOf("taproot"),
+        )
+        assertFalse(sut.hasLostCoin("txid"))
+
+        settings.value = settings.value.copy(addressTypesToMonitor = listOf("nativeSegwit", "taproot"))
+        assertTrue(sut.hasLostCoin("txid"))
+        doSuspendableAnswer { throw OnchainWalletException.Connection("off") }.whenever(backend).spendableOutputs()
+        assertFalse(sut.hasLostCoin("txid"))
+    }
+
+    @Test
     fun `a payment that may not be sent, or that a sync found again, is not sent`() = test {
         payment("txid", SEGWIT)
         val refusal = IllegalStateException("request ended")

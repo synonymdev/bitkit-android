@@ -295,6 +295,8 @@
     <string name="lightning__transfer__confirm">Prosím,\n&lt;accent&gt;potvrďte&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Převést prostředky</string>
     <string name="lightning__transfer__swipe">Přejeďte prstem k provedení převodu</string>
+    <string name="lightning__transfer_earlier_continue">Přesto převést</string>
+    <string name="lightning__transfer_earlier_text">Předchozí převod {amount} stále může projít. Pak se do výdajů přesunou obě částky.</string>
     <string name="lightning__transfer_from_savings_button">Převod z úspor</string>
     <string name="lightning__transfer_hw__address">Adresa (potvrďte na zařízení)</string>
     <string name="lightning__transfer_hw__open_connect">Otevřít Trezor Connect</string>
@@ -1146,9 +1148,13 @@
     <string name="wallet__send">Odeslat</string>
     <string name="wallet__send_address_placeholder">Zadejte fakturu, adresu nebo profilový klíč.</string>
     <string name="wallet__send_again_coins_spent">Tyto mince použila jiná platba, proto tuto nelze odeslat znovu. Počkejte, až bude ta druhá potvrzena.</string>
+    <string name="wallet__send_again_failed">Bitkit nemohl předchozí platbu odeslat znovu. Než zaplatíte jiným způsobem, zkontrolujte její stav.</string>
     <string name="wallet__send_again_later">Mince této platby se právě používají. Zkuste to za chvíli znovu.</string>
     <string name="wallet__send_again_not_dropped">Stav této platby se změnil, proto nebyla odeslána znovu.</string>
     <string name="wallet__send_again_refused">Síť tuto transakci odmítla. Její poplatek je možná příliš nízký.</string>
+    <string name="wallet__send_again_sent">Platba odeslána znovu</string>
+    <string name="wallet__send_again_title">Předchozí platba</string>
+    <string name="wallet__send_again_unknown">Odesláno znovu. Bitkit ověřuje, zda ji síť má.</string>
     <string name="wallet__send_amount">Množství bitcoinu</string>
     <string name="wallet__send_available">K dispozici</string>
     <string name="wallet__send_available_spending">Dostupné (k útratě)</string>
@@ -1163,6 +1169,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Zdá se, že posíláte více než 50 % svého zůstatku USDT. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog3">Zdá se, že transakční poplatek přesahuje 50 % částky, kterou odesíláte. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog4">Transakční poplatek se zdá být vyšší než $10. Přejete si pokračovat?</string>
+    <string name="wallet__send_dropped_prompt_again">Odeslat předchozí platbu znovu</string>
+    <string name="wallet__send_dropped_prompt_continue">Přesto zaplatit</string>
+    <string name="wallet__send_dropped_prompt_text">Odeslali jste {amount} na {recipient} a síť už platbu nemá. Stále může projít. Odešlete ji znovu, místo abyste platili podruhé.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Odeslali jste předchozí platbu na {recipient} a síť ji už nemá. Stále může projít. Odešlete ji znovu, místo abyste platili podruhé.</string>
+    <string name="wallet__send_dropped_prompt_title">Předchozí platba se nedostala do sítě</string>
     <string name="wallet__send_dropped_prompt_view">Zobrazit předchozí platbu</string>
     <string name="wallet__send_error_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Požádejte o novou adresu nebo to zkuste znovu asi za hodinu.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Při tomto poplatku stojí odeslání mincí víc, než kolik mají hodnotu. Zvolte nižší poplatek.</string>
@@ -1219,6 +1230,8 @@
     <string name="wallet__send_swap_route">Trasa</string>
     <string name="wallet__send_swipe">Zaplatit přejetím prstem</string>
     <string name="wallet__send_to">Komu</string>
+    <string name="wallet__send_unknown_prompt_text">Odeslali jste {amount} na {recipient} a Bitkit zatím neví, zda se platba dostala do sítě. Počkejte na ni, místo abyste platili podruhé.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Odeslali jste předchozí platbu na {recipient} a Bitkit zatím neví, zda se dostala do sítě. Počkejte na ni, místo abyste platili podruhé.</string>
     <string name="wallet__send_yes">Ano, odeslat</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Odeslat\nbitcoin&lt;/accent&gt;\ndo vašeho\ndisponibilního zůstatku</string>
     <string name="wallet__spending__title">Útraty</string>
@@ -1864,6 +1877,7 @@
     <string name="wallet__send_amount_exceeded__title">Nedostatečný zůstatek</string>
     <string name="wallet__send_contact_empty">Zatím nemáte žádné kontakty.</string>
     <string name="wallet__send_from">Z</string>
+    <string name="wallet__send_held_request_note">Dne {date} jste odeslali {amount}, možná za totéž.</string>
     <string name="wallet__send_pending__blocked_new_send">Nová platba nebyla odeslána. Před dalším pokusem dokončete předchozí platbu.</string>
     <string name="wallet__send_pending__onchain_description">Výsledek transakce není vyřešen. Před dalším pokusem zkontrolujte její stav. Ostatní platby zůstávají zablokované. Je-li k dispozici, použijte Zopakovat původní platbu a autorizujte poplatek pro stejnou platbu.</string>
     <string name="wallet__send_pending__refusal">Odeslání do sítě odmítnuto: %1$s</string>

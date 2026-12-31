@@ -159,6 +159,41 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         return sut.openPayments.value.map { it.txid }
     }
 
+    @Test
+    fun `the note of another payment stays at every version, also after a restart`() = test {
+        entries += entry("aa")
+        entries += entry("bb", replaces = "aa", kind = Kind.FEE_BUMP)
+        entries += entry("xx")
+        listed()
+
+        sut.markPaidOtherwise(listOf("aa"))
+        assertEquals(listOf(true, false), sut.openPayments.value.map { it.isPaidOtherwise })
+
+        sut = repo()
+        listed()
+        assertEquals(listOf(true, false), sut.openPayments.value.map { it.isPaidOtherwise })
+    }
+
+    @Test
+    fun `a transfer is one by its activity or its attempt, not by the address of an exit`() = test {
+        entries += entry("aa")
+        exit = SparkExitFundingRelease.Exit(ADDRESS, emptyList())
+        activity("aa")
+        listed()
+        assertTrue(sut.openPayments.value.single().isTransfer)
+        assertEquals(null, sut.openTransfer())
+
+        activity("aa", isTransfer = true)
+        listed()
+        assertEquals("aa", sut.openTransfer()?.txid)
+
+        entries.clear()
+        activities.clear()
+        attempt = attempt("bb", isTransfer = true)
+        listed()
+        assertEquals("bb", sut.openTransfer()?.txid)
+    }
+
     // region the list
 
     @Test

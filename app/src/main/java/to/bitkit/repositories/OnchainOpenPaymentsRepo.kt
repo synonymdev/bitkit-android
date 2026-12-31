@@ -69,6 +69,13 @@ data class HeldPaymentRequest(val requestId: PaykitPaymentRequestId, val txid: S
 /** The records that tell which payments are open could not be read. */
 class OnchainOpenPaymentsUnreadable : AppError("The open payments cannot be read")
 
+/** Whom an open payment is to, as far as this phone knows. The contacts are public keys. */
+data class OnchainOpenPaymentRecipient(
+    val requests: List<PaykitPaymentRequestId>,
+    val addresses: List<String>,
+    val contacts: List<String>,
+)
+
 /** What is known of a payment that is about to be made. Each part can be missing. */
 data class OnchainPaymentEvidence(
     val address: String? = null,
@@ -212,6 +219,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         it.copy(heldRequests = others + HeldPaymentRequest(requestId, payment.txid))
     }
 
+    /** The payment that was open when the allowance left [requestId] to the user, null when there is no note. */
+    suspend fun heldRequestTxid(requestId: PaykitPaymentRequestId): String? =
+        cacheStore.data.first().heldRequests.find { it.requestId == requestId }?.txid
+
     /** Forgets the notes of requests that are no longer [pending]. */
     suspend fun keepHeldRequests(pending: Set<PaykitPaymentRequestId>) {
         if (cacheStore.data.first().heldRequests.all { it.requestId in pending }) return
@@ -223,23 +234,61 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         open: OnchainOpenPayment,
         proofs: List<PendingPaykitPaymentProof>,
     ): OnchainOpenPaymentConflict {
-        val attempt = open.attempt
-        val activities = activitiesOf(open.txids)
-        val own = proofs.filter { it.kind == PaykitPaymentProofKind.Onchain && it.namesOneOf(open.txids) }
+        val known = recipientOf(open, proofs)
+        val isSameRequest = new.requestId != null && new.requestId in known.requests
+        val isSameContact = known.contacts.any { PubkyPublicKeyFormat.matches(it, new.contactPublicKey) }
+        return when {
+            isSameRequest || isSameContact || known.isAt(new.address) -> OnchainOpenPaymentConflict.Same(open)
+            new.contactPublicKey.isNullOrBlank() || known.contacts.isEmpty() -> OnchainOpenPaymentConflict.Unknown(open)
+            else -> OnchainOpenPaymentConflict.Other
+        }
+    }
+
+    suspend fun recipientOf(payment: OnchainOpenPayment): OnchainOpenPaymentRecipient = withContext(bgDispatcher) {
+        recipientOf(payment, runSuspendCatching { proofStore.load() }.getOrDefault(emptyList()))
+    }
+
+    private suspend fun recipientOf(
+        payment: OnchainOpenPayment,
+        proofs: List<PendingPaykitPaymentProof>,
+    ): OnchainOpenPaymentRecipient {
+        val attempt = payment.attempt
+        val activities = activitiesOf(payment.txids)
+        val own = proofs.filter { it.kind == PaykitPaymentProofKind.Onchain && it.namesOneOf(payment.txids) }
         val requests = own.map { it.requestId } + listOfNotNull(attempt?.requestId)
-        val addresses = activities.map { it.address } + own.mapNotNull { it.onchainAddress } +
-            listOfNotNull(attempt?.address)
         val contacts = activities.mapNotNull { it.contact } + requests.map { it.counterparty } +
             listOfNotNull((attempt?.backupFollowup?.contact as? JsonPrimitive)?.contentOrNull)
-        val isSameRequest = new.requestId != null && new.requestId in requests
-        val isSameAddress = !new.address.isNullOrBlank() && addresses.any { sameOnchainAddress(it, new.address) }
-        val isSameContact = contacts.any { PubkyPublicKeyFormat.matches(it, new.contactPublicKey) }
-        return when {
-            isSameRequest || isSameAddress || isSameContact -> OnchainOpenPaymentConflict.Same(open)
-            new.contactPublicKey.isNullOrBlank() || contacts.all { it.isBlank() } ->
-                OnchainOpenPaymentConflict.Unknown(open)
+        return OnchainOpenPaymentRecipient(
+            requests = requests,
+            addresses = activities.map { it.address } + own.mapNotNull { it.onchainAddress } +
+                listOfNotNull(attempt?.address),
+            contacts = contacts.filter { it.isNotBlank() },
+        )
+    }
 
-            else -> OnchainOpenPaymentConflict.Other
+    /**
+     * The newest open payment that its activity or its attempt calls a transfer. One that only pays the address of a
+     * Spark exit is no transfer to Spending.
+     */
+    suspend fun openTransfer(): OnchainOpenPayment? = withContext(bgDispatcher) {
+        if (!isLoaded) refresh()
+        openPayments.value.filter { it.isTransfer }.reversed().firstOrNull { payment ->
+            payment.attempt?.isTransfer == true || activitiesOf(payment.txids).any { it.isTransfer }
+        }
+    }
+
+    /** Notes at the open payment with [txids] that the user made another payment instead. */
+    suspend fun markPaidOtherwise(txids: List<String>) = withContext(bgDispatcher) {
+        turn.withLock {
+            cacheStore.update { data ->
+                val marked = data.openPayments.map { if (it.isOf(txids)) it.copy(isPaidOtherwise = true) else it }
+                data.copy(openPayments = marked)
+            }
+            _openPayments.update { payments ->
+                payments.map { payment ->
+                    if (payment.txids.any { it in txids }) payment.copy(isPaidOtherwise = true) else payment
+                }
+            }
         }
     }
 
@@ -368,6 +417,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private val OnchainSendAttempt.versions: List<String>
         get() = candidateTxids.ifEmpty { listOfNotNull(txid) }.map { it.lowercase() }.distinct()
 }
+
+/** Whether one of the addresses is [address]. */
+internal fun OnchainOpenPaymentRecipient.isAt(address: String?): Boolean =
+    !address.isNullOrBlank() && addresses.any { sameOnchainAddress(it, address) }
 
 /** Whether the proof is of a payment with one of these transactions. */
 internal fun PendingPaykitPaymentProof.namesOneOf(txids: List<String>): Boolean =

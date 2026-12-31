@@ -292,6 +292,8 @@
     <string name="lightning__transfer__confirm">Si us plau\n&lt;accent&gt;confirma&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Transferir fons</string>
     <string name="lightning__transfer__swipe">Desplaçar per Transferir</string>
+    <string name="lightning__transfer_earlier_continue">Transfereix igualment</string>
+    <string name="lightning__transfer_earlier_text">Una transferència anterior de {amount} encara es pot completar. En aquest cas, tots dos imports passen a despeses.</string>
     <string name="lightning__transfer_from_savings_button">Transferir des d\'estalvis</string>
     <string name="lightning__transfer_hw__address">Adreça (confirma al dispositiu)</string>
     <string name="lightning__transfer_hw__open_connect">Obrir Trezor Connect</string>
@@ -1142,9 +1144,13 @@
     <string name="wallet__send">Envia</string>
     <string name="wallet__send_address_placeholder">Introdueix una factura, adreça o clau de perfil</string>
     <string name="wallet__send_again_coins_spent">Un altre pagament ha utilitzat aquestes monedes, així que aquest no es pot tornar a enviar. Espera que l\'altre es confirmi.</string>
+    <string name="wallet__send_again_failed">Bitkit no ha pogut tornar a enviar el pagament anterior. Comprova\'n l\'estat abans de pagar d\'una altra manera.</string>
     <string name="wallet__send_again_later">Les monedes d\'aquest pagament estan en ús. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="wallet__send_again_not_dropped">L\'estat d\'aquest pagament ha canviat, així que no s\'ha tornat a enviar.</string>
     <string name="wallet__send_again_refused">La xarxa ha rebutjat aquesta transacció. Pot ser que la comissió sigui massa baixa.</string>
+    <string name="wallet__send_again_sent">Pagament enviat de nou</string>
+    <string name="wallet__send_again_title">Pagament anterior</string>
+    <string name="wallet__send_again_unknown">Enviat de nou. Bitkit està comprovant si la xarxa el té.</string>
     <string name="wallet__send_amount">Quantitat de Bitcoin</string>
     <string name="wallet__send_available">Disponible</string>
     <string name="wallet__send_available_spending">Disponible (despesa)</string>
@@ -1159,6 +1165,11 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">Sembla que estàs enviant més del 50% del teu saldo de USDT. Vols continuar?</string>
     <string name="wallet__send_dialog3">La comissió de la transacció sembla ser més del 50% de l\'import que estàs enviant. Vols continuar?</string>
     <string name="wallet__send_dialog4">La comissió de la transacció sembla ser superior a 10 $. Vols continuar?</string>
+    <string name="wallet__send_dropped_prompt_again">Torna a enviar el pagament anterior</string>
+    <string name="wallet__send_dropped_prompt_continue">Paga igualment</string>
+    <string name="wallet__send_dropped_prompt_text">Has enviat {amount} a {recipient} i la xarxa ja no té el pagament. Encara es pot completar. Torna\'l a enviar en lloc de pagar una segona vegada.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">Has enviat un pagament anterior a {recipient} i la xarxa ja no el té. Encara es pot completar. Torna\'l a enviar en lloc de pagar una segona vegada.</string>
+    <string name="wallet__send_dropped_prompt_title">Un pagament anterior no ha arribat a la xarxa</string>
     <string name="wallet__send_dropped_prompt_view">Mostra el pagament anterior</string>
     <string name="wallet__send_error_address_unsettled">Un pagament anterior a aquesta adreça encara no està resolt. Demana una adreça nova o torna-ho a provar d\'aquí a una hora aproximadament.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Amb aquesta comissió, enviar les monedes costa més del que valen. Tria una comissió més baixa.</string>
@@ -1214,6 +1225,8 @@
     <string name="wallet__send_swap_route">Ruta</string>
     <string name="wallet__send_swipe">Desplaça per pagar</string>
     <string name="wallet__send_to">A</string>
+    <string name="wallet__send_unknown_prompt_text">Has enviat {amount} a {recipient} i Bitkit encara no sap si el pagament ha arribat a la xarxa. Espera en lloc de pagar una segona vegada.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">Has enviat un pagament anterior a {recipient} i Bitkit encara no sap si ha arribat a la xarxa. Espera en lloc de pagar una segona vegada.</string>
     <string name="wallet__send_yes">Sí, Enviar</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Envia\nbitcoin&lt;/accent&gt;\nal teu\nsaldo de despesa</string>
     <string name="wallet__spending__title">Despesa</string>
@@ -1859,6 +1872,7 @@
     <string name="wallet__send_amount_exceeded__title">Saldo insuficient</string>
     <string name="wallet__send_contact_empty">Encara no tens cap contacte.</string>
     <string name="wallet__send_from">Des de</string>
+    <string name="wallet__send_held_request_note">Vas enviar {amount} el {date}, potser pel mateix.</string>
     <string name="wallet__send_pending__blocked_new_send">El pagament nou no s\'ha enviat. Finalitza el pagament anterior abans de tornar-ho a provar.</string>
     <string name="wallet__send_pending__description">Aquest pagament està trigant una mica més del previst. Pots continuar utilitzant Bitkit.</string>
     <string name="wallet__send_pending__onchain_description">El resultat de la transacció està sense resoldre. Comprova\'n l\'estat abans de tornar-ho a provar. Els altres pagaments continuen bloquejats. Si està disponible, utilitza Reintentar el pagament original per autoritzar una tarifa per al mateix pagament.</string>
