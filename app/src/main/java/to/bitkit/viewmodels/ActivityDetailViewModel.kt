@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.update
@@ -47,6 +48,7 @@ import to.bitkit.repositories.TransferRepo
 import to.bitkit.repositories.isEnded
 import to.bitkit.repositories.keepingDelivery
 import to.bitkit.repositories.toRecord
+import to.bitkit.usecases.RaiseOnchainFeeUseCase
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -61,6 +63,7 @@ class ActivityDetailViewModel @Inject constructor(
     private val transferRepo: TransferRepo,
     private val sparkRepo: SparkRepo,
     private val rbfBoostRepo: RbfBoostRepo,
+    private val raiseFee: RaiseOnchainFeeUseCase,
 ) : ViewModel() {
     private val _txDetails = MutableStateFlow<TransactionDetails?>(null)
     val txDetails = _txDetails.asStateFlow()
@@ -279,6 +282,9 @@ class ActivityDetailViewModel @Inject constructor(
     }
 
     fun observePendingBoost(activity: Activity.Onchain) = rbfBoostRepo.observePending(activity.v1)
+
+    /** Whether [activity] is a closed payment that no server is known to have, so that its fee can be raised. */
+    fun observeFeeRaise(activity: Activity.Onchain): Flow<Boolean> = raiseFee.observe(activity.v1).flowOn(bgDispatcher)
 
     fun onDismissBoostSheet() {
         _boostSheetVisible.update { false }

@@ -2,6 +2,7 @@ package to.bitkit.ui.sheets
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +18,10 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +44,8 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.formatToModernDisplay
+import to.bitkit.ui.appViewModel
+import to.bitkit.ui.components.BiometricsView
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
@@ -54,11 +60,14 @@ import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.rememberMoneyText
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.wallets.send.SendPinCheckScreen
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import to.bitkit.ui.utils.withAccent
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,6 +80,7 @@ fun BoostTransactionSheet(
     onMaxFee: () -> Unit,
     onMinFee: () -> Unit,
     onDismiss: () -> Unit,
+    onViewPayment: (String) -> Unit,
     item: Activity.Onchain,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -132,13 +142,38 @@ fun BoostTransactionSheet(
         viewModel.clearActivity()
         onDismiss()
     }) {
-        BoostTransactionContent(
-            uiState = uiState,
-            onClickEdit = viewModel::onClickEdit,
-            onClickUseSuggestedFee = viewModel::onClickUseSuggestedFee,
-            onChangeAmount = viewModel::onChangeAmount,
-            onSwipe = viewModel::onConfirmBoost,
-        )
+        if (uiState.isApprovalAsked) {
+            RaiseApproval(onAnswer = viewModel::onApproval)
+        } else {
+            BoostTransactionContent(
+                uiState = uiState,
+                onClickEdit = viewModel::onClickEdit,
+                onClickUseSuggestedFee = viewModel::onClickUseSuggestedFee,
+                onChangeAmount = viewModel::onChangeAmount,
+                onSwipe = viewModel::onConfirmBoost,
+                onViewPayment = {
+                    viewModel.clearActivity()
+                    dismiss()
+                    onViewPayment(it)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RaiseApproval(onAnswer: (Boolean) -> Unit) {
+    val settings = settingsViewModel ?: return
+    val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
+    val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
+    val isBiometrySupported = rememberBiometricAuthSupported()
+    var isPinAsked by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.sheetHeight(SheetSize.LARGE)) {
+        if (!isPinAsked && isBiometricEnabled && isBiometrySupported && canUseBiometrics) {
+            BiometricsView(onSuccess = { onAnswer(true) }, onFailure = { isPinAsked = true })
+        } else {
+            SendPinCheckScreen(onBack = { onAnswer(false) }, onSuccess = { onAnswer(true) })
+        }
     }
 }
 
@@ -150,19 +185,22 @@ fun BoostTransactionContent(
     onChangeAmount: (Boolean) -> Unit,
     onSwipe: () -> Unit,
     modifier: Modifier = Modifier,
+    onViewPayment: (String) -> Unit = {},
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .sheetHeight(SheetSize.SMALL)
+            .sheetHeight(if (uiState.isPaidOtherwise) SheetSize.MEDIUM else SheetSize.SMALL)
             .gradientBackground()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .testTag(BoostTransactionTestTags.BOOST_TRANSACTION_CONTENT)
     ) {
         SheetTopBar(
-            titleText = stringResource(R.string.wallet__boost_title),
+            titleText = stringResource(
+                if (uiState.isRaise) R.string.wallet__raise_fee else R.string.wallet__boost_title
+            ),
             modifier = Modifier.testTag(BoostTransactionTestTags.SHEET_TOP_BAR)
         )
         VerticalSpacer(16.dp)
@@ -181,6 +219,25 @@ fun BoostTransactionContent(
             color = Colors.White64,
             modifier = Modifier.testTag(BoostTransactionTestTags.DESCRIPTION_TEXT)
         )
+
+        if (uiState.isPaidOtherwise) {
+            VerticalSpacer(8.dp)
+            BodyS(
+                text = stringResource(R.string.wallet__raise_fee_paid_otherwise),
+                color = Colors.Yellow,
+                modifier = Modifier.testTag(BoostTransactionTestTags.PAID_OTHERWISE)
+            )
+        }
+
+        uiState.blockingActivityId?.let { id ->
+            VerticalSpacer(8.dp)
+            SecondaryButton(
+                text = stringResource(R.string.wallet__send_dropped_prompt_view),
+                size = ButtonSize.Small,
+                onClick = { onViewPayment(id) },
+                modifier = Modifier.testTag(BoostTransactionTestTags.VIEW_PAYMENT)
+            )
+        }
 
         VerticalSpacer(24.dp)
         Column(
@@ -477,6 +534,8 @@ object BoostTransactionTestTags {
     const val TOTAL_FEE_PRIMARY = "total_fee_primary"
     const val TOTAL_FEE_SECONDARY = "total_fee_secondary"
     const val ADDED_FEE = "added_fee"
+    const val PAID_OTHERWISE = "paid_otherwise"
+    const val VIEW_PAYMENT = "view_payment"
     const val SWIPE_TO_CONFIRM = "swipe_to_confirm"
     const val DECREASE_FEE_BUTTON = "Minus"
     const val INCREASE_FEE_BUTTON = "Plus"

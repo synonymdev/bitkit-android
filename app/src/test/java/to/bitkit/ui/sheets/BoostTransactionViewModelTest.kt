@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.IBtInfoOnchain
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -16,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -24,6 +26,8 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -32,13 +36,17 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.PreparedOnchainSend
@@ -46,14 +54,19 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.BlocktankState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainOpenPayment
+import to.bitkit.repositories.OnchainPaymentFollowers
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleOnchainStarter
 import to.bitkit.ui.screens.wallets.activity.shouldEnableBoostButton
 import to.bitkit.ui.sheets.BoostTransactionViewModel.Companion.MAX_FEE_RATE
+import to.bitkit.usecases.OnchainPaymentStateChanged
+import to.bitkit.usecases.RaiseOnchainFeeUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.RbfReplacementNotListed
 import kotlin.test.assertEquals
@@ -75,6 +88,11 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
+    private val followers = mock<OnchainPaymentFollowers>()
+    private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
+    private val raiseFee = mock<RaiseOnchainFeeUseCase>()
+    private val settings = MutableStateFlow(SettingsData())
+    private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
 
     private val onchain = mock<IBtInfoOnchain>()
     private val mockBtInfo = mock<IBtInfo>()
@@ -137,7 +155,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             timeSource = TimeSource.Monotonic,
             onchainStarter = onchainStarter,
-            followers = mock(),
+            followers = followers,
+            preActivityMetadataRepo = preActivityMetadataRepo,
         )
         sut = createViewModel()
     }
@@ -168,6 +187,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         rbfBoostRepo = rbfBoostRepo,
         onchainStarter = onchainStarter,
         timeSource = time,
+        raiseFee = raiseFee,
+        settingsStore = settingsStore,
     )
 
     @Test
@@ -648,6 +669,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             }
             assertFalse(rbfBoostRepo.observePending(otherConflict.v1).first())
             assertFalse(shouldEnableBoostButton(otherConflict, false, false, persistentMapOf(), false))
+            assertTrue(shouldEnableBoostButton(otherConflict, false, false, persistentMapOf(), false, true))
+            assertFalse(shouldEnableBoostButton(otherConflict, false, true, persistentMapOf(), false, true))
 
             val reopened = createViewModel()
             reopened.boostTransactionEffect.map { it.effect }.test {
@@ -1124,6 +1147,242 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
 
         assertTrue(made.first().isReleased)
         assertEquals(0, made.sumOf { it.broadcasts })
+    }
+
+    // endregion
+
+    // region raise the fee
+
+    private val dropped = OnchainOpenPayment(
+        txid = mockTxId,
+        txids = listOf("older", mockTxId),
+        state = OnchainOpenPayment.State.DROPPED,
+    )
+
+    /** The sheet of a payment no server is known to have. Its broadcast hands the transaction on first. */
+    private suspend fun openRaise(
+        activity: Activity.Onchain = activitySent,
+        payment: OnchainOpenPayment? = dropped,
+    ) {
+        whenever(context.getString(R.string.wallet__raise_fee_refused)).thenReturn("refused")
+        whenever(context.getString(R.string.wallet__raise_fee_all_sent)).thenReturn("all sent")
+        whenever(context.getString(R.string.wallet__send_again_not_dropped)).thenReturn("status changed")
+        whenever(context.getString(R.string.wallet__send_error_parent_dropped)).thenReturn("parent")
+        whenever(raiseFee.find(any())).thenReturn(payment)
+        whenever(followers.handOn(any())).thenReturn(OnchainHandedOn.Nothing)
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        whenever(preActivityMetadataRepo.deletePreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        openSheet(activity)
+        whenever(activityRepo.getOnchainActivityByTxId(mockTxId, onchainActivity.walletId)).thenReturn(activity.v1)
+        whenever(lightningRepo.sendBoost(any(), any(), any())).doSuspendableAnswer {
+            val handOn = it.getArgument<suspend (String) -> OnchainHandedOn>(2)
+            runSuspendCatching {
+                handOn(newTxId)
+                it.getArgument<PreparedOnchainSend>(1).broadcast()
+            }
+        }
+    }
+
+    private fun askForPin() = settings.update { it.copy(isPinEnabled = true, isPinForPaymentsEnabled = true) }
+
+    @Test
+    fun `a dropped payment that a boost would refuse is raised and hands on all of its transactions`() = runTest {
+        val gone = Activity.Onchain(onchainActivity.copy(doesExist = false, isBoosted = true))
+        openRaise(gone, dropped.copy(isPaidOtherwise = true))
+        assertTrue(sheet.isRaise)
+        assertTrue(sheet.isPaidOtherwise)
+
+        sut.onConfirmBoost()
+
+        assertEquals(1, made.single().broadcasts)
+        val handedOn = argumentCaptor<OnchainReplacement>().apply { verify(followers).handOn(capture()) }.firstValue
+        assertEquals(newTxId, handedOn.txid)
+        assertEquals(listOf("older", mockTxId), handedOn.earlierTxids)
+        // Once when the sheet opens, once right before the broadcast
+        verify(raiseFee, times(2)).authorize(any(), eq(true))
+        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any())
+    }
+
+    @Test
+    fun `a raise asks for the pin, and a declined one sends and hands on nothing`() = runTest {
+        askForPin()
+        openRaise()
+
+        sut.onConfirmBoost()
+        assertTrue(sheet.isApprovalAsked)
+        assertEquals(0, made.single().broadcasts)
+        sut.onApproval(false)
+        assertFalse(sheet.isApprovalAsked)
+        assertFalse(sheet.boosting)
+        verify(lightningRepo, never()).sendBoost(any(), any(), any())
+        verify(followers, never()).handOn(any())
+
+        sut.onConfirmBoost()
+        assertTrue(sheet.isApprovalAsked)
+        sut.onApproval(true)
+        assertEquals(1, made.single().broadcasts)
+        // A second answer has nothing to send
+        sut.onApproval(true)
+        verify(lightningRepo, times(1)).sendBoost(any(), any(), any())
+    }
+
+    @Test
+    fun `a boost of an accepted payment asks for no pin`() = runTest {
+        askForPin()
+        openRaise(payment = null)
+        assertFalse(sheet.isRaise)
+
+        sut.onConfirmBoost()
+
+        assertFalse(sheet.isApprovalAsked)
+        assertEquals(1, made.single().broadcasts)
+        verify(raiseFee, times(2)).authorize(any(), eq(false))
+    }
+
+    @Test
+    fun `one that gets old while the pin is asked is made again once, and then waits for a new swipe`() = runTest {
+        askForPin()
+        openRaise()
+        sut.onConfirmBoost()
+        time += 10.minutes
+        sut.onApproval(true)
+        assertEquals(listOf(0, 1), made.map { it.broadcasts })
+
+        sut.clearActivity()
+        rbfBoostRepo.forgetEnded(onchainActivity, rbfBoostRepo.walletGeneration())
+        openRaise()
+        time += 10.minutes
+        sut.onConfirmBoost()
+        assertTrue(sheet.isApprovalAsked)
+        time += 10.minutes
+        sut.onApproval(true)
+        assertEquals(3, made.size)
+        assertEquals(0, made.sumOf { it.broadcasts })
+        assertTrue(sheet.isFeeReady)
+        assertFalse(sheet.boosting)
+    }
+
+    @Test
+    fun `a check that fails right before the broadcast sends nothing and hands nothing on`() = runTest {
+        openRaise()
+        whenever(raiseFee.authorize(any(), any())).doSuspendableAnswer { throw AppError("ended") }
+
+        sut.boostTransactionEffect.map { it.effect }.test {
+            sut.onConfirmBoost()
+            assertEquals(BoostTransactionEffects.OnBoostFailed, awaitItem())
+        }
+
+        assertEquals(0, made.sumOf { it.broadcasts })
+        assertTrue(made.first().isReleased)
+        verify(followers, never()).handOn(any())
+    }
+
+    @Test
+    fun `a payment that was accepted at opening and is dropped now sends nothing and opens as a raise`() = runTest {
+        openRaise(payment = null)
+        whenever(raiseFee.find(any())).thenReturn(dropped)
+        whenever(raiseFee.authorize(any(), eq(false))).doSuspendableAnswer { throw OnchainPaymentStateChanged() }
+
+        sut.boostTransactionEffect.test {
+            sut.onConfirmBoost()
+            expectNoEvents()
+        }
+
+        assertTrue(sheet.isRaise)
+        assertTrue(sheet.isFeeReady)
+        assertFalse(sheet.boosting)
+        assertEquals(0, made.sumOf { it.broadcasts })
+        verify(followers, never()).handOn(any())
+    }
+
+    @Test
+    fun `a payment that may not be sent again shows why, and no fee can be chosen`() = runTest {
+        whenever(raiseFee.authorize(any(), any())).doSuspendableAnswer { throw AppError("ended") }
+        openRaise()
+        assertEquals("refused", sheet.note)
+        assertTrue(made.isEmpty())
+        sut.onChangeAmount(increase = true)
+        sut.onClickUseSuggestedFee()
+        sut.onConfirmBoost()
+        advanceTimeBy(1_000)
+        assertTrue(made.isEmpty())
+        verify(lightningRepo, never()).sendBoost(any(), any(), any())
+
+        whenever(raiseFee.authorize(any(), any())).doSuspendableAnswer { throw OnchainPaymentStateChanged() }
+        openRaise(payment = null)
+        assertEquals("status changed", sheet.note)
+    }
+
+    @Test
+    fun `the replacement of a transfer is marked as one before it goes out`() = runTest {
+        val transfer = Activity.Onchain(onchainActivity.copy(isTransfer = true, doesExist = false))
+        openRaise(transfer)
+
+        sut.onConfirmBoost()
+
+        val mark = argumentCaptor<PreActivityMetadata>()
+            .apply { verify(preActivityMetadataRepo).addPreActivityMetadata(capture()) }.firstValue
+        assertEquals(newTxId, mark.paymentId)
+        assertEquals(address, mark.address)
+        assertTrue(mark.isTransfer)
+        assertFalse(mark.isReceive)
+        assertEquals(1, made.single().broadcasts)
+        verify(preActivityMetadataRepo, never()).deletePreActivityMetadata(any())
+    }
+
+    @Test
+    fun `the mark of a transfer goes when nothing was sent, and without the mark nothing is`() = runTest {
+        val transfer = Activity.Onchain(onchainActivity.copy(isTransfer = true, doesExist = false))
+        openRaise(transfer)
+        whenever(followers.handOn(any())).doSuspendableAnswer { throw AppError("not saved") }
+        sut.onConfirmBoost()
+        verify(preActivityMetadataRepo).deletePreActivityMetadata(newTxId)
+
+        openRaise(transfer)
+        whenever(lightningRepo.sendBoost(any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<suspend (String) -> OnchainHandedOn>(2)(newTxId).onNotSent()
+            Result.failure(AppError("not sent"))
+        }
+        sut.onConfirmBoost()
+        verify(preActivityMetadataRepo, times(2)).deletePreActivityMetadata(newTxId)
+
+        openRaise(transfer)
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.failure(AppError("full")))
+        sut.onConfirmBoost()
+        assertEquals(0, made.sumOf { it.broadcasts })
+    }
+
+    @Test
+    fun `the replacement of a boost can be raised itself once the network lost it`() = runTest {
+        openRaise()
+        sut.onConfirmBoost()
+        val replacement = Activity.Onchain(onchainActivity.copy(id = newTxId, txId = newTxId))
+
+        whenever(raiseFee.find(any())).thenReturn(null)
+        sut.setupActivity(replacement)
+        assertTrue(sheet.feeLocked)
+
+        whenever(raiseFee.find(any())).thenReturn(dropped.copy(txid = newTxId))
+        sut.setupActivity(replacement)
+        assertFalse(sheet.feeLocked)
+        assertTrue(sheet.isRaise)
+        assertTrue(sheet.isFeeReady)
+        assertNull(rbfBoostRepo.find(replacement.v1, rbfBoostRepo.walletGeneration()))
+    }
+
+    @Test
+    fun `a payment of everything waits for other coins, and a dropped parent can be opened`() = runTest {
+        refusal = { OnchainWalletException.NoChangeOutput() }
+        openRaise()
+        assertEquals("all sent", sheet.note)
+        assertNull(sheet.blockingActivityId)
+
+        refusal = { OnchainWalletException.ParentTransactionDropped("parent") }
+        whenever(activityRepo.getOnchainActivityByTxId(eq("parent"), any()))
+            .thenReturn(onchainActivity.copy(id = "parent activity", txId = "parent"))
+        openRaise()
+        assertEquals("parent", sheet.note)
+        assertEquals("parent activity", sheet.blockingActivityId)
     }
 
     // endregion

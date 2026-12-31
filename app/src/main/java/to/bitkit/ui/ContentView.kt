@@ -2075,6 +2075,7 @@ private fun NavGraphBuilder.activityItem(
             onAssignContactClick = { id -> navController.navigateTo(Routes.ActivityAssignContact(id)) },
             onBackClick = { navController.popBackStack() },
             onCloseClick = { navController.navigateToHome() },
+            onActivityClick = { id -> navController.navigateTo(Routes.ActivityDetail(id)) },
         )
     }
     deepLinkableComposable<Routes.ActivityAssignContact> {

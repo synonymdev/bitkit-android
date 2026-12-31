@@ -25,6 +25,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.R
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.ext.BoostType
 import to.bitkit.ext.boostType
 import to.bitkit.ext.nowTimestamp
@@ -32,16 +34,21 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.onchain.OnchainError
+import to.bitkit.onchain.OnchainRefusal
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.redacted
 import to.bitkit.onchain.refusalOnBoost
+import to.bitkit.onchain.refusalOnRaise
 import to.bitkit.onchain.textOf
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainOpenPayment
 import to.bitkit.repositories.RbfBoostRepo
+import to.bitkit.usecases.OnchainPaymentStateChanged
+import to.bitkit.usecases.RaiseOnchainFeeUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
@@ -60,6 +67,8 @@ class BoostTransactionViewModel @Inject constructor(
     private val rbfBoostRepo: RbfBoostRepo,
     private val onchainStarter: OnchainWalletStarter,
     private val timeSource: TimeSource,
+    private val raiseFee: RaiseOnchainFeeUseCase,
+    private val settingsStore: SettingsStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BoostTransactionUiState())
@@ -100,6 +109,12 @@ class BoostTransactionViewModel @Inject constructor(
     private val prepareMutex = Mutex()
     private var activity: Activity.Onchain? = null
     private var walletGeneration: Long? = null
+
+    // Set when no server is known to have the payment: the swipe asks for the PIN, and the checks run again
+    private var raised: OnchainOpenPayment? = null
+
+    // One swipe prepares again once at most
+    private var isRenewed = false
     private var attemptObserver: Job? = null
 
     fun setupActivity(activity: Activity.Onchain): Activity.Onchain {
@@ -119,13 +134,17 @@ class BoostTransactionViewModel @Inject constructor(
                 isFeeReady = false,
                 addedFeeSats = null,
                 note = null,
+                isRaise = false,
+                isPaidOtherwise = false,
+                blockingActivityId = null,
             )
         }
 
         val attempt = rbfBoostRepo.find(activity.v1, walletGeneration)
         if (attempt != null && activity.boostType() == BoostType.RBF) {
-            if (attempt.state.value == RbfBoostRepo.Status.Published) {
-                restoreQuote(attempt)
+            val status = attempt.state.value
+            if (status == RbfBoostRepo.Status.Published || status is RbfBoostRepo.Status.Pending) {
+                viewModelScope.launch { followEnded(attempt, origin) }
             } else {
                 observeAttempt(attempt, origin, reportFailure = false)
             }
@@ -135,14 +154,28 @@ class BoostTransactionViewModel @Inject constructor(
         return origin
     }
 
+    // The boost that made this transaction is over once the network lost it: its fee can be raised in turn
+    private suspend fun followEnded(attempt: RbfBoostRepo.Attempt, origin: Activity.Onchain) {
+        val payment = runSuspendCatching { raiseFee.find(origin.v1) }.getOrNull()
+        if (activity !== origin) return
+        val isPublished = attempt.state.value == RbfBoostRepo.Status.Published
+        val isOver = payment != null && (isPublished || payment.state == OnchainOpenPayment.State.DROPPED)
+        when {
+            isOver && rbfBoostRepo.forgetEnded(origin.v1, walletGeneration) -> initializeFeeEstimates()
+            isPublished -> restoreQuote(attempt)
+            else -> observeAttempt(attempt, origin, reportFailure = false)
+        }
+    }
+
     fun clearActivity(origin: Activity.Onchain? = activity) {
         if (activity !== origin) return
         activity = null
+        raised = null
         attemptObserver?.cancel()
         attemptObserver = null
         prepareJob?.cancel()
         releasePrepared()
-        _uiState.update { it.copy(isObsolete = false) }
+        _uiState.update { it.copy(isObsolete = false, isApprovalAsked = false) }
     }
 
     override fun onCleared() = clearActivity()
@@ -205,7 +238,11 @@ class BoostTransactionViewModel @Inject constructor(
                         _uiState.update {
                             it.copy(boosting = false, feeLocked = false, publicationSlow = false, isFeeReady = false)
                         }
-                        if (reportFailure && status == RbfBoostRepo.Status.Failed) {
+                        // Lost by the network or found by it meanwhile: the sheet starts again as what it is now
+                        val failure = attempt.failure
+                        val isChanged = failure is OnchainPaymentStateChanged ||
+                            failure?.cause is OnchainPaymentStateChanged
+                        if (reportFailure && status == RbfBoostRepo.Status.Failed && !isChanged) {
                             setBoostTransactionEffect(BoostTransactionEffects.OnBoostFailed, origin)
                         } else {
                             initializeFeeEstimates()
@@ -227,6 +264,7 @@ class BoostTransactionViewModel @Inject constructor(
             runSuspendCatching {
                 val payment = origin.v1
                 var paid: ULong? = null
+                if (!loadRaise(origin)) return@runSuspendCatching
 
                 // Calculate max fee (50% of transaction value)
                 maxTotalFee = BigDecimal.valueOf(payment.value.toLong())
@@ -256,6 +294,25 @@ class BoostTransactionViewModel @Inject constructor(
                 handleError("Failed to get fee estimates", it, origin)
             }
         }
+    }
+
+    /** Finds out whether this is a raise or a boost. False when nothing may be prepared; the sheet says why. */
+    private suspend fun loadRaise(origin: Activity.Onchain): Boolean {
+        raised = null
+        val payment = if (origin.v1.txType == PaymentType.SENT) raiseFee.find(origin.v1) else null
+        if (activity !== origin) return false
+        raised = payment
+        _uiState.update { it.copy(isRaise = payment != null, isPaidOtherwise = payment?.isPaidOtherwise == true) }
+        if (origin.v1.txType != PaymentType.SENT) return true
+        val error = runSuspendCatching { raiseFee.authorize(origin.v1, isRaise = payment != null) }.exceptionOrNull()
+        if (activity !== origin) return false
+        if (error == null) return true
+        val isChanged = error is OnchainPaymentStateChanged
+        val text = if (isChanged) R.string.wallet__send_again_not_dropped else R.string.wallet__raise_fee_refused
+        showNote(context.getString(text), error)
+        // No rate can be chosen for a payment that may not be sent
+        _uiState.update { it.copy(feeLocked = true) }
+        return false
     }
 
     /**
@@ -293,6 +350,7 @@ class BoostTransactionViewModel @Inject constructor(
                 isFeeReady = false,
                 addedFeeSats = null,
                 note = null,
+                blockingActivityId = null,
                 increaseEnabled = rate < maxFeeRate(),
                 decreaseEnabled = rate > minFeeRate,
             )
@@ -309,7 +367,7 @@ class BoostTransactionViewModel @Inject constructor(
         repeat(PREPARE_ROUNDS) { round ->
             val outcome = prepareOnce(origin, asked, note) ?: return null
             if (outcome !is Outcome.Refused) return outcome
-            val refusal = OnchainError.of(outcome.error)?.refusalOnBoost()
+            val refusal = refusalOf(outcome.error)
             val named = refusal?.minFeeRate?.takeIf { it > asked }
             if (named == null || round == PREPARE_ROUNDS - 1) return outcome
             minFeeRate = named
@@ -387,15 +445,34 @@ class BoostTransactionViewModel @Inject constructor(
     // A lowest rate above the limit is the one rate that can be chosen then
     private fun maxFeeRate(): ULong = maxOf(MAX_FEE_RATE, minFeeRate)
 
-    private fun showRefusal(error: Throwable, origin: Activity.Onchain) {
-        val text = OnchainError.of(error)?.refusalOnBoost()?.let { context.textOf(it) }
-        if (text == null) {
+    private fun refusalOf(error: Throwable): OnchainRefusal? =
+        OnchainError.of(error)?.let { if (raised == null) it.refusalOnBoost() else it.refusalOnRaise() }
+
+    private suspend fun showRefusal(error: Throwable, origin: Activity.Onchain) {
+        val refusal = refusalOf(error)
+        if (refusal == null) {
             handleError("Failed to prepare a boost: ${redacted(error)}", origin = origin)
             return
         }
-        Logger.warn("The wallet refused to prepare a boost: ${redacted(error)}", context = TAG)
+        // Only the payment that has to be sent first is one the user can do something about
+        val blocking = (OnchainError.of(error) as? OnchainError.ParentDropped)?.let {
+            runSuspendCatching { activityRepo.getOnchainActivityByTxId(it.txid) }.getOrNull()?.id
+        }
+        if (activity === origin) showNote(context.textOf(refusal), error, blocking)
+    }
+
+    /** Says why there is no fee to swipe for. */
+    private fun showNote(text: String, error: Throwable, blockingActivityId: String? = null) {
+        Logger.warn("Stopped a boost before it was prepared: ${redacted(error)}", context = TAG)
         _uiState.update {
-            it.copy(loading = false, boosting = false, totalFeeSats = 0uL, isFeeReady = false, note = text)
+            it.copy(
+                loading = false,
+                boosting = false,
+                totalFeeSats = 0uL,
+                isFeeReady = false,
+                note = text,
+                blockingActivityId = blockingActivityId,
+            )
         }
     }
 
@@ -432,26 +509,65 @@ class BoostTransactionViewModel @Inject constructor(
             return
         }
         val shown = prepared?.takeIf { _uiState.value.isFeeReady } ?: return
+        isRenewed = false
         _uiState.update { it.copy(boosting = true) }
+        sendWithinShown(currentActivity, shown, ::approve)
+    }
+
+    /** Goes on with [next] once a usable transaction is there that costs no more than [shown]. */
+    private fun sendWithinShown(origin: Activity.Onchain, shown: Prepared, next: (Activity.Onchain) -> Unit) {
         if (!rbfBoostRepo.isCurrentWallet(walletGeneration)) {
             closeForOtherWallet()
             return
         }
         if (shown.isUsable()) {
-            send(currentActivity)
+            next(origin)
+            return
+        }
+        if (isRenewed) {
+            // Expired again while the user approved it: a new fee for a new swipe
+            _uiState.update { it.copy(boosting = false) }
+            prepare(origin, shown.rate)
             return
         }
         // One new preparation for this swipe: it goes out when it costs no more than what was shown
-        prepare(currentActivity, shown.rate) { renewed ->
+        isRenewed = true
+        prepare(origin, shown.rate) { renewed ->
             if (!rbfBoostRepo.isCurrentWallet(walletGeneration)) {
                 closeForOtherWallet()
             } else if (_uiState.value.isFeeReady && renewed.isWithin(shown)) {
-                send(currentActivity)
+                next(origin)
             } else {
                 val note = _uiState.value.note ?: context.getString(R.string.wallet__boost_fee_changed)
                 _uiState.update { it.copy(boosting = false, note = note) }
             }
         }
+    }
+
+    // Raising the fee of a payment that is going nowhere starts it again, which is what the PIN guards
+    private fun approve(origin: Activity.Onchain) {
+        if (raised == null) {
+            send(origin)
+            return
+        }
+        viewModelScope.launch {
+            val needsApproval = runSuspendCatching { settingsStore.data.first().requiresPaymentAuth }.getOrDefault(true)
+            if (activity !== origin) return@launch
+            if (needsApproval) _uiState.update { it.copy(isApprovalAsked = true) } else send(origin)
+        }
+    }
+
+    /** The answer to [BoostTransactionUiState.isApprovalAsked]. Without the approval nothing is sent or saved. */
+    fun onApproval(isApproved: Boolean) {
+        if (!_uiState.value.isApprovalAsked) return
+        _uiState.update { it.copy(isApprovalAsked = false) }
+        val origin = activity
+        val shown = prepared
+        if (!isApproved || origin == null || shown == null) {
+            _uiState.update { it.copy(boosting = false) }
+            return
+        }
+        sendWithinShown(origin, shown, ::send)
     }
 
     private fun closeForOtherWallet() {
@@ -485,7 +601,10 @@ class BoostTransactionViewModel @Inject constructor(
             totalFeeSats = state.totalFeeSats,
             isCustom = !state.isDefaultMode,
         )
-        val attempt = rbfBoostRepo.confirm(origin.v1, walletGeneration, quote, send)
+        val payment = raised
+        val attempt = rbfBoostRepo.confirm(origin.v1, walletGeneration, quote, send, payment?.txids) {
+            raiseFee.authorize(origin.v1, isRaise = payment != null)
+        }
         if (attempt != null) {
             observeAttempt(attempt, origin, reportFailure = true)
         } else if (send != null) {
@@ -647,6 +766,14 @@ data class BoostTransactionUiState(
     val addedFeeSats: ULong? = null,
     /** Why nothing can be swiped, or why the fee is another one than asked for. */
     val note: String? = null,
+    /** No server is known to have the payment, so the swipe starts it again at a higher fee. */
+    val isRaise: Boolean = false,
+    /** The user made another payment instead of this one, and both can go through. */
+    val isPaidOtherwise: Boolean = false,
+    /** The swipe waits for the PIN or biometrics. */
+    val isApprovalAsked: Boolean = false,
+    /** The dropped payment that has to be sent before this one. */
+    val blockingActivityId: String? = null,
     /** The wallet changed under the sheet, which has to close. */
     val isObsolete: Boolean = false,
 )

@@ -2,8 +2,10 @@ package to.bitkit.repositories
 
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -12,18 +14,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.redacted
 import to.bitkit.utils.Logger
 import to.bitkit.utils.RbfOriginalConfirmed
 import to.bitkit.utils.RbfReplacementNotListed
@@ -41,6 +48,7 @@ class RbfBoostRepo @Inject constructor(
     private val timeSource: TimeSource,
     private val onchainStarter: OnchainWalletStarter,
     private val followers: OnchainPaymentFollowers,
+    private val preActivityMetadataRepo: PreActivityMetadataRepo,
 ) {
     private val scope = appScope(dispatcher, TAG)
     private val lock = Any()
@@ -73,14 +81,32 @@ class RbfBoostRepo @Inject constructor(
     }
 
     /**
+     * Forgets the boost that made the transaction of [activity], so that its fee can be raised in turn. False while
+     * that boost still runs.
+     */
+    fun forgetEnded(activity: OnchainActivity, expectedGeneration: Long?): Boolean = synchronized(lock) {
+        if (!admit(activity, expectedGeneration)) return@synchronized false
+        val ended = findAttempt(activity) ?: return@synchronized true
+        val status = ended.state.value
+        if (status != Status.Published && status !is Status.Pending) return@synchronized false
+        attempts.values.remove(ended)
+        notifyChanged()
+        true
+    }
+
+    /**
      * Sends [prepared], the replacement whose fee [quote] shows, or goes on with the attempt that exists. [prepared]
-     * belongs to this repo from here on: it is sent or released. Null when nothing may be sent.
+     * belongs to this repo from here on: it is sent or released. Null when nothing may be sent. [raised] has every
+     * transaction of a payment that no server is known to have, else it is null. [authorize] throws when the
+     * replacement may not be sent, and is asked right before that.
      */
     fun confirm(
         activity: OnchainActivity,
         expectedGeneration: Long?,
         quote: Quote,
         prepared: PreparedOnchainSend?,
+        raised: List<String>? = null,
+        authorize: suspend () -> Unit = {},
     ): Attempt? {
         var isTaken = false
         try {
@@ -89,8 +115,8 @@ class RbfBoostRepo @Inject constructor(
                 val existing = findAttempt(activity)
                 if (activity.confirmed && activity.txId != existing?.replacementTxId) return null
                 if (existing != null && existing.state.value !is Status.Pending) return existing
-                if (existing == null && (prepared == null || !canStartBoost(activity, quote))) return null
-                val started = existing ?: Attempt(activity, quote, prepared).also {
+                if (existing == null && (prepared == null || !canStart(activity, quote, raised != null))) return null
+                val started = existing ?: Attempt(activity, quote, prepared, raised, authorize).also {
                     attempts[key(activity)] = it
                     isTaken = true
                 }
@@ -108,8 +134,10 @@ class RbfBoostRepo @Inject constructor(
 
     private fun key(activity: OnchainActivity) = scopedActivityId(activity.walletId, activity.txId)
 
-    private fun canStartBoost(activity: OnchainActivity, quote: Quote) =
-        activity.doesExist && !activity.isBoosted && !activity.isTransfer && quote.feeRate > 0uL
+    private fun canStart(activity: OnchainActivity, quote: Quote, isRaise: Boolean): Boolean {
+        val isBoostable = activity.doesExist && !activity.isBoosted && !activity.isTransfer
+        return quote.feeRate > 0uL && (isRaise || isBoostable)
+    }
 
     private fun findAttempt(activity: OnchainActivity): Attempt? = attempts[key(activity)]
         ?: attempts.values.firstOrNull {
@@ -166,6 +194,7 @@ class RbfBoostRepo @Inject constructor(
             finishFailure(key, attempt, expectedGeneration, cancelled = false, originalConfirmed = true)
         } catch (error: Exception) {
             Logger.warn("RBF attempt failed", error, context = TAG)
+            attempt.failure = error
             val originalConfirmed = error.cause is RbfOriginalConfirmed
             finishFailure(key, attempt, expectedGeneration, cancelled = false, originalConfirmed = originalConfirmed)
         } finally {
@@ -179,22 +208,71 @@ class RbfBoostRepo @Inject constructor(
         val current = checkNotNull(activityRepo.getOnchainActivityByTxId(original.txId, original.walletId))
         requireCurrent(expectedGeneration)
         check(current.id == original.id && current.txType == PaymentType.SENT && !current.confirmed)
-        check(canStartBoost(current, attempt.quote)) { "Activity is no longer eligible for Boost" }
+        check(canStart(current, attempt.quote, attempt.raised != null)) { "Activity is no longer eligible for Boost" }
         val prepared = checkNotNull(attempt.prepared) { "No replacement was prepared" }
         val outcome = lightningRepo.sendBoost(original.txId, prepared) { replacementTxId ->
+            // Nothing cancels this part, so a check that waits too long refuses
+            val isAuthorized = withTimeoutOrNull(AUTHORIZE_TIMEOUT) {
+                attempt.authorize()
+                true
+            }
+            checkNotNull(isAuthorized) { "The checks before the replacement took too long" }
+            requireCurrent(expectedGeneration)
+            handOn(attempt, current, replacementTxId.lowercase())
+        }.getOrThrow()
+        // Refused while the original stays as it was: the boost failed.
+        check(outcome !is OnchainSendOutcome.Rejected) { "The replacement was refused" }
+        return outcome
+    }
+
+    private suspend fun handOn(attempt: Attempt, original: OnchainActivity, txid: String): OnchainHandedOn {
+        if (original.isTransfer) markAsTransfer(original, txid, attempt.quote.feeRate)
+        val handedOn = try {
             followers.handOn(
                 OnchainReplacement(
-                    txid = replacementTxId.lowercase(),
-                    earlierTxids = listOf(original.txId),
+                    txid = txid,
+                    earlierTxids = attempt.raised ?: listOf(original.txId),
                     address = original.address,
                     walletIndex = lightningRepo.currentWalletIndex,
                     mayFundSpending = true,
                 )
             )
-        }.getOrThrow()
-        // Refused while the original stays as it was: the boost failed.
-        check(outcome !is OnchainSendOutcome.Rejected) { "The replacement was refused" }
-        return outcome
+        } catch (error: Throwable) {
+            if (original.isTransfer) unmarkTransfer(txid)
+            throw error
+        }
+        if (!original.isTransfer) return handedOn
+        return object : OnchainHandedOn {
+            override suspend fun onNotSent() {
+                unmarkTransfer(txid)
+                handedOn.onNotSent()
+            }
+
+            override suspend fun onRefused() = handedOn.onRefused()
+        }
+    }
+
+    // bitkit-core links a replacement to what it replaced, and does not take over that it is a transfer
+    private suspend fun markAsTransfer(original: OnchainActivity, txid: String, feeRate: ULong) =
+        preActivityMetadataRepo.addPreActivityMetadata(
+            PreActivityMetadata(
+                walletId = original.walletId,
+                paymentId = txid,
+                createdAt = nowMillis().toULong(),
+                tags = emptyList(),
+                paymentHash = null,
+                txId = txid,
+                address = original.address,
+                isReceive = false,
+                feeRate = feeRate,
+                isTransfer = true,
+                channelId = original.channelId.orEmpty(),
+            )
+        ).getOrThrow()
+
+    private suspend fun unmarkTransfer(txid: String) = withContext(NonCancellable) {
+        preActivityMetadataRepo.deletePreActivityMetadata(txid)
+            .onFailure { Logger.warn("Failed to take back the mark of a transfer: ${redacted(it)}", context = TAG) }
     }
 
     private suspend fun publish(attempt: Attempt, replacement: String, expectedGeneration: Long) = coroutineScope {
@@ -261,10 +339,16 @@ class RbfBoostRepo @Inject constructor(
         internal val original: OnchainActivity,
         val quote: Quote,
         internal val prepared: PreparedOnchainSend?,
+        internal val raised: List<String>? = null,
+        internal val authorize: suspend () -> Unit = {},
     ) {
         private val _state = MutableStateFlow<Status>(Status.Broadcasting)
         val state = _state.asStateFlow()
         internal var replacementTxId: String? = null
+
+        /** Why it is [Status.Failed], when that is known. */
+        @Volatile
+        internal var failure: Throwable? = null
 
         @Volatile
         internal var isOutcomeUnknown: Boolean = false
@@ -286,5 +370,6 @@ class RbfBoostRepo @Inject constructor(
     companion object {
         private const val TAG = "RbfBoostRepo"
         internal val PENDING_FEEDBACK_DELAY = 2.seconds
+        internal val AUTHORIZE_TIMEOUT = 30.seconds
     }
 }
