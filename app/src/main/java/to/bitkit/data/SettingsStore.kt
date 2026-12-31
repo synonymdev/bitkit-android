@@ -412,7 +412,8 @@ fun SettingsData.withPublicSharingDisabledForRestore(): SettingsData {
     return migrated.copy(
         hasConfirmedPublicPaykitEndpoints = false,
         sharesPublicPaykitEndpoints = false,
-        publicPaykitCleanupPending = isPublicPaykitWithdrawalOwed,
+        // It doesn't say whose, and another identity can sign in first.
+        publicPaykitCleanupPending = false,
     )
 }
 

@@ -235,8 +235,8 @@ class SettingsStoreTest : BaseUnitTest() {
             assertFalse(restored.sharesPublicPaykitEndpoints)
             assertFalse(restored.hasConfirmedPublicPaykitEndpoints)
             assertTrue(restored.sharesPrivatePaykitEndpoints)
-            // Only once they were no longer shared had the user asked to remove them.
-            assertEquals(!wasShared, restored.isPublicPaykitWithdrawalOwed)
+            // A backup doesn't say whose removal it was, so none counts as asked for.
+            assertFalse(restored.publicPaykitCleanupPending)
             assertEquals(!independentSharing, restored.legacyPublicAddressQuarantinePending)
             assertTrue(restored.hasIndependentPaykitSharing)
         }

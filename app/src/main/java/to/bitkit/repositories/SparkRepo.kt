@@ -1001,7 +1001,7 @@ class SparkRepo @Inject constructor(
     }
 
     /** The success of the send of [paymentHash] if Spark told it as paid in this launch and to this wallet. */
-    private fun toldSuccess(paymentHash: String): Event? =
+    fun toldSuccess(paymentHash: String): Event? =
         toldPaid[paymentHash.lowercase()]?.takeIf { connectionRecovery.isCurrentGeneration(it.walletGeneration) }?.event
 
     /** Whether Spark told the send of [paymentHash] as paid in this launch. */

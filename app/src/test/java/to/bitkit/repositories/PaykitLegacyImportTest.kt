@@ -35,6 +35,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
+import org.mockito.kotlin.description
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -334,6 +335,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
         assertTrue(sut.areBlocksIn())
         assertEquals(1, reader.fetches.size)
+        verify(requests, description("Nothing changed in the wallet at the later launch")).reloadNow()
+        verify(requests, description("Only the import did")).notifyChanged()
     }
 
     @Test
@@ -1203,7 +1206,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         walletBackup.update { it.withLegacyImportDone(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!) }
         assertTrue(sut.run(list))
         assertEquals(emptyMap(), sut.payments(ACCOUNT))
-        verify(requests).notifyChanged()
+        verify(requests).reloadNow()
     }
 
     @Test
@@ -1732,13 +1735,13 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         keepReceipts()
         reader.server = { state(emptyList(), receipts = RECEIPTS) }
         receivedOn32()
-        // One Paykit sent from here is still on its way.
+        // One Paykit sent from here is still on its way, while 3.2 already sent one for the same payment.
         sentReceipts.add("message", listOf(LIGHTNING))
 
         assertTrue(sut.run(list))
 
         val sent = PaykitReceiptStatus.SENT
-        val statuses = mapOf(LIGHTNING to PaykitReceiptStatus.SENDING, ONCHAIN to sent, "0xreceived:1" to sent)
+        val statuses = mapOf(LIGHTNING to sent, ONCHAIN to sent, "0xreceived:1" to sent)
         assertEquals(statuses, sentReceipts.statuses.first())
 
         val before = sentReceipts.sent()

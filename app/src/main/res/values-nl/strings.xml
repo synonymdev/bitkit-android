@@ -1995,7 +1995,6 @@
     <string name="subscriptions__phone_paused_use">Deze telefoon gebruiken</string>
     <string name="subscriptions__review_and_subscribe">Controleren &amp; abonneren</string>
     <string name="subscriptions__subscription">Abonnement</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Veeg om te abonneren &amp; betalen</string>
     <string name="wallet__activity_details_unavailable">Transactiegegevens niet beschikbaar.</string>
     <string name="wallet__lnurl_pay__error_max__description">Het bedrag overschrijdt het maximum van deze factuur.</string>
     <string name="wallet__lnurl_pay__error_max__title">Bedrag te hoog</string>

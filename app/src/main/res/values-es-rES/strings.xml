@@ -1993,7 +1993,6 @@
     <string name="subscriptions__phone_paused_use">Usar este teléfono</string>
     <string name="subscriptions__review_and_subscribe">Revisar y suscribirse</string>
     <string name="subscriptions__subscription">Suscripción</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Deslizar para suscribirse y pagar</string>
     <string name="wallet__activity_details_unavailable">Detalles de la transacción no disponibles.</string>
     <string name="wallet__activity_pending_nav_title">Pago pendiente</string>
     <string name="wallet__lnurl_pay__error_max__description">La cantidad supera el máximo de esta factura.</string>

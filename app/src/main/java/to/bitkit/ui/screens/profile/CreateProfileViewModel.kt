@@ -32,18 +32,32 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @HiltViewModel
 class CreateProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val publicPaykitRepo: PublicPaykitRepo,
+    private val clock: Clock,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreateProfileViewModel"
         private const val OPENED_FOR_KEY = "openedFor"
+
+        /** Renews the look at a new pubky's record a little before the sign-up stops taking it, after a minute. */
+        val LOOK_RENEW_AFTER = 50.seconds
     }
+
+    // When the look that found no record answered, until the answer is renewed once.
+    private var foundNoRecordAt: Instant? = null
+
+    // Once the profile is created or the page is left, no answer of a look is kept: a sign-up link could still use it.
+    private var isDone = false
 
     // The pubky that was signed in when the page opened, or null for the wallet's own one when none was. The page looks
     // up and creates a profile for no other one, also once Android restored it.
@@ -89,6 +103,18 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun checkForExistingProfile(publicKey: String, isSignedUp: Boolean) {
+        // After a read that failed, a look could miss the record found before, so only a read ends the hold.
+        var holdsOnFailure = isSignedUp || _uiState.value.remoteLookupFailed
+        if (!holdsOnFailure) {
+            val hasNoRecord = lookForNoRecord(publicKey)
+            // A new pubky without a record has no profile to read.
+            if (hasNoRecord == true) {
+                _uiState.update { it.copy(isLoading = false, remoteLookupFailed = false) }
+                return
+            }
+            // A found record means the pubky has signed up.
+            holdsOnFailure = hasNoRecord == false
+        }
         pubkyRepo.fetchRemoteProfile(publicKey)
             .onSuccess { profile ->
                 if (profile != null) {
@@ -110,7 +136,7 @@ class CreateProfileViewModel @Inject constructor(
                 }
             }
             .onFailure { error ->
-                if (!isSignedUp) {
+                if (!holdsOnFailure) {
                     Logger.debug("No existing remote profile found for '$publicKey'", context = TAG)
                     _uiState.update { it.copy(isLoading = false) }
                     return@onFailure
@@ -123,6 +149,43 @@ class CreateProfileViewModel @Inject constructor(
                     description = error.toastDescription(context),
                 )
             }
+    }
+
+    private suspend fun lookForNoRecord(publicKey: String): Boolean? {
+        foundNoRecordAt = null
+        val hasNone = lookAhead(publicKey).getOrNull()
+        if (hasNone == true) {
+            // No profile is read, so none of an earlier visit is left to save against. A renewal keeps it.
+            pubkyRepo.forgetRestoreBase()
+            // The minute the sign-up takes the answer for begins with the answer.
+            foundNoRecordAt = clock.now()
+        }
+        return hasNone
+    }
+
+    private suspend fun lookAhead(publicKey: String): Result<Boolean> = try {
+        pubkyRepo.prepareSignUp(publicKey)
+    } finally {
+        if (isDone) pubkyRepo.discardPreparedSignUp()
+    }
+
+    /** Looks once more when the answer got old while the user still types. */
+    private fun renewSignUpLook() {
+        val foundAt = foundNoRecordAt ?: return
+        val state = _uiState.value
+        val publicKey = state.derivedPublicKey ?: return
+        // The wall clock counts time asleep. It can be set back, and the sign-up takes no answer of the future.
+        val age = clock.now() - foundAt
+        if (state.isSaving || age in Duration.ZERO..<LOOK_RENEW_AFTER) return
+        foundNoRecordAt = null
+        viewModelScope.launch { lookAhead(publicKey) }
+    }
+
+    override fun onCleared() = discardLook()
+
+    private fun discardLook() {
+        isDone = true
+        pubkyRepo.discardPreparedSignUp()
     }
 
     fun onAvatarSelected(uri: Uri) {
@@ -145,6 +208,7 @@ class CreateProfileViewModel @Inject constructor(
 
     fun onNameChange(name: String) {
         _uiState.update { it.copy(name = name.takeCodePoints(PROFILE_NAME_MAX_LENGTH)) }
+        renewSignUpLook()
     }
 
     fun onBioChange(bio: String) {
@@ -244,11 +308,16 @@ class CreateProfileViewModel @Inject constructor(
                 title = context.getString(R.string.profile__create_error),
                 description = it.profileSaveErrorText(context),
             )
-            if (it is PubkyProfileChangedError) deriveAndCheckRemote()
+            if (it is PubkyProfileChangedError) {
+                // The pubky has a profile now, so only a read of it ends the hold.
+                _uiState.update { state -> state.copy(remoteLookupFailed = true) }
+                deriveAndCheckRemote()
+            }
         }
     }
 
     private suspend fun completeCreate() {
+        discardLook()
         publicPaykitRepo.enableForNewProfile()
             .onFailure { Logger.warn("Failed to enable public payments for new profile", it, context = TAG) }
         _effects.emit(CreateProfileEffect.CreateSuccess)

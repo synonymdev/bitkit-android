@@ -1270,6 +1270,7 @@ class AppViewModel @Inject constructor(
         observePayScreen()
         observeOpenRequest()
         observeLdkNodeEvents()
+        observeLightningUsableChannels()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
         observeSendEvents()
@@ -1299,6 +1300,18 @@ class AppViewModel @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    /** A channel can become usable long after it is ready, as with a slow peer or a reconnect. */
+    private fun observeLightningUsableChannels() {
+        viewModelScope.launch {
+            lightningRepo.lightningState
+                .map { state -> state.channels.any { it.isUsable } }
+                .distinctUntilChanged()
+                .filter { it }
+                // A child per read: one that a wallet change cancels leaves the collection running.
+                .collect { coroutineScope { launch { settleTransfersAndReadBalances() } } }
         }
     }
 
@@ -1528,7 +1541,17 @@ class AppViewModel @Inject constructor(
         transferRepo.syncTransferStates()
     }
 
-    private suspend fun handleChannelReady() = notifyChannelReady()
+    private suspend fun handleChannelReady() {
+        settleTransfersAndReadBalances()
+        notifyChannelReady()
+        delay(CHANNEL_USABILITY_REFRESH_DELAY_MS)
+        settleTransfersAndReadBalances()
+    }
+
+    private suspend fun settleTransfersAndReadBalances() {
+        transferRepo.syncTransferStates()
+        walletRepo.syncBalances()
+    }
 
     private suspend fun handleChannelPending() = transferRepo.syncTransferStates()
 
@@ -1895,7 +1918,7 @@ class AppViewModel @Inject constructor(
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
             if (isAwaited) return
-            val isUnconfirmed = lightningRepo.canStillPay(paymentHash, isOfSpark)
+            val isUnconfirmed = outcome.isOfEarlierPayment || lightningRepo.canStillPay(paymentHash, isOfSpark)
             // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
             if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
             if (eventHash?.let { lightningAttempts[it] } !== attempt) return
@@ -1906,8 +1929,11 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (isPending) return failPending(paymentHash, event.reason)
-            if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
+            // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
+            // It has no request before QuickPay reserved the invoice, or that of a screen that another one replaced.
+            if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            if (isQuickPayHandling(paymentHash)) return
+            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.
             val isTold = !isOfSend && (
@@ -2051,7 +2077,7 @@ class AppViewModel @Inject constructor(
             if (!isTold) notifyPaymentSentOnLightning(event, quickPay.requestId)
             return
         }
-        val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.wasQuickPay, event.feePaidMsat)
+        val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.isShownByQuickPay, event.feePaidMsat)
         val contact = pendingPaymentRepo.resolve(
             PendingPaymentResolution.Success(
                 paymentHash = paymentHash,
@@ -2082,10 +2108,10 @@ class AppViewModel @Inject constructor(
 
     private suspend fun quickPaySettledAmountSats(
         paymentHash: String,
-        isQuickPay: Boolean,
+        isShownByQuickPay: Boolean,
         feePaidMsat: ULong?,
     ): Long? {
-        if (!isQuickPay) return null
+        if (!isShownByQuickPay) return null
         val principal = (
             activityRepo.findActivityByPaymentId(
                 paymentHashOrTxId = paymentHash,
@@ -10232,6 +10258,9 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
         private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
+
+        /** A new channel can take a moment to become usable. */
+        private const val CHANNEL_USABILITY_REFRESH_DELAY_MS = 5_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L
         private const val REMOTE_RESTORE_NODE_RESTART_DELAY_MS = 500L

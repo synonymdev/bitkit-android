@@ -30,6 +30,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -1805,6 +1806,38 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a deletion that took the profile has its paykit v0_1 endpoints removed at the next start`() = test {
+        // One owed before stays owed, whatever becomes of the profile.
+        listOf(
+            Triple("profile gone", "not", 1),
+            Triple("profile kept", "not", 0),
+            Triple("profile kept", "here", 1),
+            Triple("profile kept", "in 3.2", 1),
+        ).forEachCase({ "${it.first}, owed before: ${it.second}" }) { (case, owedBefore, removals) ->
+            resetForCase()
+            whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
+            val stored = stubStoredPubky()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            stored.value = stored.value.withLegacyPaykitWithdrawal(VALID_SELF_KEY, isOwed = owedBefore == "here")
+            settingsFlow.value = settingsFlow.value.copy(publicPaykitCleanupPending = owedBefore == "in 3.2")
+            var isNoted = false
+            whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
+                isNoted = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
+                if (case == "profile kept") throw TestAppError("offline")
+                Unit
+            }
+            whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+
+            assertTrue(sut.deleteProfile().isFailure)
+
+            assertTrue(isNoted)
+            verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+            createSut().initialize()
+            verifyBlocking(pubkyService, times(removals)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        }
+    }
+
+    @Test
     fun `a profile deletion that outlived its sign-in records nothing for the next identity`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         settingsFlow.value = settingsFlow.value.copy(sharesPublicPaykitEndpoints = true)
@@ -2293,50 +2326,76 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal 3_2 left with nobody signed in isn't made for the next identity`() = test {
+        whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
+        stubStoredPubky()
+        settingsFlow.value = SettingsData(publicPaykitCleanupPending = true)
+        createSut().initialize()
+
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        createSut().initialize()
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
     fun `an identity signed out before its restore has its paykit v0_1 endpoints removed by its next sign-in`() = test {
-        listOf(VALID_SELF_KEY, null).forEachCase({ "stored key $it" }) { storedKey ->
+        listOf(
+            Triple("saved_session", "secret", 1),
+            // The secret alone brings the identity back too.
+            Triple(null, "secret", 1),
+            // Whose session it was can't be told.
+            Triple("saved_session", null, 0),
+        ).forEachCase({ "session ${it.first}, key ${it.second}" }) { (savedSession, savedKey, removals) ->
             resetForCase()
             whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
             stubStoredPubky()
-            settingsFlow.value = SettingsData(sharesPublicPaykitEndpoints = true, publicPaykitCleanupPending = true)
-            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(storedKey != null)
-            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(storedKey?.let { "secret" })
+            settingsFlow.value = SettingsData(publicPaykitCleanupPending = true)
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(savedSession)
+            whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(savedKey != null)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(savedKey)
             whenever { pubkyService.publicKeyFromSecret("secret") }.thenReturn(VALID_SELF_KEY)
             assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
 
             whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(false)
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
-            whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-            createSut().initialize()
+            // Another identity that signs in first takes nothing over.
+            listOf(VALID_CONTACT_KEY_A, VALID_SELF_KEY).forEach {
+                whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(it)
+                whenever(pubkyService.importSession(it)).thenReturn(it)
+                createSut().initialize()
+            }
 
-            // Of an identity it can't name, nothing passes to the next one.
-            val tries = if (storedKey == null) 0 else 1
-            verifyBlocking(pubkyService, times(tries)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(VALID_CONTACT_KEY_A) }
+            verifyBlocking(pubkyService, times(removals)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
         }
     }
 
     @Test
     fun `a sign-out that doesn't finish its paykit v0_1 removal has the next sign-in run it again`() = test {
-        val removedOnce = setOf("other", VALID_SELF_KEY)
-        listOf<Triple<String, suspend () -> Unit, Set<String>>>(
-            Triple("homeserver refuses", { throw TestAppError("offline") }, setOf("other")),
-            Triple("homeserver never answers", { awaitCancellation() }, setOf("other")),
-            Triple("removal finishes", {}, removedOnce),
-        ).forEachCase({ it.first }) { (case, answer, expected) ->
+        listOf<Triple<String, suspend () -> Unit, Boolean>>(
+            Triple("homeserver refuses", { throw TestAppError("offline") }, false),
+            Triple("homeserver never answers", { awaitCancellation() }, false),
+            Triple("removal finishes", {}, true),
+        ).forEachCase({ it.first }) { (case, answer, isRemoved) ->
             resetForCase()
-            val stored = MutableStateFlow(PubkyStoreData(legacyPaykitEndpointsRemoved = removedOnce))
-            whenever(pubkyStore.data).thenReturn(stored)
-            whenever { pubkyStore.update(any()) }.thenAnswer {
-                stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-                Unit
-            }
+            val stored = stubStoredPubky()
+            stored.value = PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(VALID_CONTACT_KEY_A, VALID_SELF_KEY))
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
+            // The first thing a sign-out does, which can end there.
+            var isNotedFirst = false
+            whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+                isNotedFirst = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
+                Result.success(Unit)
+            }
 
             assertTrue(sut.signOut().isSuccess, case)
 
-            assertEquals(expected, stored.value.legacyPaykitEndpointsRemoved, case)
+            assertTrue(isNotedFirst, case)
+            assertEquals(isRemoved, stored.value.hasRemovedLegacyPaykitEndpoints(VALID_SELF_KEY), case)
+            assertTrue(stored.value.hasRemovedLegacyPaykitEndpoints(VALID_CONTACT_KEY_A), case)
         }
     }
 
@@ -12040,8 +12099,8 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pubky that comes back takes no old tags while its new profile's copy hangs`() = test {
-        listOf("lands", "lands late").forEachCase({ it }) { case ->
+    fun `a pubky that comes back takes no old tags while its new profile's copy is written`() = test {
+        listOf("lands", "fails").forEachCase({ it }) { case ->
             resetForCase()
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
@@ -12051,7 +12110,9 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer { copy }
             whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
                 write.started.complete(Unit)
+                val isFirst = !write.release.isCompleted
                 write.release.await()
+                if (isFirst && case == "fails") throw TestAppError("signed out")
                 copy = it.getArgument(0)
             }
             sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
@@ -12062,19 +12123,233 @@ class PubkyRepoTest : BaseUnitTest() {
             val form = async { sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow() }
             val back = async { authenticateForTesting(publicKey = VALID_SELF_KEY) }
             runCurrent()
-            assertFalse(form.isCompleted)
-            if (case == "lands late") {
-                advanceTimeBy(31.seconds)
-                assertTrue(form.isCompleted && back.isCompleted)
-            }
+            assertTrue(form.isCompleted && back.isCompleted)
+            assertEquals(emptyList(), form.await()?.tags)
             write.release.complete(Unit)
-            back.await()
+            runCurrent()
+            sut.loadProfile()
             runCurrent()
 
-            assertEquals(emptyList(), form.await()?.tags)
-            assertEquals("Test" to emptyList<String>(), sut.profile.value?.run { name to tags })
-            assertEquals("Test" to emptyList<String>(), copy.run { name to tags })
+            // Once the write failed, the stored one can be another phone's, so it keeps its tags.
+            val tags = if (case == "fails") listOf("old") else emptyList()
+            assertEquals("Test" to tags, sut.profile.value?.run { name to this.tags })
+            assertEquals("Test" to tags, copy.run { name to this.tags })
         }
+    }
+
+    @Test
+    fun `a new profile whose tags failed takes those of the copy that is there`() = test {
+        listOf(
+            "new, with no copy there",
+            "new, with another copy there",
+            "made from the copy",
+            "made from the copy and edited",
+        ).forEachCase({ it }) { case ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old")).takeIf { "no copy" !in case }
+            var isOffline = true
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer { copy }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                if (isOffline) throw TestAppError("offline")
+                copy = it.getArgument(0)
+            }
+            val tags = if ("new" in case) {
+                listOf("vip")
+            } else {
+                whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+                checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()).tags
+            }
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+                .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            val result = sut.createIdentity("Test", "", emptyList(), tags, null)
+            assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
+            runCurrent()
+
+            isOffline = false
+            if (case == "made from the copy and edited") {
+                sut.saveProfile("Edited", "", emptyList(), emptyList(), null).getOrThrow()
+            } else {
+                sut.loadProfile()
+            }
+            runCurrent()
+
+            val expected = if ("no copy" in case) emptyList() else listOf("old")
+            assertEquals(expected, sut.profile.value?.tags)
+            assertEquals(expected, copy?.tags)
+        }
+    }
+
+    @Test
+    fun `a new profile's copy that lands while the profile is loaded isn't written again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val copy = Held()
+        val read = Held()
+        val wallet = CompletableDeferred<Unit>()
+        var copies = 0
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            copies++
+            copy.release.await()
+        }
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+            read.started.complete(Unit)
+            read.release.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test", image = "pubky://avatar"))
+        }
+        whenever(paykitWalletService.startIfInUse()).thenAnswer { wallet.complete(Unit) }
+        sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)).getOrThrow()
+
+        val load = async { sut.loadProfile() }
+        read.started.await()
+        copy.release.complete(Unit)
+        // It opens once the copy is written.
+        wallet.await()
+        read.release.complete(Unit)
+        load.await()
+
+        assertEquals("pubky://avatar", sut.profile.value?.imageUrl)
+        assertEquals(1, copies)
+    }
+
+    @Test
+    fun `a load while a new profile's copy fails leaves the one another phone saved`() = test {
+        listOf("the clean-up", "the copy's write", "the photo", "nothing").forEachCase({ it }) { running ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever(pubkyStore.data).thenReturn(MutableStateFlow(PubkyStoreData()))
+            val creating = Held()
+            val read = Held()
+            val wallet = CompletableDeferred<Unit>()
+            var copy: PubkyProfileData? = null
+            var isOffline = true
+            suspend fun hold(step: String) {
+                if (step != running) return
+                creating.started.complete(Unit)
+                creating.release.await()
+            }
+            whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+                .doSuspendableAnswer { hold("the clean-up") }
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+                hold("the photo")
+                throw TestAppError("offline")
+            }
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+                if (isOffline) {
+                    hold("the copy's write")
+                    throw TestAppError("offline")
+                }
+                copy = it.getArgument(0)
+            }
+            whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+                read.started.complete(Unit)
+                read.release.await()
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test"))
+            }
+            // It opens once the creation is over.
+            whenever(paykitWalletService.startIfInUse()).thenAnswer { wallet.complete(Unit) }
+            val photo = byteArrayOf(1).takeIf { running == "the photo" }
+            val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), photo) }
+            if (running == "nothing") wallet.await() else creating.started.await()
+
+            val load = async { sut.loadProfile() }
+            read.started.await()
+            copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("other"))
+            creating.release.complete(Unit)
+            creation.await().getOrThrow()
+            wallet.await()
+            isOffline = false
+            read.release.complete(Unit)
+            load.await()
+
+            assertEquals(listOf("other"), copy?.tags)
+            // With the copy's write over, the load had looked before the other phone saved it.
+            if (running in listOf("the copy's write", "the photo")) {
+                assertEquals(listOf("other"), sut.profile.value?.tags)
+            }
+            sut.loadProfile()
+            assertEquals(listOf("other"), sut.profile.value?.tags)
+            assertEquals(listOf("other"), copy?.tags)
+        }
+    }
+
+    @Test
+    fun `a profile made from Bitkit's copy keeps its photo to be moved until it is moved`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        val photo = "pubky://self/pub/paykit/blobs/avatar.jpg"
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(createProfileCopy("Test", image = photo))
+        whenever(pubkyService.fetchFile(any(), any())).thenAnswer { throw TestAppError("offline") }
+        val copy = Held()
+        val copies = mutableListOf<String?>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            copies += it.getArgument<PubkyProfileData>(0).image
+            copy.release.await()
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")).copy(revision = "revision-1"))
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+
+        val load = async { sut.loadProfile() }
+        runCurrent()
+
+        assertTrue(load.isCompleted)
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.pubkyAppAvatarPending)
+        copy.release.complete(Unit)
+
+        // Restored once more, as after a sign-out, which keeps that it is still to be moved.
+        assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
+        profileSetupPending.value = true
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+        runCurrent()
+
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.pubkyAppAvatarPending)
+        assertEquals(listOf<String?>(photo), copies.distinct())
+    }
+
+    @Test
+    fun `an edit removes a photo still to be moved while a new profile's copy is missing`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        val photo = "pubky://self/pub/paykit/blobs/avatar.jpg"
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(createProfileCopy("Test", image = photo))
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer { throw TestAppError("offline") }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+        runCurrent()
+        assertEquals(photo, sut.profile.value?.imageUrl)
+
+        sut.saveProfile("Test", "", emptyList(), emptyList(), null).getOrThrow()
+
+        assertNull(sut.profile.value?.imageUrl)
+        assertEquals(emptySet(), stored.value.pubkyAppAvatarPending)
     }
 
     @Test
@@ -12126,7 +12401,11 @@ class PubkyRepoTest : BaseUnitTest() {
             steps += "upload"
             "pubky://avatar"
         }
-        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer { steps += "copy" }
+        val copying = Held()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            copying.release.await()
+            steps += "copy ${it.getArgument<PubkyProfileData>(0).image}"
+        }
         whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.thenAnswer { steps += "old addresses" }
         whenever { pubkyService.ensureDispatchSession("secret") }.thenAnswer { steps.add("wallet") }
         // As the wallet service does before it opens.
@@ -12146,12 +12425,19 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(paykitWalletService, times(2)) { start() }
         assertFalse("wallet" in steps)
         uploading.release.complete(Unit)
+        runCurrent()
+        assertTrue(creation.isCompleted, "It waits for no copy")
         assertTrue(creation.await().isSuccess)
+        assertFalse("wallet" in steps)
+        copying.release.complete(Unit)
         runCurrent()
 
         assertTrue("wallet" in steps)
         val before = steps.takeWhile { it != "wallet" }
-        assertEquals(setOf("save null", "upload", "save pubky://avatar", "copy", "old addresses"), before.toSet())
+        assertEquals(
+            listOf("save null", "upload", "save pubky://avatar", "copy pubky://avatar", "old addresses"),
+            before
+        )
     }
 
     // The real one, which opens the wallet by itself as an identity signs in.
@@ -12258,6 +12544,10 @@ class PubkyRepoTest : BaseUnitTest() {
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
             stubPubkyApp(mutableListOf())
+            holdOldAddresses()
+            val copies = mutableListOf<String?>()
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }
+                .thenAnswer { copies += it.getArgument<PubkyProfileData>(0).image }
             val uploading = Held()
             whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
                 uploading.started.complete(Unit)
@@ -12274,9 +12564,11 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(pubkyService, never()) { ensureDispatchSession(any()) }
 
             if (ending == "cancelled") creation.cancelAndJoin() else sut.signOut().getOrThrow()
-            runCurrent()
+            val endedAt = currentTime
+            wallet.join()
 
-            assertTrue(wallet.isCompleted)
+            assertEquals(endedAt, currentTime)
+            assertEquals(if (ending == "cancelled") listOf(null) else emptyList(), copies)
             uploading.release.complete(Unit)
             creation.join()
         }
@@ -12320,6 +12612,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `the wallet waits no longer for a new profile whose creation failed after its sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
+        holdOldAddresses()
         doAnswer { throw TestAppError("full disk") }.whenever(settingsStore).setPubkyProfileSetupPending(any())
         val before = sut.currentSignIn()
 
@@ -12330,6 +12623,13 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(wallet.isCompleted)
         verifyBlocking(pubkyService) { ensureDispatchSession("secret") }
+    }
+
+    /** The removal of the old payment addresses is still to do, and doesn't end. */
+    private fun holdOldAddresses() {
+        whenever(pubkyStore.data).thenReturn(MutableStateFlow(PubkyStoreData()))
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            .doSuspendableAnswer { awaitCancellation() }
     }
 
     @Test
@@ -12344,17 +12644,236 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever(pubkyService.signUp("secret", "test-homeserver", "test-code")).thenAnswer { session = "session" }
             val steps = mutableListOf<String>()
             stubPubkyApp(steps, failing)
+            val copies = mutableListOf<PubkyProfileData>()
+            val copied = CompletableDeferred<Unit>()
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                copies += it.getArgument<PubkyProfileData>(0)
+                copied.complete(Unit)
+                Unit
+            }
 
             val result = sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1))
             httpClient.close()
+            copied.await()
 
             assertTrue(result.isSuccess)
             assertEquals(listOf("save null", "upload"), steps)
             assertEquals(VALID_SELF_KEY, sut.publicKey.value)
             assertEquals("Test", sut.profile.value?.name)
             assertNull(sut.profile.value?.imageUrl)
+            assertEquals(listOf("Test" to null), copies.map { it.name to it.image })
             assertFalse(profileSetupPending.value)
             verifyBlocking(pubkyService, never()) { signOut() }
+        }
+    }
+
+    @Test
+    fun `a photo that fails leaves the copy of an edit made meanwhile`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val uploading = Held()
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+            uploading.started.complete(Unit)
+            uploading.release.await()
+            throw TestAppError("offline")
+        }
+        val firstCopy = Held()
+        val copies = mutableListOf<String>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            val name = it.getArgument<PubkyProfileData>(0).name
+            if (name == "First edit") {
+                firstCopy.started.complete(Unit)
+                firstCopy.release.await()
+                throw TestAppError("offline")
+            }
+            copies += name
+        }
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        uploading.started.await()
+
+        // Both edits are on pubky.app before either writes its copy.
+        val storing = listOf(Held(), Held())
+        var updates = 0
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            storing.getOrNull(updates++)?.release?.await()
+            Unit
+        }
+        val first = async { sut.saveProfile("First edit", "", emptyList(), emptyList(), null) }
+        runCurrent()
+        val second = async { sut.saveProfile("Second edit", "", emptyList(), listOf("vip"), null) }
+        runCurrent()
+        storing[0].release.complete(Unit)
+        firstCopy.started.await()
+        // The photo fails while the first edit's copy goes out, and the second edit waits for that one too.
+        uploading.release.complete(Unit)
+        runCurrent()
+        storing[1].release.complete(Unit)
+        runCurrent()
+        firstCopy.release.complete(Unit)
+
+        assertTrue(first.await().isSuccess && second.await().isSuccess && creation.await().isSuccess)
+        runCurrent()
+        assertEquals(listOf("Second edit"), copies)
+    }
+
+    @Test
+    fun `a photo that fails leaves any copy there but the one the profile was made from`() = test {
+        listOf(
+            "none",
+            "none, and saved on another phone since",
+            "none, which can't be read",
+            "an earlier profile's",
+            "the profile's own",
+            "the profile's own, and saved on another phone since",
+            "the profile's own, which can't be read",
+        ).forEachCase({ it }) { case ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            val uploading = Held()
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+                uploading.started.complete(Unit)
+                uploading.release.await()
+                throw TestAppError("offline")
+            }
+            val old = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+            var copy = old.takeIf { "none" !in case }
+            var isOffline = false
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer {
+                if (isOffline) throw TestAppError("offline")
+                copy
+            }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                copy = it.getArgument(0)
+                Unit
+            }
+            val wallet = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.startIfInUse()).thenAnswer { wallet.complete(Unit) }
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+            if ("own" in case) assertEquals(old.tags, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.tags)
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+                .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+            uploading.started.await()
+
+            if ("another phone" in case) copy = old.copy(tags = listOf("other"))
+            isOffline = "can't be read" in case
+            val copyBefore = copy
+            uploading.release.complete(Unit)
+            creation.await().getOrThrow()
+            // It opens once the copy without the photo is written, or isn't needed.
+            wallet.await()
+
+            val expected = when {
+                "another phone" in case -> listOf("other")
+                case == "an earlier profile's" -> listOf("old")
+                else -> emptyList()
+            }
+            assertEquals(if (isOffline) copyBefore?.tags else expected, copy?.tags)
+            // One that couldn't be read is looked at again by the next load.
+            isOffline = false
+            sut.loadProfile()
+            runCurrent()
+            assertEquals(expected, sut.profile.value?.tags)
+            assertEquals(expected, copy?.tags)
+        }
+    }
+
+    @Test
+    fun `a creation that ends late leaves the copy of a newer one still to come`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val uploads = listOf(Held(), Held())
+        var started = 0
+        fun create(): Deferred<Result<Unit>> {
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+                val upload = uploads[started++]
+                upload.started.complete(Unit)
+                upload.release.await()
+                throw TestAppError("offline")
+            }
+            return async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        }
+        val first = create()
+        uploads[0].started.await()
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val second = create()
+        uploads[1].started.await()
+
+        uploads[0].release.complete(Unit)
+        assertEquals(PubkyContactError.SignInChanged, first.await().exceptionOrNull())
+        runCurrent()
+
+        // An earlier profile's copy is still there while the newer one's photo goes out.
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(PubkyProfileData(name = "Test", bio = "", tags = listOf("old")))
+        sut.loadProfile()
+        assertEquals(emptyList(), sut.profile.value?.tags)
+
+        uploads[1].release.complete(Unit)
+        second.await().getOrThrow()
+    }
+
+    @Test
+    fun `an edit opened while a new profile's copy is missing keeps the tags another phone saved`() = test {
+        listOf(
+            "after the creation",
+            "after a load",
+            "after a load, with another load before the save",
+            "after a load beside the clean-up",
+            "after a load beside the clean-up, once the photo failed",
+        ).forEachCase({ it }) { opened ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever(pubkyStore.data).thenReturn(MutableStateFlow(PubkyStoreData()))
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")).copy(revision = "revision-1")
+            )
+            val other = PubkyProfileData(name = "Test", bio = "", tags = listOf("other"))
+            var copy: PubkyProfileData? = null
+            var isOffline = true
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                if (isOffline) throw TestAppError("offline")
+                copy = it.getArgument(0)
+                Unit
+            }
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.thenAnswer {
+                copy = other
+                throw TestAppError("offline")
+            }
+            val isCleaning = "clean-up" in opened
+            val cleaning = Held()
+            whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+                cleaning.started.complete(Unit)
+                if (isCleaning) cleaning.release.await()
+            }
+            val wallet = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.startIfInUse()).thenAnswer { wallet.complete(Unit) }
+            val photo = byteArrayOf(1).takeIf { "photo" in opened }
+            sut.createIdentity("Test", "", emptyList(), emptyList(), photo).getOrThrow()
+            // It opens once the creation is over.
+            if (isCleaning) cleaning.started.await() else wallet.await()
+
+            if (isCleaning) copy = other
+            if ("after a load" in opened) sut.loadProfile()
+            if (isCleaning) assertEquals(other.tags, sut.profile.value?.tags)
+            val form = sut.profileEditBase()
+            copy = other
+            if ("another load" in opened) sut.loadProfile()
+            isOffline = false
+            sut.saveProfile("Edited", "", emptyList(), form.profile?.tags.orEmpty(), null, form).getOrThrow()
+            runCurrent()
+            cleaning.release.complete(Unit)
+
+            assertEquals("Edited" to listOf("other"), copy?.run { name to tags })
+            assertEquals("Edited" to listOf("other"), sut.profile.value?.run { name to tags })
         }
     }
 
@@ -13575,7 +14094,7 @@ class PubkyRepoTest : BaseUnitTest() {
                 profile = SdkPubkyProfile(
                     name = update.name ?: known?.name.orEmpty(),
                     bio = update.bio ?: known?.bio,
-                    image = update.image ?: known?.image,
+                    image = (update.image ?: known?.image)?.ifEmpty { null },
                     links = update.links ?: known?.links,
                     status = null,
                 ),

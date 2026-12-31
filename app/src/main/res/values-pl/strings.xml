@@ -1999,7 +1999,6 @@
     <string name="subscriptions__phone_paused_use">Użyj tego telefonu</string>
     <string name="subscriptions__review_and_subscribe">Przejrzyj i subskrybuj</string>
     <string name="subscriptions__subscription">Subskrypcja</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Przesuń, aby subskrybować i zapłacić</string>
     <string name="wallet__activity_details_unavailable">Szczegóły transakcji niedostępne.</string>
     <string name="wallet__lnurl_pay__error_max__description">Kwota przekracza maksimum tej faktury.</string>
     <string name="wallet__lnurl_pay__error_max__title">Kwota zbyt wysoka</string>

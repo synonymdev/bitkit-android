@@ -523,7 +523,8 @@ class PublicPaykitRepo @Inject constructor(
         val settings = settingsStore.data.first()
         val stored = settings.publicPaykitBolt11.takeIf {
             it.isNotBlank() && settings.publicPaykitBolt11PaymentHash.isNotBlank() &&
-                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis && hasLightningRouteHints(it) &&
+                clock.nowMs() < settings.publicPaykitBolt11ExpiresAtMillis &&
+                canBePaid(it, settings.publicPaykitBolt11PaymentHash) &&
                 !(inputs.isSparkExiting && lightningRepo.isSparkInvoice(it, settings.publicPaykitBolt11PaymentHash))
         }
         if (!inputs.canReceive) {
@@ -553,6 +554,10 @@ class PublicPaykitRepo @Inject constructor(
         return null
     }
 
+    // The node's private channels can't be found without a route hint. Spark's invoice needs none.
+    private suspend fun canBePaid(bolt11: String, paymentHash: String): Boolean =
+        hasLightningRouteHints(bolt11) || lightningRepo.isSparkInvoice(bolt11, paymentHash)
+
     private suspend fun makePublicBolt11(): Pair<String?, Boolean> {
         val generation = bolt11Generation.get()
         val bolt11 = onNode {
@@ -566,7 +571,8 @@ class PublicPaykitRepo @Inject constructor(
         val invoice = requireNotNull((coreService.decode(bolt11) as? Scanner.Lightning)?.invoice) {
             "Invalid public invoice"
         }
-        if (!hasLightningRouteHints(bolt11)) {
+        val paymentHash = invoice.paymentHash.toHex()
+        if (!canBePaid(bolt11, paymentHash)) {
             // Right after a channel opens its route hints may not be known yet, so a later pass tries again.
             clearPublicBolt11()
             requestSync()
@@ -580,7 +586,7 @@ class PublicPaykitRepo @Inject constructor(
             if (!isCurrent) return@update it
             it.copy(
                 publicPaykitBolt11 = bolt11,
-                publicPaykitBolt11PaymentHash = invoice.paymentHash.toHex(),
+                publicPaykitBolt11PaymentHash = paymentHash,
                 publicPaykitBolt11ExpiresAtMillis = expiresAtMillis,
             )
         }

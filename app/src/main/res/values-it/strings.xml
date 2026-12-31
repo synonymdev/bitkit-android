@@ -1998,7 +1998,6 @@
     <string name="subscriptions__phone_paused_use">Usa questo telefono</string>
     <string name="subscriptions__review_and_subscribe">Controlla e Abbonati</string>
     <string name="subscriptions__subscription">Abbonamento</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Scorri Per Abbonarti e Pagare</string>
     <string name="wallet__activity_details_unavailable">Dettagli della transazione non disponibili.</string>
     <string name="wallet__lnurl_pay__error_max__description">L\'importo supera il massimo di questa fattura.</string>
     <string name="wallet__lnurl_pay__error_max__title">Importo Troppo Alto</string>

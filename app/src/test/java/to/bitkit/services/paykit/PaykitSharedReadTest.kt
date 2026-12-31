@@ -110,7 +110,9 @@ class PaykitSharedReadTest : BaseUnitTest() {
         assertEquals(2, reads)
 
         listOf(both, first, second).forEach { it.forget() }
+        assertFalse(both.hasBegun)
         first.of(wallet)
+        assertTrue(both.hasBegun)
         assertTrue(first.wasRead)
         assertFalse(second.wasRead)
     }

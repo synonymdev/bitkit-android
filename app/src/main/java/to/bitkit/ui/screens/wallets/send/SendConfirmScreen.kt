@@ -399,8 +399,10 @@ internal fun SendConfirmContent(
             SendContactTopBar(
                 titleText = when {
                     isPreparing -> stringResource(R.string.wallet__payment_request)
-                    uiState.isInitialSubscriptionPayment -> stringResource(R.string.subscriptions__review_and_subscribe)
-                    uiState.isSubscriptionPayment -> stringResource(R.string.subscriptions__subscription)
+                    // The user has subscribed by the time a first payment is reviewed.
+                    uiState.isInitialSubscriptionPayment || uiState.isSubscriptionPayment ->
+                        stringResource(R.string.subscriptions__subscription)
+
                     uiState.isPaymentRequest -> stringResource(R.string.wallet__payment_request)
                     isLnurlPay -> stringResource(R.string.wallet__lnurl_p_title)
                     else -> stringResource(R.string.wallet__send_review)
@@ -647,13 +649,7 @@ private fun ContentRunning(
         // A drag that began on one send never ends on the next
         key(uiState.session) {
             SwipeToConfirm(
-                text = stringResource(
-                    if (!isPreparing && uiState.isInitialSubscriptionPayment) {
-                        R.string.subscriptions__swipe_to_subscribe_and_pay
-                    } else {
-                        R.string.wallet__send_swipe
-                    }
-                ),
+                text = stringResource(R.string.wallet__send_swipe),
                 color = accentColor,
                 // an onchain refresh can lower a max amount, so the amount is not final until it settles
                 // Its fee waits for the first Savings sync, so there is nothing to approve yet

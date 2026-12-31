@@ -1039,6 +1039,71 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a ready channel settles its transfer and reads the balances then and again shortly after`() = test {
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        emitNodeEvent(
+            Event.ChannelReady(
+                channelId = "channelId",
+                userChannelId = "userChannelId",
+                counterpartyNodeId = null,
+                fundingTxo = null,
+            )
+        )
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+
+        advanceTimeBy(5.seconds)
+        runCurrent()
+
+        verify(transferRepo, times(2)).syncTransferStates()
+        verify(walletRepo, times(2)).syncBalances()
+    }
+
+    @Test
+    fun `the first usable channel settles its transfer and reads the balances once`() = test {
+        val channel = justStartedChannel(sats = 1_000u, isUsable = false)
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true, isOutbound = true))) }
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+    }
+
+    @Test
+    fun `a usable channel is still read after the read before it was cancelled`() = test {
+        val channel = justStartedChannel(sats = 1_000u, isUsable = false)
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        var isCancelled = true
+        // As a wallet reset does to a read under way.
+        whenever { walletRepo.syncBalances() }.doSuspendableAnswer {
+            if (isCancelled) throw CancellationException()
+        }
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+        isCancelled = false
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+    }
+
+    @Test
     fun `onUsbDeviceAttached forwards to the hardware wallet repo`() = test {
         sut.onUsbDeviceAttached()
 
@@ -5520,6 +5585,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             QuickPayCompletionOutcome(
                 kind = QuickPayCompletionKind.SETTLED_SUCCESS,
                 invoicePaymentHash = paymentHash,
+            ),
+        )
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
+            .thenReturn(Result.success(activity))
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 10_000uL,
+            ),
+        )
+        advanceUntilIdle()
+
+        verify(pendingPaymentRepo).resolve(
+            PendingPaymentResolution.Success(
+                paymentHash = paymentHash,
+                amountWithFeeSats = 510L,
+            ),
+        )
+        verify(quickPayRepo).signalCompletion(
+            paymentId = "payment_id",
+            paymentHash = paymentHash,
+            success = true,
+            feePaidMsat = 10_000uL,
+            failureReason = null,
+        )
+    }
+
+    @Test
+    fun `a QuickPay payment that isn't counted still shows its fee once it succeeds`() = test {
+        val paymentHash = "pending_quickpay_hash"
+        val activityV1 = mock<LightningActivity> {
+            on { value } doReturn 500u
+            on { fee } doReturn 0u
+        }
+        val activity = mock<BitkitActivity.Lightning> { on { v1 } doReturn activityV1 }
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+        whenever(pendingPaymentRepo.isActive(paymentHash)).thenReturn(false)
+        whenever {
+            quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+        }.thenReturn(
+            QuickPayCompletionOutcome(
+                requestId = "request",
             ),
         )
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
@@ -17285,6 +17396,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(if (isOpen) emptyList() else listOf("PaymentFailedToast"), told, "Open: $isOpen")
         }
+    }
+
+    @Test
+    fun `an earlier failure of its invoice leaves the QuickPay that Send shows as it is`() = test {
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
+        val shown = QuickPayCompletionOutcome(requestId = assertNotNull(sut.quickPayData.value).id)
+        // Before QuickPay reserved the invoice, and that of a screen which another one replaced.
+        val hasNoId = QuickPayCompletionOutcome.None
+        val isReplaced = QuickPayCompletionOutcome(requestId = "closed")
+        val endedReplaced = isReplaced.copy(
+            kind = QuickPayCompletionKind.SETTLED_FAILURE,
+            invoicePaymentHash = "01",
+        )
+
+        val outcomes = listOf(shown, hasNoId, isReplaced, endedReplaced).map { it to false }
+        for ((ignored, isPending) in outcomes + (shown to true) + (isReplaced to true)) {
+            whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+                .thenReturn(ignored)
+            whenever(pendingPaymentRepo.isPending("01")).thenReturn(isPending)
+            sut.sendEffect.test {
+                emitNodeEvent(failed("01"))
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+        }
+        assertEquals(emptyList(), told)
+        verify(pendingPaymentRepo, never()).resolve(any())
     }
 
     /** A Lightning send, of an invoice or of a link with a fixed amount. */

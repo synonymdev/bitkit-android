@@ -362,7 +362,7 @@ class PaykitLegacyImport @Inject constructor(
             if (!isTakenOver || isMissing && !isOver) return false
         } else {
             // It can have been done by the wallet's other phone, whose backup came while a list waited.
-            endWait(open)
+            endWait(open, isDoneBefore = true)
             findReceiptedPayments(identity, open)
         }
         blockedOpen = open
@@ -370,11 +370,12 @@ class PaykitLegacyImport @Inject constructor(
         return true
     }
 
-    // The payments are in, or no later try brings any, for which the request lists may have waited.
-    private fun endWait(open: Long, isIn: Boolean = true) {
+    // The payments are in, or no later try brings any, for which the request lists may have waited. An import that was
+    // done before changes nothing in the wallet, so at a later launch the lists go by what they just read of it.
+    private fun endWait(open: Long, isIn: Boolean = true, isDoneBefore: Boolean = false) {
         if (open == (if (isIn) blockedOpen else unreadableOpen)) return
         if (isIn) blockedOpen = open else unreadableOpen = open
-        requests.get().notifyChanged()
+        if (isDoneBefore) requests.get().reloadNow() else requests.get().notifyChanged()
     }
 
     // What the homeserver holds, else what it held when it was [lastRead], else the backup's copy. That one is older,

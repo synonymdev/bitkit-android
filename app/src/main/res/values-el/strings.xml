@@ -1990,7 +1990,6 @@
     <string name="subscriptions__phone_paused_use">Χρήση αυτού του τηλεφώνου</string>
     <string name="subscriptions__review_and_subscribe">Έλεγχος και εγγραφή</string>
     <string name="subscriptions__subscription">Συνδρομή</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Σύρε για εγγραφή και πληρωμή</string>
     <string name="wallet__activity_details_unavailable">Οι λεπτομέρειες συναλλαγής δεν είναι διαθέσιμες.</string>
     <string name="wallet__activity_pending_nav_title">Πληρωμή σε εκκρεμότητα</string>
     <string name="wallet__lnurl_pay__error_max__description">Το ποσό υπερβαίνει το μέγιστο αυτού του τιμολογίου.</string>

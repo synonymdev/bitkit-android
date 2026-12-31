@@ -378,6 +378,27 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun `a subscription whose cancel isn't recorded reads pending, also once its paid period ended`() {
+        val canceled = canceledWithPaidThrough().copy(isCancelUnrecorded = true)
+
+        for (at in listOf(now, paidThrough)) {
+            assertEquals(R.string.subscriptions__pending, canceled.statusRes(at), "$at")
+            assertEquals(R.string.subscriptions__pending to null, canceled.rowSubtitleSpec(at), "$at")
+            assertFalse(canceled.shouldShowTiming(at), "$at")
+        }
+    }
+
+    @Test
+    fun `an unrecorded cancel reads pending also for an unsupported frequency`() {
+        val canceled = canceledWithPaidThrough().copy(
+            recurrence = subscription(RecurrenceUnit.HOUR).recurrence,
+            isCancelUnrecorded = true,
+        )
+
+        assertEquals(R.string.subscriptions__pending to null, canceled.rowSubtitleSpec(now))
+    }
+
+    @Test
     fun `active and ended subscriptions keep their status and timing`() {
         val active = subscription(RecurrenceUnit.MONTH)
         val fixedEnd = active.copy(

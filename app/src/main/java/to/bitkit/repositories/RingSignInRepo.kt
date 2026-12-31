@@ -466,6 +466,8 @@ class RingSignInRepo @Inject constructor(
             RingApproval.UNKNOWN -> throw RingApprovalUnanswered
             null -> return null
         }
+        // Ring approved this one, whatever an earlier sign-in left to decide, unless that is about one still there.
+        if (!pubkyRepo.hasIdentity()) settingsStore.setRingSignInUndecided(false)
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
         pubkyRepo.completeRingAdoption()
         paykitWalletService.startIfInUse()

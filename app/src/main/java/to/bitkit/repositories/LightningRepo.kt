@@ -2106,9 +2106,8 @@ class LightningRepo @Inject constructor(
     private fun canChannelsReceive(
         amountSats: ULong?,
         isContactEndpoint: Boolean,
-        // A contact endpoint is kept for weeks, so it goes by what the channels hold now, not at the last sync.
-        channels: List<ChannelDetails> =
-            if (isContactEndpoint) getChannels().orEmpty() else _lightningState.value.channels,
+        // Goes by what the channels hold now, not at the last sync: a payment brings inbound with no channel event.
+        channels: List<ChannelDetails> = getChannels().orEmpty(),
     ): Boolean {
         val readyChannels = channels.filter { it.isChannelReady }
         val neededSats = amountSats?.takeIf { it > 0uL } ?: AMOUNTLESS_NODE_INBOUND_SATS.takeIf { isContactEndpoint }
@@ -2985,6 +2984,10 @@ class LightningRepo @Inject constructor(
         isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED ||
             // Asked last, as Spark can take the payment over while the node is asked.
             if (isOfSpark) sparkRepo.isToldPaid(paymentHash) else isSparkSend(paymentHash)
+
+    /** The success of the send of [paymentHash] if Spark told it as paid in this launch, also before its list does. */
+    fun toldSparkSuccess(paymentHash: String): Event.PaymentSuccessful? =
+        sparkRepo.toldSuccess(paymentHash) as? Event.PaymentSuccessful
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()

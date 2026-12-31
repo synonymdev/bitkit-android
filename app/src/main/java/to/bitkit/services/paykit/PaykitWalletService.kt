@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -70,6 +71,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import org.lightningdevkit.ldknode.Event
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
@@ -2163,11 +2165,11 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // What the lists read before the sign-in lacks what only the identity knows, and no request was presented then.
-    // What couldn't be sent without the session goes out now.
+    // What the lists showed before the sign-in lacks what only the identity knows, and no request was presented then.
+    // The wallet itself lists the same. What couldn't be sent without the session goes out now.
     private suspend fun followSignIn() {
         awaitSignIn()
-        requests.get().notifyChanged()
+        requests.get().reloadNow()
         sendQueued()
     }
 
@@ -2217,7 +2219,7 @@ class PaykitWalletService @Inject constructor(
 
     /** The contacts, and everyone blocked, on the Dispatch allow list. */
     suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
-        whileOpen { allowList(openWallet()).toPeers() }
+        whileOpen { allowList(openWallet()) }.also { requests.get().onBlocksFetched(it.deny) }.toPeers()
     }
 
     /**
@@ -3286,7 +3288,8 @@ class PaykitWalletService @Inject constructor(
         // Open lists and allowance screens drop what the closed wallet showed, unless the same store opens again.
         if (!opensAgain) requests.get().onStoreReplaced()
         // No backup waits for a wallet that stays closed. The one of an app that leaves goes by its last read.
-        if (!opensAgain && !leaves) storeBackups.forgetReads()
+        val forgetsReads = !opensAgain && !leaves
+        if (forgetsReads) storeBackups.forgetReads()
         requests.get().onReset()
         allowances.get().reload(keepsEntries = opensAgain)
         val hasLeft = wallet != null && runSuspendCatching { closeWallet(wallet, leaves) }
@@ -3300,6 +3303,8 @@ class PaykitWalletService @Inject constructor(
         if (!opensAgain) pushRegistration.get().forgetRegistration()
         // A payment can have left a read behind, which notes what it brought: soon over, as the wallet answers no more.
         requests.get().awaitReadToPay()
+        // A read waited for here can have ended only now.
+        if (forgetsReads) storeBackups.forgetReads()
         endingWallet = null
         return hasLeft
     }
@@ -3892,6 +3897,14 @@ class PaykitWalletService @Inject constructor(
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
                     besideFeed(wallet, "send what waits for contacts") { flush(wallet) }
+                }
+            }
+            // A request's proof can have been read before its payment was recorded, and the next read can be a
+            // while off. Payments that come during a read share the next one.
+            launch {
+                besideFeed(wallet, "follow received payments") {
+                    lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentReceived>()
+                        .collect { feedReads.trySend(Unit) }
                 }
             }
             awaitSignIn()

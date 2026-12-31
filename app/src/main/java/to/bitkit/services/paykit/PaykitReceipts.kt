@@ -126,9 +126,9 @@ class PaykitReceipts internal constructor(
     fun sent(): List<PaykitReceipt> = sent(synchronized(lock) { file.load() })
 
     /**
-     * Adds a backup's [payments], and the [receipts] its requests came with. A receipt or payment this wallet has
-     * already keeps its own, except that an unknown one is sent once a backup knows its message
-     * or all of its payments as sent.
+     * Adds a backup's [payments], and the [receipts] its requests came with. What a backup says was sent stays so,
+     * whatever a receipt here says, and an unknown one is sent once a backup knows its message or all of its payments
+     * as sent.
      * The file goes next to the Paykit store, so this throws until the wallet has been opened.
      */
     fun restore(payments: List<String>, receipts: List<PaykitReceipt> = emptyList()) = change { here ->
@@ -143,12 +143,9 @@ class PaykitReceipts internal constructor(
             if (receipt.status != PaykitReceiptStatus.UNKNOWN || !wasSent) return@map receipt
             receipt.copy(status = PaykitReceiptStatus.SENT)
         }
-        // A payment listed as sent stays so beside a receipt that it paid in part and that isn't known as sent.
-        val shown = all.filter {
-            it.status == PaykitReceiptStatus.SENT ||
-                it.status != PaykitReceiptStatus.UNKNOWN && restored.containsAll(it.payments)
-        }
-        val rest = restored - shown.flatMapTo(mutableSetOf()) { it.payments }
+        // What a backup says was sent stays so, whatever a receipt here says.
+        val sent = all.filter { it.status == PaykitReceiptStatus.SENT }.flatMapTo(mutableSetOf()) { it.payments }
+        val rest = restored.filter { it !in sent }.distinct()
         if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }
 

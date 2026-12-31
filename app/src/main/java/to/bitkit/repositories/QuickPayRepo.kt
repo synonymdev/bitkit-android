@@ -291,9 +291,15 @@ class QuickPayRepo @Inject constructor(
         failureReason: PaymentFailureReason? = null,
     ): QuickPayCompletionOutcome = withContext(ioDispatcher) {
         val keys = listOfNotNull(paymentId, paymentHash).filter { it.isNotBlank() }
-        val hasRecord = keys.any { spend.matching(it) != null }
-        val rows = if (!success && hasRecord) loadPaymentRows() else null
+        val failed = if (success) null else mutex.withLock { openPaymentLocked(keys) }
+        val rows = failed?.let { loadPaymentRows() }
         mutex.withLock {
+            // It can end while the payments are read, and its failure says nothing of the next payment of its invoice.
+            if (!success && openPaymentLocked(keys) != failed) {
+                return@withLock QuickPayCompletionOutcome(
+                    requestId = keys.firstNotNullOfOrNull { opsByKey[it] }?.requestId,
+                )
+            }
             signalCompletionLocked(
                 paymentId = paymentId,
                 paymentHash = paymentHash,
@@ -303,6 +309,12 @@ class QuickPayRepo @Inject constructor(
                 rows = rows,
             )
         }
+    }
+
+    /** The reservation of the payment that is open under one of [keys], and whether that went out. */
+    private suspend fun openPaymentLocked(keys: List<String>): Pair<String, Boolean>? {
+        val record = keys.firstNotNullOfOrNull { spend.matching(it) } ?: return null
+        return record.id to (opsByKey[record.invoicePaymentHash]?.dispatched != false)
     }
 
     internal suspend fun reconcileAgainstLdk() {
@@ -410,15 +422,8 @@ class QuickPayRepo @Inject constructor(
         op.requestId = session.requestId
         op.sessionId = session.id
         when {
-            op.emitted -> emitToSession(
-                session.id,
-                QuickPaySessionEvent.Pending(
-                    paymentHash = op.invoiceHash,
-                    amount = op.displaySats.toLong(),
-                    paymentRequest = op.paymentRequest,
-                ),
-            )
-            op.job?.isActive != true -> emitPendingLocked(op)
+            op.emitted -> emitToSession(session.id, toldSuccessOf(op) ?: pendingOf(op))
+            op.job?.isActive != true -> emitSentOrPendingLocked(op)
         }
     }
 
@@ -472,6 +477,11 @@ class QuickPayRepo @Inject constructor(
                 return PreparePayResult.REJECTED
             }
         }
+        // An earlier payment of the invoice went through, which Spark's list can still lack.
+        if (lightningRepo.toldSparkSuccess(invoiceHash) != null) {
+            emitToSession(session.id, QuickPaySessionEvent.Error(QuickPayAlreadyPaidError(), invoice.bolt11))
+            return PreparePayResult.REJECTED
+        }
         val keepHashes = opsByKey.values.map { it.invoiceHash }.toSet()
         val reservation = spend.reserve(invoiceHash, prepared.amountCents, prepared.capCents, keepHashes)
         if (reservation == null) {
@@ -500,20 +510,25 @@ class QuickPayRepo @Inject constructor(
     }
 
     private suspend fun settleRecovered(invoiceHash: String) {
+        // A recovered payment has no job here. One that has is a new payment of the invoice, made since that one ended.
+        val op = mutex.withLock { opsByKey[invoiceHash]?.takeIf { it.job == null } } ?: return
         val rows = loadPaymentRows()
         mutex.withLock {
-            val op = opsByKey[invoiceHash] ?: return@withLock
+            // It can end while the payments are read, and they say nothing of the next payment of its invoice.
+            if (opsByKey[invoiceHash] !== op) return@withLock
             val record = spend.matching(invoiceHash) ?: run {
-                emitPendingLocked(op)
+                emitSentOrPendingLocked(op)
                 return@withLock
             }
-            val match = rows?.let { pickLedgerMatch(record, it) }
+            val match = settlingRow(record, rows)
+            val feePaidMsat = match?.feePaidMsat
             when (match?.status) {
                 QuickPayReconcileRow.Status.SUCCEEDED -> {
                     signalCompletionLocked(
                         paymentId = record.paymentId,
                         paymentHash = invoiceHash,
                         success = true,
+                        feePaidMsat = feePaidMsat,
                     )
                 }
                 QuickPayReconcileRow.Status.FAILED -> {
@@ -524,10 +539,10 @@ class QuickPayRepo @Inject constructor(
                         rows = rows,
                     )
                     if (outcome.kind == QuickPayCompletionKind.NONE) {
-                        emitPendingLocked(op)
+                        emitSentOrPendingLocked(op)
                     }
                 }
-                else -> emitPendingLocked(op)
+                else -> emitSentOrPendingLocked(op)
             }
         }
     }
@@ -639,7 +654,7 @@ class QuickPayRepo @Inject constructor(
             op.settled.await()
         }
         mutex.withLock {
-            if (opsByKey[op.invoiceHash] === op) emitPendingLocked(op)
+            if (opsByKey[op.invoiceHash] === op) emitSentOrPendingLocked(op)
         }
     }
 
@@ -715,6 +730,8 @@ class QuickPayRepo @Inject constructor(
             QuickPayDispatchClass.DUPLICATE_PAYMENT,
             QuickPayDispatchClass.AMBIGUOUS,
             -> {
+                // The node refuses a repeat before anything leaves, so a success from here on is another send's.
+                if (kind == QuickPayDispatchClass.DUPLICATE_PAYMENT) mutex.withLock { op.refusedAsDuplicate = true }
                 val rows = loadPaymentRows()
                 val isEarlierSendTracked = mutex.withLock {
                     if (isSupersededLocked(op)) return@withLock false
@@ -794,7 +811,7 @@ class QuickPayRepo @Inject constructor(
             }
             // Refused for an earlier send of the invoice, which may have been paid since. A failed row proves nothing,
             // as the refusal can be for a retry of it still in flight, so anything else is tracked as pending.
-            if (rows != null && isEarlierSendPaid(invoiceHash, rows)) {
+            if (isEarlierSendPaid(invoiceHash, rows)) {
                 emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
                 removeOpLocked(op)
                 return false
@@ -804,20 +821,21 @@ class QuickPayRepo @Inject constructor(
             return true
         }
         val record = spend.matching(invoiceHash)
-        val applied = if (record != null && rows != null) {
-            applyAmbiguousLookupLocked(record, rows, duplicate)
+        val match = record?.let { settlingRow(it, rows) }
+        val applied = if (record != null && match != null) {
+            applyAmbiguousLookupLocked(record, match, duplicate)
         } else {
             AmbiguousApply.UNCHANGED
         }
         val remaining = spend.matching(invoiceHash)
         if (remaining != null) {
             op?.dispatched = true
-            op?.let { emitPendingLocked(it) }
+            op?.let { emitSentOrPendingLocked(it) }
             return false
         }
         if (op == null) return false
         when (applied) {
-            AmbiguousApply.SUCCEEDED -> emitSuccessLocked(op, feePaidMsat = null)
+            AmbiguousApply.SUCCEEDED -> emitSuccessLocked(op, feePaidMsat = match?.feePaidMsat)
             AmbiguousApply.ALREADY_PAID -> emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
             AmbiguousApply.FAILED,
             AmbiguousApply.UNCHANGED,
@@ -844,10 +862,12 @@ class QuickPayRepo @Inject constructor(
         if (pendingPaymentRepo.isPending(invoiceHash)) pendingPaymentRepo.resolve(resolution)
     }
 
-    private fun isEarlierSendPaid(invoiceHash: String, rows: List<QuickPayReconcileRow>): Boolean = rows.any {
-        it.isOutboundBolt11 && it.status == QuickPayReconcileRow.Status.SUCCEEDED &&
-            it.invoicePaymentHash.equals(invoiceHash, ignoreCase = true)
-    }
+    // Spark tells a send as paid before its list, and so [rows], does.
+    private fun isEarlierSendPaid(invoiceHash: String, rows: List<QuickPayReconcileRow>?): Boolean =
+        lightningRepo.toldSparkSuccess(invoiceHash) != null || rows.orEmpty().any {
+            it.isOutboundBolt11 && it.status == QuickPayReconcileRow.Status.SUCCEEDED &&
+                it.invoicePaymentHash.equals(invoiceHash, ignoreCase = true)
+        }
 
     private suspend fun detachSession(sessionId: String) {
         mutex.withLock {
@@ -881,11 +901,11 @@ class QuickPayRepo @Inject constructor(
         val record = ledger.records[index]
         if (unsentRefunds[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
         val op = opsByKey[record.invoicePaymentHash] ?: record.paymentId?.let { opsByKey[it] }
-        if (!success && isFailureContradictedByLdk(record, rows)) {
-            return QuickPayCompletionOutcome.None
+        if (!success && isFailureContradicted(record, rows)) {
+            return QuickPayCompletionOutcome(requestId = op?.requestId)
         }
         if (!success && !isAttributedFailure(record, op, paymentId, paymentHash)) {
-            return QuickPayCompletionOutcome.None
+            return QuickPayCompletionOutcome(requestId = op?.requestId)
         }
         if (success && op != null && !op.dispatched) {
             // QuickPay sent nothing yet, so the success is an earlier send's: the invoice is paid, and not by QuickPay.
@@ -895,9 +915,13 @@ class QuickPayRepo @Inject constructor(
             return QuickPayCompletionOutcome.None
         }
 
-        spend.settle(keys, success)
+        // Another send's payment doesn't count against the limit, while the screen still shows how it ended.
+        val isUncounted = success && op?.refusedAsDuplicate == true
+        if (isUncounted) spend.release(record.invoicePaymentHash) else spend.settle(keys, success)
 
-        val kind = if (success) {
+        val kind = if (isUncounted) {
+            QuickPayCompletionKind.NONE
+        } else if (success) {
             QuickPayCompletionKind.SETTLED_SUCCESS
         } else {
             QuickPayCompletionKind.SETTLED_FAILURE
@@ -927,14 +951,30 @@ class QuickPayRepo @Inject constructor(
         )
     }
 
-    private fun isFailureContradictedByLdk(
+    /**
+     * The payment that settles [record], as paid once Spark told so and else as [rows] have it. Asked after [rows] were
+     * read, as they can still show only an earlier try that failed.
+     */
+    private fun settlingRow(record: QuickPayLedgerRecord, rows: List<QuickPayReconcileRow>?): QuickPayReconcileRow? {
+        val paid = lightningRepo.toldSparkSuccess(record.invoicePaymentHash)
+            ?: return rows?.let { pickLedgerMatch(record, it) }
+        return QuickPayReconcileRow(
+            paymentId = record.invoicePaymentHash,
+            invoicePaymentHash = record.invoicePaymentHash,
+            isOutboundBolt11 = true,
+            status = QuickPayReconcileRow.Status.SUCCEEDED,
+            feePaidMsat = paid.feePaidMsat,
+        )
+    }
+
+    private fun isFailureContradicted(
         record: QuickPayLedgerRecord,
         rows: List<QuickPayReconcileRow>?,
     ): Boolean {
         // ldk-node keys outbound bolt11 payments by invoice hash, so a delayed failure event from an
         // older same-hash attempt is indistinguishable by payload. Trust the current LDK row instead:
         // if it is pending or succeeded, this failure signal is stale and must not settle the record.
-        val match = rows?.let { pickLedgerMatch(record, it) } ?: return false
+        val match = settlingRow(record, rows) ?: return false
         return match.status != QuickPayReconcileRow.Status.FAILED
     }
 
@@ -962,10 +1002,9 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun applyAmbiguousLookupLocked(
         record: QuickPayLedgerRecord,
-        rows: List<QuickPayReconcileRow>,
+        match: QuickPayReconcileRow,
         duplicate: Boolean,
     ): AmbiguousApply {
-        val match = pickLedgerMatch(record, rows) ?: return AmbiguousApply.UNCHANGED
         return when (match.status) {
             QuickPayReconcileRow.Status.PENDING -> AmbiguousApply.UNCHANGED
             QuickPayReconcileRow.Status.SUCCEEDED -> {
@@ -1003,7 +1042,13 @@ class QuickPayRepo @Inject constructor(
         val live = opsByKey.values.map { it.invoiceHash }.toSet()
         val unsent = unsentRefunds.values.map { it.reservation }.toSet()
         spend.applyReconcile(rows, live, unsent) { record, match ->
-            isAttributedFailure(record, opsByKey[record.invoicePaymentHash], match.paymentId, match.invoicePaymentHash)
+            !isFailureContradicted(record, rows) &&
+                isAttributedFailure(
+                    record,
+                    opsByKey[record.invoicePaymentHash],
+                    match.paymentId,
+                    match.invoicePaymentHash,
+                )
         }
     }
 
@@ -1049,23 +1094,33 @@ class QuickPayRepo @Inject constructor(
         val sessionId = op.sessionId ?: return
         op.emitted = true
         pendingPaymentRepo.track(op.invoiceHash)
-        emitToSession(
-            sessionId,
-            QuickPaySessionEvent.Pending(
-                paymentHash = op.invoiceHash,
-                amount = op.displaySats.toLong(),
-                paymentRequest = op.paymentRequest,
-            ),
-        )
+        emitToSession(sessionId, pendingOf(op))
         op.settled.complete(Unit)
     }
 
+    // Only shows it: what settles the payment is its event, which can still wait for its turn.
+    private fun emitSentOrPendingLocked(op: InFlightOp) {
+        val paid = lightningRepo.toldSparkSuccess(op.invoiceHash)
+        if (paid == null || op.emitted) emitPendingLocked(op) else emitSuccessLocked(op, paid.feePaidMsat)
+    }
+
+    private fun pendingOf(op: InFlightOp) = QuickPaySessionEvent.Pending(
+        paymentHash = op.invoiceHash,
+        amount = op.displaySats.toLong(),
+        paymentRequest = op.paymentRequest,
+    )
+
+    /** What [op] shows once Spark told it as paid, null until then. */
+    private fun toldSuccessOf(op: InFlightOp): QuickPaySessionEvent.Success? =
+        lightningRepo.toldSparkSuccess(op.invoiceHash)?.let { successOf(op, it.feePaidMsat) }
+
+    private fun successOf(op: InFlightOp, feePaidMsat: ULong?) = QuickPaySessionEvent.Success(
+        paymentHash = op.invoiceHash,
+        amountWithFee = (op.displaySats.safe() + msatFloorOf(feePaidMsat ?: 0u).safe()).toLong(),
+    )
+
     private fun emitSuccessLocked(op: InFlightOp, feePaidMsat: ULong?): Boolean {
-        val feeSats = msatFloorOf(feePaidMsat ?: 0u)
-        val success = QuickPaySessionEvent.Success(
-            paymentHash = op.invoiceHash,
-            amountWithFee = (op.displaySats.safe() + feeSats.safe()).toLong(),
-        )
+        val success = successOf(op, feePaidMsat)
         op.outcome = success
         if (op.emitted) {
             op.settled.complete(Unit)
@@ -1158,6 +1213,7 @@ class QuickPayRepo @Inject constructor(
         var job: Job?,
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
+        var refusedAsDuplicate: Boolean = false,
         var emitted: Boolean = false,
         var outcome: QuickPaySessionEvent? = null,
         val settled: CompletableDeferred<Unit> = CompletableDeferred(),
@@ -1295,10 +1351,16 @@ data class QuickPayCompletionOutcome(
     val kind: QuickPayCompletionKind = QuickPayCompletionKind.NONE,
     val invoicePaymentHash: String? = null,
     val sessionNotified: Boolean = false,
-    /** The request that the payment belongs to, if it's known here. */
+    /** The request that the payment belongs to, if it's known here. See [isOfEarlierPayment]. */
     val requestId: String? = null,
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE
+
+    /** Whether QuickPay's screen shows how the payment ended, also when it isn't counted against the limit. */
+    val isShownByQuickPay: Boolean get() = wasQuickPay || requestId != null
+
+    /** Whether the failure was an earlier payment's of the invoice, which the payment of [requestId] still pays. */
+    val isOfEarlierPayment: Boolean get() = !wasQuickPay && requestId != null
 
     companion object {
         val None = QuickPayCompletionOutcome()
@@ -1351,6 +1413,8 @@ data class QuickPayReconcileRow(
     val invoicePaymentHash: String,
     val isOutboundBolt11: Boolean,
     val status: Status,
+    /** What it cost, where the one that tells of it knows. */
+    val feePaidMsat: ULong? = null,
 ) {
     enum class Status { SUCCEEDED, FAILED, PENDING }
 

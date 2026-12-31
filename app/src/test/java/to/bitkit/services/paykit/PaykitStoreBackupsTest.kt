@@ -232,7 +232,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         uploading.complete(Unit)
         upload.join()
         removal.join()
-        sut.upload()
+        assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
 
         assertEquals(listOf("saved", "removed"), order)
     }
@@ -265,10 +265,11 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `no wallet read to its end uploads nothing`() = test {
-        sut.upload()
+    fun `no wallet read to its end uploads nothing and says so`() = test {
+        assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
         sut.onRead(wallet(), report(4uL, more = true))
-        sut.upload()
+        assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
+        assertFalse(sut.isReady.value)
 
         verifyBlocking(remote, never()) { save(any(), any()) }
     }
@@ -307,9 +308,11 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL))
 
+        assertTrue(sut.isReady.value)
         sut.forgetReads()
 
-        sut.upload()
+        assertFalse(sut.isReady.value)
+        assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
         verifyBlocking(wallet, never()) { backup() }
         assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
     }
@@ -337,7 +340,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
                 byteArrayOf(1)
             }
 
-            sut.upload()
+            assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
 
             verifyBlocking(wallet) { backup() }
             verifyBlocking(remote, never()) { save(any(), any()) }
@@ -611,13 +614,13 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val made = CompletableDeferred<ByteArray>()
         whenever(wallet.backup()).doSuspendableAnswer { made.await() }
         sut.onRead(wallet, report(4uL))
-        val underWay = launch { sut.upload() }
+        val underWay = launch { assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() } }
         runCurrent()
 
         sut.onProfileDeleted(APP_ID.toHex())
         made.complete(BYTES)
         underWay.join()
-        sut.upload()
+        assertFailsWith<PaykitStoreBackupDeferred> { sut.upload() }
 
         verifyBlocking(wallet) { backup() }
         verifyBlocking(remote, never()) { save(any(), any()) }
