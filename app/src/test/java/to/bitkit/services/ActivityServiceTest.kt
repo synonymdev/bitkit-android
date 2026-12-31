@@ -114,6 +114,27 @@ class ActivityServiceTest : BaseUnitTest() {
                 assertFalse(sut.isCpfpChildTransaction("first"))
                 assertFalse(sut.isCpfpChildTransaction("replacement"))
 
+                // The same before the replacement is marked as gone
+                rows = rows.map { it.copy(doesExist = true) }
+                assertFalse(sut.isCpfpChildTransaction("first"))
+
+                // The first version of an incoming payment that its sender replaced
+                rows = listOf(
+                    row("first", PaymentType.RECEIVED, listOf("replacement")),
+                    row("replacement", PaymentType.RECEIVED, listOf("first"), exists = false),
+                )
+                assertFalse(sut.isCpfpChildTransaction("first"))
+
+                // Imported from the first Bitkit app: the child of a sent payment, and one that is kept as incoming
+                rows = listOf(
+                    row("sent", PaymentType.SENT, listOf("child")).copy(confirmed = true),
+                    row("child", PaymentType.SENT, emptyList()).copy(confirmed = true),
+                    row("parent", PaymentType.RECEIVED, listOf("kept")).copy(confirmed = true),
+                    row("kept", PaymentType.RECEIVED, emptyList()).copy(confirmed = true),
+                )
+                assertTrue(sut.isCpfpChildTransaction("child"))
+                assertTrue(sut.isCpfpChildTransaction("kept"))
+
                 // The boost of an incoming payment
                 rows = listOf(
                     row("incoming", PaymentType.RECEIVED, listOf("child")),

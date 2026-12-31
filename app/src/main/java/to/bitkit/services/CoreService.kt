@@ -2407,10 +2407,12 @@ class ActivityService(
     ): Boolean {
         return ServiceQueue.CORE.background {
             if (getOnchainActivityByTxId(txId, walletId)?.doesExist != true) return@background false
-            // A replacement names what it replaced in the same list. When the first version is mined after all, it is
-            // the replacement that is gone, and nothing was boosted by the one it names.
+            // A replacement names what it replaced in the same list. When the first version is mined after all, the
+            // replacement is gone, or is marked so a moment later, and it is never confirmed. A sent payment with a
+            // child can come from an import of the first Bitkit app.
             get(walletId = walletId, filter = ActivityFilter.ONCHAIN).any {
-                it is Activity.Onchain && it.v1.doesExist && txId in it.v1.boostTxIds
+                it is Activity.Onchain && it.v1.doesExist && txId in it.v1.boostTxIds &&
+                    (it.v1.txType == PaymentType.RECEIVED || it.v1.confirmed)
             }
         }
     }
