@@ -2991,6 +2991,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contact button opens the contacts while Paykit payments are on`() = test {
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.Contacts)
+
+            assertEquals(SendEffect.NavigateToContacts, awaitItem())
+        }
+    }
+
+    @Test
     fun `pubky auth deeplink is ignored when Paykit UI is disabled`() = test {
         val intent = Intent(Intent.ACTION_VIEW, "pubkyauth://auth?caps=/pub/paykit/v0/:rw".toUri())
 

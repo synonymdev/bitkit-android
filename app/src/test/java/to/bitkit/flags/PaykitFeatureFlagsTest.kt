@@ -23,4 +23,13 @@ class PaykitFeatureFlagsTest {
         assertEquals(hasPayments, PaykitFeatureFlags.arePaymentsOn(isSwitchOn = true))
         assertFalse(PaykitFeatureFlags.arePaymentsOn(isSwitchOn = false))
     }
+
+    @Test
+    fun `a contact can be paid without a request only while payments are on`() {
+        assertEquals(PaykitFeatureFlags.arePaymentsAvailable, PaykitFeatureFlags.canPayContacts(isSwitchOn = true))
+        assertFalse(PaykitFeatureFlags.canPayContacts(isSwitchOn = false))
+        // As on mainnet.
+        val withoutDispatch = PaykitFeatureFlags.arePaymentsAvailable(isUiAvailable = true, dispatchOrigin = null)
+        assertFalse(PaykitFeatureFlags.canPayContacts(isSwitchOn = true, arePaymentsAvailable = withoutDispatch))
+    }
 }

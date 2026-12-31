@@ -1098,7 +1098,7 @@ fun SendSheet(
                         viewModel = hiltViewModel<SendPendingViewModel>(),
                     )
                 }
-                // Paying a contact waits for a Paykit release that has it; until then this lands on Coming Soon
+                // Contacts can be paid while Paykit payments are on; without them this lands on Coming Soon
                 composableWithDefaultTransitions<SendRoute.ContactSelect> {
                     if (canPayContacts) {
                         val openingContact by appViewModel.openingContact.collectAsStateWithLifecycle()

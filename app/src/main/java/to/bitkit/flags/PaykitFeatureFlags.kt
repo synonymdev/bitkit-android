@@ -28,15 +28,13 @@ object PaykitFeatureFlags {
     internal fun arePaymentsAvailable(isUiAvailable: Boolean, dispatchOrigin: String?): Boolean =
         isUiAvailable && dispatchOrigin != null
 
-    /**
-     * Paying a contact without a request (Send's contact picker, a contact's Pay action), which stays off until its
-     * review was tried on devices.
-     */
-    const val canPayWithoutRequest = false
+    /** Paying a contact without a request (Send's contact picker, a contact's Pay action), where payments are on. */
+    const val canPayWithoutRequest = true
 
     /** Whether Paykit payments are on, with the Dev Settings switch. Off keeps the wallet closed, never the profile. */
     fun arePaymentsOn(isSwitchOn: Boolean): Boolean = arePaymentsAvailable && isUiEnabled(isSwitchOn)
 
     /** Whether Send's contact picker and a contact's Pay action are shown, with the Dev Settings switch. */
-    fun canPayContacts(isSwitchOn: Boolean): Boolean = canPayWithoutRequest && arePaymentsOn(isSwitchOn)
+    fun canPayContacts(isSwitchOn: Boolean, arePaymentsAvailable: Boolean = this.arePaymentsAvailable): Boolean =
+        canPayWithoutRequest && arePaymentsAvailable && isUiEnabled(isSwitchOn)
 }

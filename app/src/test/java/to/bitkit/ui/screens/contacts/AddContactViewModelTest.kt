@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -25,6 +26,10 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitDestination
+import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -37,6 +42,9 @@ import kotlin.test.assertTrue
 class AddContactViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val requests: PaykitWalletRequests = mock {
+        on { isUsdtEnabled } doReturn { false }
+    }
 
     @Test
     fun `self add failure should show dedicated error`() = test {
@@ -89,6 +97,46 @@ class AddContactViewModelTest : BaseUnitTest() {
         assertNull(sut.uiState.value.error)
         // A blocked contact's link opens here too: only a save lifts the block.
         verify(pubkyRepo, never()).addContact(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a contact is shown at once, and can be paid only once its payment details are found`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        val payable = PaykitDestination(
+            appId = "aa",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            payloadHash = "bb",
+            amount = PaykitBitcoin.amount(1uL),
+            isPublic = true,
+        )
+        val amount = PaykitBitcoin.amount(1uL)
+        val lookUps = mapOf(
+            "payable" to Result.success(listOf(payable)),
+            "not payable" to Result.success(emptyList()),
+            "failed" to Result.failure(PaykitRequestsError.NoAnswer()),
+        )
+        for ((name, found) in lookUps) {
+            val lookUp = CompletableDeferred<Unit>()
+            whenever {
+                requests.contactDestinations(TEST_PUBLIC_KEY, amount, isPublic = true, isEntered = false)
+            }.doSuspendableAnswer {
+                lookUp.await()
+                found.getOrThrow()
+            }
+
+            val sut = createSut()
+            advanceUntilIdle()
+            assertEquals(profile, sut.uiState.value.fetchedProfile, name)
+            assertFalse(sut.uiState.value.isLoading, name)
+            assertFalse(sut.uiState.value.hasPayableEndpoint, name)
+
+            lookUp.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(found.getOrDefault(emptyList()).isNotEmpty(), sut.uiState.value.hasPayableEndpoint, name)
+            assertNull(sut.uiState.value.error, name)
+        }
     }
 
     @Test
@@ -298,7 +346,7 @@ class AddContactViewModelTest : BaseUnitTest() {
         return AddContactViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            requests = mock(),
+            requests = requests,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to publicKey)),
         )
     }
