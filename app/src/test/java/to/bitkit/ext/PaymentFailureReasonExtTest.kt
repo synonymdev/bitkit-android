@@ -24,6 +24,7 @@ class PaymentFailureReasonExtTest {
 
     @Test
     fun `a send that never left because the server is gone says so`() {
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Failed.")
         whenever(context.getString(R.string.wallet__send_server_unreachable)).thenReturn("Nothing was sent.")
         val gone = OnchainWalletException.Timeout()
 

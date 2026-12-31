@@ -1,5 +1,6 @@
 package to.bitkit.ui.components
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,17 +29,16 @@ fun SyncNodeView(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        FillHeight()
-
-        TransferAnimationView(
-            largeCircleRes = variant.largeCircleRes,
-            smallCircleRes = variant.smallCircleRes,
-            contentRes = variant.contentRes,
-            rotateContent = false,
-            contentWidthFraction = variant.contentWidthFraction,
-        )
-
-        FillHeight()
+        // Gives way to the text on a small screen
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.weight(1f)) {
+            TransferAnimationView(
+                largeCircleRes = variant.largeCircleRes,
+                smallCircleRes = variant.smallCircleRes,
+                contentRes = variant.contentRes,
+                rotateContent = false,
+                contentWidthFraction = variant.contentWidthFraction,
+            )
+        }
 
         Display(
             text = stringResource(R.string.lightning__sync_connecting)

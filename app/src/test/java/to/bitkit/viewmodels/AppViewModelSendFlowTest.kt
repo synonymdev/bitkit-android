@@ -13474,6 +13474,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.hideSheet()
 
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(48_000uL))
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
         sut.onScanResult(input)
         advanceUntilIdle()
         assertTrue(sut.currentSheet.value is Sheet.Send)

@@ -16,7 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w360dp-h640dp")
 @RunWith(RobolectricTestRunner::class)
 class SavingsWaitSheetTest {
     @get:Rule

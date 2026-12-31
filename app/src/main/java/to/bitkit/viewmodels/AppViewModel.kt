@@ -967,6 +967,9 @@ class AppViewModel @Inject constructor(
 
     fun setIsAuthenticated(value: Boolean) {
         if (value && wipeState.value.isGateUp) return
+        // Before the unlock, which lets the payment that waits go on
+        val replacesWait = value && hasDeferredScan() && isSavingsWaiting()
+        if (replacesWait) cancelSavingsWait()
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
@@ -977,19 +980,16 @@ class AppViewModel @Inject constructor(
         markDeferredScanUnlocked()
 
         val sheet = _currentSheet.value
-        if (sheet != null && hasDeferredScan() && canCloseSheetForDeferredScan(sheet)) {
+        if (sheet != null && hasDeferredScan() && (replacesWait || canCloseSheetForDeferredScan(sheet))) {
             Logger.info("Closing '${sheet::class.simpleName}' to flush scan deferred while locked", context = TAG)
-            cancelSavingsWait()
             hideSheet()
             return
         }
 
-        if (hasDeferredScan()) cancelSavingsWait()
         flushDeferredScan()
     }
 
-    private fun canCloseSheetForDeferredScan(sheet: Sheet) = isSavingsWaiting() ||
-        !isHighPrioritySheet(sheet) && sheet !is Sheet.QrScanner
+    private fun canCloseSheetForDeferredScan(sheet: Sheet) = !isHighPrioritySheet(sheet) && sheet !is Sheet.QrScanner
 
     private fun markDeferredScanUnlocked() {
         synchronized(deferredScanLock) {
