@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,7 +84,13 @@ class SendPendingViewModel @Inject constructor(
     private var isInitialized = false
     private var scanHold: AutoCloseable? = null
 
+    /** What was known when another payment refused the last retry. */
+    private var refusedAt: Any? = null
+
     init {
+        viewModelScope.launch {
+            merge(openPayments.openPayments, lightningRepo.onchainSendAttemptUpdates).collect { forgetOldRefusal() }
+        }
         viewModelScope.launch {
             combine(openPayments.openPayments, uiState.map { it.recoveryAttempt?.attemptId }) { payments, attemptId ->
                 payments.find { attemptId != null && it.attempt?.attemptId == attemptId }
@@ -102,6 +109,20 @@ class SendPendingViewModel @Inject constructor(
         viewModelScope.launch {
             onchainReadiness.state.map { it.waitAfter() == null }.distinctUntilChanged().drop(1).filter { it }
                 .collect { forgetWait() }
+        }
+    }
+
+    private fun knownOf(refusingTxid: String): Any = lightningRepo.onchainSendAttemptUpdates.value to
+        openPayments.openPayments.value.find { payment -> payment.txids.any { it.equals(refusingTxid, true) } }
+            ?.let { it.txids to it.state }
+
+    // The payment that refused the retry can be settled by now, so another try can go ahead
+    private fun forgetOldRefusal() {
+        val refusingTxid = _uiState.value.coreRefusal?.earlierTxid ?: return
+        if (knownOf(refusingTxid) == refusedAt) return
+        _uiState.update {
+            if (it.coreRefusal?.earlierTxid != refusingTxid) return@update it
+            it.copy(coreRefusal = null, refusingActivityId = null, recoveryError = null)
         }
     }
 
@@ -258,6 +279,7 @@ class SendPendingViewModel @Inject constructor(
                     }
                 }.onFailure { error ->
                     val refusal = OnchainError.of(error)?.refusalOnRetry()
+                    refusedAt = refusal?.earlierTxid?.let { knownOf(it) }
                     val earlierActivity = refusal?.earlierTxid?.let { txid ->
                         runSuspendCatching { activityRepo.getOnchainActivityByTxId(txid) }.getOrNull()
                     }
@@ -274,6 +296,7 @@ class SendPendingViewModel @Inject constructor(
                             it
                         }
                     }
+                    forgetOldRefusal()
                 }
             } finally {
                 _uiState.update { it.copy(isRecovering = false) }

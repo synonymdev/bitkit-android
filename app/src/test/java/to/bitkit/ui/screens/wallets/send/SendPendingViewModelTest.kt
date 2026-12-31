@@ -795,6 +795,37 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry another payment refused can be tried again once that one or the attempt changed`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val refusing = OnchainOpenPayment("tx", listOf("tx"), OnchainOpenPayment.State.UNKNOWN)
+        val changes = listOf(
+            { openPayments.value = listOf(refusing.copy(state = OnchainOpenPayment.State.DROPPED)) },
+            { openPayments.value = emptyList() },
+            { attemptUpdates.value++ },
+        )
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        for (change in changes) {
+            openPayments.value = listOf(refusing)
+            advanceUntilIdle()
+            val error = OnchainSendNotDispatchedError(OnchainWalletException.UnsettledBroadcastPaysAddress("tx"))
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+            advanceUntilIdle()
+            // Another payment says nothing about it
+            openPayments.value = listOf(refusing, refusing.copy(txid = "other", txids = listOf("other")))
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.canRetry)
+
+            change()
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.canRetry)
+            assertNull(sut.uiState.value.coreRefusal)
+            assertNull(sut.uiState.value.recoveryError)
+        }
+    }
+
+    @Test
     fun `a retry starts above every transaction of the payment, and at the rate the wallet named`() = test {
         val original = pendingOriginal().copy(candidateFeeRates = mapOf("cd".repeat(32) to 4uL))
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
