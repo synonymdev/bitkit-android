@@ -315,7 +315,7 @@ android {
         unitTests {
             isReturnDefaultValues = true // mockito
             isIncludeAndroidResources = true // robolectric
-            all { it.maxHeapSize = "2g" }
+            all { it.maxHeapSize = "3g" }
         }
     }
     lint {
