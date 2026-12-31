@@ -2,9 +2,11 @@ package to.bitkit.ui
 
 import android.app.Activity
 import android.content.Context
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -14,10 +16,13 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
@@ -2390,6 +2395,53 @@ class WalletViewModelTest : BaseUnitTest() {
         assertFalse(viewModel.isCheckingRNMigration.value)
         assertFalse(viewModel.walletExists)
         verify(migrationService).markMigrationChecked()
+    }
+
+    /** Ends an import, and lets the main thread collect a state from before it right after the wallet was found. */
+    private suspend fun TestScope.importWithOlderStateCollectedLate(endImport: () -> Unit) {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        val finishImport = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer {
+            finishImport.await()
+            endImport()
+        }
+        val mainThread = TestCoroutineScheduler()
+        Dispatchers.setMain(StandardTestDispatcher(mainThread))
+        val viewModel = createViewModel()
+        mainThread.runCurrent()
+        advanceUntilIdle()
+        assertTrue(viewModel.isCheckingRNMigration.value)
+
+        whenever(walletRepo.walletExists()).thenReturn(true)
+        walletState.value = WalletState(onchainAddress = "older", walletExists = false)
+        val observer = Snapshot.registerGlobalWriteObserver { mainThread.runCurrent() }
+        try {
+            finishImport.complete(Unit)
+            advanceUntilIdle()
+        } finally {
+            observer.dispose()
+        }
+
+        assertFalse(viewModel.isCheckingRNMigration.value)
+        assertFalse(viewModel.walletExists)
+    }
+
+    @Test
+    fun `an older wallet state collected late does not skip the cache of an imported wallet`() = test {
+        importWithOlderStateCollectedLate(endImport = {})
+
+        verify(walletRepo).loadFromCache()
+    }
+
+    @Test
+    fun `an older wallet state collected late reports no failed import of a wallet that opens`() = test {
+        ToastEventBus.events.test {
+            importWithOlderStateCollectedLate(endImport = { error("no PIN") })
+
+            expectNoEvents()
+        }
+        verify(walletRepo).loadFromCache()
     }
 
     @Test

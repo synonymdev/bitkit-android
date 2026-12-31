@@ -457,10 +457,10 @@ class WalletViewModel @Inject constructor(
         if (walletRepo.checkWalletAvailable().isFailure) return
         Logger.error("RN migration failed", error, context = TAG)
         migrationService.markMigrationChecked()
-        refreshWalletExists()
+        val hasImportedWallet = refreshWalletExists()
         _isCheckingRNMigration.update { false }
         // What failed came after the words were stored: the wallet opens, and there is nothing to restore
-        if (walletExists) return
+        if (hasImportedWallet) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = "Migration Failed",
@@ -472,10 +472,13 @@ class WalletViewModel @Inject constructor(
         )
     }
 
-    private fun refreshWalletExists() {
+    /** Returns what it read: the main thread can collect an older state into [walletExists] at any time. */
+    private fun refreshWalletExists(): Boolean {
         walletRepo.setWalletExistsState()
-        walletExists = walletRepo.walletExists()
-        loadCacheIfWalletExists()
+        val exists = walletRepo.walletExists()
+        walletExists = exists
+        if (exists) walletRepo.loadFromCache()
+        return exists
     }
 
     private fun loadCacheIfWalletExists() {
