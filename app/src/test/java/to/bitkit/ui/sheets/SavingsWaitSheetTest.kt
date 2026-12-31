@@ -134,7 +134,8 @@ class SavingsWaitSheetTest {
                 .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 600))
                 .setVisible(WindowInsetsCompat.Type.ime(), true)
                 .build()
-            ViewCompat.dispatchApplyWindowInsets(view.rootView, insets)
+            // The window of the test is not edge to edge, so its root would keep the insets for itself
+            ViewCompat.dispatchApplyWindowInsets(view, insets)
         }
         composeRule.mainClock.advanceTimeBy(500)
         assertFalse(keyboard.isShown)
