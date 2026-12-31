@@ -318,6 +318,7 @@ import to.bitkit.ui.sheets.navigateOverSendApproval
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
+import to.bitkit.usecases.AuthorizeSendAgainUseCase
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
@@ -1299,6 +1300,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo,
         timeSource = testDispatcher.scheduler.timeSource,
         sparkExitRepo = sparkExitRepo,
+        authorizeSendAgain = AuthorizeSendAgainUseCase(
+            sparkExitRepo,
+            paykitPaymentRequestRepo,
+            paykitPaymentProofRepo,
+        ),
         onchainReadiness = onchainReadiness,
         onchainEffects = onchainEffects,
         onchainStarter = onchainStarter,
@@ -11388,12 +11394,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             OnchainEventNotice.SentReplaced("b") to "TransactionReplacedToast",
             OnchainEventNotice.Unconfirmed("c") to "TransactionUnconfirmedToast",
             OnchainEventNotice.Removed("d") to "TransactionRemovedToast",
+            OnchainEventNotice.AddressTypeOn("e", AddressType.P2TR) to "AddressTypeOnToast",
+            OnchainEventNotice.AddressTypesFound(setOf(AddressType.P2TR)) to "AddressTypesFoundToast",
         )
         for ((notice, tag) in tags) {
             onchainNotices.send(notice)
             advanceUntilIdle()
             verify(toastManager).enqueue(argThat { testTag == tag })
         }
+        verify(lightningRepo).toldTypes(setOf(AddressType.P2TR))
     }
 
     @Test
@@ -23419,7 +23428,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
 
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isSuccess)
-        verify(sparkExitRepo).authorizePayAgain(original)
+        // Before the approval and again right before the dispatch
+        verify(sparkExitRepo, times(2)).authorizePayAgain(original)
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")

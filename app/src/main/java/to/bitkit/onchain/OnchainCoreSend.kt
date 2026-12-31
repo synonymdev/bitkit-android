@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
+import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
@@ -28,11 +29,25 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
-/** The inputs and outputs the event pump stored for a transaction. bitkit-core's own list has neither. */
-data class OnchainStoredTransaction(val inputs: List<OnchainOutpoint>, val outputs: List<OnchainSpender.Output>)
+/**
+ * The inputs and outputs the event pump stored for a transaction. bitkit-core's own list has neither.
+ *
+ * @property netSats What the wallet received minus what it spent, as the event told it.
+ */
+data class OnchainStoredTransaction(
+    val inputs: List<OnchainOutpoint>,
+    val outputs: List<OnchainSpender.Output>,
+    val netSats: Long? = null,
+)
+
+/** The children of received payments, as (parent, child). A [dropped] one pays for nothing. */
+data class OnchainCpfpLinks(val live: List<Pair<String, String>>, val dropped: List<Pair<String, String>>)
 
 /** No cancel of the original coins pays more than the payment it must replace. */
 class OnchainCancelCannotOutbid : AppError("The cancel cannot pay more than the payment it replaces")
+
+/** The payment was found again while its second copy waited for approval, so there is nothing to send again. */
+class OnchainPaymentNoLongerDropped : AppError("The payment is no longer dropped")
 
 /** The wallet object a transaction was prepared on, and whether it is still the open one. */
 internal class OnchainOpenWallet(val wallet: OnchainWalletInterface, val isOpen: () -> Boolean)
@@ -187,8 +202,9 @@ internal class OnchainCoreSend(
     }
 
     /**
-     * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. When
-     * it tracks none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
+     * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. One that
+     * was dropped is sent again unchanged at its own rate, and a lower rate is refused with that rate. When it tracks
+     * none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
      * the wallet does not list are refused as they are: it waits for no sync, and the attempt stays.
      */
     suspend fun prepareRetry(
@@ -201,6 +217,14 @@ internal class OnchainCoreSend(
         val view = WalletView.read(open.wallet)
         val tracked = attempt.candidateTxids.lastOrNull { view.isTracked(it) }
         if (tracked != null) {
+            val dropped = view.rows[tracked.lowercase()]?.takeIf { it.state == OnchainBroadcastState.DROPPED }
+            val ownRate = attempt.rateOf(tracked)
+            if (dropped != null && ownRate != null && satsPerVByte <= ownRate) {
+                if (satsPerVByte < ownRate) {
+                    throw OnchainWalletException.ReplacementFeeTooLow(ownRate.toFeeRate().satPerKwu)
+                }
+                return sendAgain(open, attempt, dropped, deadline)
+            }
             val bump = open.wallet.prepareBumpFeeByRbf(tracked, satsPerVByte.toFeeRate())
             return wrap(open, bump, attempt.address, deadline)
         }
@@ -213,6 +237,64 @@ internal class OnchainCoreSend(
         )
         return wrap(open, prepared, attempt.address, deadline)
     }
+
+    /**
+     * The transaction of [entry] as the journal holds it. It holds no coins, so its release does nothing. A refusal is
+     * `Unknown`: the transaction went out before, and only a sync settles what became of it.
+     */
+    private suspend fun sendAgain(
+        open: OnchainOpenWallet,
+        attempt: OnchainSendAttempt,
+        entry: OnchainPendingBroadcast,
+        deadline: Instant?,
+    ): PreparedOnchainSend {
+        val txid = entry.txid.lowercase()
+        val receipt = OnchainPreparedReceipt(
+            txid = txid,
+            inputs = runSuspendCatching { stored(txid) }.getOrNull()?.inputs ?: requireNotNull(attempt.originalInputs),
+            address = attempt.address,
+            amountSats = attempt.amountSats,
+            miningFeeSats = entry.feeSats,
+        )
+        return PreparedOnchainSend(receipt, isCurrent = open.isOpen) { beforeDispatch ->
+            runSuspendCatching {
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+                ensureDeadline(deadline)
+                beforeDispatch()
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+                // Last, as a sync can have found it while the user approved. One that finds it from here on does no
+                // harm: what is handed over is the same signed transaction
+                if (!isDropped(open.wallet, txid)) throw OnchainPaymentNoLongerDropped()
+            }.onFailure {
+                throw if (it is ServiceError.PaymentDeadlineExpired) it else PreparedOnchainSendRefused(it)
+            }
+            val outcome = runSuspendCatching { rebroadcast(open.wallet, txid) }.getOrElse {
+                // bitkit-core throws its own errors before the hand-over; an internal one can come later
+                val isBefore = it is OnchainWalletException && it !is OnchainWalletException.Internal
+                throw if (isBefore) PreparedOnchainSendRefused(it) else it
+            }
+            when (outcome) {
+                OnchainRebroadcastOutcome.Accepted -> OnchainSendOutcome.Accepted(txid, feeSats = entry.feeSats)
+                OnchainRebroadcastOutcome.Unknown -> OnchainSendOutcome.Unknown(txid, entry.feeSats)
+                is OnchainRebroadcastOutcome.Refused ->
+                    OnchainSendOutcome.Unknown(txid, entry.feeSats, refusal = outcome.reason)
+            }
+        }
+    }
+
+    private suspend fun isDropped(wallet: OnchainWalletInterface, txid: String): Boolean =
+        wallet.listPendingBroadcasts()
+            .any { it.txid.equals(txid, ignoreCase = true) && it.state == OnchainBroadcastState.DROPPED }
+
+    suspend fun rebroadcast(wallet: OnchainWalletInterface, txid: String): OnchainRebroadcastOutcome =
+        when (val result = wallet.rebroadcastTransaction(txid)) {
+            is OnchainRebroadcastResult.Accepted -> OnchainRebroadcastOutcome.Accepted
+            is OnchainRebroadcastResult.Unknown -> OnchainRebroadcastOutcome.Unknown
+            is OnchainRebroadcastResult.Refused -> OnchainRebroadcastOutcome.Refused(result.reason.toString())
+        }
+
+    suspend fun pendingBroadcasts(wallet: OnchainWalletInterface): List<OnchainPendingBroadcastEntry> =
+        wallet.listPendingBroadcasts().map { it.toEntry() }
 
     /**
      * A send of everything the original coins hold to one own address, so it conflicts with every transaction of
@@ -392,15 +474,17 @@ internal class OnchainCoreSend(
      * child is linked only when all its stored inputs name one transaction; one with inputs of several is linked to
      * none. A child whose inputs were not stored yet is left for a later call.
      */
-    suspend fun cpfpLinks(wallet: OnchainWalletInterface): List<Pair<String, String>> =
-        wallet.listPendingBroadcasts().filter {
-            // One that was dropped pays for nothing
-            it.kind == OnchainBroadcastKind.CPFP && it.state != OnchainBroadcastState.DROPPED
-        }.flatMap { child ->
-            val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return@flatMap emptyList()
-            val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull()
-            listOfNotNull(parent?.let { it to child.txid.lowercase() })
-        }
+    suspend fun cpfpLinks(wallet: OnchainWalletInterface): OnchainCpfpLinks {
+        val (dropped, live) = wallet.listPendingBroadcasts().filter { it.kind == OnchainBroadcastKind.CPFP }
+            .partition { it.state == OnchainBroadcastState.DROPPED }
+        return OnchainCpfpLinks(live = live.mapNotNull { linkOf(it) }, dropped = dropped.mapNotNull { linkOf(it) })
+    }
+
+    private suspend fun linkOf(child: OnchainPendingBroadcast): Pair<String, String>? {
+        val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return null
+        val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull() ?: return null
+        return parent to child.txid.lowercase()
+    }
 
     private class WalletView(
         val rows: Map<String, OnchainPendingBroadcast>,
@@ -441,3 +525,21 @@ internal class OnchainCoreSend(
 }
 
 private fun OnchainOutpoint.toCore() = OnchainOutPoint(txid, vout)
+
+private fun OnchainPendingBroadcast.toEntry() = OnchainPendingBroadcastEntry(
+    txid = txid.lowercase(),
+    state = when (state) {
+        OnchainBroadcastState.UNKNOWN -> OnchainPendingBroadcastEntry.State.UNKNOWN
+        OnchainBroadcastState.ACCEPTED -> OnchainPendingBroadcastEntry.State.ACCEPTED
+        OnchainBroadcastState.DROPPED -> OnchainPendingBroadcastEntry.State.DROPPED
+    },
+    kind = when (kind) {
+        OnchainBroadcastKind.SEND -> OnchainPendingBroadcastEntry.Kind.SEND
+        OnchainBroadcastKind.SEND_ALL -> OnchainPendingBroadcastEntry.Kind.SEND_ALL
+        OnchainBroadcastKind.FEE_BUMP -> OnchainPendingBroadcastEntry.Kind.FEE_BUMP
+        OnchainBroadcastKind.CPFP -> OnchainPendingBroadcastEntry.Kind.CPFP
+    },
+    feeSats = feeSats,
+    replacesTxid = replacesTxid?.lowercase(),
+    createdAt = Instant.fromEpochSeconds(createdAt.toLong()),
+)

@@ -29,6 +29,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.Toast
 import to.bitkit.repositories.AddressTypeChangeRunningError
+import to.bitkit.repositories.AddressTypeInOpenPaymentError
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.WalletReplacedError
@@ -171,6 +172,26 @@ class AddressTypePreferenceViewModelTest : BaseUnitTest() {
         assertEquals(Toast.ToastType.WARNING, toasts.last().type)
         assertEquals(errorTitle, toasts.last().title)
         assertEquals(disabledHasBalance, toasts.last().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a type with the coins of an open payment tells why it stays on`() = test {
+        whenever(context.getString(R.string.settings__addr_type__disabled_open_payment)).thenReturn("Open payment")
+        whenever(lightningRepo.setMonitoring(AddressType.P2TR, false))
+            .thenReturn(Result.failure(AddressTypeInOpenPaymentError()))
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot"), isDevModeEnabled = true))
+        )
+        sut = createSut()
+        advanceUntilIdle()
+
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.setMonitoring(AddressType.P2TR, false)
+        advanceUntilIdle()
+
+        assertEquals("Open payment", toasts.last().description)
         collectJob.cancel()
     }
 

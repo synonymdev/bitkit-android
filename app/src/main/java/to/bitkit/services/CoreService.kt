@@ -1022,7 +1022,10 @@ class ActivityService(
             ?.let { row ->
                 OnchainStoredTransaction(
                     inputs = row.inputs.map { OnchainOutpoint(it.txid, it.vout) },
-                    outputs = row.outputs.map { OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong()) },
+                    outputs = row.outputs.map {
+                        OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong(), it.n)
+                    },
+                    netSats = row.amountSats,
                 )
             }
     }
@@ -1040,6 +1043,28 @@ class ActivityService(
                 updateActivity(activityId = parent.id, activity = Activity.Onchain(boosted))
             }
         }
+
+    /**
+     * Takes each child out of the received payment it boosted, given as (parent txid, child txid). A payment that no
+     * other child boosts is no longer marked. A parent that is no received payment is left as it is. Returns whether
+     * one was changed.
+     */
+    suspend fun unmarkReceivedBoostedBy(
+        links: List<Pair<String, String>>,
+        walletId: String = defaultWalletId,
+    ): Boolean = ServiceQueue.CORE.background {
+        var isChanged = false
+        for ((parentTxid, childTxid) in links) {
+            val parent = getActivityByTxId(walletId = walletId, txId = parentTxid)
+                ?.takeIf { it.txType == PaymentType.RECEIVED }
+                ?.takeIf { it.boostTxIds.any { id -> id.equals(childTxid, ignoreCase = true) } } ?: continue
+            val children = parent.boostTxIds.filterNot { it.equals(childTxid, ignoreCase = true) }
+            val unmarked = parent.copy(isBoosted = children.isNotEmpty(), boostTxIds = children)
+            updateActivity(activityId = parent.id, activity = Activity.Onchain(unmarked))
+            isChanged = true
+        }
+        isChanged
+    }
 
     /**
      * Stores that the user was told about [activities], or never will be, and returns the ids it marked. bitkit-core

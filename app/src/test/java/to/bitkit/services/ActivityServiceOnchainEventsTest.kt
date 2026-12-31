@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.OnchainWalletEvent
 import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
+import com.synonym.bitkitcore.TxInput
 import com.synonym.bitkitcore.TxOutput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.flowOf
@@ -318,6 +319,17 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         assertEquals(empty, sut.getTransactionDetails(LONG_TXID))
 
         verifyNoInteractions(lightning)
+    }
+
+    @Test
+    fun `a stored transaction tells the number of each output`() = coreTest {
+        val input = TxInput(OTHER_TXID, 3u, "", emptyList(), 0u)
+        val outputs = listOf(1u, 0u).map { TxOutput("0014", "v0_p2wpkh", "address $it", 1_000, it) }
+        details += TransactionDetails(WalletScope.default, LONG_TXID, 1_000, listOf(input), outputs)
+
+        val stored = sut.storedOnchainTransaction(LONG_TXID)
+
+        assertEquals(listOf("address 1" to 1u, "address 0" to 0u), stored?.outputs?.map { it.address to it.vout })
     }
 
     @Test

@@ -1,0 +1,338 @@
+package to.bitkit.repositories
+
+import com.synonym.bitkitcore.OnchainActivity
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import to.bitkit.async.appScope
+import to.bitkit.data.CacheStore
+import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.onchain.OnchainPendingBroadcastEntry
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.onchain.redacted
+import to.bitkit.onchain.sameOnchainAddress
+import to.bitkit.services.CoreService
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * A payment from Savings whose outcome is open: it can still go through, and nothing says that it did.
+ *
+ * @property txid Its newest transaction the wallet has a record of.
+ * @property txids Every transaction of it that is known here, oldest first and in lower case. Its activity, contact
+ * or proof can hang on an older one.
+ * @property attempt The send journal's attempt while it is open, null for a payment known by its record alone.
+ * @property isTransfer It moves the user's own money, to Spending or to a Spark exit, and pays no other person.
+ * @property isPaidOtherwise The user made another payment instead.
+ */
+data class OnchainOpenPayment(
+    val txid: String,
+    val txids: List<String>,
+    val state: State,
+    val attempt: OnchainSendAttempt? = null,
+    val isTransfer: Boolean = false,
+    val isPaidOtherwise: Boolean = false,
+) {
+    /** [DROPPED]: the network lost it and its coins are spendable again. [UNKNOWN] says nothing about it. */
+    enum class State { UNKNOWN, DROPPED }
+}
+
+/** What the cache keeps of an [OnchainOpenPayment], on this phone only. */
+@Serializable
+data class StoredOnchainOpenPayment(val txids: List<String>, val isPaidOtherwise: Boolean = false)
+
+/** What is known of a payment that is about to be made. Each part can be missing. */
+data class OnchainPaymentEvidence(
+    val address: String? = null,
+    val contactPublicKey: String? = null,
+    val requestId: PaykitPaymentRequestId? = null,
+)
+
+/** Whether a new payment may be for the same thing as an open one. */
+sealed interface OnchainOpenPaymentConflict {
+    /** No payment to a person is open. */
+    data object None : OnchainOpenPaymentConflict
+
+    /** Every open payment is to somebody else. */
+    data object Other : OnchainOpenPaymentConflict
+
+    /** Nothing tells whether [payment] is to the same person. */
+    data class Unknown(val payment: OnchainOpenPayment) : OnchainOpenPaymentConflict
+    data class Same(val payment: OnchainOpenPayment) : OnchainOpenPaymentConflict
+}
+
+/** The payments from Savings whose outcome is open: the send journal's attempt and the wallet's broadcast records. */
+@Singleton
+@Suppress("TooManyFunctions")
+class OnchainOpenPaymentsRepo @Inject constructor(
+    @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
+    private val onchainWallet: OnchainWalletService,
+    private val attemptStore: OnchainSendAttemptStore,
+    private val proofStore: PaykitPaymentProofStore,
+    private val coreService: CoreService,
+    private val cacheStore: CacheStore,
+    private val lightningRepo: LightningRepo,
+) {
+    companion object {
+        private const val TAG = "OnchainOpenPaymentsRepo"
+    }
+
+    /** The Spark exit of a wallet, read from its stores; null when it cannot be read. */
+    internal var sparkExit: (Int) -> SparkExitFundingRelease.Exit? = SparkExitFundingRelease::storedExit
+
+    private val scope = appScope(bgDispatcher, TAG)
+    private val turn = Mutex()
+
+    @Volatile
+    private var isLoaded = false
+
+    private val _openPayments = MutableStateFlow<List<OnchainOpenPayment>>(emptyList())
+
+    /** One element per payment, oldest first, the open attempt last. */
+    val openPayments: StateFlow<List<OnchainOpenPayment>> = _openPayments.asStateFlow()
+
+    /** Follows the wallet and the send journal. To be called once, at the app's start. */
+    fun start() {
+        scope.launch {
+            merge(onchainWallet.drains, attemptStore.backupStateVersion.map { }).conflate().collect {
+                runSuspendCatching { refresh() }
+                    .onFailure { Logger.warn("Failed to read the open payments: ${redacted(it)}", context = TAG) }
+            }
+        }
+        // A wipe, a restore and a new wallet clear the stored copy
+        scope.launch {
+            cacheStore.data.map { it.openPayments }.distinctUntilChanged().collect { dropForgotten() }
+        }
+    }
+
+    private suspend fun dropForgotten() = turn.withLock {
+        val stored = cacheStore.data.first().openPayments
+        _openPayments.update { payments -> payments.filter { payment -> stored.any { it.isOf(payment.txids) } } }
+    }
+
+    /** Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. */
+    suspend fun refresh() = withContext(bgDispatcher) {
+        turn.withLock {
+            // Taken before anything is read: a wipe does not wait for this
+            val isSameWallet = lightningRepo.notWipedSinceNow()
+            val stored = cacheStore.data.first().openPayments
+            val journal = runSuspendCatching { attemptStore.current() }
+                .onFailure { Logger.warn("Failed to read the open send: ${redacted(it)}", context = TAG) }
+            val attempt = journal.getOrNull()?.takeIf { it.isUnresolved && it.versions.isNotEmpty() }
+            val entries = runSuspendCatching { onchainWallet.pendingBroadcasts() }
+                .onFailure {
+                    if (it is OnchainWalletNotOpen) return@onFailure
+                    Logger.warn("Failed to read the broadcast records: ${redacted(it)}", context = TAG)
+                }
+                .getOrNull()
+            val read = if (entries != null && journal.isSuccess) {
+                read(entries, attempt, stored)
+            } else {
+                kept(stored, attempt, isJournalRead = journal.isSuccess)
+            }
+            val payments = read.map { payment ->
+                payment.copy(isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) })
+            }
+            // What a wipe, a restore or a new wallet cleared in between stays cleared
+            var isCurrent = true
+            cacheStore.update { data ->
+                isCurrent = isSameWallet() && data.openPayments == stored
+                if (!isCurrent) return@update data
+                data.copy(openPayments = payments.map { StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise) })
+            }
+            if (!isCurrent) return@withLock
+            _openPayments.update { payments }
+            isLoaded = true
+        }
+    }
+
+    /**
+     * Whether [payment] may be for the same thing as an open payment, from what is stored on this phone: it asks no
+     * server and waits for no wallet. Of several open payments the newest one with the clearest answer counts. An
+     * invoice, its payee, an amount and a note say nothing about the person.
+     */
+    suspend fun openPaymentConflict(payment: OnchainPaymentEvidence): OnchainOpenPaymentConflict =
+        withContext(bgDispatcher) {
+            if (!isLoaded) refresh()
+            val open = openPayments.value.filterNot { it.isTransfer }.reversed()
+            if (open.isEmpty()) return@withContext OnchainOpenPaymentConflict.None
+            // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
+            val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
+            val answers = open.map { compare(payment, it, proofs) }
+            answers.firstOrNull { it is OnchainOpenPaymentConflict.Same }
+                ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
+                ?: OnchainOpenPaymentConflict.Other
+        }
+
+    private suspend fun compare(
+        new: OnchainPaymentEvidence,
+        open: OnchainOpenPayment,
+        proofs: List<PendingPaykitPaymentProof>,
+    ): OnchainOpenPaymentConflict {
+        val attempt = open.attempt
+        val activities = activitiesOf(open.txids)
+        val own = proofs.filter { it.kind == PaykitPaymentProofKind.Onchain && it.namesOneOf(open.txids) }
+        val requests = own.map { it.requestId } + listOfNotNull(attempt?.requestId)
+        val addresses = activities.map { it.address } + own.mapNotNull { it.onchainAddress } +
+            listOfNotNull(attempt?.address)
+        val contacts = activities.mapNotNull { it.contact } + requests.map { it.counterparty } +
+            listOfNotNull((attempt?.backupFollowup?.contact as? JsonPrimitive)?.contentOrNull)
+        val isSameRequest = new.requestId != null && new.requestId in requests
+        val isSameAddress = !new.address.isNullOrBlank() && addresses.any { sameOnchainAddress(it, new.address) }
+        val isSameContact = contacts.any { PubkyPublicKeyFormat.matches(it, new.contactPublicKey) }
+        return when {
+            isSameRequest || isSameAddress || isSameContact -> OnchainOpenPaymentConflict.Same(open)
+            new.contactPublicKey.isNullOrBlank() || contacts.all { it.isBlank() } ->
+                OnchainOpenPaymentConflict.Unknown(open)
+
+            else -> OnchainOpenPaymentConflict.Other
+        }
+    }
+
+    // The last list, or the stored one before the first read, with the journal's attempt as it is now
+    private suspend fun kept(
+        stored: List<StoredOnchainOpenPayment>,
+        attempt: OnchainSendAttempt?,
+        isJournalRead: Boolean,
+    ): List<OnchainOpenPayment> {
+        val last = openPayments.value
+        val payments = stored.filter { it.txids.isNotEmpty() }.map { record ->
+            val known = last.find { record.isOf(it.txids) }
+            // An attempt the journal has closed cannot be retried. An open one is put back below
+            known?.copy(attempt = known.attempt.takeUnless { isJournalRead }) ?: OnchainOpenPayment(
+                txid = record.txids.last(),
+                txids = record.txids,
+                state = OnchainOpenPayment.State.UNKNOWN,
+                isTransfer = isTransfer(record.txids, attempt = null),
+            )
+        }
+        if (attempt == null) return payments
+        val (own, others) = payments.partition { payment -> payment.txids.any { it in attempt.versions } }
+        val known = own.lastOrNull()
+        return others + OnchainOpenPayment(
+            txid = known?.txid ?: attempt.versions.last(),
+            txids = (own.flatMap { it.txids } + attempt.versions).distinct(),
+            state = known?.state ?: OnchainOpenPayment.State.UNKNOWN,
+            attempt = attempt,
+            isTransfer = isTransfer(attempt.versions, attempt),
+        )
+    }
+
+    private suspend fun read(
+        entries: List<OnchainPendingBroadcastEntry>,
+        attempt: OnchainSendAttempt?,
+        stored: List<StoredOnchainOpenPayment>,
+    ): List<OnchainOpenPayment> {
+        val byTxid = entries.associateBy { it.txid }
+        val versions = attempt?.versions.orEmpty()
+        // What each version replaced: as the wallet's records name it, else the one before it in the journal
+        val replaced = versions.zipWithNext { older, newer -> newer to older }.toMap() +
+            entries.mapNotNull { entry -> entry.replacesTxid?.let { entry.txid to it } }
+
+        // A version after all the ones before it, as far as they are known
+        fun chainOf(txid: String): List<String> =
+            generateSequence(txid) { replaced[it] }.take(replaced.size + 1).toList().reversed()
+
+        val open = entries.filter { entry ->
+            val isPayment = entry.kind != OnchainPendingBroadcastEntry.Kind.CPFP &&
+                entry.state != OnchainPendingBroadcastEntry.State.ACCEPTED
+            // While a server lists a version before it, that one is the payment
+            val isBumpOfAccepted = entry.kind == OnchainPendingBroadcastEntry.Kind.FEE_BUMP &&
+                entry.state == OnchainPendingBroadcastEntry.State.UNKNOWN &&
+                chainOf(entry.txid).any { byTxid[it]?.state == OnchainPendingBroadcastEntry.State.ACCEPTED }
+            isPayment && !isBumpOfAccepted && entry.txid != attempt?.releaseTxid?.lowercase()
+        }.map { it.txid }
+        val parts = listOfNotNull(versions.ifEmpty { null }) + open.map { listOf(it) }
+        val payments = groupVersions(parts, stored, ::chainOf)
+        val own = payments.firstOrNull().takeIf { attempt != null }
+        val others = payments.drop(if (own == null) 0 else 1).mapNotNull { txids ->
+            val newest = byTxid.getValue(txids.last { it in open })
+            if (paysOwnWallet(newest)) return@mapNotNull null
+            OnchainOpenPayment(newest.txid, txids, newest.openState(), isTransfer = isTransfer(txids, null))
+        }
+        if (attempt == null || own == null) return others
+        val newest = own.reversed().firstNotNullOfOrNull { byTxid[it] }
+        return others + OnchainOpenPayment(
+            txid = newest?.txid ?: own.last(),
+            txids = own,
+            state = newest?.openState() ?: OnchainOpenPayment.State.UNKNOWN,
+            attempt = attempt,
+            isTransfer = isTransfer(own, attempt),
+        )
+    }
+
+    // The versions of each payment, the newest last. The stored copy links the ones around a version whose record the
+    // wallet no longer has.
+    private fun groupVersions(
+        parts: List<List<String>>,
+        stored: List<StoredOnchainOpenPayment>,
+        chainOf: (String) -> List<String>,
+    ): List<List<String>> {
+        val groups = mutableListOf<LinkedHashSet<String>>()
+        for (part in parts) {
+            val chain = part.flatMap(chainOf)
+            val known = stored.filter { it.isOf(chain) }.flatMap { it.txids }
+            val txids = (known + chain).flatMap(chainOf)
+            val linked = groups.filter { group -> txids.any { it in group } }
+            val group = linked.firstOrNull() ?: LinkedHashSet<String>().also { groups += it }
+            linked.drop(1).forEach { other ->
+                group += other
+                groups.removeAll { it === other }
+            }
+            group += txids
+        }
+        return groups.map { it.toList() }
+    }
+
+    // A cancel, or another payment to an own address: the wallet loses the fee and nothing else
+    private suspend fun paysOwnWallet(entry: OnchainPendingBroadcastEntry): Boolean {
+        val details = runSuspendCatching { coreService.activity.storedOnchainTransaction(entry.txid) }.getOrNull()
+        return details?.netSats == -entry.feeSats.toLong()
+    }
+
+    // An exit that cannot be read marks nothing: the payment is compared with a person then
+    private suspend fun isTransfer(txids: List<String>, attempt: OnchainSendAttempt?): Boolean {
+        if (attempt?.isTransfer == true) return true
+        val activities = activitiesOf(txids)
+        if (activities.any { it.isTransfer }) return true
+        val exit = sparkExit(attempt?.walletIndex ?: 0) ?: return false
+        return (activities.map { it.address } + listOfNotNull(attempt?.address))
+            .any { SparkExitFundingRelease.isFundingAddress(it, exit) }
+    }
+
+    private suspend fun activitiesOf(txids: List<String>): List<OnchainActivity> =
+        runSuspendCatching { coreService.activity.onchainActivitiesByTxId(txids).values.toList() }
+            .getOrDefault(emptyList())
+
+    private fun OnchainPendingBroadcastEntry.openState() = when (state) {
+        OnchainPendingBroadcastEntry.State.DROPPED -> OnchainOpenPayment.State.DROPPED
+        else -> OnchainOpenPayment.State.UNKNOWN
+    }
+
+    private fun StoredOnchainOpenPayment.isOf(txids: List<String>) = this.txids.any { it in txids }
+
+    private val OnchainSendAttempt.versions: List<String>
+        get() = candidateTxids.ifEmpty { listOfNotNull(txid) }.map { it.lowercase() }.distinct()
+}
+
+/** Whether the proof is of a payment with one of these transactions. */
+internal fun PendingPaykitPaymentProof.namesOneOf(txids: List<String>): Boolean =
+    txids.any { it.equals(proofData ?: paymentIdentifier, ignoreCase = true) }

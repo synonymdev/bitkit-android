@@ -1611,9 +1611,12 @@
     <string name="settings__addr_type__disabled_has_balance">Überwachung kann nicht deaktiviert werden: Adresstyp hat Guthaben</string>
     <string name="settings__addr_type__disabled_native_refund_required">Die Überwachung von Native SegWit ist erforderlich, um Blocktank-Rückerstattungen zu empfangen.</string>
     <string name="settings__addr_type__disabled_native_required">Für Lightning-Kanäle ist mindestens ein Native-SegWit- oder Taproot-Wallet erforderlich.</string>
+    <string name="settings__addr_type__disabled_open_payment">Eine unbestätigte Zahlung verwendet Coins dieses Typs. Schalte ihn aus, wenn die Zahlung bestätigt ist oder nachdem du ihre Coins ausgegeben hast.</string>
     <string name="settings__addr_type__disabled_verify_failed">Überwachung kann nicht deaktiviert werden: Guthaben konnte nicht überprüft werden</string>
+    <string name="settings__addr_type__found_on">{types}-Adressen sind wieder aktiv, weil diese Wallet dort Coins oder eine unbestätigte Zahlung hat.</string>
     <string name="settings__addr_type__monitoring">Adresstypen überwachen</string>
     <string name="settings__addr_type__now_using">Es werden jetzt {type}-Adressen verwendet.</string>
+    <string name="settings__addr_type__on_again">{type}-Adressen sind wieder aktiv, weil eine verworfene Zahlung Coins dorthin zurückgegeben hat.</string>
     <string name="settings__addr_type__primary">Primärer Adresstyp</string>
     <string name="settings__addr_type__settings_updated">Einstellungen aktualisiert</string>
     <string name="settings__addr_type__title">Adresstyp</string>

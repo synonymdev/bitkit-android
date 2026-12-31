@@ -1,6 +1,7 @@
 package to.bitkit.onchain
 
 import android.os.SystemClock
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
@@ -58,6 +59,14 @@ sealed interface OnchainEventNotice {
 
     /** A transaction left the mempool and nothing replaced it. */
     data class Removed(override val txid: String) : OnchainEventNotice
+
+    /** The addresses of [type] were turned on again, as the coins of a dropped payment are back there. */
+    data class AddressTypeOn(override val txid: String, val type: AddressType) : OnchainEventNotice
+
+    /** The addresses of [types] were turned on, as the look at the types that were off found something there. */
+    data class AddressTypesFound(val types: Set<AddressType>) : OnchainEventNotice {
+        override val txid = ""
+    }
 }
 
 /** The rule for announcing an incoming payment. It has no state: everything it looks at is in [Receive]. */
@@ -256,6 +265,12 @@ interface OnchainEventActivities {
     suspend fun markBoostedBy(links: List<Pair<String, String>>) = Unit
 
     /**
+     * Takes child transactions out of the received payments they boosted, as (parent txid, child txid), and returns
+     * whether that changed one.
+     */
+    suspend fun unmarkBoostedBy(links: List<Pair<String, String>>): Boolean = false
+
+    /**
      * Stores that the payments were announced, or never will be, and returns the ids of the activities it marked. A
      * notice is given only for one of these. One write per activity: bitkit-core has no call that marks several in
      * one transaction. An activity that is gone or cannot be marked is left out and does not hold back the rest.
@@ -314,6 +329,9 @@ class CoreOnchainEventActivities @Inject constructor(
 
     override suspend fun markBoostedBy(links: List<Pair<String, String>>) =
         activity.markReceivedBoostedBy(links, walletId)
+
+    override suspend fun unmarkBoostedBy(links: List<Pair<String, String>>) =
+        activity.unmarkReceivedBoostedBy(links, walletId)
 
     override suspend fun markSeen(activities: List<OnchainActivity>) = activity.markOnchainActivitiesSeen(activities)
 
@@ -425,6 +443,11 @@ class OnchainEventPump internal constructor(
 
     /** Marks received payments as boosted by a child transaction, as (parent txid, child txid). */
     suspend fun markBoostedBy(links: List<Pair<String, String>>) = activities.markBoostedBy(links)
+
+    /** Takes child transactions out of the received payments they boosted, as (parent txid, child txid). */
+    suspend fun unmarkBoostedBy(links: List<Pair<String, String>>) {
+        if (activities.unmarkBoostedBy(links)) tell { it.activitiesChanged(false) }
+    }
 
     /**
      * For the receive screen, which sees [sats] at [address] before the wallet lists the payment: returns the part the

@@ -38,7 +38,40 @@ sealed interface OnchainSendOutcome {
 
     /** Refused by ldk-node while an earlier delivery stays possible. The core wallet never returns it. */
     data class Rejected(override val txid: String, val reason: String) : OnchainSendOutcome
-    data class Unknown(override val txid: String, val feeSats: ULong? = null) : OnchainSendOutcome
+
+    /**
+     * [refusal] is the server's answer when it refused a transaction that went out before. An earlier copy can still
+     * confirm, so that is no proof that nothing was sent.
+     */
+    data class Unknown(
+        override val txid: String,
+        val feeSats: ULong? = null,
+        val refusal: String? = null,
+    ) : OnchainSendOutcome
+}
+
+/**
+ * A row of the wallet's broadcast records, [txid] and [replacesTxid] in lower case. It names no address, amount or
+ * recipient.
+ */
+data class OnchainPendingBroadcastEntry(
+    val txid: String,
+    val state: State,
+    val kind: Kind,
+    val feeSats: ULong,
+    val replacesTxid: String?,
+    val createdAt: Instant,
+) {
+    /** `DROPPED`: two syncs did not find it. Its coins are spendable again, and another node can still hold it. */
+    enum class State { UNKNOWN, ACCEPTED, DROPPED }
+    enum class Kind { SEND, SEND_ALL, FEE_BUMP, CPFP }
+}
+
+/** The answer to a transaction that was sent again unchanged. No value says that no node has it. */
+sealed interface OnchainRebroadcastOutcome {
+    data object Accepted : OnchainRebroadcastOutcome
+    data object Unknown : OnchainRebroadcastOutcome
+    data class Refused(val reason: String) : OnchainRebroadcastOutcome
 }
 
 /** What the wallet tells of an attempt's transactions. No value says that nothing was sent. */
@@ -58,7 +91,8 @@ sealed interface OnchainBroadcastStatus {
 
 /** A confirmed transaction that spends a coin; [feeSats] is null when it cannot be told. */
 data class OnchainSpender(val txid: String, val feeSats: ULong?, val outputs: List<Output>) {
-    data class Output(val address: String?, val sats: ULong)
+    /** [vout] is its number in the transaction, null when that is not known. */
+    data class Output(val address: String?, val sats: ULong, val vout: UInt? = null)
 
     /** What the transaction pays to [address] in all, or null when no output pays it. */
     fun paidSats(address: String): ULong? = outputs
@@ -95,7 +129,8 @@ data class OnchainPreparedReceipt(
 /**
  * Nothing was sent. The one signal for it, thrown inside the dispatch block: the handle refused before the wallet's
  * broadcast was entered, or the core wallet answered that it refused the only copy, or its broadcast threw and a
- * read right after it on the same open wallet finds neither a broadcast record nor the transaction.
+ * read right after it on the same open wallet finds neither a broadcast record nor the transaction. For a dropped
+ * transaction that is sent again it speaks of that call only: the earlier copy stays in the journal.
  */
 internal class PreparedOnchainSendRefused(cause: Throwable) : AppError(cause)
 
@@ -172,7 +207,10 @@ interface OnchainSendWallet {
         deadline: Instant?,
     ): PreparedOnchainSend
 
-    /** The same payment again at [satsPerVByte]: it conflicts with every transaction the attempt holds. */
+    /**
+     * The same payment again at [satsPerVByte]: it conflicts with every transaction the attempt holds. When the newest
+     * one was dropped and [satsPerVByte] is its own rate, it is that transaction, sent again unchanged.
+     */
     suspend fun prepareRetry(attempt: OnchainSendAttempt, satsPerVByte: ULong, deadline: Instant?): PreparedOnchainSend
 
     /** Spends the attempt's original coins back to the wallet, so none of its transactions can confirm. */
@@ -189,6 +227,28 @@ interface OnchainSendWallet {
      */
     suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender?
 }
+
+/**
+ * A transaction in the wallet's list.
+ *
+ * @property height The height of its block, 0 while unconfirmed.
+ * @property netSats What the loaded accounts received minus what they spent. A transaction this wallet made is below
+ * 0, also one to itself, as it pays the fee. One that was built with other parties and brings the wallet more than it
+ * takes is not: no version of Bitkit makes one.
+ */
+data class OnchainListing(val height: UInt, val netSats: Long)
+
+/** What a main address type is needed for. [UNKNOWN] counts as needed. */
+enum class OnchainTypeUse { NONE, COINS, OPEN_PAYMENT, UNKNOWN }
+
+/**
+ * The look at the address types that are off, once their scan is complete and its events are applied.
+ *
+ * @property types The types that were loaded for it.
+ * @property listed See [OnchainBackend.listedTransactions].
+ * @property startedAtMs When their loading began.
+ */
+data class OnchainTypeLook(val types: Set<AddressType>, val listed: Map<String, OnchainListing>, val startedAtMs: Long)
 
 /** The app's on-chain wallet. Amounts are in sats and fee rates in sat/vB. Failures reach the caller as thrown. */
 @Suppress("TooManyFunctions")
@@ -226,6 +286,28 @@ interface OnchainBackend : OnchainSendWallet {
     suspend fun removeMonitoredAddressType(type: AddressType)
     suspend fun accounts(): List<OnchainAccount>
 
+    /**
+     * The transactions the wallet lists, by txid in lower case. Null while the activities do not have all of them, as
+     * during a sync.
+     */
+    suspend fun listedTransactions(): Map<String, OnchainListing>? = null
+
+    /** See [OnchainWalletFloors.isTypeLookOwed]. While it is, the net amounts of the list can miss a type. */
+    suspend fun isTypeLookOwed(): Boolean = false
+
+    /** The look at the address types that are off, when it can be ended. See [OnchainWalletFloors.isTypeLookOwed]. */
+    suspend fun typeLook(): OnchainTypeLook? = null
+
+    /** Takes the types [unused] away and writes that the look was taken. False when one of them has coins by now. */
+    suspend fun endTypeLook(unused: Set<AddressType>): Boolean = false
+
+    /** Remembers that the user has to be told of [types]. To be called before the look turns them on. */
+    suspend fun addTypesToTell(types: Set<AddressType>) = Unit
+
+    /** The types a look that has ended turned on and the user was not told of. */
+    suspend fun typesToTell(): Set<AddressType> = emptySet()
+    suspend fun toldTypes(types: Set<AddressType>) = Unit
+
     suspend fun spendableOutputs(): List<OnchainUtxo>
 
     /** Selects among [from], or among every spendable output when it is null. */
@@ -246,6 +328,15 @@ interface OnchainBackend : OnchainSendWallet {
 
     /** [cpfpFeeRate] for both to pay [targetSatsPerVByte] together, without a question to the server. */
     suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong
+
+    /** The wallet's broadcast records, oldest first. */
+    suspend fun pendingBroadcasts(): List<OnchainPendingBroadcastEntry>
+
+    /**
+     * Sends the transaction [txid] again unchanged, only ever after a tap. From then on its entry is `UNKNOWN` unless
+     * the server accepts it, and its coins count as spent. Throws when it was not handed over.
+     */
+    suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome
 
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
     suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome

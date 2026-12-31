@@ -2787,6 +2787,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     onchainAddress = "",
     lastShownOnchainAddress = "",
     toldOnchainReceipts = emptyList(),
+    openPayments = emptyList(),
     bolt11 = "",
     bolt11PaymentHash = "",
     bip21 = "",

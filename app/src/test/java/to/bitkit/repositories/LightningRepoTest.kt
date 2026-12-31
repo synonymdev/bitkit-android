@@ -264,6 +264,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `savings can spend nothing until they are complete`() = test {
         startNodeForTesting()
         whenever(onchainBackend.balance()).thenReturn(OnchainBalance(totalSats = 5_000uL, spendableSats = 4_000uL))
+        whenever(onchainBackend.pendingBroadcasts()).thenReturn(emptyList())
         assertEquals(4_000uL, sut.getOnchainBalance().getOrThrow().spendableSats)
 
         listOf(

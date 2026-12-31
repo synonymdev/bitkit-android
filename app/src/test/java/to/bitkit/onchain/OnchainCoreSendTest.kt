@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.OnchainBroadcastKind
 import com.synonym.bitkitcore.OnchainBroadcastRejection
 import com.synonym.bitkitcore.OnchainBroadcastState
 import com.synonym.bitkitcore.OnchainOutPoint
+import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +26,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
@@ -305,6 +307,193 @@ class OnchainCoreSendTest : BaseUnitTest() {
 
             assertEquals(1, wallet.built.size)
         }
+    }
+
+    @Test
+    fun `a retry of a dropped payment at its own rate sends the stored transaction again`() = test {
+        val bumped = attempt(listOf(FIRST, SECOND), rates = mapOf(FIRST to 3uL, SECOND to 7uL))
+        val cases = listOf(
+            Triple(attempt(), FIRST, 3uL),
+            Triple(attempt().copy(isMaxAmount = true), FIRST, 3uL),
+            Triple(bumped, SECOND, 7uL),
+        )
+        cases.forEach { (attempt, txid, rate) ->
+            wallet.rebroadcasts.clear()
+            wallet.rows = listOf(coreRow(txid.uppercase(), OnchainBroadcastState.DROPPED, feeSats = 321uL))
+            wallet.rebroadcast = { OnchainRebroadcastResult.Accepted(it) }
+            storedDetails[txid] = OnchainStoredTransaction(listOf(COIN, OTHER_COIN), emptyList())
+
+            val retry = sut.prepareRetry(open, attempt, rate, null)
+
+            assertEquals(
+                OnchainPreparedReceipt(txid, listOf(COIN, OTHER_COIN), ADDRESS, 1_000uL, miningFeeSats = 321uL),
+                retry.receipt,
+            )
+            assertEquals(emptyList(), wallet.rebroadcasts)
+            assertEquals(OnchainSendOutcome.Accepted(txid, feeSats = 321uL), retry.broadcast())
+            retry.broadcast()
+            assertEquals(listOf(txid), wallet.rebroadcasts)
+        }
+        assertEquals(emptyList(), wallet.built)
+    }
+
+    @Test
+    fun `a dropped payment without stored details is sent again with the original coins`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+
+        assertEquals(listOf(COIN), sut.prepareRetry(open, attempt(), 3uL, null).receipt.inputs)
+    }
+
+    @Test
+    fun `a dropped payment is bumped at a higher rate and refused at a lower one`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        wallet.bump = { _, _ -> prepared(txid = SECOND) }
+
+        assertEquals(SECOND, sut.prepareRetry(open, attempt(), 4uL, null).receipt.txid)
+        val error = assertFailsWith<OnchainWalletException.ReplacementFeeTooLow> {
+            sut.prepareRetry(open, attempt(), 2uL, null)
+        }
+
+        assertEquals(listOf("bump $FIRST 1000"), wallet.built)
+        assertEquals(OnchainError.ReplacementFeeTooLow(3uL, 750uL), OnchainError.of(error))
+        assertEquals(emptyList(), wallet.rebroadcasts)
+    }
+
+    @Test
+    fun `a payment that is not dropped is never sent again unchanged`() = test {
+        wallet.bump = { _, _ -> prepared(txid = SECOND) }
+        listOf(OnchainBroadcastState.UNKNOWN, OnchainBroadcastState.ACCEPTED).forEach { state ->
+            wallet.rows = listOf(coreRow(FIRST, state))
+            sut.prepareRetry(open, attempt(), 3uL, null).broadcast()
+        }
+        // The newest one counts, not an earlier one that was dropped
+        wallet.rows = listOf(
+            coreRow(FIRST, OnchainBroadcastState.DROPPED),
+            coreRow(SECOND, OnchainBroadcastState.UNKNOWN),
+        )
+        sut.prepareRetry(open, attempt(listOf(FIRST, SECOND), rates = mapOf(SECOND to 5uL)), 3uL, null).broadcast()
+
+        assertEquals(emptyList(), wallet.rebroadcasts)
+        assertEquals(listOf("bump $FIRST 750", "bump $FIRST 750", "bump $SECOND 750"), wallet.built)
+    }
+
+    @Test
+    fun `a refused or unanswered second copy is unknown and never counts as unsent`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        wallet.rebroadcast = { OnchainRebroadcastResult.Refused(it, OnchainBroadcastRejection.FEE_TOO_LOW) }
+        assertEquals(
+            OnchainSendOutcome.Unknown(FIRST, 141uL, refusal = "FEE_TOO_LOW"),
+            sut.prepareRetry(open, attempt(), 3uL, null).broadcast(),
+        )
+
+        wallet.rebroadcast = { OnchainRebroadcastResult.Unknown(it) }
+        assertEquals(
+            OnchainSendOutcome.Unknown(FIRST, 141uL),
+            sut.prepareRetry(open, attempt(), 3uL, null).broadcast(),
+        )
+
+        val failure = OnchainWalletException.Internal("after the hand-over")
+        wallet.rebroadcast = { throw failure }
+        assertSame(failure, assertFailsWith { sut.prepareRetry(open, attempt(), 3uL, null).broadcast() })
+    }
+
+    @Test
+    fun `an error before the hand-over ends a second copy that did not go out`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        val failure = OnchainWalletException.Connection("offline")
+        wallet.rebroadcast = { throw failure }
+
+        val error = assertFailsWith<PreparedOnchainSendRefused> {
+            sut.prepareRetry(open, attempt(), 3uL, null).broadcast()
+        }
+
+        assertSame(failure, error.cause)
+    }
+
+    @Test
+    fun `a second copy is not handed over past the deadline, from a closed wallet or after a declined check`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        val late = sut.prepareRetry(open, attempt(), 3uL, clock.instant)
+        clock.instant += 1.seconds
+        assertFailsWith<ServiceError.PaymentDeadlineExpired> { late.broadcast() }
+
+        val declined = sut.prepareRetry(open, attempt(), 3uL, null)
+        assertFailsWith<PreparedOnchainSendRefused> { declined.broadcast { error("declined") } }
+
+        val released = sut.prepareRetry(open, attempt(), 3uL, null)
+        released.release()
+        assertFailsWith<PreparedOnchainSendRefused> { released.broadcast() }
+
+        val closed = sut.prepareRetry(open, attempt(), 3uL, null)
+        isOpen = false
+        assertFailsWith<PreparedOnchainSendRefused> { closed.broadcast() }
+
+        assertEquals(emptyList(), wallet.rebroadcasts)
+    }
+
+    @Test
+    fun `a payment a sync found again before the hand-over is not sent again`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        val retry = sut.prepareRetry(open, attempt(), 3uL, null)
+        val found = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED))
+        for (rows in listOf(found, listOf(coreRow(FIRST, OnchainBroadcastState.UNKNOWN)), emptyList())) {
+            wallet.rows = rows
+
+            val error = assertFailsWith<PreparedOnchainSendRefused> { retry.broadcast() }
+
+            assertIs<OnchainPaymentNoLongerDropped>(error.cause)
+        }
+        assertEquals(emptyList(), wallet.rebroadcasts)
+    }
+
+    @Test
+    fun `a rebroadcast gives each answer and each error of the wallet`() = test {
+        val answers = listOf(
+            OnchainRebroadcastResult.Accepted(FIRST) to OnchainRebroadcastOutcome.Accepted,
+            OnchainRebroadcastResult.Unknown(FIRST) to OnchainRebroadcastOutcome.Unknown,
+            OnchainRebroadcastResult.Refused(FIRST, OnchainBroadcastRejection.FEE_TOO_LOW) to
+                OnchainRebroadcastOutcome.Refused("FEE_TOO_LOW"),
+        )
+        answers.forEach { (result, expected) ->
+            wallet.rebroadcast = { result }
+            assertEquals(expected, sut.rebroadcast(wallet, FIRST))
+        }
+        val errors = listOf(
+            OnchainWalletException.Connection("offline"),
+            OnchainWalletException.ParentTransactionDropped(SECOND),
+            OnchainWalletException.InputsAlreadySpent(),
+            OnchainWalletException.TransactionNotFound(),
+        )
+        errors.forEach { error ->
+            wallet.rebroadcast = { throw error }
+            assertSame(error, assertFailsWith<OnchainWalletException> { sut.rebroadcast(wallet, FIRST) })
+        }
+    }
+
+    @Test
+    fun `the broadcast records are read with their ids in lower case`() = test {
+        wallet.rows = listOf(
+            coreRow(
+                SECOND.uppercase(),
+                OnchainBroadcastState.DROPPED,
+                FIRST.uppercase(),
+                OnchainBroadcastKind.FEE_BUMP,
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                OnchainPendingBroadcastEntry(
+                    txid = SECOND,
+                    state = OnchainPendingBroadcastEntry.State.DROPPED,
+                    kind = OnchainPendingBroadcastEntry.Kind.FEE_BUMP,
+                    feeSats = 141uL,
+                    replacesTxid = FIRST,
+                    createdAt = Instant.fromEpochSeconds(0),
+                )
+            ),
+            sut.pendingBroadcasts(wallet),
+        )
     }
 
     // endregion
@@ -797,7 +986,10 @@ class OnchainCoreSendTest : BaseUnitTest() {
         storedDetails[mixed] = OnchainStoredTransaction(inputs = listOf(COIN, OTHER_COIN), outputs = emptyList())
         stored(SECOND, COIN)
 
-        assertEquals(listOf(COIN.txid to child), sut.cpfpLinks(wallet))
+        assertEquals(
+            OnchainCpfpLinks(live = listOf(COIN.txid to child), dropped = listOf(OTHER_COIN.txid to dropped)),
+            sut.cpfpLinks(wallet),
+        )
     }
 
     // endregion

@@ -49,9 +49,11 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
+import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.SparkError
+import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
@@ -646,6 +648,49 @@ class PaykitPaymentProofRepo @Inject constructor(
                 request.submissionDeadline(payment)
             }
         }
+    }
+
+    /**
+     * Allows sending a closed [payment] of [request] again and returns until when. A proof has to name one of its
+     * transactions, and none of the same request and billing period may name anything else. A proof that waits for
+     * its delivery is stored here; once the SDK took it, only the SDK's record of the request has it.
+     */
+    suspend fun authorizeClosedOnchainPayment(
+        request: PaykitPaymentRequest,
+        payment: OnchainSendAgain,
+    ): Result<Instant?> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val identity = currentIdentity()
+            if (identity == null || !PubkyPublicKeyFormat.matches(identity, payment.payerIdentity)) {
+                throw PaykitPaymentRequestError.RequestUnavailable
+            }
+            // The stored ones first: a proof is in the record before it leaves the store
+            val stored = operationMutex.withLock { loadProofs() }.filter { it.requestId == request.id && it.isUsed }
+            val record = paykitSdkService.paymentRequests().firstOrNull {
+                it.localRole == PaymentRequestLocalRole.PAYER && it.paymentRequestId == request.paymentRequestId &&
+                    PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
+            } ?: throw PaykitPaymentRequestError.RequestUnavailable
+            val delivered = record.paymentProofs.filter { it.billingPeriod.matches(request.billingPeriod) }
+            val isOfPayment = stored.all { it.isOf(payment, identity) } && delivered.all { it.names(payment.txids) }
+            if (!isOfPayment) throw PaykitPaymentRequestError.RequestUnavailable
+            val terms = stored.map { it.paymentEndpointIdentifier to it.conversionQuoteId } +
+                delivered.map { it.paymentEndpointIdentifier to it.conversionQuoteId }
+            val (endpoint, quoteId) = terms.firstOrNull() ?: throw PaykitPaymentRequestError.RequestUnavailable
+            request.submissionDeadline(onchainPaymentTerms(request, endpoint, quoteId, payment.amountSats))
+        }
+    }
+
+    private val PendingPaykitPaymentProof.isUsed: Boolean
+        get() = paymentStarted || paymentIdentifier != null || proofData != null
+
+    private fun PendingPaykitPaymentProof.isOf(payment: OnchainSendAgain, payer: String): Boolean =
+        kind == PaykitPaymentProofKind.Onchain && namesOneOf(payment.txids) &&
+            PubkyPublicKeyFormat.matches(identity, payer) && onchainWalletId == WalletScope.default &&
+            onchainAddress?.let { sameOnchainAddress(it, payment.address) } == true
+
+    private fun PaymentProofRecord.names(txids: List<String>): Boolean {
+        val values = proof.exportText().proofValues()
+        return txids.any { values == proofJson(PaykitPaymentProofKind.Onchain, it.lowercase()).proofValues() }
     }
 
     /**
@@ -2148,12 +2193,20 @@ internal fun PendingPaykitPaymentProof.matchesHardwareRetryRequest(request: Payk
 private fun PendingPaykitPaymentProof.matchesOnchainPaymentAmount(request: PaykitPaymentRequest): Boolean =
     runCatching { onchainPaymentTerms(request) }.isSuccess
 
-internal fun PendingPaykitPaymentProof.onchainPaymentTerms(request: PaykitPaymentRequest): PaykitRequestPayment {
-    val method = MethodId.entries.firstOrNull { it.rawValue == paymentEndpointIdentifier && it.isOnchain }
+internal fun PendingPaykitPaymentProof.onchainPaymentTerms(request: PaykitPaymentRequest): PaykitRequestPayment =
+    onchainPaymentTerms(request, paymentEndpointIdentifier, conversionQuoteId, onchainAmountSats)
+
+private fun onchainPaymentTerms(
+    request: PaykitPaymentRequest,
+    endpointIdentifier: String,
+    quoteId: String?,
+    amountSats: ULong?,
+): PaykitRequestPayment {
+    val method = MethodId.entries.firstOrNull { it.rawValue == endpointIdentifier && it.isOnchain }
         ?: throw PaykitPaymentRequestError.RequestUnavailable
     val now = Clock.System.now()
-    val payment = request.payment(method, now, conversionQuoteId)
-    if (!payment.isValid(now) || payment.amount.atomic != onchainAmountSats) {
+    val payment = request.payment(method, now, quoteId)
+    if (!payment.isValid(now) || payment.amount.atomic != amountSats) {
         throw PaykitPaymentRequestError.RequestUnavailable
     }
     return payment

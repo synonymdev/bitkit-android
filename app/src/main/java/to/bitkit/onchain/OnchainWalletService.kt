@@ -27,8 +27,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +51,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.ensureDir
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
@@ -55,6 +60,7 @@ import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
+import to.bitkit.models.toSettingsString
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.utils.AppError
@@ -66,6 +72,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -218,7 +225,7 @@ data class OnchainWalletOpenResult(
  *
  * @property syncedOnce One sync succeeded, so the balance is the wallet's own.
  * @property completeOnce The wallet's coins were complete once, so it sends. An account added later changes nothing.
- * @property scanOwed A loaded account owes a full scan.
+ * @property scanOwed A loaded account owes a full scan, or the types that are off wait to be loaded for theirs.
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
  * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
@@ -352,6 +359,14 @@ class OnchainWalletService @Inject constructor(
     // The wallets whose node started in this run of the app. The record says it too, and a write of it can fail
     private val nodesStarted = ConcurrentHashMap.newKeySet<Int>()
 
+    private val _drains = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Emits when a drain has ended, also one that failed: the wallet's records can have changed with it. */
+    val drains: SharedFlow<Unit> = _drains.asSharedFlow()
+
     /** The index of the wallet that is open, or null. */
     val openWalletIndex: Int? get() = opened?.walletIndex
 
@@ -359,6 +374,7 @@ class OnchainWalletService @Inject constructor(
     // bitkit-core finishes a call it began, and what it was for is written down. A stop ends the scan.
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
+    private val cpfpLinksTurn = Mutex()
     private val send = OnchainCoreSend(scope, clock) { pump.storedTransaction(it) }
 
     // Guarded by storeTurn
@@ -555,11 +571,22 @@ class OnchainWalletService @Inject constructor(
      * can widen the scan that is owed. A scan that fails is thrown and stays owed. An
      * account that was loaded, or a watch-only one that was revealed, while the scan ran still owes one afterwards.
      *
+     * The first one also covers the address types that are off and were used, see [typeLook].
+     *
      * A caller that gives up ends its wait and not the scan. A stop, a wipe and a server change end it.
      */
     suspend fun runOwedScan(): Boolean {
         val open = requireOpen()
-        val stopGap = owedScanStopGap(open) ?: return false
+        val look = runSuspendCatching { startTypeLook(open) }.onFailure {
+            Logger.warn("Failed to load the address types that are off: ${redacted(it)}", context = TAG)
+        }
+        val stopGap = owedScanStopGap(open)
+        if (stopGap == null) {
+            // Nothing else is owed, so the look alone decides whether this is tried again
+            val hasEnded = look.getOrThrow()
+            if (hasEnded) hideUnlistedOnce(open)
+            return hasEnded
+        }
         val scanning = scope.async(start = CoroutineStart.LAZY) { runSuspendCatching { scan(open, stopGap) } }
         if (!beginScan(open, scanning)) {
             scanning.cancel()
@@ -576,6 +603,90 @@ class OnchainWalletService @Inject constructor(
         scanned.getOrThrow()
         hideUnlistedOnce(open)
         return true
+    }
+
+    // Loads the address types that are off and may have been used, so that the owed scan covers them. The settings do
+    // not name them: until the look ends only this open knows of them, and one the app dies in begins again. One that
+    // was scanned before needs only a sync. True when there was none and the look is over.
+    private suspend fun startTypeLook(open: OpenedWallet): Boolean {
+        if (!record(open).isTypeLookOwed() || open.typeLook?.hasGivenUp == true) return false
+        val look = open.typeLook ?: TypeLook(typesToLookAt(open), clock.nowMs())
+        if (look.types.isEmpty()) {
+            storeTurn.withLock {
+                if (opened !== open) throw OnchainWalletNotOpen()
+                updateRecord(open) { it.copy(offTypesLooked = true) }
+            }
+            Logger.info("Looked at no address types", context = TAG)
+            return true
+        }
+        open.typeLook = look
+        if (look.isLoaded) return false
+        loadForLook(open, look).onFailure {
+            look.failures++
+            if (look.failures >= MAX_TYPE_LOOK_FAILURES) giveUpTypes(open, look)
+        }.getOrThrow()
+        look.isLoaded = true
+        return false
+    }
+
+    // One that fails keeps no other one from being loaded. The first failure is the result.
+    private suspend fun loadForLook(open: OpenedWallet, look: TypeLook): Result<Unit> = look.types
+        .map { OnchainAccount(it) }
+        .filter { it !in open.wallet.loadedAccounts() || it in open.belowFloor }
+        .map { account ->
+            runSuspendCatching {
+                storeTurn.withLock {
+                    if (opened !== open) throw OnchainWalletNotOpen()
+                    // bitkit-core kept what the scan found, and a sync asks for what came since
+                    updateRecord(open) { if (it.isScanOwed(account)) it else it.moved(listOf(account)) }
+                }
+                loadAccount(account) {
+                    if (account !in it.loadedAccounts()) {
+                        it.addAddressTypeToMonitor(account.addressType.toOnchainAddressType())
+                    }
+                }
+            }
+        }
+        .firstOrNull { it.isFailure } ?: Result.success(Unit)
+
+    // A type that cannot be loaded or revealed would owe its scan for ever, and the view of the wallet with it. So it
+    // is taken out, and the look is taken at the others alone. It stays owed for the next start: until then no type
+    // is turned off and no unlisted activity is hidden.
+    private suspend fun giveUpTypes(open: OpenedWallet, look: TypeLook) = withContext(NonCancellable) {
+        storeTurn.withLock {
+            if (opened !== open) throw OnchainWalletNotOpen()
+            val loaded = open.wallet.loadedAccounts()
+            val failed = look.types.map { OnchainAccount(it) }.filter { it !in loaded || it in open.belowFloor }
+            failed.filter { look.isOnlyLookedAt(it.addressType) }.forEach { account ->
+                runSuspendCatching {
+                    if (account in loaded) {
+                        open.wallet.removeAddressTypeFromMonitor(account.addressType.toOnchainAddressType())
+                    }
+                    open.belowFloor -= account
+                }.onFailure { Logger.warn("Failed to unload an address type: ${redacted(it)}", context = TAG) }
+            }
+            val types = failed.map { it.addressType }.toSet()
+            look.giveUp(types)
+            Logger.error(
+                "Gave up the look at address types '${types.settingsStrings().joinToString()}' until the next start",
+                context = TAG,
+            )
+        }
+    }
+
+    // While the ledger of reserved addresses cannot be read, every type may have had one. Else the look would not start
+    // and the wallet would owe its scan for as long.
+    private suspend fun typesToLookAt(open: OpenedWallet): Set<AddressType> {
+        val config = onchainWalletConfig(settingsStore.data.first())
+        val typesOn = (config.addressTypesToMonitor + config.addressType).map { it.toBitkitAddressType() }
+        val floors = record(open)
+        val reserved = runSuspendCatching { reservedIndexes.highest().keys }.getOrElse {
+            Logger.warn("Failed to read the reserved indexes for a look: ${redacted(it)}", context = TAG)
+            ALL_ADDRESS_TYPES
+        }
+        return OnchainLdkIndexImport.mainAccounts
+            .filter { it.addressType !in typesOn && (floors.mayBeUsed(it) || it.addressType in reserved) }
+            .map { it.addressType }.toSet()
     }
 
     // Held for the moment of the start only: an import that begins later waits for no scan
@@ -649,7 +760,7 @@ class OnchainWalletService @Inject constructor(
         }
         val listed = if (before.early.isEmpty()) null else listedTxids(open)
         open.listedBeforeSync = listed
-        val synced = runSuspendCatching { open.wallet.sync() }
+        val synced = open.listing { runSuspendCatching { open.wallet.sync() } }
         val result = synced.getOrElse {
             open.listedBeforeSync = null
             return CoreSync(synced)
@@ -974,7 +1085,8 @@ class OnchainWalletService @Inject constructor(
         return OnchainWalletFacts(
             syncedOnce = floors.syncedOnce,
             completeOnce = floors.completeOnce,
-            scanOwed = loaded.any(floors::isScanOwed),
+            scanOwed = loaded.any(floors::isScanOwed) ||
+                (floors.isTypeLookOwed() && open.typeLook?.isLoaded != true),
             importOwed = loaded.any(floors::isImportOwed),
             syncOwed = loaded.any(floors::isSyncOwed),
             handsOutBeforeScan = floors.isScanOwed(primary) && floors.mayHandOut(primary),
@@ -982,19 +1094,101 @@ class OnchainWalletService @Inject constructor(
         )
     }
 
-    override suspend fun monitoredAddressTypes(): List<AddressType> =
-        wallet().listMonitoredAddressTypes().map { it.toBitkitAddressType() }
-
-    override suspend fun setPrimaryAddressType(type: AddressType) = loadAccount(OnchainAccount(type)) {
-        it.setPrimaryAddressType(type.toOnchainAddressType())
+    /** Without the types that are only loaded for a look, see [typeLook]. */
+    override suspend fun monitoredAddressTypes(): List<AddressType> {
+        val open = requireOpen()
+        return open.wallet.listMonitoredAddressTypes().map { it.toBitkitAddressType() }
+            .filter { open.typeLook?.isOnlyLookedAt(it) != true }
     }
 
-    override suspend fun addMonitoredAddressType(type: AddressType) = loadAccount(OnchainAccount(type)) {
-        it.addAddressTypeToMonitor(type.toOnchainAddressType())
+    override suspend fun setPrimaryAddressType(type: AddressType) {
+        loadAccount(OnchainAccount(type)) { it.setPrimaryAddressType(type.toOnchainAddressType()) }
+        opened?.typeLook?.turnOn(type)
     }
 
-    override suspend fun removeMonitoredAddressType(type: AddressType) =
-        wallet().removeAddressTypeFromMonitor(type.toOnchainAddressType())
+    override suspend fun addMonitoredAddressType(type: AddressType) {
+        val open = requireOpen()
+        val account = OnchainAccount(type)
+        val isLoaded = open.typeLook?.isOnlyLookedAt(type) == true && account in open.wallet.loadedAccounts()
+        if (!isLoaded) loadAccount(account) { it.addAddressTypeToMonitor(type.toOnchainAddressType()) }
+        open.typeLook?.turnOn(type)
+    }
+
+    /** One that a look asks for stays loaded until the look ends. */
+    override suspend fun removeMonitoredAddressType(type: AddressType) {
+        val open = requireOpen()
+        if (open.typeLook?.turnOff(type) == true) return
+        open.wallet.removeAddressTypeFromMonitor(type.toOnchainAddressType())
+    }
+
+    override suspend fun isTypeLookOwed(): Boolean = record(requireOpen()).isTypeLookOwed()
+
+    override suspend fun listedTransactions(): Map<String, OnchainListing>? {
+        val open = requireOpen()
+        val listingsBefore = open.listings.get()
+        if (!open.isApplied()) return null
+        return open.wallet.listTransactions()
+            .associate { it.txid.lowercase() to OnchainListing(it.confirmationHeight ?: 0u, it.amountSats) }
+            .takeIf { open.listings.get() == listingsBefore }
+    }
+
+    /**
+     * Null while no look runs, and until a scan that ended well covered its types and the events of it were applied.
+     */
+    override suspend fun typeLook(): OnchainTypeLook? {
+        val open = opened ?: return null
+        val look = open.typeLook?.takeIf { it.isLoaded && it.types.isNotEmpty() } ?: return null
+        val floors = record(open)
+        val accounts = look.types.map { OnchainAccount(it) }
+        if (accounts.any { floors.isScanOwed(it) || floors.isSyncOwed(it) }) return null
+        val listed = listedTransactions() ?: return null
+        return OnchainTypeLook(look.types, listed, look.startedAtMs)
+    }
+
+    /**
+     * The one look for unlisted activities is taken before the types go, see [hideUnlistedLocked]. It waits, and the
+     * look stays owed for the next start, when a type could not be loaded.
+     */
+    override suspend fun endTypeLook(unused: Set<AddressType>): Boolean {
+        val open = requireOpen()
+        val look = open.typeLook ?: return false
+        if (!look.hasGivenUp) hideUnlistedOnce(open, isTypeLookEnding = true)
+        return withContext(NonCancellable) {
+            storeTurn.withLock {
+                if (opened !== open) throw OnchainWalletNotOpen()
+                val leaving = unused.map { OnchainAccount(it) }
+                    .filter { look.isOnlyLookedAt(it.addressType) && it in open.wallet.loadedAccounts() }
+                // A payment can have come since the types were looked at
+                if (leaving.any { balance(it).totalSats > 0uL }) return@withLock false
+                leaving.forEach { open.wallet.removeAddressTypeFromMonitor(it.addressType.toOnchainAddressType()) }
+                if (look.hasGivenUp) {
+                    look.giveUp(look.types)
+                } else {
+                    updateRecord(open) { it.copy(offTypesLooked = true) }
+                    open.typeLook = null
+                }
+                true
+            }
+        }
+    }
+
+    override suspend fun addTypesToTell(types: Set<AddressType>) = changeTypesToTell { it + types.settingsStrings() }
+
+    override suspend fun typesToTell(): Set<AddressType> {
+        val open = opened ?: return emptySet()
+        val floors = record(open)
+        val isLooking = floors.isTypeLookOwed() && open.typeLook?.run { hasGivenUp && types.isEmpty() } != true
+        if (isLooking) return emptySet()
+        return floors.typesToTell.mapNotNull { it.toAddressType() }.toSet()
+    }
+
+    override suspend fun toldTypes(types: Set<AddressType>) = changeTypesToTell { it - types.settingsStrings() }
+
+    private suspend fun changeTypesToTell(change: (Set<String>) -> Set<String>) = storeTurn.withLock {
+        updateRecord(requireOpen()) { it.copy(typesToTell = change(it.typesToTell)) }
+    }
+
+    private fun Set<AddressType>.settingsStrings(): Set<String> = map { it.toSettingsString() }.toSet()
 
     override suspend fun accounts(): List<OnchainAccount> = wallet().listOnchainWalletAccounts().map {
         OnchainAccount(it.addressType.toBitkitAddressType(), it.accountIndex)
@@ -1091,6 +1285,11 @@ class OnchainWalletService @Inject constructor(
     override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend =
         send.prepareCancel(readyToSend(attempt.walletIndex), attempt) { newAddress(null).address }
 
+    override suspend fun pendingBroadcasts(): List<OnchainPendingBroadcastEntry> = send.pendingBroadcasts(wallet())
+
+    override suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome =
+        send.rebroadcast(readyToSend(walletIndex = null).wallet, txid)
+
     override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome {
         val open = readyToSend(walletIndex = null)
         val bump = open.wallet.prepareBumpFeeByRbf(txid, satsPerVByte.toFeeRate())
@@ -1140,13 +1339,18 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * After a drain: a child transaction whose answer was lost, or whose link the app died before writing, still
-     * marks the received payment it pays for. In its own task: an event effect must not wait for the database.
+     * marks the received payment it pays for, and one that was dropped no longer does. In its own task: an event
+     * effect must not wait for the database. One at a time, so that the last one writes what the wallet told last.
      */
     private fun repairCpfpLinks(open: OpenedWallet) {
         scope.launch {
             runSuspendCatching {
-                val links = send.cpfpLinks(open.wallet)
-                if (links.isNotEmpty() && opened === open) pump.markBoostedBy(links)
+                cpfpLinksTurn.withLock {
+                    val links = send.cpfpLinks(open.wallet)
+                    if (opened !== open) return@withLock
+                    if (links.live.isNotEmpty()) pump.markBoostedBy(links.live)
+                    if (links.dropped.isNotEmpty()) pump.unmarkBoostedBy(links.dropped)
+                }
             }.onFailure { Logger.warn("Failed to repair child transaction links: ${redacted(it)}", context = TAG) }
         }
     }
@@ -1537,6 +1741,8 @@ class OnchainWalletService @Inject constructor(
         val floors = record(open)
         // No answer says nothing new about an account that was imported
         if (stored == null && !floors.isImportOwed(account)) return
+        val isUnread = stored == null
+        if (isUnread != account.floorKey() in floors.unreadIndex) updateRecord(open) { it.unread(account, isUnread) }
         val inRange = stored.orEmpty().filter { it <= MAX_REVEAL_INDEX }
         // What ldk-node stored says which address is the next one, unless a part of it cannot be true
         val isKnown = inRange.isNotEmpty() && inRange.size == stored?.size
@@ -1716,7 +1922,7 @@ class OnchainWalletService @Inject constructor(
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
             ViewBeforeScan(open.changes.toMap(), open.belowFloor.toSet(), open.atFloor(open.wallet.loadedAccounts()))
         }
-        val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }
+        val scanned = open.listing { runSuspendCatching { open.wallet.fullScan(stopGap) } }
         // Before the drain: dying in it then repeats no scan and holds back no address
         withContext(NonCancellable) {
             storeTurn.withLock {
@@ -1754,14 +1960,17 @@ class OnchainWalletService @Inject constructor(
             }
         }
         val scansBefore = open.scansRecorded
+        val listingsBefore = open.listings.get()
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
+                open.appliedUpTo(listingsBefore)
                 scanEventsRead(open, scansBefore)
                 repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
             }
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
+            .also { _drains.tryEmit(Unit) }
     }
 
     // A drain read every event there was when it began. A scan that was recorded since can have left more, and its own
@@ -1776,23 +1985,24 @@ class OnchainWalletService @Inject constructor(
     }
 
     // Runs at the end of every sync and of every owed scan. Takes storeTurn, so it must not be called with it held.
-    private suspend fun hideUnlistedOnce(open: OpenedWallet) {
+    private suspend fun hideUnlistedOnce(open: OpenedWallet, isTypeLookEnding: Boolean = false) {
         val isOwed = runSuspendCatching { record(open).isUnlistedOwed() }.getOrDefault(false)
         // A caller that finds the look being taken leaves it to that one and does not wait for it
         if (!isOwed || !unlistedLook.tryLock()) return
         try {
-            storeTurn.withLock { hideUnlistedLocked(open) }
+            storeTurn.withLock { hideUnlistedLocked(open, isTypeLookEnding) }
         } finally {
             unlistedLook.unlock()
         }
     }
 
     // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
-    // once no loaded account owes a scan or a sync, and every watch-only account on record and every address
-    // type that was used is loaded: until then the store may not list everything the wallet has.
+    // once no loaded account owes a scan or a sync, every watch-only account on record is loaded, and the address types
+    // that are off were looked at or are loaded for that: until then the store may not list everything the wallet has.
+    // A type that is off after its look has no open payment.
     // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
     // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
-    private suspend fun hideUnlistedLocked(open: OpenedWallet) {
+    private suspend fun hideUnlistedLocked(open: OpenedWallet, isTypeLookEnding: Boolean) {
         if (opened !== open) return
         runSuspendCatching {
             val floors = record(open)
@@ -1802,13 +2012,8 @@ class OnchainWalletService @Inject constructor(
             // A watch-only account that did not load is not in the wallet's list, and its payments are activities of
             // this wallet: they must not be taken for unlisted. Accounts that cannot be read are not known to be in.
             val isComplete = loaded.containsAll(trackedAccounts(watchOnlyAccountStore.load(), open.walletIndex))
-            // The same for an address type that handed out addresses and is switched off now: the look is taken once
-            // the type is loaded again
-            val reserved = reservedIndexes.highest()
-            val isUsedTypeOff = OnchainLdkIndexImport.mainAccounts.any {
-                it !in loaded && (floors.floorOf(it) != null || it.addressType in reserved)
-            }
-            if (!isOwed && isComplete && !isUsedTypeOff) {
+            val areTypesKnown = isTypeLookEnding || !floors.isTypeLookOwed()
+            if (!isOwed && isComplete && areTypesKnown) {
                 pump.hideUnlisted(open.wallet)
                 withContext(NonCancellable) { updateRecord(open) { it.copy(unlistedHidden = true) } }
             }
@@ -1965,6 +2170,31 @@ private class OpenedWallet(
     @Volatile
     var listedBeforeSync: Set<String>? = null
 
+    /** The look at the address types that are off, from the loading of the types to its end. */
+    @Volatile
+    var typeLook: TypeLook? = null
+
+    /** Counts the begins and the ends of the calls that can change what the wallet lists. */
+    val listings = AtomicInteger(1)
+    private val appliedListings = AtomicInteger(0)
+
+    suspend fun <T> listing(call: suspend () -> T): T {
+        listings.incrementAndGet()
+        return try {
+            call()
+        } finally {
+            listings.incrementAndGet()
+        }
+    }
+
+    /** A drain that began at [count] has applied every event there was. */
+    fun appliedUpTo(count: Int) {
+        appliedListings.updateAndGet { maxOf(it, count) }
+    }
+
+    /** Whether the activities have everything the wallet lists. */
+    fun isApplied(): Boolean = appliedListings.get() == listings.get()
+
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()
 
@@ -1978,6 +2208,52 @@ private class OpenedWallet(
     @Synchronized
     fun known(record: OnchainWalletFloors): OnchainWalletFloors =
         record.withFloors(floors).copy(walletTag = tag).also { floors = it.floors }
+}
+
+private const val MAX_TYPE_LOOK_FAILURES = 3
+
+/** A look at the address types that the settings did not name when it began. [isLoaded] once all of them are. */
+private class TypeLook(types: Set<AddressType>, val startedAtMs: Long) {
+    private val turnedOn = mutableSetOf<AddressType>()
+
+    /** Those that wait for the end of the look. */
+    @Volatile
+    var types = types
+        private set
+
+    @Volatile
+    var isLoaded = false
+
+    /** How often one of them could not be loaded. */
+    var failures = 0
+
+    /** A type could not be loaded, so the look stays owed whatever the others give. */
+    @Volatile
+    var hasGivenUp = false
+        private set
+
+    @Synchronized
+    fun giveUp(done: Set<AddressType>) {
+        types = types - done
+        hasGivenUp = true
+        isLoaded = true
+    }
+
+    /** Whether [type] is there for the look alone. */
+    @Synchronized
+    fun isOnlyLookedAt(type: AddressType): Boolean = type in types && type !in turnedOn
+
+    @Synchronized
+    fun turnOn(type: AddressType) {
+        if (type in types) turnedOn += type
+    }
+
+    /** False when the look does not ask for [type]. */
+    @Synchronized
+    fun turnOff(type: AddressType): Boolean {
+        turnedOn -= type
+        return type in types
+    }
 }
 
 /**

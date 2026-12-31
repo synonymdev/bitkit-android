@@ -141,10 +141,12 @@ data class OnchainSendAttempt(
         }
 
     /** The rate the journal stored for the winning transaction, or null for a winner it did not build. */
-    val knownWinningFeeRate: ULong?
-        get() = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
-            candidateTxids.isEmpty() || txid.equals(candidateTxids.first(), ignoreCase = true)
-        }
+    val knownWinningFeeRate: ULong? get() = rateOf(txid)
+
+    /** The rate the journal stored for [txid], or null for a transaction it did not build. */
+    fun rateOf(txid: String?): ULong? = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
+        candidateTxids.isEmpty() || txid.equals(candidateTxids.first(), ignoreCase = true)
+    }
 
     val isUnresolved: Boolean
         get() = evidence == OnchainSendEvidence.Pending ||

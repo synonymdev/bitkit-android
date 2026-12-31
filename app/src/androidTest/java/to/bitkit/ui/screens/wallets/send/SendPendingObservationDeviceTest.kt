@@ -33,6 +33,7 @@ import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.PaykitPaymentProofRepo
@@ -70,6 +71,8 @@ class SendPendingObservationDeviceTest {
     @Inject lateinit var activityRepo: ActivityRepo
 
     @Inject lateinit var paykitPaymentProofRepo: PaykitPaymentProofRepo
+
+    @Inject lateinit var openPayments: OnchainOpenPaymentsRepo
 
     @Inject lateinit var settingsStore: SettingsStore
 
@@ -133,6 +136,7 @@ class SendPendingObservationDeviceTest {
                 paykitPaymentProofRepo,
                 OnchainReadiness(),
                 { error("No cancel is offered here") },
+                openPayments,
             )
             val settings = SettingsViewModel(
                 context,

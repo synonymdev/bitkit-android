@@ -3692,12 +3692,15 @@ class BackupRepoTest : BaseUnitTest() {
         val backedUp = AppCacheData(
             usdtDisplayBalance = CachedUsdtBalance(address = "0xaddress", network = "regtest", balance = 1u),
             deletedActivities = listOf("activity"),
+            openPayments = listOf(StoredOnchainOpenPayment(listOf("of another phone"))),
         )
+        cacheData.value = AppCacheData(openPayments = listOf(StoredOnchainOpenPayment(listOf("of this phone"))))
         stubMetadataRestore(envelope = metadataEnvelope(cache = backedUp))
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertNull(cacheData.value.usdtDisplayBalance)
+        assertEquals(emptyList(), cacheData.value.openPayments)
         assertEquals(listOf("activity"), cacheData.value.deletedActivities)
     }
 

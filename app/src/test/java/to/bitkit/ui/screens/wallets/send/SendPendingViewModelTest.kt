@@ -43,6 +43,8 @@ import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainOpenPayment
+import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
@@ -73,6 +75,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
     private val onchainReadiness = readyOnchainReadiness()
     private val scanHold = mock<AutoCloseable>()
     private val starter = mock<OnchainWalletStarter> { on { holdScan(any()) } doReturn scanHold }
+
+    private val openPayments = MutableStateFlow<List<OnchainOpenPayment>>(emptyList())
+    private val openPaymentsRepo = mock<OnchainOpenPaymentsRepo> { on { openPayments } doReturn openPayments }
 
     private val attemptUpdates = MutableStateFlow(0L)
 
@@ -773,6 +778,40 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry of a dropped payment starts at the rate of its newest version`() = test {
+        val txids = listOf("cd".repeat(32), "ef".repeat(32))
+        val base = pendingOriginal()
+            .copy(txid = txids[1], candidateTxids = txids, candidateFeeRates = mapOf(txids[1] to 6uL))
+        for (original in listOf(base, base.copy(isMaxAmount = true))) {
+            val dropped = OnchainOpenPayment(txids[1], txids, OnchainOpenPayment.State.DROPPED, original)
+            openPayments.value = listOf(dropped)
+            whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+            sut = createViewModel()
+            sut.initOnchain(original.txid, amount)
+            advanceUntilIdle()
+            assertEquals(6uL, sut.uiState.value.retryFeeRate)
+
+            // 2,001 sat per 1,000 weight units is a little more than 8 sat/vB
+            val tooLow = OnchainSendNotDispatchedError(OnchainWalletException.ReplacementFeeTooLow(2_001uL))
+            sut.retryOriginal(6uL) { _, _ -> Result.failure(tooLow) }
+            advanceUntilIdle()
+            assertEquals(9uL, sut.uiState.value.retryFeeRate)
+
+            // Found again: as for any other payment
+            sut = createViewModel()
+            sut.initOnchain(original.txid, amount)
+            openPayments.value = listOf(dropped.copy(state = OnchainOpenPayment.State.UNKNOWN))
+            advanceUntilIdle()
+            assertEquals(if (original.isMaxAmount) 1uL else 7uL, sut.uiState.value.retryFeeRate)
+
+            // Another payment that was dropped says nothing about this one
+            openPayments.value = listOf(dropped.copy(attempt = original.copy(attemptId = "another")))
+            advanceUntilIdle()
+            assertNull(sut.uiState.value.droppedFeeRate)
+        }
+    }
+
+    @Test
     fun `a retry is offered at the rate the wallet takes, also when one more is too little`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
@@ -1114,5 +1153,6 @@ class SendPendingViewModelTest : BaseUnitTest() {
         paykitPaymentProofRepo = paykitPaymentProofRepo,
         onchainReadiness = onchainReadiness,
         onchainWalletStarter = { starter },
+        openPayments = openPaymentsRepo,
     )
 }

@@ -1627,9 +1627,12 @@
     <string name="settings__addr_type__disabled_has_balance">Нельзя отключить отслеживание: на этом типе адреса есть баланс</string>
     <string name="settings__addr_type__disabled_native_refund_required">Отслеживание Native SegWit необходимо для получения возвратов от Blocktank.</string>
     <string name="settings__addr_type__disabled_native_required">Для каналов Lightning необходим хотя бы один кошелёк Native SegWit или Taproot.</string>
+    <string name="settings__addr_type__disabled_open_payment">Неподтверждённый платёж использует монеты этого типа. Отключите его после подтверждения платежа или после того, как потратите эти монеты.</string>
     <string name="settings__addr_type__disabled_verify_failed">Нельзя отключить отслеживание: не удалось проверить баланс</string>
+    <string name="settings__addr_type__found_on">Адреса {types} снова включены, потому что в этом кошельке там есть монеты или неподтверждённый платёж.</string>
     <string name="settings__addr_type__monitoring">Отслеживать типы адресов</string>
     <string name="settings__addr_type__now_using">Теперь используются адреса {type}.</string>
+    <string name="settings__addr_type__on_again">Адреса {type} снова включены, потому что отброшенный платёж вернул туда монеты.</string>
     <string name="settings__addr_type__primary">Основной тип адреса</string>
     <string name="settings__addr_type__settings_updated">Настройки обновлены</string>
     <string name="settings__addr_type__title">Тип Адреса</string>

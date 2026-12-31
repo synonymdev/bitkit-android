@@ -1,5 +1,6 @@
 package to.bitkit.onchain
 
+import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainEventTransaction
 import com.synonym.bitkitcore.OnchainWalletEvent
 import com.synonym.bitkitcore.OnchainWalletEventKind
@@ -22,6 +23,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -55,6 +57,7 @@ import kotlin.time.TestTimeSource
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     private companion object {
+        val LOOK_TIMEOUT = 20.seconds
         val NOTIFICATION = NotificationDetails("Payment Received", "amount")
     }
 
@@ -81,6 +84,8 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun setUp() {
         whenever { lightningRepo.settleAfterWalletChange() }.doSuspendableAnswer { calls += "settle" }
         whenever { lightningRepo.invalidatePaidReceiveAddress(any()) }.thenReturn(null)
+        whenever { lightningRepo.monitorTypesOfReturnedCoins() }.thenReturn(emptyMap())
+        whenever { lightningRepo.typesToTell() }.thenReturn(emptySet())
         whenever { walletRepo.syncBalances() }.doSuspendableAnswer { calls += "balance" }
         whenever { walletRepo.replacePaidReceiveAddress(any()) }.doSuspendableAnswer {
             calls += "replace ${it.getArgument<String>(0)}"
@@ -168,6 +173,41 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
         rounds.emit(Unit)
         finish()
         assertEquals(listOf("balance", "paykit []", "settle"), calls.sorted())
+    }
+
+    @Test
+    fun `an address type that a sync turned on again is told, and waits for the screen in the background`() = test {
+        whenever(lightningRepo.monitorTypesOfReturnedCoins()).thenReturn(mapOf(AddressType.P2TR to "tx1"), emptyMap())
+        foreground.set(false)
+        runCurrent()
+        rounds.emit(Unit)
+        finish()
+        rounds.emit(Unit)
+        finish()
+
+        val notices = collectNotices()
+        runCurrent()
+        assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.AddressTypeOn("tx1", AddressType.P2TR)), notices)
+    }
+
+    @Test
+    fun `the types a look turned on are told once, after those of dropped payments`() = test(LOOK_TIMEOUT) {
+        val types = setOf(AddressType.P2TR, AddressType.P2PKH)
+        whenever(lightningRepo.monitorTypesOfReturnedCoins()).thenThrow(IllegalStateException("store"))
+        whenever(lightningRepo.typesToTell()).thenReturn(types)
+        val notices = collectNotices()
+        runCurrent()
+        repeat(2) {
+            rounds.emit(Unit)
+            finish()
+        }
+
+        assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.AddressTypesFound(types)), notices)
+        inOrder(lightningRepo) {
+            verify(lightningRepo).monitorTypesOfReturnedCoins()
+            verify(lightningRepo).endTypeLook()
+            verify(lightningRepo).typesToTell()
+        }
     }
 
     @Test
