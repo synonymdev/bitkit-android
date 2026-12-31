@@ -44,7 +44,9 @@ class PayContactAgainDialogTest {
         tap("Check Activity")
         assertEquals(listOf("check"), answers)
 
-        compose.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        }
         assertEquals(listOf("check", "dismiss"), answers)
         tap("Continue anyway")
         assertEquals(listOf("check", "dismiss", "continue"), answers)
