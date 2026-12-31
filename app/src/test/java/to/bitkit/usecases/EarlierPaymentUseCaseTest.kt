@@ -188,7 +188,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `paying anyway is offered unless Savings would pay the same address`() = test {
+    fun `paying anyway beside the earlier payment is offered unless Savings would pay the same address`() = test {
         activity()
         open()
         assertFalse(requireNotNull(sut.questionBefore(new(ADDRESS))).canPayAnyway)
@@ -427,11 +427,10 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `only Savings replaces, for the same person at another address, a dropped payment that closed`() = test {
+    fun `only Savings replaces, for the same person, a dropped payment that closed`() = test {
         bumped()
         spendable("11", "22")
         assertEquals(emptyList(), sut.coinsToReplace(new(isFromSavings = false)))
-        assertEquals(emptyList(), sut.coinsToReplace(new(ADDRESS)))
 
         whenever(openPayments.openPaymentConflict(any())).thenReturn(OnchainOpenPaymentConflict.Other)
         assertEquals(emptyList(), sut.coinsToReplace(new()))
@@ -452,6 +451,37 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
             assertTrue(question.canPayAnyway)
         }
         assertFalse(requireNotNull(sut.questionBefore(new(isFromSavings = false), listOf(coin("11")))).isReplaced)
+    }
+
+    @Test
+    fun `Savings can pay the same address again only in the place of the dropped payment`() = test {
+        activity()
+        bumped()
+        spendable("11", "22", "33")
+        assertEquals(listOf(coin("11"), coin("22")), sut.coinsToReplace(new(ADDRESS)))
+
+        val question = requireNotNull(sut.questionBefore(new(ADDRESS), listOf(coin("11"), coin("22"))))
+        assertTrue(question.isReplaced)
+        assertTrue(question.canPayAnyway)
+        assertEquals(WayOut.SendAgain, question.wayOut)
+        // No coin is shared, or not one of every version, so both could go through
+        for (coins in listOf(emptyList(), listOf(coin("33")), listOf(coin("22"), coin("33")))) {
+            val other = requireNotNull(sut.questionBefore(new(ADDRESS), coins))
+            assertFalse(other.isReplaced, "$coins")
+            assertFalse(other.canPayAnyway, "$coins")
+        }
+
+        assertFailsWith<EarlierPaymentNotReplacedError> { sut.onPrepared(question, new(ADDRESS), receipt("33")) }
+        verify(openPayments, never()).markReplaced(any(), any())
+        sut.onPrepared(question, new(ADDRESS), receipt("11", "22"))
+        verify(openPayments).markReplaced(listOf("aa", "bb"), "CC")
+
+        // Its send is open, or its coins are gone
+        open(State.UNKNOWN)
+        assertFalse(requireNotNull(sut.questionBefore(new(ADDRESS), listOf(coin("11")))).canPayAnyway)
+        bumped()
+        spendable("33")
+        assertEquals(emptyList(), sut.coinsToReplace(new(ADDRESS)))
     }
 
     @Test
