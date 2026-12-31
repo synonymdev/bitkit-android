@@ -864,12 +864,16 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     }
 
     private suspend fun prepareRbf() {
+        stubRbf()
+        sut.setupActivity(activitySent)
+    }
+
+    private suspend fun stubRbf() {
         whenever(activityRepo.getOnchainActivityByTxId(mockTxId, onchainActivity.walletId))
             .thenReturn(onchainActivity)
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.sendBoost(any(), any(), any()))
             .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
-        sut.setupActivity(activitySent)
     }
 
     // region the transaction whose fee is shown
@@ -882,7 +886,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.wallet__send_fee_error_max)).thenReturn("half")
         whenever(context.getString(R.string.wallet__send_fee_minimum)).thenReturn("at least {rate}")
         whenever(context.getString(R.string.wallet__boost_error_fee_fixed)).thenReturn("fixed")
-        prepareRbf()
+        stubRbf()
         made.clear()
         whenever(activityRepo.publishRbfBoost(mockTxId, newTxId)).thenReturn(Result.success(Unit))
         whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.success(Unit))
