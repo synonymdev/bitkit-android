@@ -1305,7 +1305,7 @@ class SparkRepoTest : BaseUnitTest() {
         arrivals: FakeEventActivities,
         told: MutableList<OnchainEventNotice>,
     ): OnchainEventPump {
-        val known = CoreOnchainEventActivities({ coreService }, { sut }, { mock() }, cacheStore)
+        val known = CoreOnchainEventActivities({ coreService }, { sut }, cacheStore)
         arrivals.before["sparkWithdrawalTxids"] = { arrivals.spark = known.sparkWithdrawalTxids() }
         val failures = OnchainEventFailureStore(testDispatcher) { File(tempFolder.root, "events/$it.json") }
         return OnchainEventPump(arrivals, failures, FakeShownAddresses(), clock, TestTimeSource())

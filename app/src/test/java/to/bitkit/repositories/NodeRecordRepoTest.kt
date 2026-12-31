@@ -159,10 +159,10 @@ class NodeRecordRepoTest : BaseUnitTest() {
         whenever { vssBackupClientLdk.listMonitorNames(any()) }.thenReturn(names)
 
     private fun givenOrders(vararg orders: IBtOrder) =
-        whenever { blocktankService.orders(anyOrNull(), anyOrNull(), any()) }.thenReturn(orders.toList())
+        whenever { blocktankService.orders(anyOrNull(), anyOrNull()) }.thenReturn(orders.toList())
 
     private fun givenEntries(vararg entries: IcJitEntry) =
-        whenever { blocktankService.cjitEntries(anyOrNull(), anyOrNull(), any()) }.thenReturn(entries.toList())
+        whenever { blocktankService.cjitEntries(anyOrNull(), anyOrNull()) }.thenReturn(entries.toList())
 
     private fun order(id: String, state: BtOrderState2, fundingTxid: String? = null): IBtOrder {
         val channel = fundingTxid?.let(::channel)
