@@ -4527,6 +4527,24 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send whose caller is cancelled while the node has it stays open`() = test {
+        val (store, tell) = startWithKeptSends()
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        val payment = launch { sut.payInvoice("h") }
+        advanceUntilIdle()
+
+        payment.cancelAndJoin()
+        tell(nodeFailure("h"))
+
+        assertTrue(sut.isNodeSendOpen("h"), "Told late")
+        assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow(), "Listed")
+        assertTrue(repoWith(store).isNodeSendOpen("h"), "Restarted")
+    }
+
+    @Test
     fun `a send that ended before the node sent it is closed by the failure the node lists`() = test {
         val (store) = startWithKeptSends()
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))

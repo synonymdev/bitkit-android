@@ -2747,10 +2747,11 @@ class LightningRepo @Inject constructor(
     /**
      * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
      * sending. The errors below come before that, and a repeat the node refuses changes nothing about the one before.
+     * A cancelled caller can miss the node's answer, so that one may be out too.
      */
     private fun Throwable.mayBeOut(): Boolean {
         val isBeforeSend = generateSequence(this) { it.cause }.any {
-            it is ServiceError || it is WalletBackupRestorePendingError || it is CancellationException
+            it is ServiceError || it is WalletBackupRestorePendingError
         }
         return !isBeforeSend && when (asNodeException()) {
             is NodeException.NotRunning,
