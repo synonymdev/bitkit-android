@@ -114,6 +114,7 @@ import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
@@ -4171,13 +4172,25 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Sends [txid] again unchanged, only ever after a tap, and lets the wallet sync after it. A refusal is no proof
-     * that no node has the transaction. A failure means that it was not handed over, or not known to be.
+     * Sends the dropped payment [txid] again unchanged, only ever after a tap, and lets the wallet sync after it.
+     * [authorize] throws when it may not be sent. A refusal is no proof that no node has the transaction. A failure
+     * means that it was not handed over, or not known to be.
      */
-    suspend fun rebroadcastOnchain(txid: Txid): Result<OnchainRebroadcastOutcome> =
+    suspend fun rebroadcastOnchain(
+        txid: Txid,
+        authorize: suspend () -> Unit,
+    ): Result<OnchainRebroadcastOutcome> =
         withOnchainWallet("rebroadcastOnchain") {
             requireWalletRestoreComplete()
-            runSuspendCatching { onchainBackend.rebroadcast(txid) }
+            runSuspendCatching {
+                authorize()
+                // Last, as a sync can have found it while the user approved
+                val isDropped = onchainBackend.pendingBroadcasts().any {
+                    it.txid.equals(txid, ignoreCase = true) && it.state == OnchainPendingBroadcastEntry.State.DROPPED
+                }
+                if (!isDropped) throw OnchainPaymentNoLongerDropped()
+                onchainBackend.rebroadcast(txid)
+            }
                 .onSuccess { onchainStarter.get().afterOwnTransaction() }
                 .onFailure {
                     Logger.error("Failed to send a payment again: ${redacted(it)}", context = TAG)

@@ -54,6 +54,7 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
@@ -427,9 +428,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             OnchainRebroadcastOutcome.Unknown,
             OnchainRebroadcastOutcome.Refused("FEE_TOO_LOW"),
         )
+        payment("txid", SEGWIT)
         for (answer in answers) {
             whenever(backend.rebroadcast("txid")).thenReturn(answer)
-            assertEquals(answer, sut.rebroadcastOnchain("txid").getOrThrow())
+            assertEquals(answer, sut.rebroadcastOnchain("txid") {}.getOrThrow())
         }
         verify(starter, times(answers.size)).afterOwnTransaction()
     }
@@ -437,12 +439,31 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     @Test
     fun `an error of a rebroadcast reaches the caller and asks for a sync`() = test {
         val failure = OnchainWalletException.InputsAlreadySpent()
+        payment("txid", SEGWIT)
         doSuspendableAnswer { throw failure }.whenever(backend).rebroadcast("txid")
 
-        assertSame(failure, sut.rebroadcastOnchain("txid").exceptionOrNull())
+        assertSame(failure, sut.rebroadcastOnchain("txid") {}.exceptionOrNull())
 
         verify(starter, never()).afterOwnTransaction()
         verify(starter).requestSync(OnchainSyncReason.SEND_REFUSED)
+    }
+
+    @Test
+    fun `a payment that may not be sent, or that a sync found again, is not sent`() = test {
+        payment("txid", SEGWIT)
+        val refusal = IllegalStateException("request ended")
+        assertSame(refusal, sut.rebroadcastOnchain("txid") { throw refusal }.exceptionOrNull())
+
+        // Found while it was authorized
+        val found = sut.rebroadcastOnchain("txid") {
+            entries[0] = entries[0].copy(state = OnchainPendingBroadcastEntry.State.ACCEPTED)
+        }
+        assertIs<OnchainPaymentNoLongerDropped>(found.exceptionOrNull())
+        entries.clear()
+        assertIs<OnchainPaymentNoLongerDropped>(sut.rebroadcastOnchain("txid") {}.exceptionOrNull())
+
+        verify(backend, never()).rebroadcast(any())
+        verify(starter, times(3)).requestSync(OnchainSyncReason.SEND_REFUSED)
     }
 
     // endregion
