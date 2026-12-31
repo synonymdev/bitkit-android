@@ -9654,6 +9654,41 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .calculateTotalFee(eq(2_000uL), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
     }
 
+    @Test
+    fun `an expired invoice is offered in neither menu once its code is paid from another balance`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        val moves = mapOf(
+            "savings" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings)) },
+            "hardware" to {
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+            },
+            "speed" to { sut.onSelectSpeed(TransactionSpeed.Fast) },
+        )
+        for ((name, move) in moves) {
+            for (isExpired in listOf(true, false)) {
+                val case = "$name, expired: $isExpired"
+                showUnifiedReview("lnbcrt1expiredleft")
+                val invoice = lightningInvoice("lnbcrt1expiredleft", 2_000u).copy(isExpired = isExpired)
+                setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice))
+
+                move()
+                advanceUntilIdle()
+
+                val state = sut.sendUiState.value
+                assertEquals(SendMethod.ONCHAIN, state.payMethod, case)
+                assertEquals("bcrt1qtest", state.address, case)
+                val spending = state.fundingOptions.single { it.source == SendFundingSource.Spending }
+                assertEquals(!isExpired, spending.enabled, case)
+                assertEquals(!isExpired && name != "hardware", state.canSwitchWallet, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
     /** A code whose address asks for 3,000 sats and whose invoice asks for 2,000. */
     private suspend fun stubCodeWithTwoAmounts(bolt11: String): String {
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"

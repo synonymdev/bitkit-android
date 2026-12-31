@@ -5270,7 +5270,7 @@ class AppViewModel @Inject constructor(
     /** A Lightning payment as the address of its code is paid, which can ask for another amount than the invoice. */
     private fun SendUiState.movedToSavings(): SendUiState {
         val maxSendable = walletRepo.balanceState.value.maxSendOnchainSats
-        return copy(
+        return withoutExpiredInvoice().copy(
             payMethod = SendMethod.ONCHAIN,
             initialSubscriptionPaymentNeedsConfirmation = initialSubscriptionPaymentNeedsConfirmation ||
                 isInitialSubscriptionPayment,
@@ -5390,7 +5390,8 @@ class AppViewModel @Inject constructor(
         cancelOnchainSendRefresh()
         _sendUiState.update {
             val nextAmount = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else it.amount
-            it.copy(
+            val state = if (nextSource == SendFundingSource.Spending) it else it.withoutExpiredInvoice()
+            state.copy(
                 isFundingSourceLoading = nextSource is SendFundingSource.Hardware,
                 // Nothing prices Savings anymore once the payment leaves it.
                 onchainFeeUi = it.onchainFeeUi.copy(
@@ -5435,8 +5436,7 @@ class AppViewModel @Inject constructor(
      */
     private suspend fun staysOnLightning(): Boolean {
         val state = _sendUiState.value
-        val isUnified = activeContactPayment == null && state.address.isNotEmpty()
-        val invoice = state.decodedInvoice?.takeIf { isUnified && state.payMethod == SendMethod.LIGHTNING }
+        val invoice = state.unifiedInvoice()?.takeIf { state.payMethod == SendMethod.LIGHTNING }
         val wasSentBefore = if (invoice != null) invoice.wasSentBefore() else false
         if (state.session != sendSession) return true
         if (wasSentBefore == true) {
@@ -5445,6 +5445,14 @@ class AppViewModel @Inject constructor(
         }
         return wasSentBefore != false
     }
+
+    /** The invoice of a scanned code that has an address, too. */
+    private fun SendUiState.unifiedInvoice() =
+        decodedInvoice?.takeIf { activeContactPayment == null && address.isNotEmpty() }
+
+    /** Drops an expired invoice as its code is paid to the address instead, which it is once known as not sent. */
+    private fun SendUiState.withoutExpiredInvoice() =
+        if (unifiedInvoice()?.hasExpiredByNow() == true) copy(decodedInvoice = null, isUnified = false) else this
 
     /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
     private fun stayOnFundingSource(isRateUnavailable: Boolean) {
