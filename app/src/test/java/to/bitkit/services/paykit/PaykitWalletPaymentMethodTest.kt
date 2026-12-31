@@ -994,6 +994,35 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a payment still prepared when an earlier one the user was asked about goes through never leaves`() = runTest {
+        val usdt = FakeUsdt(spendable = 2_000_000uL)
+        for ((plan, payment) in reviewedPayments()) {
+            val earlier = PaykitMethodAttempt(
+                attemptId = "before ${payment.attemptId}",
+                endpoint = onchain,
+                payload = OTHER_ADDRESS,
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                createdAtMs = 0,
+            )
+            journal.begin(earlier)
+            val asked = PaykitPayAgain(PAYER.toHex(), PAYEE.toHex(), setOf(earlier.attemptId), isAgreed = true)
+            rails.reviewed = destination(payment)
+            rails.plan = plan.copy(payAgain = asked)
+            rails.beforeCheck = {
+                journal.update(earlier.attemptId) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            }
+            usdt.beforeCheck = rails.beforeCheck
+
+            assertEquals(MethodOutcome.Failed, method(usdt).pay(payment), payment.attemptId)
+
+            val failure = journal.attempt(payment.attemptId)?.failure
+            assertEquals(PaykitPaymentFailure.EARLIER_PAID, failure, payment.attemptId)
+        }
+        assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
+    }
+
+    @Test
     fun `the journal names who pays and who is paid before anything leaves, from any balance`() = runTest {
         val usdt = FakeUsdt(spendable = 2_000_000uL)
         val sut = method(usdt)

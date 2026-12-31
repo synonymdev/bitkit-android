@@ -391,6 +391,8 @@ data class PaykitPaymentPlan(
     val payee: String? = null,
     /** Where it pays, and nowhere else; null under an Allowance, where Paykit picks one of the request's invoices. */
     val destination: PaykitDestination? = null,
+    /** What the user was asked before a payment to a contact with earlier ones still open. */
+    val payAgain: PaykitPayAgain? = null,
 ) {
     /** Whether the user reviewed the plan for paying [amount]: a payment of any other amount needs a new review. */
     fun isFor(amount: Amount?): Boolean {
@@ -767,11 +769,17 @@ class PaykitWalletPaymentMethod(
         }
 
     // The last word before money leaves.
-    private fun ensurePayable(request: PaykitReviewedRequest?) {
+    private fun ensurePayable(plan: PaykitPaymentPlan?) {
         // Preparing a payment goes on after its wallet closed or is no longer in use.
         if (!isWalletOpen()) throw PaykitRailNotSent("wallet closed")
-        request?.refusal?.let { throw PaykitRailNotSent("request ended", it) }
+        plan?.request?.refusal?.let { throw PaykitRailNotSent("request ended", it) }
+        val hasEarlierPaid = runCatching { plan?.payAgain?.attemptIds.orEmpty().any(::isPaid) }
+            .getOrElse { throw PaykitRailNotSent("journal unavailable") }
+        if (hasEarlierPaid) throw PaykitRailNotSent("earlier payment went through", PaykitPaymentFailure.EARLIER_PAID)
     }
+
+    private fun isPaid(attemptId: String): Boolean =
+        journal.attempt(attemptId)?.state == PaykitMethodAttempt.State.PAID
 
     private suspend fun payOnce(
         fresh: PaykitMethodAttempt,
@@ -823,7 +831,7 @@ class PaykitWalletPaymentMethod(
         return hearingPayments { changed ->
             runSuspendCatching {
                 rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags, sparkOnly) { submission ->
-                    ensurePayable(plan.request)
+                    ensurePayable(plan)
                     claimInvoice(attempt.attemptId, bolt11, paymentHash, submission)
                 }
             }.onFailure {
@@ -898,7 +906,7 @@ class PaykitWalletPaymentMethod(
                     attemptId = attempt.attemptId,
                     isWalletOpen = isWalletOpen,
                     onBegun = { markHandedOver(attempt.attemptId) },
-                    beforeSubmit = { ensurePayable(plan.request) },
+                    beforeSubmit = { ensurePayable(plan) },
                 )
             }
             rails.sendOnchain(
@@ -914,7 +922,7 @@ class PaykitWalletPaymentMethod(
                 swapProvider = attempt.swapProvider,
                 isWalletOpen = isWalletOpen,
                 onBegun = { markHandedOver(attempt.attemptId) },
-                beforeSubmit = { ensurePayable(plan.request) },
+                beforeSubmit = { ensurePayable(plan) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
@@ -951,14 +959,14 @@ class PaykitWalletPaymentMethod(
             usdtPayer = payer,
             usdtPayee = payee,
         )
-        return payOnce(fresh, plan) { sendUsdt(usdt, it, units, plan?.request) }
+        return payOnce(fresh, plan) { sendUsdt(usdt, it, units, plan) }
     }
 
     private suspend fun sendUsdt(
         usdt: PaykitUsdtRail,
         attempt: PaykitMethodAttempt,
         units: ULong,
-        request: PaykitReviewedRequest?,
+        plan: PaykitPaymentPlan?,
     ): MethodOutcome {
         // The rail is registered by the build; a fresh attempt also needs the user's setting on. A retry of an attempt
         // already journaled never comes here: it answers from the lookup.
@@ -982,8 +990,9 @@ class PaykitWalletPaymentMethod(
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         // Core prepares the transfer after the last check here, so it gets the end of the request and the quote too.
+        val request = plan?.request
         val deadline = listOfNotNull(Instant.fromEpochSeconds(quote.expiresAtSeconds), request?.expiresAt).min()
-        runSuspendCatching { usdt.send(quote.id, deadline) { ensurePayable(request) } }.onFailure {
+        runSuspendCatching { usdt.send(quote.id, deadline) { ensurePayable(plan) } }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, request?.refusal ?: it.failure)
             throw MethodException.Unknown("usdt send unanswered")
         }
