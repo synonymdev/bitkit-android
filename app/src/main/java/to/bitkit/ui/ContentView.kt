@@ -599,15 +599,18 @@ fun ContentView(
             )
         }
         val payAgainPrompt by appViewModel.payAgainPrompt.collectAsStateWithLifecycle()
-        if (payAgainPrompt != null) {
-            PayContactAgainDialog(
-                onCheckActivity = {
-                    appViewModel.leaveForEarlierPayment()
-                    navController.navigateToAllActivity(activityListViewModel::clearFilters)
-                },
-                onContinue = appViewModel::payContactAgain,
-                onDismiss = appViewModel::dismissPayAgainPrompt,
-            )
+        payAgainPrompt?.let { prompt ->
+            key(prompt.id) {
+                PayContactAgainDialog(
+                    onCheckActivity = {
+                        if (appViewModel.leaveForEarlierPayment(prompt)) {
+                            navController.navigateToAllActivity(activityListViewModel::clearFilters)
+                        }
+                    },
+                    onContinue = { appViewModel.payContactAgain(prompt) },
+                    onDismiss = { appViewModel.dismissPayAgainPrompt(prompt) },
+                )
+            }
         }
 
         val hasSeenWidgetsIntro by settingsViewModel.hasSeenWidgetsIntro.collectAsStateWithLifecycle()
