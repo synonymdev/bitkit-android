@@ -13136,6 +13136,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address refused by savings that synced and still catch up waits for the sync that completes them`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 0u)
+        savingsSynced()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        var syncs = 0
+        whenever(onchainStarter.sync(any())).doSuspendableAnswer {
+            // The first one began before the import ended
+            if (++syncs == 2) {
+                onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+                balanceState.value = BalanceState(totalOnchainSats = 50_000u, maxSendOnchainSats = 49_000u)
+            }
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        assertEquals(2, syncs)
+        verify(toastManager, never()).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
         val first = stubOnchainAmountScan(amountSats = 12_000u)
         sut.showSheet(Sheet.Send())
