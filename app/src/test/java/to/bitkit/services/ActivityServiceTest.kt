@@ -90,6 +90,42 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that is mined instead of its replacement is no boost of an incoming one`() = test {
+        val getByTxId = binding.getMethod("getActivityByTxId", String::class.java, String::class.java)
+        fun row(txid: String, type: PaymentType, boosts: List<String>, exists: Boolean = true) =
+            activity().v1.copy(id = txid, txId = txid, txType = type, boostTxIds = boosts, doesExist = exists)
+        ServiceQueue.CORE.background {
+            var rows = emptyList<OnchainActivity>()
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows.map { Activity.Onchain(it) } }
+                native.`when`<OnchainActivity?> { getByTxId.invoke(null, anyString(), anyString()) }
+                    .thenAnswer { call -> rows.firstOrNull { it.txId == call.getArgument(1) } }
+
+                // The replacement names the first version, and is gone since that one was mined
+                rows = listOf(
+                    row("first", PaymentType.SENT, listOf("replacement")),
+                    row("replacement", PaymentType.SENT, listOf("first"), exists = false),
+                )
+                assertFalse(sut.isCpfpChildTransaction("first"))
+                assertFalse(sut.isCpfpChildTransaction("replacement"))
+
+                // The boost of an incoming payment
+                rows = listOf(
+                    row("incoming", PaymentType.RECEIVED, listOf("child")),
+                    row("child", PaymentType.SENT, emptyList()),
+                )
+                assertTrue(sut.isCpfpChildTransaction("child"))
+                assertFalse(sut.isCpfpChildTransaction("incoming"))
+            }
+        }
+    }
+
+    @Test
     fun `only a received activity counts as a channel's onchain activity`() = test {
         val funding = activity().v1.copy(txType = PaymentType.SENT, channelId = CHANNEL_ID)
         val sweep = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)

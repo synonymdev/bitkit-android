@@ -2406,13 +2406,12 @@ class ActivityService(
         walletId: String = defaultWalletId,
     ): Boolean {
         return ServiceQueue.CORE.background {
-            val txIdsInBoostTxIds = getTxIdsInBoostTxIds(walletId)
-            if (!txIdsInBoostTxIds.contains(txId)) {
-                return@background false
+            if (getOnchainActivityByTxId(txId, walletId)?.doesExist != true) return@background false
+            // A replacement names what it replaced in the same list. When the first version is mined after all, it is
+            // the replacement that is gone, and nothing was boosted by the one it names.
+            get(walletId = walletId, filter = ActivityFilter.ONCHAIN).any {
+                it is Activity.Onchain && it.v1.doesExist && txId in it.v1.boostTxIds
             }
-
-            val activity = getOnchainActivityByTxId(txId, walletId) ?: return@background false
-            return@background activity.doesExist
         }
     }
 
