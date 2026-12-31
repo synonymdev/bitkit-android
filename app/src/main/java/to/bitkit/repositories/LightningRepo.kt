@@ -257,6 +257,9 @@ class LightningRepo @Inject constructor(
     @Volatile
     private var legacyRoutingDataVssJob: Deferred<LegacyRoutingDataVssResult>? = null
 
+    /** Dropped payments with a coin whose address type could not be read, each logged once. */
+    private val unreadableReturns: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The [wipeCount] at which this process counted a failed cleanup attempt: one outage counts once per process. */
     @Volatile
     private var legacyRoutingDataAttemptCountedAtWipe = NO_WIPE_COUNT
@@ -1981,7 +1984,7 @@ class LightningRepo @Inject constructor(
         val turnedOn = mutableMapOf<AddressType, String>()
         for ((txid, coins) in payments) {
             val types = addressTypesOf(coins)
-            if (types.isEmpty() || null in types) {
+            if ((types.isEmpty() || null in types) && unreadableReturns.add(txid)) {
                 Logger.warn("Failed to read the address type of each coin of a payment", context = TAG)
             }
             for (type in types.filterNotNull()) {
