@@ -175,9 +175,58 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replaced payment does not count while the newer one can go through`() = test {
+        entries += entry("aa")
+        activity("aa", contact = ALICE)
+        listed()
+        sut.markReplaced(listOf("aa"), "CC")
+        assertTrue(sut.openPayments.value.single().isReplaced)
+
+        // Its send is open, it has a record, a server has it, and its fee was raised
+        attempt = attempt("cc", contact = BOB)
+        assertEquals("other", conflict(contact = ALICE))
+        attempt = null
+        for (state in listOf(State.UNKNOWN, State.ACCEPTED)) {
+            entries.removeAll { it.txid != "aa" }
+            entries += entry("cc", state)
+            listed()
+            assertTrue(sut.openPayments.value.first { it.txid == "aa" }.isReplaced, "$state")
+            assertEquals(emptyList(), sut.droppedToSame(OnchainPaymentEvidence(contactPublicKey = ALICE)))
+        }
+        entries.removeAll { it.txid != "aa" }
+        entries += entry("dd", State.ACCEPTED, Kind.FEE_BUMP, replaces = "cc")
+        assertEquals("none", conflict(contact = ALICE))
+
+        // Also after a restart, before the wallet is open
+        sut = repo()
+        entriesError = IllegalStateException("closed")
+        listed()
+        assertTrue(sut.openPayments.value.first { it.txid == "aa" }.isReplaced)
+    }
+
+    @Test
+    fun `a payment is open again once the newer one is dropped or was never sent`() = test {
+        entries += entry("aa")
+        activity("aa", contact = ALICE)
+        listed()
+        sut.markReplaced(listOf("aa"), "cc")
+
+        assertEquals("same aa", conflict(contact = ALICE))
+        assertFalse(sut.openPayments.value.single().isReplaced)
+
+        // Both can be sent again, and the newer one is the one to ask about
+        entries += entry("cc")
+        activity("cc", contact = ALICE)
+        assertEquals("same cc", conflict(contact = ALICE))
+        assertEquals(listOf(false, false), sut.openPayments.value.map { it.isReplaced })
+        val dropped = sut.droppedToSame(OnchainPaymentEvidence(contactPublicKey = ALICE)).map { it.txid }
+        assertEquals(listOf("cc", "aa"), dropped)
+    }
+
+    @Test
     fun `a transfer is one by its activity or its attempt, not by the address of an exit`() = test {
         entries += entry("aa")
-        exit = SparkExitFundingRelease.Exit(ADDRESS, emptyList())
+        exit = SparkExitFundingRelease.Exit(null, listOf(mock { on { address } doReturn ADDRESS }))
         activity("aa")
         listed()
         assertTrue(sut.openPayments.value.single().isTransfer)

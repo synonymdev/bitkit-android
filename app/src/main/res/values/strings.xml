@@ -1817,6 +1817,9 @@
     <string name="wallet__send_quickpay__currency_conversion">Currency conversion failed</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Paying\n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Replace with this payment</string>
+    <string name="wallet__send_replace_prompt_text">You sent {amount} to {recipient} and the network no longer has it. It can still go through. This payment will use the same coins, so only one of the two can go through.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">You sent an earlier payment to {recipient} and the network no longer has it. It can still go through. This payment will use the same coins, so only one of the two can go through.</string>
     <string name="wallet__send_retry_address_dropped">An earlier payment to this address was dropped by the network. Send that one again first.</string>
     <string name="wallet__send_retry_address_unsettled">An earlier payment to this address is not settled yet. Try again in a few minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit cannot change the fee of this payment. Send it again at the same fee, or wait until it confirms.</string>

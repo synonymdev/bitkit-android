@@ -939,6 +939,9 @@
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagando \n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Substituir por este pagamento</string>
+    <string name="wallet__send_replace_prompt_text">Enviou {amount} para {recipient} e a rede já não tem o pagamento. Ainda pode ser concluído. Este pagamento usará as mesmas moedas, por isso só um dos dois pode ser concluído.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Enviou um pagamento anterior para {recipient} e a rede já não o tem. Ainda pode ser concluído. Este pagamento usará as mesmas moedas, por isso só um dos dois pode ser concluído.</string>
     <string name="wallet__send_retry_address_dropped">Um pagamento anterior para este endereço foi descartado pela rede. Envie primeiro esse novamente.</string>
     <string name="wallet__send_retry_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Tente novamente dentro de alguns minutos.</string>
     <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o novamente com a mesma taxa ou aguarde a confirmação.</string>

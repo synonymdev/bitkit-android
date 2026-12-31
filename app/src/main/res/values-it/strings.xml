@@ -1218,6 +1218,9 @@
     <string name="wallet__send_pending__nav_title">Pagamento in sospeso</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagamento\n&lt;accent&gt;fattura...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Sostituisci con questo pagamento</string>
+    <string name="wallet__send_replace_prompt_text">Hai inviato {amount} a {recipient} e la rete non ha più il pagamento. Può ancora andare a buon fine. Questo pagamento userà le stesse monete, quindi solo uno dei due può andare a buon fine.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Hai inviato un pagamento precedente a {recipient} e la rete non lo ha più. Può ancora andare a buon fine. Questo pagamento userà le stesse monete, quindi solo uno dei due può andare a buon fine.</string>
     <string name="wallet__send_retry_address_dropped">Un pagamento precedente a questo indirizzo è stato scartato dalla rete. Invia prima di nuovo quello.</string>
     <string name="wallet__send_retry_address_unsettled">Un pagamento precedente a questo indirizzo non è ancora concluso. Riprova tra qualche minuto.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit non può modificare la commissione di questo pagamento. Invialo di nuovo con la stessa commissione o attendi la conferma.</string>

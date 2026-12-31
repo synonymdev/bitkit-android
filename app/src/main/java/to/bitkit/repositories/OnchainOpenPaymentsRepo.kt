@@ -43,6 +43,7 @@ import javax.inject.Singleton
  * @property attempt The send journal's attempt while it is open, null for a payment known by its record alone.
  * @property isTransfer It moves the user's own money, to Spending or to a Spark exit, and pays no other person.
  * @property isPaidOtherwise The user made another payment instead.
+ * @property isReplaced A newer payment with the same coins can go through or did, so only one of the two can.
  */
 data class OnchainOpenPayment(
     val txid: String,
@@ -51,6 +52,7 @@ data class OnchainOpenPayment(
     val attempt: OnchainSendAttempt? = null,
     val isTransfer: Boolean = false,
     val isPaidOtherwise: Boolean = false,
+    val isReplaced: Boolean = false,
 ) {
     /** [DROPPED]: the network lost it and its coins are spendable again. [UNKNOWN] says nothing about it. */
     enum class State { UNKNOWN, DROPPED }
@@ -58,7 +60,12 @@ data class OnchainOpenPayment(
 
 /** What the cache keeps of an [OnchainOpenPayment], on this phone only. */
 @Serializable
-data class StoredOnchainOpenPayment(val txids: List<String>, val isPaidOtherwise: Boolean = false)
+data class StoredOnchainOpenPayment(
+    val txids: List<String>,
+    val isPaidOtherwise: Boolean = false,
+    /** The newer payment the user made with the same coins. */
+    val replacedByTxid: String? = null,
+)
 
 /**
  * A payment request an allowance leaves to the user, as the payment [txid] was open. On this phone only.
@@ -163,20 +170,28 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                     Logger.warn("Failed to read the broadcast records: ${redacted(it)}", context = TAG)
                 }
                 .getOrNull()
-            val read = if (entries != null && journal.isSuccess) {
+            val found = if (entries != null && journal.isSuccess) {
                 read(entries, attempt, stored)
             } else {
                 kept(stored, attempt, isJournalRead = journal.isSuccess)
             }
-            val payments = read.map { payment ->
-                payment.copy(isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) })
+            val read = found.map { payment ->
+                val replacedBy = stored.findLast { it.replacedByTxid != null && it.isOf(payment.txids) }?.replacedByTxid
+                payment.copy(
+                    isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) },
+                    isReplaced = replacedBy != null && canGoThrough(replacedBy, entries, attempt),
+                ) to replacedBy
             }
+            val payments = read.map { it.first }
             // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
             cacheStore.update { data ->
                 isCurrent = isSameWallet() && data.openPayments == stored
                 if (!isCurrent) return@update data
-                data.copy(openPayments = payments.map { StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise) })
+                val copies = read.map { (it, replacedBy) ->
+                    StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise, replacedBy)
+                }
+                data.copy(openPayments = copies)
             }
             if (!isCurrent) return@withLock false
             _openPayments.update { payments }
@@ -193,7 +208,7 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     suspend fun openPaymentConflict(payment: OnchainPaymentEvidence): OnchainOpenPaymentConflict =
         withContext(bgDispatcher) {
             if (!isLoaded) refresh()
-            val open = openPayments.value.filterNot { it.isTransfer }.reversed()
+            val open = openPayments.value.filterNot { it.isTransfer || it.isReplaced }.reversed()
             if (open.isEmpty()) return@withContext OnchainOpenPaymentConflict.None
             // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
             val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
@@ -202,6 +217,15 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                 ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
                 ?: OnchainOpenPaymentConflict.Other
         }
+
+    /** The dropped payments to the person of [payment] whose send is closed, the newest first. */
+    suspend fun droppedToSame(payment: OnchainPaymentEvidence): List<OnchainOpenPayment> = withContext(bgDispatcher) {
+        val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
+        openPayments.value.reversed().filter {
+            it.state == OnchainOpenPayment.State.DROPPED && it.attempt == null && !it.isTransfer && !it.isReplaced &&
+                compare(payment, it, proofs) is OnchainOpenPaymentConflict.Same
+        }
+    }
 
     /**
      * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the journal, or the wallet's
@@ -290,6 +314,39 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                 }
             }
         }
+    }
+
+    /** Notes at the open payment with [txids] that [byTxid], which is about to be sent, spends its coins. */
+    suspend fun markReplaced(txids: List<String>, byTxid: String) = withContext(bgDispatcher) {
+        turn.withLock {
+            cacheStore.update { data ->
+                val marked = data.openPayments.map {
+                    if (it.isOf(txids)) it.copy(replacedByTxid = byTxid.lowercase()) else it
+                }
+                data.copy(openPayments = marked)
+            }
+            _openPayments.update { payments ->
+                payments.map { payment ->
+                    if (payment.txids.any { it in txids }) payment.copy(isReplaced = true) else payment
+                }
+            }
+        }
+    }
+
+    // Itself or a fee bump of it. One without a record was never sent, unless the journal has it. Without the wallet's
+    // records it counts as sent: where it was dropped, it is in the list itself.
+    private fun canGoThrough(
+        txid: String,
+        entries: List<OnchainPendingBroadcastEntry>?,
+        attempt: OnchainSendAttempt?,
+    ): Boolean {
+        entries ?: return true
+        val replaced = entries.associate { it.txid to it.replacesTxid }
+        val own = entries.filter { entry ->
+            generateSequence(entry.txid) { replaced[it] }.take(entries.size + 1).any { it == txid }
+        }
+        if (own.isEmpty()) return attempt != null && txid in attempt.versions
+        return own.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
     }
 
     // The last list, or the stored one before the first read, with the journal's attempt as it is now

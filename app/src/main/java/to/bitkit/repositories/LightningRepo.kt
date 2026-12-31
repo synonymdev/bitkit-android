@@ -2954,7 +2954,7 @@ class LightningRepo @Inject constructor(
         contactPublicKey: String? = null,
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
-        recheckBeforeSubmission: suspend () -> Unit = {},
+        recheckBeforeSubmission: suspend (OnchainPreparedReceipt) -> Unit = {},
     ): Result<OnchainSendOutcome> = withOnchainWallet("sendOnChain") {
         val result = OnchainSendWork.run {
             sendOnChainLive(
@@ -3004,7 +3004,7 @@ class LightningRepo @Inject constructor(
         contactPublicKey: String?,
         approvedMiningFeeSats: ULong?,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)?,
-        recheckBeforeSubmission: suspend () -> Unit,
+        recheckBeforeSubmission: suspend (OnchainPreparedReceipt) -> Unit,
     ): Result<OnchainSendOutcome> {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -3094,7 +3094,7 @@ class LightningRepo @Inject constructor(
                             }
                             // Preparing suspends, so a payment request is authorized again before its receipt is
                             // kept.
-                            recheckBeforeSubmission()
+                            recheckBeforeSubmission(prepared.receipt)
                             onchainSendAttemptStore.retainPreparedReceipt(
                                 attempt.attemptId,
                                 attempt.walletIndex,
@@ -3635,15 +3635,23 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /** Picks the coins of a send, null to let the wallet choose. [toReplace] are those of a payment it replaces. */
     suspend fun determineUtxosToSpend(
         sats: ULong,
         satsPerVByte: ULong,
         address: Address? = null,
+        toReplace: List<OnchainOutpoint> = emptyList(),
     ): List<OnchainUtxo>? = withContext(bgDispatcher) {
         return@withContext runSuspendCatching {
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
+                if (toReplace.isNotEmpty()) {
+                    val usesAll = coinSelectionPreference == CoinSelectionPreference.Consolidate
+                    coinsReplacing(toReplace.toSet(), sats, satsPerVByte, address, usesAll)?.let {
+                        return@runSuspendCatching it
+                    }
+                }
                 val others = coinsBesidesDropped(address)
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
                     return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address, others)
@@ -3672,6 +3680,45 @@ class LightningRepo @Inject constructor(
         }.onFailure {
             Logger.warn("Failed to pick UTXOs, the wallet picks them: ${redacted(it)}", context = TAG)
         }.getOrNull()
+    }
+
+    /**
+     * The spendable ones of [toReplace] whatever they cost, then confirmed coins, then the others, as many as the
+     * amount and its fee need. A node that has the replaced payment refuses one with an unconfirmed coin that was not
+     * in it. Null when none of [toReplace] is spendable.
+     */
+    private suspend fun coinsReplacing(
+        toReplace: Set<OnchainOutpoint>,
+        sats: ULong,
+        satsPerVByte: ULong,
+        address: Address?,
+        usesAll: Boolean,
+    ): List<OnchainUtxo>? {
+        val payTo = address ?: cacheStore.data.first().onchainAddress
+        val (named, others) = onchainBackend.spendableOutputs().partition { it.outpoint in toReplace }
+        if (named.isEmpty()) return null
+
+        suspend fun covers(coins: List<OnchainUtxo>): Boolean {
+            val refusal = runSuspendCatching {
+                onchainBackend.totalFee(payTo, sats, satsPerVByte, coins.map { it.outpoint })
+            }.exceptionOrNull() ?: return true
+            return when (OnchainError.of(refusal)) {
+                // The amount fits, only the rate has to be higher
+                is OnchainError.ReplacementFeeTooLow -> true
+                OnchainError.InsufficientFunds -> false
+                else -> throw refusal
+            }
+        }
+
+        val (confirmed, unconfirmed) = others.sortedByDescending { it.valueSats }.partition { it.isConfirmed }
+        // All of them can be too many for one transaction
+        if (usesAll && runSuspendCatching { covers(named + confirmed) }.getOrDefault(false)) return named + confirmed
+        val coins = named.toMutableList()
+        for (coin in confirmed + unconfirmed) {
+            if (covers(coins)) break
+            coins += coin
+        }
+        return coins
     }
 
     /**

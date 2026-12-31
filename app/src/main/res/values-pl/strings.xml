@@ -1085,6 +1085,9 @@
     <string name="wallet__send_sent">Wysłane bitcoiny</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Płatność\n&lt;accent&gt;faktury w toku...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Zastąp tą płatnością</string>
+    <string name="wallet__send_replace_prompt_text">Wysłano {amount} do {recipient}, a sieć nie ma już tej płatności. Nadal może dojść do skutku. Ta płatność użyje tych samych monet, więc tylko jedna z nich może dojść do skutku.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Wysłano wcześniejszą płatność do {recipient}, a sieć już jej nie ma. Nadal może dojść do skutku. Ta płatność użyje tych samych monet, więc tylko jedna z nich może dojść do skutku.</string>
     <string name="wallet__send_retry_address_dropped">Sieć porzuciła wcześniejszą płatność na ten adres. Najpierw wyślij ponownie tamtą.</string>
     <string name="wallet__send_retry_address_unsettled">Wcześniejsza płatność na ten adres nie jest jeszcze rozliczona. Spróbuj ponownie za kilka minut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit nie może zmienić opłaty tej płatności. Wyślij ją ponownie z tą samą opłatą lub poczekaj na potwierdzenie.</string>

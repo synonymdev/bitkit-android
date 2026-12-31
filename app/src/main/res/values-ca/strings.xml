@@ -1215,6 +1215,9 @@
     <string name="wallet__send_pending__nav_title">Pagament pendent</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagant\n&lt;accent&gt;factura...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Substitueix per aquest pagament</string>
+    <string name="wallet__send_replace_prompt_text">Has enviat {amount} a {recipient} i la xarxa ja no té el pagament. Encara es pot completar. Aquest pagament farà servir les mateixes monedes, així que només un dels dos es pot completar.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Has enviat un pagament anterior a {recipient} i la xarxa ja no el té. Encara es pot completar. Aquest pagament farà servir les mateixes monedes, així que només un dels dos es pot completar.</string>
     <string name="wallet__send_retry_address_dropped">La xarxa ha descartat un pagament anterior a aquesta adreça. Torna a enviar primer aquell.</string>
     <string name="wallet__send_retry_address_unsettled">Un pagament anterior a aquesta adreça encara no està resolt. Torna-ho a provar d\'aquí a uns minuts.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no pot canviar la comissió d\'aquest pagament. Torna\'l a enviar amb la mateixa comissió o espera que es confirmi.</string>

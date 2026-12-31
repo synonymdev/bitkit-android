@@ -1690,6 +1690,43 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replacing payment takes the named coins first, then confirmed ones, then the others`() = test {
+        fun utxo(txid: String, sats: ULong, isConfirmed: Boolean) =
+            OnchainUtxo(OnchainOutpoint(txid, 0u), sats, isConfirmed)
+
+        val first = utxo("a1", 100uL, isConfirmed = false)
+        val second = utxo("a2", 4_000uL, isConfirmed = true)
+        val confirmed = utxo("c1", 5_000uL, isConfirmed = true)
+        val unconfirmed = utxo("u1", 90_000uL, isConfirmed = false)
+        val coins = listOf(unconfirmed, confirmed, second, first)
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        whenever(backend.spendableOutputs()).thenReturn(coins)
+        var minimum = 0uL
+        whenever(backend.totalFee(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            val asked = it.getArgument<List<OnchainOutpoint>>(3)
+            val sats = coins.filter { coin -> coin.outpoint in asked }.sumOf { coin -> coin.valueSats }
+            if (sats < it.getArgument<Long>(1).toULong() + 300uL) throw OnchainWalletException.InsufficientFunds()
+            if (minimum > 0uL) throw OnchainWalletException.ReplacementFeeTooLow(minimum)
+            300uL
+        }
+        val named = listOf(first, second).map { it.outpoint }
+        suspend fun picked(sats: ULong, toReplace: List<OnchainOutpoint> = named) =
+            sut.determineUtxosToSpend(sats, 10uL, "bcrt1qnew", toReplace)?.toSet()
+
+        // Whatever a coin is worth, and no more than needed
+        assertEquals(setOf(first, second), picked(1_000uL))
+        assertEquals(setOf(first, second, confirmed), picked(4_000uL))
+        assertEquals(setOf(first, second, confirmed, unconfirmed), picked(9_000uL))
+        // Too low a rate says nothing about the amount
+        minimum = 1_001uL
+        assertEquals(setOf(first, second), picked(1_000uL))
+        assertEquals(setOf(second), picked(1_000uL, listOf(second.outpoint, OnchainOutpoint("gone", 0u))))
+
+        settings.value = settings.value.copy(coinSelectPreference = CoinSelectionPreference.Consolidate)
+        assertEquals(setOf(first, second, confirmed), picked(1_000uL))
+    }
+
+    @Test
     fun `consolidating leaves out the coins of a dropped payment while the others can pay`() = test {
         settings.value = settings.value.copy(
             coinSelectAuto = true,

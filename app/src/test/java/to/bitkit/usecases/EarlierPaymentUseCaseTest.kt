@@ -18,7 +18,11 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
+import to.bitkit.onchain.OnchainStoredTransaction
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainOpenPayment
 import to.bitkit.repositories.OnchainOpenPayment.State
@@ -39,6 +43,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.usecases.EarlierPaymentQuestion.WayOut
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -57,6 +62,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
     private val openPayments = mock<OnchainOpenPaymentsRepo> { on { openPayments } doReturn open }
     private val activities = mutableMapOf<String, OnchainActivity>()
     private val activityService = mock<ActivityService>()
+    private val stored = mutableMapOf<String, OnchainStoredTransaction>()
     private val coreService = mock<CoreService> { on { activity } doReturn activityService }
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
@@ -85,6 +91,12 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
     fun setUp() {
         whenever { activityService.onchainActivitiesByTxId(any(), anyOrNull()) }.doSuspendableAnswer {
             activities.filterKeys { key -> key in it.getArgument<Collection<String>>(0) }
+        }
+        whenever { activityService.storedOnchainTransaction(any(), anyOrNull()) }.doSuspendableAnswer {
+            stored[it.getArgument<String>(0)]
+        }
+        whenever { openPayments.droppedToSame(any()) }.doSuspendableAnswer {
+            open.value.filter { it.state == State.DROPPED && it.attempt == null }
         }
         whenever { openPayments.recipientOf(any()) }
             .thenReturn(OnchainOpenPaymentRecipient(emptyList(), listOf(ADDRESS), emptyList()))
@@ -295,4 +307,127 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         whenever(openPayments.heldRequestTxid(REQUEST_ID)).thenReturn("aa")
         assertEquals(HeldRequestNote(1_000uL, 7uL), sut.noteOnRequest(REQUEST_ID))
     }
+
+    // region a payment that replaces a dropped one
+
+    private fun coin(txid: String) = OnchainOutpoint(txid, 0u)
+
+    private suspend fun spendable(vararg coins: String) {
+        val utxos = coins.map { OnchainUtxo(coin(it), 1_000uL, isConfirmed = true) }
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(utxos))
+    }
+
+    /** The dropped payment "bb" raised the fee of "aa" with one more coin. */
+    private suspend fun bumped() = open().also {
+        stored["aa"] = OnchainStoredTransaction(listOf(coin("11")), emptyList())
+        stored["bb"] = OnchainStoredTransaction(listOf(coin("11"), coin("22")), emptyList())
+    }
+
+    private fun receipt(vararg coins: String) =
+        OnchainPreparedReceipt("CC", coins.map(::coin), OTHER_ADDRESS, amountSats = 1_000uL)
+
+    @Test
+    fun `every spendable coin of the dropped payment is named, also one a fee bump added`() = test {
+        bumped()
+        spendable("11", "22", "33")
+        assertEquals(listOf(coin("11"), coin("22")), sut.coinsToReplace(new()))
+
+        // One is held: the other one still stops every version
+        spendable("11", "33")
+        assertEquals(listOf(coin("11")), sut.coinsToReplace(new()))
+    }
+
+    @Test
+    fun `no coin is named when a version could still go through beside the new payment`() = test {
+        bumped()
+        // The added coin alone leaves the first version free
+        spendable("22", "33")
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+        spendable("33")
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+
+        spendable("11", "22")
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(IllegalStateException("closed")))
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+        spendable("11", "22")
+        stored.remove("bb")
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+    }
+
+    @Test
+    fun `an earlier version that cannot be read is stopped by all coins of the newest`() = test {
+        bumped()
+        stored.remove("aa")
+        spendable("11", "22")
+        assertEquals(listOf(coin("11"), coin("22")), sut.coinsToReplace(new()))
+        spendable("11")
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+    }
+
+    @Test
+    fun `only Savings replaces, for the same person at another address, a dropped payment that closed`() = test {
+        bumped()
+        spendable("11", "22")
+        assertEquals(emptyList(), sut.coinsToReplace(new(isFromSavings = false)))
+        assertEquals(emptyList(), sut.coinsToReplace(new(ADDRESS)))
+
+        whenever(openPayments.openPaymentConflict(any())).thenReturn(OnchainOpenPaymentConflict.Other)
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+        open(State.UNKNOWN)
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+        open(attempt = attempt)
+        assertEquals(emptyList(), sut.coinsToReplace(new()))
+    }
+
+    @Test
+    fun `the question says replace only when the payment has the coins, whoever picked them`() = test {
+        bumped()
+        assertTrue(requireNotNull(sut.questionBefore(new(), listOf(coin("11"), coin("33")))).isReplaced)
+
+        for (coins in listOf(emptyList(), listOf(coin("33")), listOf(coin("22")))) {
+            val question = requireNotNull(sut.questionBefore(new(), coins))
+            assertFalse(question.isReplaced, "$coins")
+            assertTrue(question.canPayAnyway)
+        }
+        assertFalse(requireNotNull(sut.questionBefore(new(isFromSavings = false), listOf(coin("11")))).isReplaced)
+    }
+
+    @Test
+    fun `a prepared payment without the coins it was to replace is refused, another one is noted`() = test {
+        bumped()
+        val question = requireNotNull(sut.questionBefore(new(), listOf(coin("11"))))
+
+        assertFailsWith<EarlierPaymentNotReplacedError> { sut.onPrepared(question, new(), receipt("33")) }
+        assertFailsWith<EarlierPaymentNotReplacedError> { sut.onPrepared(question, new(), receipt("22")) }
+        verify(openPayments, never()).markReplaced(any(), any())
+
+        sut.onPrepared(question, new(), receipt("11", "33"))
+        verify(openPayments).markReplaced(listOf("aa", "bb"), "CC")
+
+        // Found by a server while the user approved
+        open(State.UNKNOWN)
+        assertFailsWith<EarlierPaymentNotReplacedError> { sut.onPrepared(question, new(), receipt("11")) }
+    }
+
+    @Test
+    fun `a payment that was not to replace is never stopped, and noted when it does`() = test {
+        bumped()
+        val question = requireNotNull(sut.questionBefore(new()))
+        sut.onPrepared(question, new(), receipt("33"))
+        sut.onPrepared(null, new(), receipt("33"))
+        verify(openPayments, never()).markReplaced(any(), any())
+
+        sut.onPrepared(question, new(), receipt("11"))
+        verify(openPayments).markReplaced(listOf("aa", "bb"), "CC")
+    }
+
+    @Test
+    fun `replacing is not noted as a second payment, but the request is left to the user`() = test {
+        bumped()
+        val question = requireNotNull(sut.questionBefore(new(), listOf(coin("11"))))
+        sut.onPayAnyway(question, new())
+        verify(openPayments, never()).markPaidOtherwise(any())
+        verify(allowanceRepo).markManualOnly(request)
+    }
+    // endregion
 }

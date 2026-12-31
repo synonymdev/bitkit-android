@@ -1213,6 +1213,9 @@
     <string name="wallet__send_pending__nav_title">Betaling Onderweg</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Factuur\n&lt;accent&gt;betalen...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Vervangen door deze betaling</string>
+    <string name="wallet__send_replace_prompt_text">Je hebt {amount} naar {recipient} verzonden en het netwerk heeft de betaling niet meer. Deze kan nog doorgaan. Deze nieuwe betaling gebruikt dezelfde munten, dus slechts één van de twee kan doorgaan.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Je hebt een eerdere betaling naar {recipient} verzonden en het netwerk heeft deze niet meer. Deze kan nog doorgaan. Deze nieuwe betaling gebruikt dezelfde munten, dus slechts één van de twee kan doorgaan.</string>
     <string name="wallet__send_retry_address_dropped">Een eerdere betaling naar dit adres is door het netwerk verwijderd. Verzend die eerst opnieuw.</string>
     <string name="wallet__send_retry_address_unsettled">Een eerdere betaling naar dit adres is nog niet afgerond. Probeer het over een paar minuten opnieuw.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit kan de kosten van deze betaling niet wijzigen. Verzend de betaling opnieuw met dezelfde kosten of wacht op bevestiging.</string>

@@ -1082,6 +1082,9 @@
     <string name="wallet__send_sent">Bitcoin gesendet</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Bezahlen\n&lt;accent&gt;Rechnung...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Durch diese Zahlung ersetzen</string>
+    <string name="wallet__send_replace_prompt_text">Du hast {amount} an {recipient} gesendet und das Netzwerk hat die Zahlung nicht mehr. Sie kann noch ankommen. Diese Zahlung verwendet dieselben Coins, daher kann nur eine der beiden ankommen.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und das Netzwerk hat sie nicht mehr. Sie kann noch ankommen. Diese Zahlung verwendet dieselben Coins, daher kann nur eine der beiden ankommen.</string>
     <string name="wallet__send_retry_address_dropped">Eine frühere Zahlung an diese Adresse wurde vom Netzwerk verworfen. Sende zuerst diese erneut.</string>
     <string name="wallet__send_retry_address_unsettled">Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Versuche es in ein paar Minuten erneut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit kann die Gebühr dieser Zahlung nicht ändern. Sende sie mit derselben Gebühr erneut oder warte, bis sie bestätigt ist.</string>

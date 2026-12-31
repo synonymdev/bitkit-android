@@ -1068,6 +1068,9 @@
     <string name="wallet__send_error_unconfirmed_chain">Hay demasiadas transacciones sin confirmar antes de estas monedas. Espera una confirmación e inténtalo de nuevo.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagando\n&lt;accent&gt;factura...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Reemplazar con este pago</string>
+    <string name="wallet__send_replace_prompt_text">Enviaste {amount} a {recipient} y la red ya no tiene el pago. Todavía puede completarse. Este pago usará las mismas monedas, así que solo uno de los dos puede completarse.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y la red ya no lo tiene. Todavía puede completarse. Este pago usará las mismas monedas, así que solo uno de los dos puede completarse.</string>
     <string name="wallet__send_retry_address_dropped">La red descartó un pago anterior a esta dirección. Envía primero ese de nuevo.</string>
     <string name="wallet__send_retry_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Inténtalo de nuevo en unos minutos.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.</string>

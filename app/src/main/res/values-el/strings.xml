@@ -1194,6 +1194,9 @@
     <string name="wallet__send_pending__abandon_transfer_note">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι πλέον διαθέσιμες. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα αυτής της μεταφοράς στο πορτοφόλι σας, ώστε η αρχική μεταφορά να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Πληρωμή\n&lt;accent&gt;τιμολογίου...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Αντικατάσταση με αυτή την πληρωμή</string>
+    <string name="wallet__send_replace_prompt_text">Στείλατε {amount} σε {recipient} και το δίκτυο δεν έχει πλέον την πληρωμή. Μπορεί ακόμη να ολοκληρωθεί. Αυτή η πληρωμή θα χρησιμοποιήσει τα ίδια νομίσματα, οπότε μόνο μία από τις δύο μπορεί να ολοκληρωθεί.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Στείλατε μια προηγούμενη πληρωμή σε {recipient} και το δίκτυο δεν την έχει πλέον. Μπορεί ακόμη να ολοκληρωθεί. Αυτή η πληρωμή θα χρησιμοποιήσει τα ίδια νομίσματα, οπότε μόνο μία από τις δύο μπορεί να ολοκληρωθεί.</string>
     <string name="wallet__send_retry_address_dropped">Το δίκτυο απέσυρε μια προηγούμενη πληρωμή σε αυτή τη διεύθυνση. Στείλτε πρώτα ξανά εκείνη.</string>
     <string name="wallet__send_retry_address_unsettled">Μια προηγούμενη πληρωμή σε αυτή τη διεύθυνση δεν έχει διευθετηθεί ακόμη. Δοκιμάστε ξανά σε λίγα λεπτά.</string>
     <string name="wallet__send_retry_fee_fixed">Το Bitkit δεν μπορεί να αλλάξει τη χρέωση αυτής της πληρωμής. Στείλτε την ξανά με την ίδια χρέωση ή περιμένετε να επιβεβαιωθεί.</string>

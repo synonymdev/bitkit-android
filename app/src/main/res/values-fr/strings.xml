@@ -1083,6 +1083,9 @@
     <string name="wallet__send_sent">Envoi de bitcoins</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Payer \n&lt;accent&gt;facture...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Remplacer par ce paiement</string>
+    <string name="wallet__send_replace_prompt_text">Vous avez envoyé {amount} à {recipient} et le réseau n\'a plus ce paiement. Il peut encore aboutir. Ce paiement utilisera les mêmes pièces, un seul des deux peut donc aboutir.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Vous avez envoyé un paiement précédent à {recipient} et le réseau ne l\'a plus. Il peut encore aboutir. Ce paiement utilisera les mêmes pièces, un seul des deux peut donc aboutir.</string>
     <string name="wallet__send_retry_address_dropped">Un paiement précédent à cette adresse a été abandonné par le réseau. Renvoyez d\'abord celui-là.</string>
     <string name="wallet__send_retry_address_unsettled">Un paiement précédent à cette adresse n\'est pas encore réglé. Réessayez dans quelques minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit ne peut pas modifier les frais de ce paiement. Renvoyez-le avec les mêmes frais ou attendez sa confirmation.</string>

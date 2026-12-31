@@ -1220,6 +1220,9 @@
     <string name="wallet__send_pending__nav_title">Platba čeká na vyřízení</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Placení\n&lt;accent&gt;faktury...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Nahradit touto platbou</string>
+    <string name="wallet__send_replace_prompt_text">Odeslali jste {amount} na {recipient} a síť už platbu nemá. Stále může projít. Tato platba použije stejné mince, takže projít může jen jedna z nich.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Odeslali jste předchozí platbu na {recipient} a síť ji už nemá. Stále může projít. Tato platba použije stejné mince, takže projít může jen jedna z nich.</string>
     <string name="wallet__send_retry_address_dropped">Předchozí platbu na tuto adresu síť zahodila. Nejdříve odešlete znovu tu.</string>
     <string name="wallet__send_retry_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Zkuste to znovu za několik minut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit nemůže změnit poplatek této platby. Odešlete ji znovu se stejným poplatkem nebo počkejte na potvrzení.</string>

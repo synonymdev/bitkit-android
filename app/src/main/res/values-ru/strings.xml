@@ -1235,6 +1235,9 @@
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Оплата
 &lt;accent&gt;счёта...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Заменить этим платежом</string>
+    <string name="wallet__send_replace_prompt_text">Вы отправили {amount} на {recipient}, но в сети этого платежа больше нет. Он ещё может пройти. Этот платёж использует те же монеты, поэтому пройти может только один из двух.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">Вы отправили предыдущий платёж на {recipient}, но в сети его больше нет. Он ещё может пройти. Этот платёж использует те же монеты, поэтому пройти может только один из двух.</string>
     <string name="wallet__send_retry_address_dropped">Сеть отбросила предыдущий платёж на этот адрес. Сначала отправьте снова его.</string>
     <string name="wallet__send_retry_address_unsettled">Предыдущий платёж на этот адрес ещё не завершён. Повторите попытку через несколько минут.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit не может изменить комиссию этого платежа. Отправьте его снова с той же комиссией или дождитесь подтверждения.</string>

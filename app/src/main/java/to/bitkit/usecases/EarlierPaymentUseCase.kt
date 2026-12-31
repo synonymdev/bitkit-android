@@ -7,6 +7,8 @@ import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
 import to.bitkit.onchain.redacted
 import to.bitkit.repositories.LightningRepo
@@ -45,6 +47,7 @@ data class NewPayment(
  * @property txid The newest transaction of the earlier payment, one of [txids].
  * @property recipient A name, or a shortened address or key; null when nothing is known.
  * @property canPayAnyway False where bitkit-core refuses the new payment.
+ * @property isReplaced The new payment spends the coins of the earlier one, so only one of the two can go through.
  * @property isRefusal bitkit-core refused the new payment because of the earlier one, so nothing was sent.
  */
 @Immutable
@@ -58,6 +61,7 @@ data class EarlierPaymentQuestion(
     val canPayAnyway: Boolean,
     val activityId: String? = null,
     val isRefusal: Boolean = false,
+    val isReplaced: Boolean = false,
 ) {
     /** What the user can do about the earlier payment itself. */
     sealed interface WayOut {
@@ -96,6 +100,23 @@ data class HeldRequestNote(val amountSats: ULong, val timestamp: ULong)
 /** The records of an earlier payment do not tell enough to send it again. */
 class EarlierPaymentUnreadableError : AppError("The earlier payment cannot be read")
 
+/** A payment that was to replace an earlier one spends none of its coins. Nothing was sent. */
+class EarlierPaymentNotReplacedError : AppError("The payment does not replace the earlier one")
+
+/** A dropped payment and the coins of its newest transaction, and of the ones before it where they are known. */
+private data class ReplaceablePayment(
+    val txids: List<String>,
+    val coins: Set<OnchainOutpoint>,
+    val earlierCoins: List<Set<OnchainOutpoint>?>,
+) {
+    /**
+     * Whether no transaction of it can confirm beside one that spends [inputs]. The newest has every coin of the ones
+     * before it, so all of its coins do for those too.
+     */
+    fun isReplacedBy(inputs: Set<OnchainOutpoint>): Boolean = inputs.containsAll(coins) ||
+        (listOf(coins) + earlierCoins).all { version -> version != null && version.any { it in inputs } }
+}
+
 /** The question before a payment to a person whom an earlier payment from Savings may still reach, and its answers. */
 class EarlierPaymentUseCase @Inject constructor(
     private val openPayments: OnchainOpenPaymentsRepo,
@@ -113,9 +134,12 @@ class EarlierPaymentUseCase @Inject constructor(
 
     /**
      * What to ask before [new], null for nothing: only a payment to the same person is asked about. It asks no server
-     * and waits for no wallet.
+     * and waits for no wallet. [coins] are those the payment is about to spend.
      */
-    suspend fun questionBefore(new: NewPayment): EarlierPaymentQuestion? {
+    suspend fun questionBefore(
+        new: NewPayment,
+        coins: List<OnchainOutpoint> = emptyList(),
+    ): EarlierPaymentQuestion? {
         val conflict = runSuspendCatching { openPayments.openPaymentConflict(new.evidence) }
             .onFailure { Logger.warn("Failed to look for an earlier payment: ${redacted(it)}", context = TAG) }
             .getOrNull()
@@ -123,8 +147,59 @@ class EarlierPaymentUseCase @Inject constructor(
         // The open send stops this one and leads to Payment Pending
         if (earlier.attempt != null && new.isFromSavings) return null
         val isSameAddress = openPayments.recipientOf(earlier).isAt(new.evidence.address)
-        return question(earlier, new, canPayAnyway = !(new.isFromSavings && isSameAddress))
+        return question(earlier, new, canPayAnyway = !(new.isFromSavings && isSameAddress)).copy(
+            isReplaced = replaceable(new).any { earlier.txid in it.txids && it.isReplacedBy(coins.toSet()) },
+        )
     }
+
+    /**
+     * The coins an automatic selection starts with, so that [new] and the dropped payments to the same person cannot
+     * all go through. Empty when the payment that is asked about cannot be replaced.
+     */
+    suspend fun coinsToReplace(new: NewPayment): List<OnchainOutpoint> {
+        val payments = replaceable(new).ifEmpty { return emptyList() }
+        val spendable = lightningRepo.listSpendableOutputs()
+            .onFailure { Logger.warn("Failed to read the spendable coins: ${redacted(it)}", context = TAG) }
+            .getOrDefault(emptyList()).map { it.outpoint }.toSet()
+        if (!payments.first().isReplacedBy(spendable)) return emptyList()
+        return payments.filter { it.isReplacedBy(spendable) }.flatMap { it.coins }.distinct().filter { it in spendable }
+    }
+
+    /**
+     * To be called with the prepared transaction of [new], right before it is handed over. Notes it at each payment it
+     * replaces. Throws when the user agreed to replace the one of [question] and it does not.
+     */
+    suspend fun onPrepared(question: EarlierPaymentQuestion?, new: NewPayment, receipt: OnchainPreparedReceipt) {
+        val replaced = replaceable(new).filter { it.isReplacedBy(receipt.inputs.toSet()) }
+        if (question?.isReplaced == true) {
+            if (replaced.none { question.txid in it.txids }) throw EarlierPaymentNotReplacedError()
+            Logger.info("Replaced an earlier payment on purpose", context = TAG)
+        }
+        for (payment in replaced) {
+            runSuspendCatching { openPayments.markReplaced(payment.txids, receipt.txid) }
+                .onFailure { Logger.warn("Failed to note a replacing payment: ${redacted(it)}", context = TAG) }
+        }
+    }
+
+    // The payment that is asked about comes first. bitkit-core has its own rule for the same address
+    private suspend fun replaceable(new: NewPayment): List<ReplaceablePayment> = runSuspendCatching {
+        val asked = (openPayments.openPaymentConflict(new.evidence) as? OnchainOpenPaymentConflict.Same)?.payment
+        if (asked == null || !new.isFromSavings) return@runSuspendCatching emptyList()
+        openPayments.droppedToSame(new.evidence)
+            .filterNot { openPayments.recipientOf(it).isAt(new.evidence.address) }
+            .mapNotNull { payment ->
+                coinsOf(payment.txid)?.let { coins ->
+                    ReplaceablePayment(payment.txids, coins, (payment.txids - payment.txid).map { coinsOf(it) })
+                }
+            }
+            .takeIf { asked.txid in it.firstOrNull()?.txids.orEmpty() }
+            .orEmpty()
+    }.onFailure {
+        Logger.warn("Failed to read the coins of an earlier payment: ${redacted(it)}", context = TAG)
+    }.getOrDefault(emptyList())
+
+    private suspend fun coinsOf(txid: String): Set<OnchainOutpoint>? =
+        coreService.activity.storedOnchainTransaction(txid)?.inputs?.toSet()?.takeIf { it.isNotEmpty() }
 
     /** Whether an earlier payment to [address] can still go through. It asks no server and waits for no wallet. */
     suspend fun isOpenTo(address: String): Boolean =
@@ -216,9 +291,12 @@ class EarlierPaymentUseCase @Inject constructor(
 
     /** To be called once the user approved [new] instead, right before it is handed over. Nothing here stops it. */
     suspend fun onPayAnyway(question: EarlierPaymentQuestion, new: NewPayment) {
-        Logger.info("Paying although an earlier payment can still go through", context = TAG)
-        runSuspendCatching { openPayments.markPaidOtherwise(question.txids) }
-            .onFailure { Logger.warn("Failed to note another payment: ${redacted(it)}", context = TAG) }
+        // A payment that replaces the earlier one is noted once it is prepared, see [onPrepared]
+        if (!question.isReplaced) {
+            Logger.info("Paying although an earlier payment can still go through", context = TAG)
+            runSuspendCatching { openPayments.markPaidOtherwise(question.txids) }
+                .onFailure { Logger.warn("Failed to note another payment: ${redacted(it)}", context = TAG) }
+        }
         val request = new.request ?: return
         paykitAllowanceRepo.markManualOnly(request)
             .onFailure { Logger.warn("Failed to leave a request to the user", it, context = TAG) }

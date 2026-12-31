@@ -191,6 +191,7 @@ import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSendRefusedByServer
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
@@ -317,6 +318,7 @@ import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.usecases.AuthorizeSendAgainUseCase
+import to.bitkit.usecases.EarlierPaymentNotReplacedError
 import to.bitkit.usecases.EarlierPaymentQuestion
 import to.bitkit.usecases.EarlierPaymentUseCase
 import to.bitkit.usecases.FormatMoneyValue
@@ -1029,6 +1031,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever { quickPayRepo.canApply(any<ULong>()) }.thenReturn(Result.success(false))
         whenever { earlierPayment.isOpenTo(any()) }.thenReturn(false)
+        whenever { earlierPayment.coinsToReplace(any()) }.thenReturn(emptyList())
         whenever { quickPayRepo.hasOpen(any()) }.thenReturn(false)
         whenever(quickPayRepo.unhandledFailures).thenReturn(quickPayUnhandledFailures)
         whenever {
@@ -7781,7 +7784,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val selectionStarted = CompletableDeferred<Unit>()
         val finishSelection = CompletableDeferred<Unit>()
         val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
-        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull())).doSuspendableAnswer {
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
             selectionStarted.complete(Unit)
             finishSelection.await()
             selectedUtxos
@@ -20752,7 +20755,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val selectionStarted = CompletableDeferred<Unit>()
         val finishSelection = CompletableDeferred<Unit>()
         val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
-        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull())).doSuspendableAnswer {
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
             selectionStarted.complete(Unit)
             finishSelection.await()
             selectedUtxos
@@ -22519,6 +22522,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     // region an earlier payment that can still go through
 
+    private val preparedReceipt =
+        OnchainPreparedReceipt("cc", listOf(OnchainOutpoint("11", 0u)), "bcrt1qnew", amountSats = 1_000uL)
+
     private fun earlierQuestion(
         wayOut: EarlierPaymentQuestion.WayOut = EarlierPaymentQuestion.WayOut.SendAgain,
         canPayAnyway: Boolean = true,
@@ -22534,7 +22540,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     private suspend fun TestScope.askedOnReview(question: EarlierPaymentQuestion, address: String = "bcrt1qasked") {
-        whenever(earlierPayment.questionBefore(any())).thenReturn(question)
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubSuccessfulOnchainSend(address, 1_000u)
         sut.setIsAuthenticated(true)
@@ -22713,16 +22719,159 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the coins to replace are picked first, and the question is asked about the picked ones`() = test {
+        val coins = listOf(OnchainOutpoint("11", 0u))
+        val picked = listOf(OnchainUtxo(coins.single(), 5_000uL))
+        whenever(earlierPayment.coinsToReplace(any())).thenReturn(coins)
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), eq(coins))).thenReturn(picked)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qnew",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(OnchainUtxo(OnchainOutpoint("99", 0u), 5_000uL)),
+            ),
+        )
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+        assertEquals(picked.toImmutableList(), sut.sendUiState.value.selectedUtxos)
+
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(earlierPayment.questionBefore(any(), eq(coins))).thenReturn(earlierQuestion().copy(isReplaced = true))
+        swipeToPay()
+        advanceUntilIdle()
+        assertTrue(assertNotNull(sut.sendUiState.value.earlierPaymentQuestion).isReplaced)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `an answer counts only for the question it was given to`() = test {
+        val question = earlierQuestion()
+        askedOnReview(question.copy(isReplaced = true))
+        // The coins changed before the next swipe, so both payments could go through now
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+        assertEquals(question, sut.sendUiState.value.earlierPaymentQuestion)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `a rate too low to replace is told on the review with the rate that works, and nothing is sent`() = test {
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(OnchainWalletException.ReplacementFeeTooLow(1_001uL)))
+        setSendState(
+            SendUiState(
+                address = "bcrt1qnew",
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        sut.setTransactionSpeed(TransactionSpeed.Slow)
+        advanceUntilIdle()
+        assertEquals(5uL, sut.sendUiState.value.minFeeRate)
+        assertNotNull(sut.sendUiState.value.feeRefusal)
+
+        sut.sendEffect.test {
+            swipeToPay()
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToFeeCustom, expectMostRecentItem())
+        }
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyOnchainSendCount(0)
+
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(700uL))
+        sut.setTransactionSpeed(TransactionSpeed.Custom(5u))
+        advanceUntilIdle()
+        assertNull(sut.sendUiState.value.feeRefusal)
+        assertEquals(700L, sut.sendUiState.value.onchainFeeUi.sats)
+    }
+
+    @Test
+    fun `a send of everything that would not replace is not sent, and asked again without replacing`() = test {
+        val address = "bcrt1qnew"
+        val question = earlierQuestion()
+        val coins = listOf(OnchainOutpoint("11", 0u))
+        whenever(earlierPayment.questionBefore(any(), eq(emptyList<OnchainOutpoint>()))).thenReturn(question)
+        whenever(earlierPayment.questionBefore(any(), eq(coins))).thenReturn(question.copy(isReplaced = true))
+        whenever(earlierPayment.onPrepared(argThat { isReplaced }, any(), any()))
+            .doSuspendableAnswer { throw EarlierPaymentNotReplacedError() }
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(lightningRepo.quoteMaxSend(anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(maxQuote(1_000uL)))
+        stubOnchainSend(
+            address,
+            1_000u,
+            Result.success(OnchainSendOutcome.Accepted("cc", 1_000uL)),
+            beforeRecheck = {},
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(OnchainUtxo(coins.single(), 5_000uL)),
+            ),
+        )
+        swipeToPay()
+        advanceUntilIdle()
+        assertTrue(assertNotNull(sut.sendUiState.value.earlierPaymentQuestion).isReplaced)
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+        acceptWarnings()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(earlierPayment).onPrepared(any(), any(), eq(preparedReceipt))
+        // One try, which stopped before its broadcast, and none with other coins
+        verifyOnchainSendCount(1)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+        assertEquals(question, sut.sendUiState.value.earlierPaymentQuestion)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a replacing payment the network refuses is not tried again with other coins`() = test {
+        val address = "bcrt1qnew"
+        val question = earlierQuestion().copy(isReplaced = true)
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        askedOnReview(question, address)
+        val refused = OnchainSendNotDispatchedError(OnchainSendRefusedByServer("insufficient fee"))
+        stubOnchainSend(address, 1_000u, Result.failure(refused))
+        sut.setSendEvent(SendEvent.PayAnyway)
+        advanceUntilIdle()
+        acceptWarnings()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyOnchainSendCount(1)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+        // The send ends, so the next one asks again
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `a USDT payment to a contact waits for the same answer`() = test {
         val question = earlierQuestion()
         setActiveContactPaymentContext(testPublicKey)
         sut.setIsAuthenticated(true)
         setSendState(SendUiState(paykitUsesUsdt = true, paykitAmount = "5"))
-        whenever(earlierPayment.questionBefore(any())).thenReturn(question)
+        whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
 
         assertTrue(sut.asksAboutEarlierPayment())
         val asked = argumentCaptor<NewPayment>()
-        verify(earlierPayment).questionBefore(asked.capture())
+        verify(earlierPayment).questionBefore(asked.capture(), any())
         assertEquals(testPublicKey, asked.firstValue.evidence.contactPublicKey)
         assertFalse(asked.firstValue.isFromSavings)
 
@@ -24112,7 +24261,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `changing speed resets selected utxos from previous rate`() = test {
         whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(200uL))
-        whenever { lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull()) }
+        whenever { lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull()) }
             .thenReturn(null)
         val selectedUtxos = persistentListOf(mock<OnchainUtxo>())
         setSendState(
@@ -25223,7 +25372,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 ended?.await()
                 beforeRecheck?.let {
                     it()
-                    runSuspendCatching { invocation.getArgument<suspend () -> Unit>(19)() }
+                    val recheck = invocation.getArgument<suspend (OnchainPreparedReceipt) -> Unit>(19)
+                    runSuspendCatching { recheck(preparedReceipt) }
                         .getOrElse { error -> throw OnchainSendNotDispatchedError(error) }
                 }
                 if (broadcastTxId != null) invocation.getArgument<suspend (String) -> Unit>(10)(broadcastTxId)
@@ -26954,7 +27104,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         val cachedUtxos = persistentListOf(mock<OnchainUtxo>())
         val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
-        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull())).thenReturn(syncedUtxos)
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
         runCurrent()
@@ -26971,7 +27121,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(syncedUtxos, sut.sendUiState.value.selectedUtxos)
-        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any(), anyOrNull())
+        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -26981,7 +27131,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (rates in listOf(FeeRates(fast = 9u, mid = 5u, slow = 2u), null)) {
             for (speed in listOf(TransactionSpeed.Fast, TransactionSpeed.Custom(9u))) {
                 val again = persistentListOf(mock<OnchainUtxo>())
-                whenever(lightningRepo.determineUtxosToSpend(any(), eq(9uL), anyOrNull())).thenReturn(again)
+                whenever(lightningRepo.determineUtxosToSpend(any(), eq(9uL), anyOrNull(), anyOrNull()))
+                    .thenReturn(again)
                 setSendState(
                     SendUiState(
                         address = "bcrt1qtest",
@@ -27057,7 +27208,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         val swipedUtxos = persistentListOf(mock<OnchainUtxo>())
         val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
-        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull())).thenReturn(syncedUtxos)
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
         runCurrent()
@@ -27350,7 +27501,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(lightningRepo, never()).quoteMaxSend(any(), any(), anyOrNull(), anyOrNull(), any())
-        verify(lightningRepo, never()).determineUtxosToSpend(any(), any(), anyOrNull())
+        verify(lightningRepo, never()).determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -27360,7 +27511,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut = createViewModel()
         runCurrent()
         val syncedUtxos = persistentListOf(mock<OnchainUtxo>())
-        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull())).thenReturn(syncedUtxos)
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), anyOrNull())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.PaymentRequests)
         runCurrent()
@@ -28549,7 +28700,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         savingsSynced()
         advanceUntilIdle()
 
-        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any(), anyOrNull())
+        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any(), anyOrNull(), anyOrNull())
     }
 
     @Test

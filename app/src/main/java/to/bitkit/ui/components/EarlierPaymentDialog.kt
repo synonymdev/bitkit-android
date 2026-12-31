@@ -1,5 +1,6 @@
 package to.bitkit.ui.components
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -48,7 +49,7 @@ fun EarlierPaymentDialog(
             EarlierPaymentQuestion.WayOut.None -> Unit
         }
         if (question.canPayAnyway) {
-            Answer(R.string.wallet__send_dropped_prompt_continue, "EarlierPaymentPayAnyway", onPayAnyway)
+            Answer(question.payAnywayText(), "EarlierPaymentPayAnyway", onPayAnyway)
         }
         Answer(R.string.common__cancel, "EarlierPaymentCancel", onCancel, Colors.White64)
     }
@@ -112,14 +113,24 @@ private fun Answer(text: Int, testTag: String, onClick: () -> Unit, color: Color
 @Composable
 private fun EarlierPaymentQuestion.text(): String {
     val amount = amountSats?.let { "$BITCOIN_SYMBOL ${it.formatToModernDisplay()}" }
-    val text = when {
-        isDropped && amount == null -> R.string.wallet__send_dropped_prompt_text_no_amount
-        isDropped -> R.string.wallet__send_dropped_prompt_text
-        amount == null -> R.string.wallet__send_unknown_prompt_text_no_amount
-        else -> R.string.wallet__send_unknown_prompt_text
-    }
-    return stringResource(text).replace("{amount}", amount.orEmpty()).replace("{recipient}", recipient.orEmpty())
+    return stringResource(promptText())
+        .replace("{amount}", amount.orEmpty())
+        .replace("{recipient}", recipient.orEmpty())
 }
+
+@StringRes
+internal fun EarlierPaymentQuestion.promptText(): Int = when {
+    isReplaced && amountSats == null -> R.string.wallet__send_replace_prompt_text_no_amount
+    isReplaced -> R.string.wallet__send_replace_prompt_text
+    isDropped && amountSats == null -> R.string.wallet__send_dropped_prompt_text_no_amount
+    isDropped -> R.string.wallet__send_dropped_prompt_text
+    amountSats == null -> R.string.wallet__send_unknown_prompt_text_no_amount
+    else -> R.string.wallet__send_unknown_prompt_text
+}
+
+@StringRes
+internal fun EarlierPaymentQuestion.payAnywayText(): Int =
+    if (isReplaced) R.string.wallet__send_replace_prompt_continue else R.string.wallet__send_dropped_prompt_continue
 
 @Preview(showSystemUi = true)
 @Composable

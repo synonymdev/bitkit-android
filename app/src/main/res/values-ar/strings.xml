@@ -1189,6 +1189,9 @@
     <string name="wallet__send_pending__abandon_transfer_note">لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">جارٍ دفع\n&lt;accent&gt;الفاتورة...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">الاستبدال بهذه الدفعة</string>
+    <string name="wallet__send_replace_prompt_text">أرسلت {amount} إلى {recipient} ولم تعد الدفعة لدى الشبكة. لا يزال من الممكن أن تكتمل. ستستخدم هذه الدفعة العملات نفسها، لذلك يمكن أن تكتمل واحدة فقط من الاثنتين.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">أرسلت دفعة سابقة إلى {recipient} ولم تعد لدى الشبكة. لا يزال من الممكن أن تكتمل. ستستخدم هذه الدفعة العملات نفسها، لذلك يمكن أن تكتمل واحدة فقط من الاثنتين.</string>
     <string name="wallet__send_retry_address_dropped">أسقطت الشبكة دفعة سابقة إلى هذا العنوان. أرسل تلك الدفعة مرة أخرى أولًا.</string>
     <string name="wallet__send_retry_address_unsettled">لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. حاول مرة أخرى بعد بضع دقائق.</string>
     <string name="wallet__send_retry_fee_fixed">لا يستطيع Bitkit تغيير رسوم هذه الدفعة. أرسلها مرة أخرى بالرسوم نفسها، أو انتظر حتى يتم تأكيدها.</string>

@@ -621,6 +621,11 @@ private fun ContentRunning(
             }
         }
 
+        uiState.feeRefusal?.takeUnless { isPreparing || uiState.payMethod != SendMethod.ONCHAIN }?.let {
+            VerticalSpacer(16.dp)
+            BodyS(text = it, color = Colors.White64, modifier = Modifier.testTag("SendFeeRefusal"))
+        }
+
         uiState.heldRequestNote?.takeUnless { isPreparing }?.let {
             VerticalSpacer(16.dp)
             BodyS(

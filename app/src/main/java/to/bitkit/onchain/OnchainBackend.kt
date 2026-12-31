@@ -23,7 +23,7 @@ data class OnchainAddress(val address: String, val index: UInt, val keychain: On
 @Serializable
 data class OnchainOutpoint(val txid: String, val vout: UInt)
 
-data class OnchainUtxo(val outpoint: OnchainOutpoint, val valueSats: ULong)
+data class OnchainUtxo(val outpoint: OnchainOutpoint, val valueSats: ULong, val isConfirmed: Boolean = false)
 
 enum class OnchainCoinSelection { BRANCH_AND_BOUND, LARGEST_FIRST, OLDEST_FIRST, SINGLE_RANDOM_DRAW }
 
