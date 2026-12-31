@@ -266,7 +266,7 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
 
     @Test
     fun `the backup gets the highest index handed out and no account above 0`() {
-        val floors = OnchainWalletFloors()
+        val floors = OnchainWalletFloors(restored = true)
             .raise(SEGWIT, 4u)
             .raise(OnchainAccount(AddressType.P2WPKH, 1u), 999u)
             .withBackupIndexes(mapOf(AddressType.P2WPKH to 2_000u, AddressType.P2TR to 0u))
@@ -277,6 +277,17 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
             floors.withoutBackupIndex(SEGWIT).withoutBackupIndex(TAPROOT).receiveIndexes().toBackupField()?.toMap(),
         )
         assertNull(OnchainWalletFloors().receiveIndexes().toBackupField())
+    }
+
+    @Test
+    fun `only the record a restore starts with takes the indexes of a backup`() {
+        val indexes = mapOf(AddressType.P2WPKH to 29u)
+        val wiped = OnchainWalletFloors(restored = true)
+        assertEquals(mapOf(SEGWIT.floorKey() to 29u), wiped.withBackupIndexes(indexes).backupIndexes)
+
+        listOf(OnchainWalletFloors(), wiped.copy(isStoreCreated = true), wiped.copy(walletTag = "tag")).forEach {
+            assertEquals(it, it.withBackupIndexes(indexes))
+        }
     }
 
     @Test
