@@ -51,7 +51,8 @@ data class NewPayment(
  *
  * @property txid The newest transaction of the earlier payment, one of [txids].
  * @property recipient A name, or a shortened address or key; null when nothing is known.
- * @property canPayAnyway False where bitkit-core refuses the new payment.
+ * @property canPayAnyway False where bitkit-core refuses the new payment: from Savings to the same address, unless it
+ * [isReplaced].
  * @property isReplaced The new payment spends the coins of the earlier one, so only one of the two can go through.
  */
 @Immutable
@@ -157,9 +158,9 @@ class EarlierPaymentUseCase @Inject constructor(
         // The open send stops this one and leads to Payment Pending
         if (earlier.attempt != null && new.isFromSavings) return null
         val isSameAddress = openPayments.recipientOf(earlier).isAt(new.evidence.address)
-        return question(earlier, new, canPayAnyway = !(new.isFromSavings && isSameAddress)).copy(
-            isReplaced = replaceable(new).any { earlier.txid in it.txids && it.isReplacedBy(coins.toSet()) },
-        )
+        val isReplaced = replaceable(new).any { earlier.txid in it.txids && it.isReplacedBy(coins.toSet()) }
+        return question(earlier, new, canPayAnyway = isReplaced || !(new.isFromSavings && isSameAddress))
+            .copy(isReplaced = isReplaced)
     }
 
     /**
@@ -197,12 +198,11 @@ class EarlierPaymentUseCase @Inject constructor(
         }
     }
 
-    // The payment that is asked about comes first. bitkit-core has its own rule for the same address
+    // The payment that is asked about comes first. For the same address bitkit-core asks for a coin of it too
     private suspend fun replaceable(new: NewPayment): List<ReplaceablePayment> = runSuspendCatching {
         val asked = (openPayments.openPaymentConflict(new.evidence) as? OnchainOpenPaymentConflict.Same)?.payment
         if (asked == null || !new.isFromSavings) return@runSuspendCatching emptyList()
         openPayments.droppedToSame(new.evidence)
-            .filterNot { openPayments.recipientOf(it).isAt(new.evidence.address) }
             .mapNotNull { payment ->
                 coinsOf(payment.txid)?.let { coins ->
                     ReplaceablePayment(payment.txids, coins, (payment.txids - payment.txid).map { coinsOf(it) })

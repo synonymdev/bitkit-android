@@ -11410,12 +11410,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             OnchainEventNotice.Unconfirmed("c") to "TransactionUnconfirmedToast",
             OnchainEventNotice.Removed("d") to "TransactionRemovedToast",
             OnchainEventNotice.AddressTypeOn("e", AddressType.P2TR) to "AddressTypeOnToast",
+            OnchainEventNotice.AddressTypesFound(setOf(AddressType.P2TR)) to "AddressTypesFoundToast",
         )
         for ((notice, tag) in tags) {
             onchainNotices.send(notice)
             advanceUntilIdle()
             verify(toastManager).enqueue(argThat { testTag == tag })
         }
+        verify(lightningRepo).toldTypes(setOf(AddressType.P2TR))
     }
 
     @Test
@@ -23484,6 +23486,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(earlierPayment.questionBefore(any(), eq(coins))).thenReturn(earlierQuestion().copy(isReplaced = true))
         swipeToPay()
         advanceUntilIdle()
+        assertTrue(assertNotNull(sut.sendUiState.value.earlierPaymentQuestion).isReplaced)
+        verifyOnchainSendCount(0)
+    }
+
+    @Test
+    fun `a send of everything is asked about the coins to replace too`() = test {
+        val coins = listOf(OnchainOutpoint("11", 0u))
+        val picked = listOf(OnchainUtxo(coins.single(), 60_000uL))
+        whenever(earlierPayment.coinsToReplace(any())).thenReturn(coins)
+        whenever(earlierPayment.questionBefore(any(), eq(coins))).thenReturn(earlierQuestion().copy(isReplaced = true))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), eq(coins))).thenReturn(picked)
+        whenever(lightningRepo.quoteMaxSend(any(), any(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(maxQuote(50_000uL)))
+        balanceState.value = BalanceState(maxSendOnchainSats = 50_000uL)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qmaxagain",
+                amount = 50_000uL,
+                isMaxAmount = true,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isMaxAmount)
+        assertEquals(picked.toImmutableList(), sut.sendUiState.value.selectedUtxos)
+
+        swipeToPay()
+        advanceUntilIdle()
+
         assertTrue(assertNotNull(sut.sendUiState.value.earlierPaymentQuestion).isReplaced)
         verifyOnchainSendCount(0)
     }

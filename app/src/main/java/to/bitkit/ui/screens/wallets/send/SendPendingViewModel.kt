@@ -412,6 +412,12 @@ class SendPendingViewModel @Inject constructor(
             offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
             return true
         }
+        // An incomplete view does not tell that the coins are back
+        if (state.isSpentElsewhere && onchainReadiness.state.value.isViewComplete) {
+            if (isUserDeciding) return false
+            _uiState.update { it.copy(isSpentElsewhere = false, abandonableAttempt = null) }
+            offerWhenRequestEnds(attempt)
+        }
         val isWaiting = runSuspendCatching {
             paykitPaymentProofRepo.isCancelWaiting(attempt, lightningRepo.onchainSendWallet)
         }.getOrDefault(false)
@@ -557,6 +563,8 @@ class SendPendingViewModel @Inject constructor(
                     },
                 )
             }
+            // After a reorg the coins can be back, which the next look tells
+            if (_uiState.value.isSpentElsewhere) followOffer(attempt)
         }
     }
 
@@ -736,8 +744,9 @@ data class SendPendingUiState(
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
+            if (isCancelWaiting || isSpentElsewhere) return false
             // It fails again until the other payment is dealt with
-            if (isCancelWaiting || (coreRefusal?.earlierTxid != null && !isRefusingOver)) return false
+            if (coreRefusal?.earlierTxid != null && !isRefusingOver) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }

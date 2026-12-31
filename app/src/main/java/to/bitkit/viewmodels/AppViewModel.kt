@@ -3264,6 +3264,10 @@ class AppViewModel @Inject constructor(
             is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
             is OnchainEventNotice.Removed -> notifyTransactionRemoved()
             is OnchainEventNotice.AddressTypeOn -> notifyAddressTypeOn(notice.type)
+            is OnchainEventNotice.AddressTypesFound -> {
+                notifyAddressTypesFound(notice.types)
+                viewModelScope.launch { lightningRepo.toldTypes(notice.types) }
+            }
         }
     }
 
@@ -3514,6 +3518,14 @@ class AppViewModel @Inject constructor(
         description = context.getString(R.string.settings__addr_type__on_again)
             .replace("{type}", type.addressTypeInfo().shortName),
         testTag = "AddressTypeOnToast",
+    )
+
+    private fun notifyAddressTypesFound(types: Set<AddressType>) = toast(
+        type = Toast.ToastType.INFO,
+        title = context.getString(R.string.settings__addr_type__settings_updated),
+        description = context.getString(R.string.settings__addr_type__found_on)
+            .replace("{types}", types.joinToString { it.addressTypeInfo().shortName }),
+        testTag = "AddressTypesFoundToast",
     )
 
     private suspend fun presentPaymentReceived(event: PaymentEvent.Received, canPresent: () -> Boolean): Boolean {
