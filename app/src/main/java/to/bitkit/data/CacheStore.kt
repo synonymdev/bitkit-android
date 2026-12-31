@@ -496,7 +496,8 @@ class CacheStore internal constructor(
             data.copy(
                 ldkSendHashes = kept,
                 ldkSendExpiries = expiries,
-                ldkFailedSends = data.ldkFailedSends intersect kept.toSet(),
+                // One listed as pending or paid was sent again, maybe on another phone
+                ldkFailedSends = data.ldkFailedSends intersect kept.toSet() - listing.live - listing.paid,
                 ldkSendHashesCompleteAt = when {
                     sends == null -> completeAt
                     else -> sends.listedAt.takeIf { sends.isWhole || completeAt != null }
@@ -708,8 +709,8 @@ data class AppCacheData(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkSendHashesCompleteAt: Long? = null,
     /**
-     * The [ldkSendHashes] whose last send the node said has failed, which a new send of one ends. Written only when
-     * there are any, as the backup leaves them out: a later send can be missing there.
+     * The [ldkSendHashes] whose last send the node said has failed, until one is sent again or listed as pending or
+     * paid. Written only when there are any, as the backup leaves them out: a later send can be missing there.
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkFailedSends: Set<String> = setOf(),

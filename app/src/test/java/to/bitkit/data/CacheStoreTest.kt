@@ -360,6 +360,18 @@ class CacheStoreTest : BaseUnitTest() {
         store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
         assertEquals(emptySet(), store.data.first().ldkFailedSends, "Listed")
 
+        for ((paid, pending) in listOf(setOf("H") to emptySet(), emptySet<String>() to setOf("H"))) {
+            store.addLdkSendHash("h")
+            store.addLdkFailedSend("h")
+            store.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = setOf("H"), live = pending)
+            assertEquals(listOf("h"), store.data.first().ldkSendHashes, "Paid: $paid, pending: $pending")
+            assertEquals(emptySet(), store.data.first().ldkFailedSends, "Paid: $paid, pending: $pending")
+        }
+
+        store.addLdkFailedSend("h")
+        store.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = emptySet(), live = emptySet())
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Not listed")
+
         store.addLdkSendHash("h")
         store.addLdkFailedSend("h")
         store.removeLdkSendHash("h")

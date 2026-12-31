@@ -62,6 +62,7 @@ import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
@@ -124,6 +125,7 @@ import to.bitkit.utils.LdkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
+import to.bitkit.utils.asNodeException
 import to.bitkit.utils.isStoppedAtSubmission
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -2703,25 +2705,35 @@ class LightningRepo @Inject constructor(
      */
     suspend fun isNodeSendOpen(paymentHash: String): Boolean {
         val key = paymentHash.lowercase()
+        val recordedAt = ldkSendRecordedAt[key]
         if (ldkSendsInFlight.containsKey(key)) return true
-        return runSuspendCatching {
+        val isKeptOpen = runSuspendCatching {
             cacheStore.data.first().let { key in it.ldkSendHashes && key !in it.ldkFailedSends }
         }
             .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
             .getOrDefault(false)
+        // Another one can begin, and even return, while the kept ones are read.
+        return isKeptOpen || ldkSendsInFlight.containsKey(key) || ldkSendRecordedAt[key] != recordedAt
     }
 
     /**
      * Keeps that the last send of [paymentHash] the node was given has failed, if the node says so. While another one
-     * is under way, or was recorded since, the failure can be the one's before it, so nothing is kept.
+     * is under way, or was recorded since, the failure can be the one's before it, so nothing is kept. The caller
+     * doesn't wait for it, as the node can take long to answer.
      */
-    private suspend fun keepFailedNodeSend(paymentHash: String) {
+    private fun keepFailedNodeSend(paymentHash: String) {
         val key = paymentHash.lowercase()
         val recordedAt = ldkSendRecordedAt[key]
-        if (ldkSendsInFlight.containsKey(key)) return
-        if (lightningService.sentPayment(key)?.status != PaymentStatus.FAILED) return
-        runSuspendCatching { cacheStore.addLdkFailedSend(key) { ldkSendRecordedAt[key] == recordedAt } }
-            .onFailure { Logger.warn("Failed to keep that node send '$key' failed", it, context = TAG) }
+        val wipesBefore = wipeCount.get()
+        if (isWiping || ldkSendsInFlight.containsKey(key)) return
+        scope.launch {
+            if (lightningService.sentPayment(key)?.status != PaymentStatus.FAILED) return@launch
+            runSuspendCatching {
+                cacheStore.addLdkFailedSend(key) {
+                    ldkSendRecordedAt[key] == recordedAt && !isWiping && wipeCount.get() == wipesBefore
+                }
+            }.onFailure { Logger.warn("Failed to keep that node send '$key' failed", it, context = TAG) }
+        }
     }
 
     /** Spark's pending or paid send of [bolt11], also one from before a restore that only its operators show. */
@@ -2817,10 +2829,12 @@ class LightningRepo @Inject constructor(
             }
             isCounted = false
             uncount()
+            // One the node refuses has no event, and an accepted one can have failed already. After any other error the
+            // payment may be out while the node still has the failure before it.
+            val error = sent.exceptionOrNull()
+            if (error == null || error.asNodeException() is NodeException.PaymentSendingFailed) keepFailedNodeSend(key)
             sent
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
-                // A send the node refuses has no event
-                .onFailure { if (it !is CancellationException) keepFailedNodeSend(key) }
                 .also { syncState() }
         } finally {
             if (isCounted) uncount()
