@@ -2417,8 +2417,11 @@ class BackupRepo @Inject constructor(
         )
         val receiveIndexes = receiveIndexesOfBackup(parsed.onchainReceiveIndexes)
         if (receiveIndexes.isNotEmpty()) {
-            // The record was left by the wipe before the seed was stored. The wallet decides on the indexes.
-            onchainRevealFloorStore.update(backupWalletIndex()) { it?.withBackupIndexes(receiveIndexes) }
+            // The record was left by the wipe before the seed was stored. The wallet decides on the indexes. Without
+            // them an unpaid address can be given out again, which is no reason to fail the restore.
+            runSuspendCatching {
+                onchainRevealFloorStore.update(backupWalletIndex()) { it?.withBackupIndexes(receiveIndexes) }
+            }.onFailure { Logger.warn("Failed to keep the receive indexes of the backup", it, context = TAG) }
         }
         val addressReservationRepo = privatePaykitAddressReservationRepo.get()
         addressReservationRepo.restoreBackup(
