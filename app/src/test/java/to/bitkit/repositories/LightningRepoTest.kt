@@ -3035,37 +3035,11 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `canSend should return true when channels have sufficient capacity`() = test {
-        startNodeForTesting()
-        val channel = createChannelDetails().copy(
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 2_000_000u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(channel))
-        sut.syncState()
-
-        assertTrue(sut.canSend(1000uL))
-    }
-
-    @Test
-    fun `canSend counts spark when no channel can pay`() = test {
+    fun `canSend asks spark`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
 
         assertTrue(sut.canSend(1_000uL))
-    }
-
-    @Test
-    fun `canSend should return false when channels have insufficient capacity`() = test {
-        startNodeForTesting()
-        val channel = createChannelDetails().copy(
-            isUsable = true,
-            nextOutboundHtlcLimitMsat = 500_000u,
-        )
-        whenever(lightningService.channels).thenReturn(listOf(channel))
-        sut.syncState()
-
-        assertFalse(sut.canSend(1000uL))
     }
 
     @Test

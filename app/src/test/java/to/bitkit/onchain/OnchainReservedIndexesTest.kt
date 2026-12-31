@@ -301,6 +301,9 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         syncAndScan()
 
         assertFalse(sut.facts().scanOwed)
+        // Any type that is off may have a reserved address, so all of them are scanned
+        assertEquals(setOf("legacy:0", "nestedSegwit:0", "nativeSegwit:0"), record().scanned)
+        assertEquals(1, wallet.scans().size)
         assertEquals(1000uL, sut.balance().totalSats)
         assertFailsWith<OnchainReservedIndexesUnreadable> { sut.newAddress() }
 

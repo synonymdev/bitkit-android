@@ -51,6 +51,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.ensureDir
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
@@ -688,11 +689,16 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // While the ledger of reserved addresses cannot be read, every type may have had one. Else the look would not start
+    // and the wallet would owe its scan for as long.
     private suspend fun typesToLookAt(open: OpenedWallet): Set<AddressType> {
         val config = onchainWalletConfig(settingsStore.data.first())
         val typesOn = (config.addressTypesToMonitor + config.addressType).map { it.toBitkitAddressType() }
         val floors = record(open)
-        val reserved = reservedIndexes.highest()
+        val reserved = runSuspendCatching { reservedIndexes.highest().keys }.getOrElse {
+            Logger.warn("Failed to read the reserved indexes for a look: ${redacted(it)}", context = TAG)
+            ALL_ADDRESS_TYPES
+        }
         return OnchainLdkIndexImport.mainAccounts
             .filter { it.addressType !in typesOn && (floors.mayBeUsed(it) || it.addressType in reserved) }
             .map { it.addressType }.toSet()

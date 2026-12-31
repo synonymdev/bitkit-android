@@ -378,8 +378,10 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(sut.state.value.hasStartFailed)
         assertFalse(sut.state.value.hasFailedOnline)
 
-        for (refusal in listOf(SparkError.WipeInProgress(), ServiceError.MnemonicNotFound())) {
-            whenever { sparkService.connect(any(), any()) }.thenAnswer { throw refusal }
+        var refusal: Throwable = SparkError.WipeInProgress()
+        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw refusal }
+        for (error in listOf(SparkError.WipeInProgress(), ServiceError.MnemonicNotFound())) {
+            refusal = error
             val refused = createSut()
             assertTrue(refused.start(0).isFailure)
             assertTrue(refused.state.value.hasStartFailed)

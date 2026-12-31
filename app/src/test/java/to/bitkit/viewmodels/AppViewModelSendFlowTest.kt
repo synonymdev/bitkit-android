@@ -6077,7 +6077,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
         val bolt11 = "lnbcrt1maxspark"
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 40_000uL }
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<Long>(0).toULong() <= 40_000uL }
         val quote = CompletableDeferred<Result<ULong>>()
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
@@ -6111,7 +6111,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
         val bolt11 = "lnbcrt1maxaccepted"
         balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
-        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 195_000uL }
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<Long>(0).toULong() <= 195_000uL }
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
         sut.setSendEvent(SendEvent.AmountChange(194_999u))
@@ -17913,6 +17913,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private suspend fun TestScope.routerNone(maxSendLightningSats: ULong) {
         val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
         balanceState.value = BalanceState(maxSendLightningSats = maxSendLightningSats)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
         setSendState(
@@ -22363,7 +22364,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(paykitPaymentProofRepo, times(2)).prepare(eq(request), any(), any(), any(), anyOrNull(), anyOrNull())
         verify(paykitPaymentProofRepo, times(2))
             .markOnchainPaymentStarted(
-                eq(request), eq(address), eq(sats), any(), anyOrNull(), anyOrNull(), anyOrNull(),
+                eq(request),
+                eq(address),
+                eq(sats),
+                any(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
             )
         verify(paykitPaymentProofRepo).failOnchainPayment(request)
         verify(paykitPaymentProofRepo)
@@ -22388,14 +22395,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `savings that no longer cover the payment say so when a coin is gone`() = test {
-        whenever(context.getString(R.string.other__pay_insufficient_savings_description)).thenReturn("Too little")
+        whenever(context.getString(R.string.other__pay_insufficient_savings_amount_description))
+            .thenReturn("{amount} more needed")
+        whenever(formatMoneyValue(400uL)).thenReturn("400")
         whenever(lightningRepo.quoteMaxSend(any(), any(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(maxQuote(600uL)))
 
         swipeWithGoneCoin(OnchainUtxo(OnchainOutpoint("gone", 0u), 5_000uL))
 
         assertFalse(sut.sendUiState.value.isAmountInputValid)
-        verify(toastManager).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        verify(toastManager).enqueue(
+            argThat { testTag == "InsufficientSavingsToast" && description == "400 more needed" },
+        )
         verify(toastManager, never()).enqueue(argThat { testTag == "SendCoinsChangedToast" })
         verifyOnchainSendCount(1)
     }
