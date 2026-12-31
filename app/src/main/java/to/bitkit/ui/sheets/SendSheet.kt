@@ -106,6 +106,7 @@ import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -214,6 +215,10 @@ internal fun waitsForSavingsSync(
     canSwitchFundingSource: Boolean,
 ): Boolean =
     isConfirmStep && awaitsSavingsSync && !isContactPayment && !canSwitchFundingSource
+
+/** Whether the sheet shows a payment's wait for savings. A request that is prepared has its own progress at first. */
+internal fun showsSavingsWait(wait: SavingsWait, isPreparingRequest: Boolean, isPastSubmission: Boolean): Boolean =
+    !isPastSubmission && (wait == SavingsWait.LONG || wait == SavingsWait.STARTED && !isPreparingRequest)
 
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
@@ -503,6 +508,12 @@ fun SendSheet(
         paysFromSavings = paysFromSavings,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
+    val savingsWait by appViewModel.savingsWait.collectAsStateWithLifecycle()
+    val showsSavingsWait = showsSavingsWait(
+        wait = savingsWait,
+        isPreparingRequest = preparingRequest != null,
+        isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
+    )
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
         SyncNodeVariant.LIGHTNING
     } else {
@@ -1335,6 +1346,14 @@ fun SendSheet(
                         .weight(1f)
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = showsSavingsWait && !isOffline,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            SavingsWaitSheet(isLong = savingsWait == SavingsWait.LONG, onClose = { appViewModel.hideSheet() })
         }
     }
 }
