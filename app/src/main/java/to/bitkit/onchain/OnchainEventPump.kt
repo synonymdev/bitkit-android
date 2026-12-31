@@ -62,6 +62,11 @@ sealed interface OnchainEventNotice {
 
     /** The addresses of [type] were turned on again, as the coins of a dropped payment are back there. */
     data class AddressTypeOn(override val txid: String, val type: AddressType) : OnchainEventNotice
+
+    /** The addresses of [types] were turned on, as the look at the types that were off found something there. */
+    data class AddressTypesFound(val types: Set<AddressType>) : OnchainEventNotice {
+        override val txid = ""
+    }
 }
 
 /** The rule for announcing an incoming payment. It has no state: everything it looks at is in [Receive]. */

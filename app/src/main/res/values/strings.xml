@@ -959,6 +959,7 @@
     <string name="settings__addr_type__disabled_native_required">At least one Native SegWit or Taproot wallet is required for Lightning channels.</string>
     <string name="settings__addr_type__disabled_open_payment">An unconfirmed payment uses coins of this type. Turn it off after the payment confirms, or after you spend its coins.</string>
     <string name="settings__addr_type__disabled_verify_failed">Cannot disable monitoring: failed to verify balance</string>
+    <string name="settings__addr_type__found_on">{types} addresses are on again, because this wallet has coins or an unconfirmed payment there.</string>
     <string name="settings__addr_type__monitoring">Monitor address types</string>
     <string name="settings__addr_type__now_using">Now using {type} addresses.</string>
     <string name="settings__addr_type__on_again">{type} addresses are on again, because a dropped payment returned coins there.</string>

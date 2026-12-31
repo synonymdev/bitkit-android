@@ -1606,6 +1606,7 @@
     <string name="settings__addr_type__disabled_native_required">Απαιτείται τουλάχιστον ένα πορτοφόλι Native SegWit ή Taproot για κανάλια Lightning.</string>
     <string name="settings__addr_type__disabled_open_payment">Μια μη επιβεβαιωμένη πληρωμή χρησιμοποιεί νομίσματα αυτού του τύπου. Απενεργοποιήστε τον αφού επιβεβαιωθεί η πληρωμή ή αφού ξοδέψετε τα νομίσματά της.</string>
     <string name="settings__addr_type__disabled_verify_failed">Δεν είναι δυνατή η απενεργοποίηση της παρακολούθησης: η επαλήθευση του υπολοίπου απέτυχε</string>
+    <string name="settings__addr_type__found_on">Οι διευθύνσεις {types} είναι ξανά ενεργές, επειδή αυτό το πορτοφόλι έχει εκεί νομίσματα ή μια μη επιβεβαιωμένη πληρωμή.</string>
     <string name="settings__addr_type__monitoring">Παρακολούθηση τύπων διευθύνσεων</string>
     <string name="settings__addr_type__now_using">Χρησιμοποιούνται πλέον διευθύνσεις {type}.</string>
     <string name="settings__addr_type__on_again">Οι διευθύνσεις {type} είναι ξανά ενεργές, επειδή μια πληρωμή που απορρίφθηκε επέστρεψε νομίσματα εκεί.</string>

@@ -1617,6 +1617,7 @@
     <string name="settings__addr_type__disabled_native_required">Se requiere al menos una billetera Native SegWit o Taproot para los canales Lightning.</string>
     <string name="settings__addr_type__disabled_open_payment">Un pago sin confirmar usa monedas de este tipo. Desactívalo cuando el pago se confirme o después de gastar sus monedas.</string>
     <string name="settings__addr_type__disabled_verify_failed">No se puede desactivar el monitoreo: no se pudo verificar el saldo</string>
+    <string name="settings__addr_type__found_on">Las direcciones {types} están activas de nuevo, porque esta billetera tiene monedas o un pago sin confirmar ahí.</string>
     <string name="settings__addr_type__monitoring">Monitorear tipos de dirección</string>
     <string name="settings__addr_type__now_using">Ahora se usan direcciones {type}.</string>
     <string name="settings__addr_type__on_again">Las direcciones {type} están activas de nuevo, porque un pago descartado devolvió monedas ahí.</string>
