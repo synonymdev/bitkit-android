@@ -2,6 +2,7 @@ package to.bitkit.usecases
 
 import androidx.compose.runtime.Immutable
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.withTimeoutOrNull
@@ -129,6 +130,12 @@ class EarlierPaymentUseCase @Inject constructor(
 ) {
     companion object {
         private const val TAG = "EarlierPaymentUseCase"
+        private val ENDED_STATES = setOf(
+            PaymentRequestLifecycleState.PROOF_SUBMITTED,
+            PaymentRequestLifecycleState.PROPOSAL_EXPIRED,
+            PaymentRequestLifecycleState.REJECTED,
+            PaymentRequestLifecycleState.CANCELED,
+        )
         private const val SHORT_LENGTH = 17
         private val REQUEST_TIMEOUT = 3.seconds
     }
@@ -331,11 +338,17 @@ class EarlierPaymentUseCase @Inject constructor(
         activity?.let { HeldRequestNote(it.value, it.timestamp) }
     }.getOrNull()
 
-    /** Forgets the notes of requests that are not [pending] any more: paid, expired or rejected. */
-    suspend fun keepNotesOf(pending: List<PaykitPaymentRequest>) {
-        runSuspendCatching { openPayments.keepHeldRequests(pending.map { it.id }.toSet()) }
+    /** Forgets the notes of requests that are not [pending] any more, by their [history] paid, expired or rejected. */
+    suspend fun keepNotesOf(pending: List<PaykitPaymentRequest>, history: List<PaykitPaymentRequest>) {
+        val open = pending.map { it.id }.toSet()
+        val ended = history.filter { it.id !in open && it.isEnded() }.map { it.id }.toSet()
+        runSuspendCatching { openPayments.keepHeldRequests(open, ended) }
             .onFailure { Logger.warn("Failed to forget the notes of ended requests: ${redacted(it)}", context = TAG) }
     }
+
+    // A period is in the history once it is paid or over
+    private fun PaykitPaymentRequest.isEnded() =
+        !isPaymentInFlight && (billingPeriod != null || lifecycleState in ENDED_STATES)
 
     // A check that cannot be read refuses
     private suspend fun closedPayment(question: EarlierPaymentQuestion): OnchainSendAgain {

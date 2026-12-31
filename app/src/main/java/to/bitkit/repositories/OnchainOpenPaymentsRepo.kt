@@ -69,10 +69,17 @@ data class StoredOnchainOpenPayment(
 )
 
 /**
- * A payment request an allowance leaves to the user, as the payment [txid] was open. On this phone only.
+ * A payment request that is left to the user. On this phone only.
+ *
+ * @property txid The payment that was open when an allowance left the request to the user.
+ * @property isUnmarked The mark for it could not be set at Paykit, so only this keeps an allowance from paying it.
  */
 @Serializable
-data class HeldPaymentRequest(val requestId: PaykitPaymentRequestId, val txid: String)
+data class HeldPaymentRequest(
+    val requestId: PaykitPaymentRequestId,
+    val txid: String? = null,
+    val isUnmarked: Boolean = false,
+)
 
 /**
  * A payment request whose payment [txids] the user replaced by [byTxid], so its proof can name a transaction that never
@@ -263,14 +270,29 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         it.copy(heldRequests = others + HeldPaymentRequest(requestId, payment.txid))
     }
 
+    /** Notes that [requestId] is left to the user, for the time until Paykit can mark it. */
+    suspend fun noteUnmarkedRequest(requestId: PaykitPaymentRequestId) = cacheStore.update {
+        val (known, others) = it.heldRequests.partition { held -> held.requestId == requestId }
+        it.copy(heldRequests = others + HeldPaymentRequest(requestId, known.firstOrNull()?.txid, isUnmarked = true))
+    }
+
+    /** Whether [requestId] was left to the user while Paykit could not mark it. */
+    suspend fun isUnmarkedRequest(requestId: PaykitPaymentRequestId): Boolean =
+        cacheStore.data.first().heldRequests.any { it.requestId == requestId && it.isUnmarked }
+
     /** The payment that was open when the allowance left [requestId] to the user, null when there is no note. */
     suspend fun heldRequestTxid(requestId: PaykitPaymentRequestId): String? =
         cacheStore.data.first().heldRequests.find { it.requestId == requestId }?.txid
 
-    /** Forgets the notes of requests that are no longer [pending]. */
-    suspend fun keepHeldRequests(pending: Set<PaykitPaymentRequestId>) {
-        if (cacheStore.data.first().heldRequests.all { it.requestId in pending }) return
-        cacheStore.update { data -> data.copy(heldRequests = data.heldRequests.filter { it.requestId in pending }) }
+    /**
+     * Forgets the notes of requests that are no longer [pending]. One Paykit could not mark stays until its request is
+     * known as [ended]: a request that is only being paid is not pending, and can be open again.
+     */
+    suspend fun keepHeldRequests(pending: Set<PaykitPaymentRequestId>, ended: Set<PaykitPaymentRequestId>) {
+        fun isKept(held: HeldPaymentRequest) =
+            if (held.isUnmarked) held.requestId !in ended else held.requestId in pending
+        if (cacheStore.data.first().heldRequests.all(::isKept)) return
+        cacheStore.update { data -> data.copy(heldRequests = data.heldRequests.filter(::isKept)) }
     }
 
     private suspend fun compare(

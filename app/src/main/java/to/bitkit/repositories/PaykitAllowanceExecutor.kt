@@ -900,6 +900,9 @@ class PaykitAllowanceExecutor @Inject constructor(
             Logger.info("Kept an incoming request manual: it is left to the user", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
+        val isUnmarked = runSuspendCatching { openPayments.isUnmarkedRequest(request.id) }
+            .getOrElse { return deferUnreadable(it) }
+        if (isUnmarked) return leaveToUser(request, ledger)
         val new = OnchainPaymentEvidence(contactPublicKey = request.counterparty, requestId = request.id)
         val conflict = openPayments.unattendedPaymentConflict(new).getOrElse {
             Logger.warn(
@@ -913,6 +916,18 @@ class PaykitAllowanceExecutor @Inject constructor(
             is OnchainOpenPaymentConflict.Same -> conflict.payment
             is OnchainOpenPaymentConflict.Unknown -> conflict.payment
         }
+        return leaveToUser(request, ledger) {
+            runSuspendCatching { openPayments.noteHeldRequest(request.id, earlier) }
+                .onFailure { Logger.warn("Failed to note why a request is manual: ${redacted(it)}", context = TAG) }
+            Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context = TAG)
+        }
+    }
+
+    private suspend fun leaveToUser(
+        request: PaykitPaymentRequest,
+        ledger: AllowanceAccountingState?,
+        onMarked: suspend () -> Unit = {},
+    ): PaykitAllowanceAutoPayResult {
         markManualOnly(request, ledger).onFailure {
             // A payment of it that runs or is done stops an automatic one too
             if (it is PaykitAllowanceError.PaymentAlreadyRecorded) return PaykitAllowanceAutoPayResult.MANUAL
@@ -922,9 +937,7 @@ class PaykitAllowanceExecutor @Inject constructor(
             )
             return PaykitAllowanceAutoPayResult.DEFERRED
         }
-        runSuspendCatching { openPayments.noteHeldRequest(request.id, earlier) }
-            .onFailure { Logger.warn("Failed to note why a request is manual: ${redacted(it)}", context = TAG) }
-        Logger.info("Kept an incoming request manual: an earlier payment may be for the same", context = TAG)
+        onMarked()
         return PaykitAllowanceAutoPayResult.MANUAL
     }
 
@@ -932,8 +945,9 @@ class PaykitAllowanceExecutor @Inject constructor(
      * Leaves [request] to the user for good, on every device: no allowance pays it afterwards. Of a subscription only
      * the period of [request] is left to the user: the SDK reads a mark without a period as one for all. Fails with
      * [PaykitAllowanceError.PaymentAlreadyRecorded] when a payment of it runs or is done, and otherwise when the mark
-     * could not be stored. It needs no allowance for [request]. The SDK marks only in a ledger: one that is missing is
-     * made first, and with allowances off, where no allowance can pay, nothing is marked.
+     * could not be stored. It needs no allowance for [request]. The SDK marks only in a ledger, and with allowances on
+     * one that is missing is made first. Whenever the mark cannot be set, a note on this phone keeps [request] from an
+     * allowance until it is, see [holdForOpenPayment]. Without a ledger and with allowances off the note is enough.
      */
     suspend fun markManualOnly(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
         val identity = activeIdentity
@@ -941,8 +955,17 @@ class PaykitAllowanceExecutor @Inject constructor(
         if (hasPaid) return@withContext Result.failure(PaykitAllowanceError.PaymentAlreadyRecorded)
         runSuspendCatching {
             val ledger = paykitSdkService.allowanceAccountingState() ?: identity?.let { ensureReconciled(it) }
-            if (ledger != null) markManualOnly(request, ledger).getOrThrow()
+            if (ledger != null) markManualOnly(request, ledger).getOrThrow() else noteUnmarked(request)
+        }.onFailure {
+            if (it is PaykitAllowanceError.PaymentAlreadyRecorded) return@onFailure
+            runSuspendCatching { noteUnmarked(request) }
+                .onFailure { e -> Logger.warn("Failed to note a request: ${redacted(e)}", context = TAG) }
         }
+    }
+
+    private suspend fun noteUnmarked(request: PaykitPaymentRequest) {
+        openPayments.noteUnmarkedRequest(request.id)
+        Logger.info("Noted a request as left to the user, as Paykit could not mark it", context = TAG)
     }
 
     private suspend fun markManualOnly(

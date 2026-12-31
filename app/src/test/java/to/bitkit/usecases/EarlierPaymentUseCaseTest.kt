@@ -2,6 +2,7 @@ package to.bitkit.usecases
 
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
@@ -324,6 +325,25 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         assertNull(sut.noteOnRequest(REQUEST_ID))
         whenever(openPayments.heldRequestTxid(REQUEST_ID)).thenReturn("aa")
         assertEquals(HeldRequestNote(1_000uL, 7uL), sut.noteOnRequest(REQUEST_ID))
+    }
+
+    @Test
+    fun `a request has ended once its history says so and nothing pays it`() = test {
+        fun of(name: String, state: PaymentRequestLifecycleState, isInFlight: Boolean = false) =
+            mock<PaykitPaymentRequest> {
+                on { id } doReturn PaykitPaymentRequestId(name, "payee")
+                on { lifecycleState } doReturn state
+                on { isPaymentInFlight } doReturn isInFlight
+            }
+        val pending = of("pending", PaymentRequestLifecycleState.PROPOSED)
+        val paid = of("paid", PaymentRequestLifecycleState.PROOF_SUBMITTED)
+        val rejected = of("rejected", PaymentRequestLifecycleState.REJECTED)
+        val accepted = of("accepted", PaymentRequestLifecycleState.ACCEPTED)
+        val inFlight = of("in-flight", PaymentRequestLifecycleState.PROOF_SUBMITTED, isInFlight = true)
+
+        sut.keepNotesOf(listOf(pending), listOf(paid, rejected, accepted, inFlight, pending))
+
+        verify(openPayments).keepHeldRequests(setOf(pending.id), setOf(paid.id, rejected.id))
     }
 
     // region a payment that replaces a dropped one

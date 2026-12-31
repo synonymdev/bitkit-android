@@ -659,8 +659,28 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         val held = listOf(HeldPaymentRequest(REQUEST, "bb"), HeldPaymentRequest(other, "aa"))
         assertEquals(held, cache.data.first().heldRequests)
 
-        sut.keepHeldRequests(setOf(REQUEST))
+        sut.keepHeldRequests(setOf(REQUEST), ended = emptySet())
         assertEquals(held.take(1), cache.data.first().heldRequests)
+    }
+
+    @Test
+    fun `a request that Paykit could not mark is noted for its period until it ends`() = test {
+        val period = REQUEST.copy(billingPeriodStartsAt = "2026-09-01T00:00:00Z")
+        val payment = OnchainOpenPayment("aa", listOf("aa"), OnchainOpenPayment.State.DROPPED)
+        sut.noteHeldRequest(period, payment)
+        assertFalse(sut.isUnmarkedRequest(period))
+
+        sut.noteUnmarkedRequest(period)
+        assertTrue(sut.isUnmarkedRequest(period))
+        assertFalse(sut.isUnmarkedRequest(period.copy(billingPeriodStartsAt = "2026-10-01T00:00:00Z")))
+        assertFalse(sut.isUnmarkedRequest(REQUEST))
+        assertEquals("aa", sut.heldRequestTxid(period))
+
+        // It is being paid
+        sut.keepHeldRequests(setOf(REQUEST), ended = emptySet())
+        assertTrue(sut.isUnmarkedRequest(period))
+        sut.keepHeldRequests(setOf(REQUEST), ended = setOf(period))
+        assertFalse(sut.isUnmarkedRequest(period))
     }
 
     // endregion

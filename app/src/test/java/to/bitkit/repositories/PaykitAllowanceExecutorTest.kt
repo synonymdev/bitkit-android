@@ -39,6 +39,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -115,6 +116,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val events = mutableListOf<PaykitAllowanceEvent>()
     private var openPaymentConflict = Result.success<OnchainOpenPaymentConflict>(OnchainOpenPaymentConflict.None)
     private val openPayments = mock<OnchainOpenPaymentsRepo>()
+    private val unmarked = mutableSetOf<PaykitPaymentRequestId>()
     private lateinit var sut: PaykitAllowanceExecutor
 
     @Before
@@ -123,6 +125,10 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         stubAttempts()
         stubPayer()
         whenever(openPayments.unattendedPaymentConflict(any())).doSuspendableAnswer { openPaymentConflict }
+        whenever(openPayments.isUnmarkedRequest(any())).doSuspendableAnswer { it.getArgument<Any>(0) in unmarked }
+        whenever(openPayments.noteUnmarkedRequest(any())).doSuspendableAnswer {
+            unmarked += it.getArgument<PaykitPaymentRequestId>(0)
+        }
         val amount = fixtures.accountingAmount("0.00001")
         sut = PaykitAllowanceExecutor(
             ioDispatcher = testDispatcher,
@@ -358,14 +364,56 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
         }
 
-        // With allowances off no allowance can pay it
-        assertTrue(sut.markManualOnly(request).isSuccess)
-        verify(sdk, never()).markPaymentManualOnly(any())
-
         sut.activate(identity)
         assertTrue(sut.markManualOnly(request).isSuccess)
         verify(sdk).markPaymentManualOnly(any())
         assertEquals(1, reconciliations.size)
+        assertEquals(emptySet(), unmarked)
+    }
+
+    @Test
+    fun `a request left to the user with allowances off is not paid once they are on`() = test {
+        val request = fixtures.paymentRequest()
+        accountingState = null
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("no ledger") }
+        // The earlier payment can be sent again
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertEquals(setOf(request.id), unmarked)
+
+        // Allowances on: it waits until the mark is set
+        accountingState = fixtures.accountingState()
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        verifyNothingAcceptedOrPaid()
+
+        clearInvocations(sdk)
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+        val scope = PaymentRequestScope(request.counterparty, request.paymentRequestId)
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, billingPeriod = null))
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `with a ledger a mark that fails is noted and told, and it works with allowances off`() = test {
+        val request = fixtures.paymentRequest()
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("store") }
+        assertTrue(sut.markManualOnly(request).isFailure)
+        assertEquals(setOf(request.id), unmarked)
+
+        unmarked.clear()
+        whenever(sdk.allowanceAccountingState()).thenAnswer { throw TestAllowanceError("read") }
+        assertTrue(sut.markManualOnly(request).isFailure)
+        assertEquals(setOf(request.id), unmarked)
+
+        unmarked.clear()
+        whenever(sdk.allowanceAccountingState()).thenAnswer { accountingState }
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertEquals(emptySet(), unmarked)
     }
 
     @Test

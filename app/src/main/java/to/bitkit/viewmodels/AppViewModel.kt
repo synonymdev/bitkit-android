@@ -1818,7 +1818,10 @@ class AppViewModel @Inject constructor(
             releaseCoverage()
         }
         return result.onSuccess {
-            earlierPayment.keepNotesOf(paykitPaymentRequestRepo.pendingRequests.value)
+            earlierPayment.keepNotesOf(
+                pending = paykitPaymentRequestRepo.pendingRequests.value,
+                history = paykitPaymentRequestRepo.paymentRequestHistory.value,
+            )
             paykitAllowanceRepo.acceptOffersFromAllowers(
                 canAnnounce = { !privatePaykitRepo.isProfileDeletionInProgress.value },
                 canContinue = { !(onlyWhileActive && isPaymentRequestPollingStopped.value) },
