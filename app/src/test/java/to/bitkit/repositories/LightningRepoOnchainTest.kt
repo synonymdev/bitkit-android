@@ -373,6 +373,21 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a returned coin that cannot be read does not hold back the type of another one`() = test {
+        startNode()
+        payment("tx", TAPROOT)
+        stored["tx"] = OnchainStoredTransaction(listOf(coin("unread", null), coin("read", TAPROOT)), emptyList())
+
+        assertEquals(mapOf(TAPROOT to "tx"), sut.monitorTypesOfReturnedCoins())
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+
+        // The other way round it is not enough: the coin that cannot be read may be of the type
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += LEGACY
+        assertTrue("verify" in sut.setMonitoring(LEGACY, enabled = false).exceptionOrNull()?.message.orEmpty())
+    }
+
+    @Test
     fun `an open attempt turns its type on only while the wallet has no record of it`() = test {
         startNode()
         whenever(attemptStore.current()).thenReturn(openAttempt(coin("a", LEGACY)))

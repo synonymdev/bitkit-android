@@ -1943,7 +1943,7 @@ class LightningRepo @Inject constructor(
             Logger.warn("Failed to read the open payments: ${redacted(it)}", context = TAG)
             return AppError("Cannot disable monitoring: failed to verify open payments")
         }
-        val types = coins.map { addressTypesOf(it) }
+        val types = coins.map { spent -> addressTypesOf(spent).takeIf { it.isNotEmpty() && null !in it } }
         return when {
             types.any { it != null && type in it } -> AddressTypeInOpenPaymentError()
             null in types -> AppError("Cannot disable monitoring: failed to verify open payments")
@@ -1957,19 +1957,16 @@ class LightningRepo @Inject constructor(
     private suspend fun coinsOf(attempt: OnchainSendAttempt): List<OnchainOutpoint> =
         attempt.originalInputs?.takeIf { it.isNotEmpty() } ?: attempt.txid?.let { coinsOf(it) }.orEmpty()
 
-    /** The address types [coins] were paid to, null when the stored transactions do not tell it for each of them. */
-    private suspend fun addressTypesOf(coins: List<OnchainOutpoint>): Set<AddressType>? {
-        val types = coins.map { coin ->
-            val paidBy = runSuspendCatching { coreService.activity.storedOnchainTransaction(coin.txid) }.getOrNull()
-            paidBy?.outputs?.getOrNull(coin.vout.toInt())?.address?.addressTypeFromAddress()?.toAddressType()
-        }
-        return types.filterNotNull().toSet().takeIf { coins.isNotEmpty() && null !in types }
-    }
+    /** The address types [coins] were paid to, with null for a coin whose stored transaction does not tell it. */
+    private suspend fun addressTypesOf(coins: List<OnchainOutpoint>): Set<AddressType?> = coins.map { coin ->
+        val paidBy = runSuspendCatching { coreService.activity.storedOnchainTransaction(coin.txid) }.getOrNull()
+        paidBy?.outputs?.getOrNull(coin.vout.toInt())?.address?.addressTypeFromAddress()?.toAddressType()
+    }.toSet()
 
     /**
      * Turns the address types on again that are off and that a payment returned coins to: a dropped one, or the open
-     * attempt when the wallet has no record of it. Returns the types it turned on, each with the payment's txid. What
-     * fails here is tried again after the next sync.
+     * attempt when the wallet has no record of it. Returns the types it turned on, each with the payment's txid. A
+     * coin whose type cannot be read does not hold back the others. What fails here is tried again after the next sync.
      */
     suspend fun monitorTypesOfReturnedCoins(): Map<AddressType, String> = withContext(bgDispatcher) {
         val isSameWallet = notWipedSinceNow()
@@ -1983,7 +1980,11 @@ class LightningRepo @Inject constructor(
 
         val turnedOn = mutableMapOf<AddressType, String>()
         for ((txid, coins) in payments) {
-            for (type in addressTypesOf(coins).orEmpty()) {
+            val types = addressTypesOf(coins)
+            if (types.isEmpty() || null in types) {
+                Logger.warn("Failed to read the address type of each coin of '$txid'", context = TAG)
+            }
+            for (type in types.filterNotNull()) {
                 val settings = settingsStore.data.first()
                 if (type.toSettingsString() in settings.addressTypesToMonitor + settings.selectedAddressType) continue
                 if (!isSameWallet()) return@withContext emptyMap()
