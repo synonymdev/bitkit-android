@@ -5,11 +5,16 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -319,25 +324,49 @@ data class PaykitPaymentCheck(
 
 /** The payments to check, in a file next to the Paykit store so it goes with the store. */
 @Singleton
-class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<List<PaykitPaymentCheck>>) {
+class PaykitPaymentChecks internal constructor(
+    private val file: PaykitJsonFile<List<PaykitPaymentCheck>>,
+    private val failedAttempts: () -> Set<String> = { emptySet() },
+    private val journalUpdates: () -> Flow<Any?> = { flowOf(Unit) },
+) {
     companion object {
         const val FILE = "payment-checks.json"
     }
 
     @Inject
-    constructor(store: PaykitWalletStore) : this(
+    constructor(store: PaykitWalletStore, requests: Lazy<PaykitWalletRequests>) : this(
         PaykitJsonFile(store.file(FILE), ListSerializer(PaykitPaymentCheck.serializer()), store = store) {
             emptyList()
         },
+        failedAttempts = {
+            requests.get().journal.attempts()
+                .filter { it.state == PaykitMethodAttempt.State.FAILED }
+                .mapTo(mutableSetOf()) { it.attemptId }
+        },
+        journalUpdates = { requests.get().journal.news.map { it.results }.distinctUntilChanged() },
     )
 
     private val lock = Any()
     private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyList())) }
 
-    /** The saved checks, read from the file on first collection and kept current by [save] and [clear]. */
-    val checks: Flow<List<PaykitPaymentCheck>> = flow { emitAll(state) }
+    /**
+     * The checks that still count, read from the file on first collection and kept current by [save], [clear] and
+     * journal updates.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val checks: Flow<List<PaykitPaymentCheck>> = flow {
+        emitAll(
+            state.flatMapLatest { saved ->
+                if (saved.isEmpty()) flowOf(emptyList()) else journalUpdates().map { open(saved) }
+            }.distinctUntilChanged(),
+        )
+    }
 
-    fun all(): List<PaykitPaymentCheck> = synchronized(lock) { file.load() }
+    /**
+     * The checks that still count. Paykit never tells the end of an attempt that only an app before this one knew,
+     * but the payment method can. While that can't be read, each saved check counts.
+     */
+    fun all(): List<PaykitPaymentCheck> = open(synchronized(lock) { file.load() })
 
     /** Saves [check], replacing one for its attempt. Throws when the file can't be written. */
     fun save(check: PaykitPaymentCheck) = write { checks -> checks.filter { it.attemptId != check.attemptId } + check }
@@ -346,6 +375,12 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
 
     /** Reads the file again once the store it lives in was deleted, so no other wallet's checks stay on screen. */
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyList()) } }
+
+    private fun open(checks: List<PaykitPaymentCheck>): List<PaykitPaymentCheck> {
+        if (checks.isEmpty()) return checks
+        val failed = runCatching { failedAttempts() }.getOrNull() ?: return checks
+        return checks.filter { it.attemptId !in failed }
+    }
 
     private fun write(change: (List<PaykitPaymentCheck>) -> List<PaykitPaymentCheck>) = synchronized(lock) {
         val changed = file.update(change = change)

@@ -1732,13 +1732,13 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         keepReceipts()
         reader.server = { state(emptyList(), receipts = RECEIPTS) }
         receivedOn32()
-        // One Paykit sent from here is still on its way.
+        // One Paykit sent from here is still on its way, while 3.2 already sent one for the same payment.
         sentReceipts.add("message", listOf(LIGHTNING))
 
         assertTrue(sut.run(list))
 
         val sent = PaykitReceiptStatus.SENT
-        val statuses = mapOf(LIGHTNING to PaykitReceiptStatus.SENDING, ONCHAIN to sent, "0xreceived:1" to sent)
+        val statuses = mapOf(LIGHTNING to sent, ONCHAIN to sent, "0xreceived:1" to sent)
         assertEquals(statuses, sentReceipts.statuses.first())
 
         val before = sentReceipts.sent()

@@ -4,6 +4,7 @@ import android.content.Context
 import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
+import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -23,6 +24,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.toHex
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.PubkyProfile
@@ -724,6 +726,92 @@ class PaykitPaymentOutcomesTest {
 
         assertEquals(mapOf(KEY to mapOf("quote-1" to "pk1")), usdtContacts(file).backup())
     }
+
+    @Test
+    fun `a failed journal attempt clears its payment check while pending, paid and uncertain attempts stay blocked`() =
+        runTest {
+            val store = PaykitWalletStore(folder.root, mock())
+            val journal = PaykitMethodJournal(
+                PaykitJsonFile(
+                    store.file("method-journal.json"),
+                    ListSerializer(PaykitMethodAttempt.serializer()),
+                    store = store,
+                ) { emptyList() },
+            )
+            val requests = mock<PaykitWalletRequests> { on { this.journal } doReturn journal }
+            val checks = PaykitPaymentChecks(store, Lazy { requests })
+
+            fun attempt(id: String, state: PaykitMethodAttempt.State) = PaykitMethodAttempt(
+                attemptId = id,
+                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                payload = "lnbcrt1",
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 1,
+                state = state,
+            )
+
+            journal.begin(attempt("failed-later", PaykitMethodAttempt.State.SUBMITTING))
+            journal.begin(attempt("still-pending", PaykitMethodAttempt.State.SUBMITTING))
+            journal.begin(attempt("already-paid", PaykitMethodAttempt.State.PAID))
+            // "uncertain-other-app" is absent from the local journal, as after a lost store or another app.
+            val allIds = listOf("failed-later", "still-pending", "already-paid", "uncertain-other-app")
+            allIds.forEach { checks.save(PaykitPaymentCheck(attemptId = it)) }
+
+            val observed = mutableListOf<Set<String>>()
+            val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+                checks.checks.collect { list -> observed += list.map { it.attemptId }.toSet() }
+            }
+
+            assertEquals(allIds.toSet(), checks.all().map { it.attemptId }.toSet())
+            assertEquals(listOf(allIds.toSet()), observed)
+
+            journal.update("failed-later") { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+
+            val remaining = setOf("still-pending", "already-paid", "uncertain-other-app")
+            assertEquals(remaining, checks.all().map { it.attemptId }.toSet())
+            assertEquals(remaining, checks.checks.first().map { it.attemptId }.toSet())
+            assertEquals(listOf(allIds.toSet(), remaining), observed)
+
+            // A pending attempt that settles as paid stays blocked and is never cleared as failed.
+            journal.update("still-pending") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            assertEquals(remaining, checks.all().map { it.attemptId }.toSet())
+            assertEquals(remaining, checks.checks.first().map { it.attemptId }.toSet())
+            assertEquals(listOf(allIds.toSet(), remaining), observed)
+            collector.cancel()
+
+            val reopened = PaykitPaymentChecks(store, Lazy { requests })
+            assertEquals(remaining, reopened.all().map { it.attemptId }.toSet())
+            assertEquals(remaining, reopened.checks.first().map { it.attemptId }.toSet())
+        }
+
+    @Test
+    fun `an unreadable method journal keeps every saved payment check active and empty checks skip journal reads`() =
+        runTest {
+            var reads = 0
+            val checks = PaykitPaymentChecks(
+                PaykitJsonFile(
+                    File(folder.root, "payment-checks.json"),
+                    ListSerializer(PaykitPaymentCheck.serializer()),
+                ) { emptyList() },
+                failedAttempts = {
+                    reads += 1
+                    throw IOException("journal unreadable")
+                },
+            )
+
+            assertEquals(emptyList(), checks.all())
+            assertEquals(emptyList(), checks.checks.first())
+            assertEquals(0, reads)
+
+            checks.save(PaykitPaymentCheck(attemptId = "a1"))
+            checks.save(PaykitPaymentCheck(attemptId = "a2"))
+
+            assertEquals(listOf("a1", "a2"), checks.all().map { it.attemptId })
+            assertEquals(1, reads)
+            assertEquals(listOf("a1", "a2"), checks.checks.first().map { it.attemptId })
+            assertEquals(2, reads)
+        }
 
     private fun usdtContacts(file: File, identity: String? = IDENTITY) =
         PaykitUsdtContacts(PaykitJsonFile(file, PaykitUsdtContacts.serializer) { emptyMap() }, { identity })
