@@ -2476,7 +2476,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(SATS * 2uL, state.bip21AmountSats)
         assertEquals("changed during creation", state.bip21Description)
         assertEquals(sut.buildBip21Url(ADDRESS, SATS, "requested", INVOICE), state.bip21)
-        verify(lightningRepo).createInvoice(eq(SATS), eq("requested"), any(), any())
+        verify(lightningRepo).createInvoice(eq(SATS), eq("requested"), any())
         assertFalse(state.isReceiveInvoiceUpdating)
     }
 
@@ -3779,8 +3779,8 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(INVOICE_REPLACEMENT, state.bolt11)
         assertEquals("bitcoin:$ADDRESS?amount=0.00001&message=note&lightning=$INVOICE_REPLACEMENT", state.bip21)
         assertFalse(state.hasReceiveInvoiceError)
-        verify(lightningRepo, times(2)).createInvoice(eq(SATS), eq("note"), any(), any())
-        verify(lightningRepo, never()).createInvoice(eq(null), any(), any(), any())
+        verify(lightningRepo, times(2)).createInvoice(eq(SATS), eq("note"), any())
+        verify(lightningRepo, never()).createInvoice(eq(null), any(), any())
     }
 
     @Test
@@ -3797,9 +3797,9 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals("", state.bip21Description)
         assertEquals(INVOICE, state.bolt11)
         assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE", state.bip21)
-        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any(), any())
-        verify(lightningRepo, times(2)).createInvoice(eq(null), eq(""), any(), any())
-        verify(lightningRepo, never()).createInvoice(eq(0uL), any(), any(), any())
+        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any())
+        verify(lightningRepo, times(2)).createInvoice(eq(null), eq(""), any())
+        verify(lightningRepo, never()).createInvoice(eq(0uL), any(), any())
     }
 
     @Test
@@ -3816,7 +3816,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals("", state.bip21Description)
         assertEquals(INVOICE_REPLACEMENT, state.bolt11)
         assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT", state.bip21)
-        verify(lightningRepo).createInvoice(eq(null), eq(""), any(), any())
+        verify(lightningRepo).createInvoice(eq(null), eq(""), any())
     }
 
     @Test
@@ -3841,7 +3841,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(null, state.bip21AmountSats)
         assertEquals(INVOICE_REPLACEMENT, state.bolt11)
         assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT", state.bip21)
-        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any(), any())
+        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any())
     }
 
     @Test
