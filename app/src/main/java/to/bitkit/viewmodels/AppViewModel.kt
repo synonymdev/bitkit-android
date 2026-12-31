@@ -196,6 +196,7 @@ import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nearby.isBolt11Invoice
+import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -2852,13 +2853,15 @@ class AppViewModel @Inject constructor(
 
     /** The invoice of a code, which nothing is fetched for: anything else in its Lightning part is left out. */
     private suspend fun decodeBolt11Param(params: Map<String, String>?): LightningInvoice? =
-        params?.get("lightning")?.removeLightningSchemes()?.takeIf(::isBolt11Invoice)?.let { decodeInvoice(it) }
+        params?.takeIf { code -> code["lightning"]?.let { isBolt11Invoice(decoderInput(it)) } == true }
+            ?.let { decodeLightningParam(it) }
 
     private suspend fun decodeLightningParam(params: Map<String, String>?): LightningInvoice? =
-        params?.get("lightning")?.let { decodeInvoice(it) }
-
-    private suspend fun decodeInvoice(bolt11: String): LightningInvoice? =
-        (runSuspendCatching { coreService.decode(bolt11) }.getOrNull() as? Scanner.Lightning)?.invoice
+        params?.get("lightning")?.let { bolt11 ->
+            runSuspendCatching { coreService.decode(bolt11) }.getOrNull()
+                ?.let { it as? Scanner.Lightning }
+                ?.invoice
+        }
 
     private fun showAddressValidationError(
         @StringRes titleRes: Int,

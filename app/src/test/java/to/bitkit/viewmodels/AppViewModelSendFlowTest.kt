@@ -7650,11 +7650,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a hardware wallet's own Send reads a code's invoice with its scheme in front`() = test {
+    fun `a hardware wallet's own Send reads a code's invoice with a scheme in front`() = test {
         val uri = openHardwareSend()
         val earlier = KnownSend.PAID_ACTIVITY.stub()
-        for (scheme in listOf("lightning:", "LIGHTNING:")) {
-            val params = mapOf("lightning" to scheme + HARDWARE_CODE_INVOICE)
+        for (scheme in listOf("lightning:", "LIGHTNING:", "bitkit://", "lightning:bitkit://")) {
+            val lightning = scheme + HARDWARE_CODE_INVOICE
+            whenever { coreService.decode(lightning) }
+                .thenReturn(Scanner.Lightning(lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u)))
+            val params = mapOf("lightning" to lightning)
             whenever { coreService.decode(uri) }
                 .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 3_000uL, null, null, params)))
 
@@ -7664,6 +7667,45 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(earlier, sut.sendUiState.value.refusedByEarlierSend, scheme)
             sut.onEarlierSendRead()
             advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a hardware wallet's own Send starts anew after a code it refused or can't read`() = test {
+        val uri = openHardwareSend()
+        val onchainInfo = mock<IBtInfoOnchain>()
+        val btInfo = mock<IBtInfo>()
+        whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 3u, mid = 2u, slow = 1u))
+        whenever(btInfo.onchain).thenReturn(onchainInfo)
+        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+        whenever(context.getString(any())).thenReturn("text")
+        whenever { coreService.decode("unreadable") }.doSuspendableAnswer { throw AppError("unreadable") }
+        val cases = mapOf<String, suspend () -> Unit>(
+            "paid meanwhile" to {
+                KnownSend.PAID_ACTIVITY.stub()
+                assertFalse(sut.maySignHardwareSend(sut.sendUiState.value.session))
+                sut.onEarlierSendRead()
+            },
+            "nothing it pays" to { sut.onScanResult("bitcoin:?lightning=lnurl1dp68gurn8ghj7") },
+            "unreadable" to { sut.onScanResult("unreadable") },
+        )
+        for ((name, endCode) in cases) {
+            null.stub()
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertHardwarePays(name)
+            sut.addTagToSelected("tag")
+            sut.onSelectSpeed(TransactionSpeed.Fast)
+            advanceUntilIdle()
+
+            endCode()
+            advanceUntilIdle()
+
+            val left = sut.sendUiState.value
+            assertNothingOfTheCodeIsLeft(name)
+            assertNotNull(left.feeRates, name)
+            sut.resetSendState(hardwareWalletId = HARDWARE_WALLET_ID)
+            assertEquals(sut.sendUiState.value.copy(session = left.session), left, name)
         }
     }
 
@@ -7844,8 +7886,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a hardware wallet looks for no earlier payment of an address without an invoice`() = test {
         openHardwareSend()
-        val lnurl = "lnurl1dp68gurn8ghj7"
-        for (lightning in listOf(null, lnurl)) {
+        val lnurls = listOf("lnurl1dp68gurn8ghj7", "bitkit://lnurl1dp68gurn8ghj7", "bitkit://user@example.com")
+        for (lightning in lnurls + null) {
             val input = stubOnchainAmountScan(amountSats = 3_000u)
             val params = lightning?.let { mapOf("lightning" to it) }
             whenever { coreService.decode(input) }
@@ -7859,7 +7901,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertHardwarePays("$lightning")
             assertTrue(sut.maySignHardwareSend(sut.sendUiState.value.session), "$lightning")
         }
-        verify(coreService, never()).decode(lnurl)
+        lnurls.forEach { verify(coreService, never()).decode(it) }
         verify(lightningRepo, never()).earlierSend(any(), any())
     }
 
