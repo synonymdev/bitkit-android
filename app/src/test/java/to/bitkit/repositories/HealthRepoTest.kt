@@ -31,7 +31,8 @@ class HealthRepoTest : BaseUnitTest() {
     private val sparkRepo = mock<SparkRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val cacheStore = mock<CacheStore>()
-    private val paykitStoreBackups = mock<PaykitStoreBackups>()
+    private val isPaykitStoreReady = MutableStateFlow(false)
+    private val paykitStoreBackups = mock<PaykitStoreBackups> { on { isReady } doReturn isPaykitStoreReady }
     private val clock: Clock = mock()
 
     private lateinit var sut: HealthRepo
@@ -170,10 +171,14 @@ class HealthRepoTest : BaseUnitTest() {
         )
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(mapOf(BackupCategory.PAYKIT_STORE to overdue)))
 
-        assertEquals(HealthState.READY, createSut().healthState.value.backups)
+        sut = createSut()
 
-        whenever(paykitStoreBackups.isReady).thenReturn(true)
-        assertEquals(HealthState.ERROR, createSut().healthState.value.backups)
+        assertEquals(HealthState.READY, sut.healthState.value.backups)
+        isPaykitStoreReady.value = true
+        assertEquals(HealthState.ERROR, sut.healthState.value.backups)
+        // Another phone goes on with the wallet, or it closed.
+        isPaykitStoreReady.value = false
+        assertEquals(HealthState.READY, sut.healthState.value.backups)
     }
 
     @Test

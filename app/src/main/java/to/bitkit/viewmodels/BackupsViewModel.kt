@@ -10,6 +10,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -43,13 +44,18 @@ class BackupsViewModel @Inject constructor(
 
     private fun collectState() {
         viewModelScope.launch {
-            cacheStore.backupStatuses.collect { cachedStatuses ->
+            combine(
+                cacheStore.backupStatuses,
+                paykitStoreBackups.isReady,
+                ::Pair,
+            ).collect { (cachedStatuses, isPaykitStoreReady) ->
                 // Spark's exit data shows only where Spark runs.
                 val categories = BackupCategory.entries.filter {
                     it.isListed && (it != BackupCategory.SPARK_EXIT || sparkRepo.state.value.isSupported)
                 }.map { category ->
                     val cachedStatus = cachedStatuses[category] ?: BackupItemStatus(synced = 0, required = 1)
-                    val store = cachedStatuses[BackupCategory.PAYKIT_STORE].takeIf { category == BackupCategory.WALLET }
+                    val store = cachedStatuses[BackupCategory.PAYKIT_STORE]
+                        .takeIf { category == BackupCategory.WALLET && isPaykitStoreReady }
                     category.toUiState(cachedStatus.failedWith(store))
                 }
                 _uiState.update { it.copy(categories = categories.toImmutableList()) }
@@ -89,7 +95,7 @@ class BackupsViewModel @Inject constructor(
     // The store of Paykit has no row of its own, so the wallet's shows that its backup failed. Until the first
     // read of its feed, which never comes without a Paykit app, it only waits.
     private fun BackupItemStatus.failedWith(store: BackupItemStatus?): BackupItemStatus {
-        if (store == null || !store.isRequired || store.running || !paykitStoreBackups.isReady) return this
+        if (store == null || !store.isRequired || store.running) return this
         return copy(required = maxOf(required, synced + 1))
     }
 }

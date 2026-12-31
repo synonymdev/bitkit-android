@@ -149,7 +149,11 @@ class HealthRepo @Inject constructor(
 
     private fun observeBackupStatus() {
         repoScope.launch {
-            cacheStore.backupStatuses.collect { backupStatuses ->
+            combine(
+                cacheStore.backupStatuses,
+                paykitStoreBackups.isReady,
+                ::Pair,
+            ).collect { (backupStatuses, isPaykitStoreReady) ->
                 val now = clock.now().toEpochMilliseconds()
 
                 fun isSyncOk(synced: Long, required: Long) =
@@ -158,7 +162,7 @@ class HealthRepo @Inject constructor(
                 val isBackupSyncOk = BackupCategory.entries
                     .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
                     // It waits for the first read of its feed, which never comes without a Paykit app.
-                    .filter { it != BackupCategory.PAYKIT_STORE || paykitStoreBackups.isReady }
+                    .filter { it != BackupCategory.PAYKIT_STORE || isPaykitStoreReady }
                     .all { category ->
                         val status: BackupItemStatus? = backupStatuses[category]
                         if (status != null) {
