@@ -2258,6 +2258,29 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed cache write does not end the receive event collector`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut = createSut()
+        sut.setOnchainAddress(ADDRESS)
+        sut.setBolt11(INVOICE)
+        var writes = 0
+        whenever { cacheStore.setBip21(any(), any()) }.thenAnswer {
+            if (writes++ == 0) throw IOException("injected cache write failure")
+        }
+        events.emit(settledUpdate(INVOICE))
+        assertEquals(1, writes)
+        assertTrue(sut.walletState.value.hasReceiveInvoiceError)
+
+        sut.setBolt11(INVOICE_REPLACEMENT)
+        events.emit(settledUpdate(INVOICE_REPLACEMENT))
+
+        assertTrue(writes > 1)
+        assertEquals("", sut.walletState.value.bolt11)
+    }
+
+    @Test
     fun `opening refresh delayed by its invoice cannot replace a newer invoice edit`() = test {
         sut.loadFromCache()
         whenever(coreService.isAddressUsed(any())).thenReturn(false)

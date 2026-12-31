@@ -44,6 +44,7 @@ import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletGate
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -105,6 +106,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val walletState = MutableStateFlow(WalletState())
     private val walletGate = WalletGate(mock(), ProfileRemovalStore.inMemoryForTesting())
     private val isWiping = MutableStateFlow(false)
+    private val restoreInProgress = MutableStateFlow(false)
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val wipeState = MutableStateFlow<WipeState>(WipeState.Idle)
 
@@ -117,6 +119,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
         whenever(migrationService.isMigrationChecked()).thenReturn(true)
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
+        whenever(backupRepo.restoreInProgress).thenReturn(restoreInProgress)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(wipeCoordinator.state).thenReturn(wipeState)
@@ -1048,6 +1051,39 @@ class WalletViewModelTest : BaseUnitTest() {
             assertEquals(RestoreState.Initial, next.restoreState.value)
             assertTrue(walletGate.state.value.isRestoreAnswered)
             verify(pubkyRepo).scheduleInitializationAfterRestore()
+            next.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun `the next screen waits for the tail of a closed restore, and no longer than its limit`() = test {
+        sut.viewModelScope.cancel()
+        stubWalletExists()
+
+        // The tail ends
+        walletGate.setRestoreAnswered(false)
+        restoreInProgress.value = true
+        val waiting = createViewModel()
+        runCurrent()
+        assertFalse(walletGate.state.value.isRestoreAnswered)
+        restoreInProgress.value = false
+        runCurrent()
+        assertTrue(walletGate.state.value.isRestoreAnswered)
+        waiting.viewModelScope.cancel()
+
+        // It does not end: what is owed decides
+        for (isOwed in listOf(false, true)) {
+            whenever(backupRepo.hasPendingWalletRestore()).thenReturn(false)
+            walletGate.setRestoreAnswered(false)
+            restoreInProgress.value = true
+            val next = createViewModel()
+            runCurrent()
+            whenever(backupRepo.hasPendingWalletRestore()).thenReturn(isOwed)
+            testScheduler.advanceTimeBy(RESTORE_CALL_LIMIT)
+            assertFalse(walletGate.state.value.isRestoreAnswered)
+            runCurrent()
+            assertEquals(!isOwed, walletGate.state.value.isRestoreAnswered)
+            assertEquals(isOwed, next.restoreState.value is RestoreState.BackupFailed)
             next.viewModelScope.cancel()
         }
     }

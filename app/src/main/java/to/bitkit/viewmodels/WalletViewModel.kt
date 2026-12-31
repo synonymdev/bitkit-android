@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
@@ -36,6 +37,7 @@ import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletGate
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
@@ -122,6 +124,7 @@ class WalletViewModel @Inject constructor(
     val isRefreshing = _isRefreshing.asStateFlow()
 
     private val backupRestoreMutex = Mutex()
+    private var closedRestoreJob: Job? = null
 
     private val _connectionEditor = MutableStateFlow<ConnectionRecoveryUiState?>(null)
     val connectionEditor = _connectionEditor.asStateFlow()
@@ -378,13 +381,29 @@ class WalletViewModel @Inject constructor(
                     updateRestoreState { RestoreState.BackupFailed(1) }
                 }
 
-                // The screen of a restore was closed by the system, and nothing it had to bring is owed
-                RestoreState.Initial if !walletGate.state.value.isRestoreAnswered -> {
-                    updateRestoreState { it }
-                    pubkyRepo.scheduleInitializationAfterRestore()
-                }
+                RestoreState.Initial if !walletGate.state.value.isRestoreAnswered -> answerClosedRestore()
 
                 else -> Unit
+            }
+        }
+    }
+
+    /**
+     * Answers a restore whose screen the system closed. The wallet does not start beside a step of it that still ends;
+     * one that does not end within its limit is waited for no longer. Then only what is owed counts.
+     */
+    private fun answerClosedRestore() {
+        if (closedRestoreJob?.isActive == true) return
+        closedRestoreJob = viewModelScope.launch {
+            withTimeoutOrNull(RESTORE_CALL_LIMIT) { backupRepo.restoreInProgress.first { !it } }
+                ?: Logger.warn("Waited in vain for the end of a closed restore", context = TAG)
+            val isOwed = runSuspendCatching { backupRepo.hasPendingWalletRestore() }.getOrDefault(true)
+            if (walletGate.state.value.isRestoreAnswered || _restoreState.value != RestoreState.Initial) return@launch
+            if (isOwed) {
+                updateRestoreState { RestoreState.BackupFailed(1) }
+            } else {
+                updateRestoreState { it }
+                pubkyRepo.scheduleInitializationAfterRestore()
             }
         }
     }
