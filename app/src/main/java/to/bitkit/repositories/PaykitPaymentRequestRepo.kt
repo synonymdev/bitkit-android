@@ -1299,11 +1299,17 @@ class PaykitPaymentRequestRepo @Inject constructor(
 
     /**
      * Allows sending the payment of [request] again after it closed, which can be after its proof was delivered:
-     * while the request was not ended, its deadline has not passed and its contact is not blocked.
+     * while the request is accepted, proven or a period of an active subscription, its deadline has not passed and its
+     * contact is not blocked. Any other state refuses.
      */
     suspend fun ensureClosedPaymentAllowed(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            if (request.lifecycleState in DECLINED_STATES) throw PaykitPaymentRequestError.RequestUnavailable
+            val isPayable = when (request.lifecycleState) {
+                PaymentRequestLifecycleState.ACCEPTED, PaymentRequestLifecycleState.PROOF_SUBMITTED -> true
+                PaymentRequestLifecycleState.ACTIVE_RECURRING -> request.billingPeriod != null
+                else -> false
+            }
+            if (!isPayable) throw PaykitPaymentRequestError.RequestUnavailable
             if (request.isPaymentDeadlineExpired(clock.now())) throw PaykitPaymentRequestError.RequestExpired
             if (isBlocked(request)) throw PaykitPaymentRequestError.RequestUnavailable
         }
