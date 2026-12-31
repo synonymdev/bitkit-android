@@ -127,6 +127,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -9620,6 +9621,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
         assertTrue(sut.sendUiState.value.canSwitchFundingSource)
+    }
+
+    @Test
+    fun `an invoice that expires while an earlier send is looked for leaves the address of its code to pay`() = test {
+        val bolt11 = "lnbcrt1expiresmeanwhile"
+        val uri = stubCodeWithTwoAmounts(bolt11)
+        val invoice = spy(lightningInvoice(bolt11, 2_000u))
+        var isExpired = false
+        whenever(invoice.isExpired).thenAnswer { isExpired }
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer {
+            isExpired = true
+            Result.success(false)
+        }
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(uri)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(3_000uL, sut.sendUiState.value.amount)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
+    fun `an earlier send of a unified code is looked for once while the node is stopped`() = test {
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)),
+        )
+        sut = createViewModel()
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(stubCodeWithTwoAmounts("lnbcrt1stoppedlook"))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        verify(lightningRepo, times(1)).hasEarlierSend(any(), any())
     }
 
     @Test

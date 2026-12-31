@@ -2752,13 +2752,13 @@ class AppViewModel @Inject constructor(
 
     /**
      * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
-     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice. [onKept] gets
-     * what [wasSentBefore] says of an invoice that can't be paid now and is kept for that.
+     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice. [onAsked] gets
+     * what [wasSentBefore] says of an invoice that can't be paid now.
      */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
-        onKept: (wasSentBefore: Boolean?) -> Unit = {},
+        onAsked: (wasSentBefore: Boolean?) -> Unit = {},
         replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
@@ -2766,7 +2766,7 @@ class AppViewModel @Inject constructor(
                 val isReplay = replaysOpenQuickPay(lnInv)
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isReplay) return@takeIf true
-                if (lnInv.isExpired) return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
+                if (lnInv.isExpired) return@takeIf lnInv.isKeptUnpayable(walletGeneration, onAsked)
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -2780,7 +2780,7 @@ class AppViewModel @Inject constructor(
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
                 // The waits can outlast the invoice
                 if (lnInv.hasExpiredByNow()) {
-                    return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
+                    return@takeIf lnInv.isKeptUnpayable(walletGeneration, onAsked)
                 }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
@@ -2791,7 +2791,7 @@ class AppViewModel @Inject constructor(
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
                     // An earlier payment of the invoice can hold or have spent what is missing
-                    if (lnInv.isKeptUnpayable(walletGeneration, onKept)) return@takeIf true
+                    if (lnInv.isKeptUnpayable(walletGeneration, onAsked)) return@takeIf true
                     val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
                     if (nodeState is NodeLifecycleState.Stopped) {
                         Logger.debug(
@@ -2807,15 +2807,15 @@ class AppViewModel @Inject constructor(
     /** Whether the invoice stays the way to pay its unified code though it can't be paid, as it may be sent before. */
     private suspend fun LightningInvoice.isKeptUnpayable(
         walletGeneration: Long?,
-        onKept: (wasSentBefore: Boolean?) -> Unit,
+        onAsked: (wasSentBefore: Boolean?) -> Unit,
     ): Boolean {
         val wasSentBefore = wasSentBefore()
         requireCurrentPaymentPreparation(walletGeneration)
+        onAsked(wasSentBefore)
         if (wasSentBefore == false) {
             Logger.debug("Unified invoice is expired or can't be paid using LN now", context = TAG)
             return false
         }
-        onKept(wasSentBefore)
         return true
     }
 
@@ -5245,12 +5245,6 @@ class AppViewModel @Inject constructor(
 
                 else -> false
             }
-            // A scanned amount or a payment request's amount is the payee's, so it never follows the
-            // send-max amount, even when it equals what the wallet can spend.
-            val wasHardwareMax = !previous.isPaymentRequest &&
-                previous.hardwareWalletId != null && previous.fixedOnchainAmount == null &&
-                previous.amount > 0uL &&
-                previous.amount == previous.hardwareAvailableSats
             val hardwareAvailableSats = previous.hardwareWalletId?.let { walletId ->
                 hardwareMaxSpendable(walletId, previous.address, speed, walletGeneration)
             } ?: previous.hardwareAvailableSats
@@ -5258,7 +5252,7 @@ class AppViewModel @Inject constructor(
             if (generation != sendStateGeneration) return@refreshOnchainSendIfNeeded
             _sendUiState.update {
                 it.copy(
-                    amount = if (wasHardwareMax) hardwareAvailableSats else it.amount,
+                    amount = if (previous.paysHardwareMax) hardwareAvailableSats else it.amount,
                     hardwareAvailableSats = hardwareAvailableSats,
                     selectedUtxos = if (shouldResetUtxos) null else it.selectedUtxos,
                 )
@@ -6313,12 +6307,16 @@ class AppViewModel @Inject constructor(
         )
 
         var hasOpenQuickPay = false
+        var isAsked = false
         var wasSentBefore: Boolean? = false
-        val lnInvoice = if (hardwareWalletId == null) {
+        var lnInvoice = if (hardwareWalletId == null) {
             extractViableLightningInvoice(
                 params = invoice.params,
                 walletGeneration = walletGeneration,
-                onKept = { wasSentBefore = it },
+                onAsked = {
+                    isAsked = true
+                    wasSentBefore = it
+                },
             ) {
                 hasOpenQuickPay = it.amountSatoshis > 0uL && it.hasOpenQuickPay()
                 hasOpenQuickPay
@@ -6326,11 +6324,13 @@ class AppViewModel @Inject constructor(
         } else {
             null
         }
-        if (lnInvoice != null && !hasOpenQuickPay && wasSentBefore == false) {
+        if (lnInvoice != null && !hasOpenQuickPay && !isAsked) {
             // Only one that can't be paid now was asked about above
             wasSentBefore = lnInvoice.wasSentBefore()
             requireCurrentPaymentPreparation(walletGeneration)
         }
+        // The look can outlast the invoice, and one never sent leaves the address to pay
+        if (!hasOpenQuickPay && wasSentBefore == false && lnInvoice?.hasExpiredByNow() == true) lnInvoice = null
         if (wasSentBefore == true && lnInvoice != null) {
             // Its swipe shows the earlier payment. Savings is not offered: it could pay the code a second time.
             reviewLightningInvoice(lnInvoice, scanResult, fromMainScanner, walletGeneration)
@@ -10318,6 +10318,14 @@ data class SendUiState(
     /** What its address is paid: that can ask for another amount than the invoice that is on review. */
     val onchainAmount: ULong
         get() = fixedOnchainAmount ?: amount
+
+    /**
+     * Whether it pays all that the hardware wallet can send, which follows the speed. A scanned amount or a payment
+     * request's amount is the payee's, so it never does, even when it equals what the wallet can spend.
+     */
+    val paysHardwareMax: Boolean
+        get() = !isPaymentRequest && hardwareWalletId != null && fixedOnchainAmount == null && amount > 0uL &&
+            amount == hardwareAvailableSats
 
     /** Whether it pays a period of a subscription. */
     val isSubscriptionPayment: Boolean

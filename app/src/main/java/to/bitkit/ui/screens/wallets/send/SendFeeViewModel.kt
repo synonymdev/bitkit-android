@@ -94,10 +94,19 @@ class SendFeeViewModel @Inject constructor(
     }
 
     private fun getFeeLimit(): ULong {
-        val totalBalance = walletRepo.balanceState.value.totalOnchainSats
+        val totalBalance = payingBalance()
         val halfBalance = (totalBalance.toDouble() * MAX_RATIO).toULong()
+        // Such an amount gets smaller with a higher fee
+        if (sendUiState.paysHardwareMax) return halfBalance
         val remainingFunds = totalBalance.safe() - sendUiState.onchainAmount.safe()
         return minOf(halfBalance, remainingFunds)
+    }
+
+    private fun payingBalance(): ULong {
+        if (sendUiState.hardwareWalletId == null) return walletRepo.balanceState.value.totalOnchainSats
+        // What it can send is already without the fee of the current speed
+        val currentFee = sendUiState.onchainFeeUi.sats?.toULong() ?: 0uL
+        return sendUiState.hardwareAvailableSats.safe() + currentFee.safe()
     }
 
     fun onKeyPress(key: String) {

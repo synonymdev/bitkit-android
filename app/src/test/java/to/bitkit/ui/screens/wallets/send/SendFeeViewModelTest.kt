@@ -138,6 +138,33 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the balance of the hardware wallet that pays limits its fees`() = test {
+        whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(totalOnchainSats = 2_000uL)))
+        val fees = mapOf(FeeRate.FAST to 500L, FeeRate.NORMAL to 250L, FeeRate.SLOW to 100L)
+
+        // It can send 50,000 at the current speed
+        fun state(amount: ULong) = createSendUiState(amount = amount, fees = fees).let {
+            it.copy(
+                hardwareWalletId = "hardware",
+                hardwareAvailableSats = 50_000uL,
+                onchainFeeUi = it.onchainFeeUi.copy(sats = 250L),
+            )
+        }
+
+        sut.init(state(amount = 3_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+
+        sut.init(state(amount = 49_900uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "350 left")
+
+        sut.init(state(amount = 50_000uL).copy(fixedOnchainAmount = 50_000uL))
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates, "250 left")
+
+        sut.init(state(amount = 50_000uL))
+        assertEquals(emptySet(), sut.uiState.value.disabledRates, "All it can send, which follows the speed")
+    }
+
+    @Test
     fun `validateCustomFee should return false when exceeding max rate`() = test {
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)
