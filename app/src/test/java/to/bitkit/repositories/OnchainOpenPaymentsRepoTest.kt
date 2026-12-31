@@ -235,6 +235,30 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replaced payment does not count while a retry of the newer one, built anew, is out`() = test {
+        entries += entry("aa")
+        activity("aa", contact = ALICE)
+        listed()
+        sut.markReplaced(listOf("aa"), "cc")
+        attempt = attempt("cc", contact = BOB)
+        assertEquals("other", conflict(contact = ALICE))
+
+        // Its record names no earlier version, with and without the record of that one
+        attempt = attempt("cc", "dd", contact = BOB)
+        entries += entry("cc")
+        entries += entry("dd", State.UNKNOWN)
+        assertEquals("other", conflict(contact = ALICE))
+        entries.removeAll { it.txid == "cc" }
+        assertEquals("other", conflict(contact = ALICE))
+
+        // Also when the journal is done with it
+        attempt = null
+        entries.removeAll { it.txid == "dd" }
+        entries += entry("dd", State.ACCEPTED)
+        assertEquals("none", conflict(contact = ALICE))
+    }
+
+    @Test
     fun `the note of a newer payment stays while that one is prepared`() = test {
         val prepared = attempt("cc", contact = BOB)
         entries += entry("aa")

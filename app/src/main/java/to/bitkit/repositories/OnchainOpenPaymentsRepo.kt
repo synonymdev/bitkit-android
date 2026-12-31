@@ -64,8 +64,8 @@ data class OnchainOpenPayment(
 data class StoredOnchainOpenPayment(
     val txids: List<String>,
     val isPaidOtherwise: Boolean = false,
-    /** The newer payment the user made with the same coins. */
-    val replacedByTxid: String? = null,
+    /** The newer payment the user made with the same coins, in every version that is known. */
+    val replacedByTxids: List<String> = emptyList(),
 )
 
 /**
@@ -162,8 +162,8 @@ class OnchainOpenPaymentsRepo @Inject constructor(
 
     /**
      * Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. Returns
-     * whether a payment no user sees can rely on it: the journal could be read, the list is stored, and it was read with
-     * the wallet's records, now or, when no payment in it has a note of a newer one, at any time before.
+     * whether a payment no user sees can rely on it: the journal could be read, the list is stored, and it was read
+     * with the wallet's records, now or, when no payment in it has a note of a newer one, at any time before.
      */
     suspend fun refresh(): Boolean = withContext(bgDispatcher) {
         turn.withLock {
@@ -174,8 +174,6 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             val journal = runSuspendCatching { attemptStore.current() }
                 .onFailure { Logger.warn("Failed to read the open send: ${redacted(it)}", context = TAG) }
             val attempt = journal.getOrNull()?.takeIf { it.isUnresolved && it.versions.isNotEmpty() }
-            // It is being prepared, so a note can already name the transaction it is about to get
-            val isPreparing = journal.getOrNull()?.let { it.isUnresolved && it.versions.isEmpty() } == true
             val entries = runSuspendCatching { onchainWallet.pendingBroadcasts() }
                 .onFailure {
                     if (it is OnchainWalletNotOpen) return@onFailure
@@ -188,15 +186,7 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             } else {
                 kept(stored, attempt, isJournalRead = journal.isSuccess)
             }
-            val read = found.map { payment ->
-                val noted = stored.findLast { it.replacedByTxid != null && it.isOf(payment.txids) }?.replacedByTxid
-                val isKnown = noted != null && isKnown(noted, entries.orEmpty(), attempt)
-                payment.copy(
-                    isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) },
-                    isReplaced = noted != null && isKnown && entries != null &&
-                        canGoThrough(noted, entries, attempt),
-                ) to noted.takeIf { isKnown || isPreparing || !isComplete }
-            }
+            val read = found.map { withNotes(it, stored, entries, journal) }
             val payments = read.map { it.first }
             // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
@@ -213,7 +203,7 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             _openPayments.update { payments }
             isLoaded = true
             isComplete ||
-                (journal.isSuccess && cached.isOpenPaymentsRead && read.all { (_, replacedBy) -> replacedBy == null })
+                (journal.isSuccess && cached.isOpenPaymentsRead && read.all { (_, replacedBy) -> replacedBy.isEmpty() })
         }
     }
 
@@ -347,14 +337,14 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     }
 
     /**
-     * Notes at the open payment with [txids] that [byTxid], which is being prepared, spends its coins. It counts once the
-     * journal or the wallet has [byTxid], and is forgotten when that ends before.
+     * Notes at the open payment with [txids] that [byTxid], which is being prepared, spends its coins. It counts once
+     * the journal or the wallet has [byTxid], and is forgotten when that ends before.
      */
     suspend fun markReplaced(txids: List<String>, byTxid: String) = withContext(bgDispatcher) {
         turn.withLock {
             cacheStore.update { data ->
                 val marked = data.openPayments.map {
-                    if (it.isOf(txids)) it.copy(replacedByTxid = byTxid.lowercase()) else it
+                    if (it.isOf(txids)) it.copy(replacedByTxids = listOf(byTxid.lowercase())) else it
                 }
                 data.copy(openPayments = marked)
             }
@@ -368,24 +358,39 @@ class OnchainOpenPaymentsRepo @Inject constructor(
             it.copy(replacedRequests = others + ReplacedPaymentRequest(requestId, txids, byTxid.lowercase()))
         }
 
-    // One that neither the wallet nor the journal has was never sent
-    private fun isKnown(txid: String, entries: List<OnchainPendingBroadcastEntry>, attempt: OnchainSendAttempt?) =
-        attempt != null && txid in attempt.versions || recordsOf(txid, entries).isNotEmpty()
-
-    // Itself or a fee bump of it. One the wallet has no record of is known from the journal, so it can be out
-    private fun canGoThrough(
-        txid: String,
-        entries: List<OnchainPendingBroadcastEntry>,
-        attempt: OnchainSendAttempt?,
-    ): Boolean {
-        val own = recordsOf(txid, entries)
-        return own.isEmpty() || own.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
+    // With the versions of the newer payment that replaces it, as far as the note of that is still true
+    private fun withNotes(
+        payment: OnchainOpenPayment,
+        stored: List<StoredOnchainOpenPayment>,
+        entries: List<OnchainPendingBroadcastEntry>?,
+        journal: Result<OnchainSendAttempt?>,
+    ): Pair<OnchainOpenPayment, List<String>> {
+        val versions = journal.getOrNull()?.versions
+        val noted = stored.findLast { it.replacedByTxids.isNotEmpty() && it.isOf(payment.txids) }
+            ?.replacedByTxids.orEmpty()
+        val journaled = versions.orEmpty().takeIf { own -> own.any { it in noted } }.orEmpty()
+        val replacedBy = (noted + journaled).distinct()
+        val records = recordsOf(replacedBy, entries.orEmpty())
+        // One that neither the wallet nor the journal has was never sent. One only the journal has can be out
+        val isKnown = records.isNotEmpty() || journaled.isNotEmpty()
+        val isOut = records.isEmpty() || records.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
+        // While a send is prepared, the note can name the transaction it is about to get
+        val isPreparing = versions?.isEmpty() == true
+        val isRead = entries != null && journal.isSuccess
+        return payment.copy(
+            isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) },
+            isReplaced = entries != null && isKnown && isOut,
+        ) to replacedBy.takeIf { isKnown || isPreparing || !isRead }.orEmpty()
     }
 
-    private fun recordsOf(txid: String, entries: List<OnchainPendingBroadcastEntry>): List<OnchainPendingBroadcastEntry> {
+    // Of the transactions themselves and of their fee bumps
+    private fun recordsOf(
+        txids: List<String>,
+        entries: List<OnchainPendingBroadcastEntry>,
+    ): List<OnchainPendingBroadcastEntry> {
         val replaced = entries.associate { it.txid to it.replacesTxid }
         return entries.filter { entry ->
-            generateSequence(entry.txid) { replaced[it] }.take(entries.size + 1).any { it == txid }
+            generateSequence(entry.txid) { replaced[it] }.take(entries.size + 1).any { it in txids }
         }
     }
 
