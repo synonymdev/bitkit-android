@@ -1167,6 +1167,7 @@
     <string name="wallet__send_bitcoin">Odeslat bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Zkopírujte prosím adresu nebo fakturu.</string>
     <string name="wallet__send_clipboard_empty_title">Schránka je prázdná</string>
+    <string name="wallet__send_coins_changed">Jedna z mincí pro tuto platbu byla mezitím utracena, takže Bitkit vybral jiné. Síťový poplatek je nyní {amount}. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.</string>
     <string name="wallet__send_confirming_in">Potvrzení během</string>
     <string name="wallet__send_contact_title">Vybrat kontakt</string>
     <string name="wallet__send_details">Podrobnosti</string>
@@ -1182,6 +1183,7 @@
     <string name="wallet__send_dropped_prompt_title">Předchozí platba se nedostala do sítě</string>
     <string name="wallet__send_dropped_prompt_view">Zobrazit předchozí platbu</string>
     <string name="wallet__send_error_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Požádejte o novou adresu nebo to zkuste znovu asi za hodinu.</string>
+    <string name="wallet__send_error_coin_gone">Jedna z mincí, které jste vybrali, už není k dispozici. Nic nebylo odesláno. Vyberte mince znovu.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Při tomto poplatku stojí odeslání mincí víc, než kolik mají hodnotu. Zvolte nižší poplatek.</string>
     <string name="wallet__send_error_create_tx">Transakci se nepodařilo provést. Zkuste to prosím znovu.</string>
     <string name="wallet__send_error_parent_dropped">Nejdříve odešlete znovu předchozí platbu, na které tato závisí.</string>

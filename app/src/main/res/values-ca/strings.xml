@@ -1163,6 +1163,7 @@
     <string name="wallet__send_bitcoin">Envia Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Si us plau, copieu una adreça o una factura.</string>
     <string name="wallet__send_clipboard_empty_title">Porta-retalls buit</string>
+    <string name="wallet__send_coins_changed">Una de les monedes d\'aquest pagament s\'ha gastat mentrestant, així que Bitkit n\'ha triat d\'altres. La tarifa de xarxa ara és de {amount}. No s\'ha enviat res. Torna a desplaçar per confirmar.</string>
     <string name="wallet__send_confirming_in">Confirmant en</string>
     <string name="wallet__send_contact_title">Selecciona Contacte</string>
     <string name="wallet__send_details">Detalls</string>
@@ -1178,6 +1179,7 @@
     <string name="wallet__send_dropped_prompt_title">Un pagament anterior no ha arribat a la xarxa</string>
     <string name="wallet__send_dropped_prompt_view">Mostra el pagament anterior</string>
     <string name="wallet__send_error_address_unsettled">Un pagament anterior a aquesta adreça encara no està resolt. Demana una adreça nova o torna-ho a provar d\'aquí a una hora aproximadament.</string>
+    <string name="wallet__send_error_coin_gone">Una de les monedes que has triat ja no està disponible. No s\'ha enviat res. Torna a triar les monedes.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Amb aquesta comissió, enviar les monedes costa més del que valen. Tria una comissió més baixa.</string>
     <string name="wallet__send_error_create_tx">No es pot transmetre la transacció. Si us plau, torna-ho a provar.</string>
     <string name="wallet__send_error_parent_dropped">Primer torna a enviar el pagament anterior del qual depèn aquest.</string>

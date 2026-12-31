@@ -1139,6 +1139,7 @@
     <string name="wallet__send_bitcoin">إرسال Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">يرجى نسخ عنوان أو فاتورة.</string>
     <string name="wallet__send_clipboard_empty_title">الحافظة فارغة</string>
+    <string name="wallet__send_coins_changed">أُنفقت إحدى عملات هذه الدفعة في هذه الأثناء، لذا اختار Bitkit عملات أخرى. رسوم الشبكة الآن {amount}. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.</string>
     <string name="wallet__send_confirming_in">يتأكد خلال</string>
     <string name="wallet__send_details">التفاصيل</string>
     <string name="wallet__send_dialog1">يبدو أنك ترسل أكثر من 100$. هل تريد المتابعة؟</string>
@@ -1153,6 +1154,7 @@
     <string name="wallet__send_dropped_prompt_title">لم تصل دفعة سابقة إلى الشبكة</string>
     <string name="wallet__send_dropped_prompt_view">عرض الدفعة السابقة</string>
     <string name="wallet__send_error_address_unsettled">لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. اطلب عنوانًا جديدًا، أو حاول مرة أخرى بعد ساعة تقريبًا.</string>
+    <string name="wallet__send_error_coin_gone">إحدى العملات التي اخترتها لم تعد متاحة. لم يُرسل شيء. اختر عملاتك مرة أخرى.</string>
     <string name="wallet__send_error_coins_not_worth_fee">بهذه الرسوم يكلّف إرسال العملات أكثر من قيمتها. اختر رسومًا أقل.</string>
     <string name="wallet__send_error_create_tx">تعذر بث المعاملة. يرجى المحاولة مرة أخرى.</string>
     <string name="wallet__send_error_parent_dropped">أرسل أولًا الدفعة السابقة التي تعتمد عليها هذه الدفعة مرة أخرى.</string>

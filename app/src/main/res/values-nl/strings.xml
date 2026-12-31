@@ -1160,6 +1160,7 @@
     <string name="wallet__send_bitcoin">Bitcoin verzenden</string>
     <string name="wallet__send_clipboard_empty_text">Kopieer een adres of factuur.</string>
     <string name="wallet__send_clipboard_empty_title">Klembord leeg</string>
+    <string name="wallet__send_coins_changed">Een van de munten voor deze betaling is intussen uitgegeven, dus Bitkit heeft andere gekozen. De netwerkkosten zijn nu {amount}. Er is niets verzonden. Veeg opnieuw om te bevestigen.</string>
     <string name="wallet__send_confirming_in">Bevestigt in</string>
     <string name="wallet__send_contact_title">Selecteer Een Contact</string>
     <string name="wallet__send_details">Details</string>
@@ -1175,6 +1176,7 @@
     <string name="wallet__send_dropped_prompt_title">Een eerdere betaling heeft het netwerk niet bereikt</string>
     <string name="wallet__send_dropped_prompt_view">Eerdere betaling bekijken</string>
     <string name="wallet__send_error_address_unsettled">Een eerdere betaling naar dit adres is nog niet afgerond. Vraag om een nieuw adres of probeer het over ongeveer een uur opnieuw.</string>
+    <string name="wallet__send_error_coin_gone">Een van de munten die u hebt gekozen is niet meer beschikbaar. Er is niets verzonden. Kies uw munten opnieuw.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Bij deze kosten kost het verzenden van de munten meer dan ze waard zijn. Kies lagere kosten.</string>
     <string name="wallet__send_error_create_tx">Kan de transactie niet verzenden. Probeer het opnieuw.</string>
     <string name="wallet__send_error_parent_dropped">Verzend eerst de eerdere betaling opnieuw waarvan deze afhangt.</string>

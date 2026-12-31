@@ -22594,6 +22594,90 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verifyOnchainSendCount(1)
     }
 
+    /** Swipes a payment of 1,000 sats that spends [gone], which the wallet refuses as spent. */
+    private suspend fun TestScope.swipeWithGoneCoin(gone: OnchainUtxo) {
+        whenever(context.getString(R.string.wallet__send_coins_changed)).thenReturn("Others, fee {amount}")
+        whenever(context.getString(R.string.wallet__send_error_coin_gone)).thenReturn("Coin gone")
+        whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_title)).thenReturn("Fee changed")
+        whenever(context.getString(R.string.wallet__error_sending_title)).thenReturn("Not sent")
+        for (feeSats in listOf(150uL, 200uL, 300uL)) whenever(formatMoneyValue(feeSats)).thenReturn("$feeSats")
+        val refusal = OnchainSendNotDispatchedError(OnchainWalletException.UtxoNotSpendable())
+        stubOnchainSend("bcrt1qgone", 1_000uL, Result.failure(refusal))
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qgone",
+                amount = 1_000uL,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(gone),
+                onchainFeeUi = OnchainFeeUi(sats = 200L),
+            ),
+        )
+        confirmCurrentPayment()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `coins the app picked are picked again when one is gone, and the new fee waits for a swipe`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever(lightningRepo.quoteMaxSend(any(), any(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(maxQuote(60_000uL)))
+        val other = OnchainUtxo(OnchainOutpoint("other", 0u), 5_000uL)
+        whenever(lightningRepo.determineUtxosToSpend(any(), any(), anyOrNull(), any())).thenReturn(listOf(other))
+        for ((feeSats, shownTitle) in listOf(150uL to "Fee changed", 200uL to "Not sent", 300uL to "Fee changed")) {
+            clearInvocations(toastManager, lightningRepo)
+            whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+                .thenReturn(Result.success(feeSats))
+
+            swipeWithGoneCoin(OnchainUtxo(OnchainOutpoint("gone", 0u), 5_000uL))
+
+            val state = sut.sendUiState.value
+            assertEquals(listOf(other), state.selectedUtxos)
+            assertEquals(feeSats.toLong(), state.onchainFeeUi.sats)
+            assertFalse(state.shouldConfirmPay)
+            assertNull(state.refusal)
+            assertIs<Sheet.Send>(sut.currentSheet.value)
+            verify(toastManager).enqueue(
+                argThat {
+                    testTag == "SendCoinsChangedToast" && title == shownTitle &&
+                        description == "Others, fee ₿ $feeSats"
+                }
+            )
+            // Nothing is sent without a new swipe
+            verifyOnchainSendCount(1)
+        }
+    }
+
+    @Test
+    fun `coins the user picked stay when one is gone, with the reason`() = test {
+        settingsData.value = SettingsData(coinSelectAuto = false)
+        val gone = OnchainUtxo(OnchainOutpoint("gone", 0u), 5_000uL)
+
+        swipeWithGoneCoin(gone)
+
+        assertEquals(listOf(gone), sut.sendUiState.value.selectedUtxos)
+        assertEquals(SendRefusal("Coin gone", activityId = null), sut.sendUiState.value.refusal)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(lightningRepo, never()).determineUtxosToSpend(any(), any(), anyOrNull(), any())
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `savings that no longer cover the payment say so when a coin is gone`() = test {
+        whenever(context.getString(R.string.other__pay_insufficient_savings_description)).thenReturn("Too little")
+        whenever(lightningRepo.quoteMaxSend(any(), any(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(maxQuote(600uL)))
+
+        swipeWithGoneCoin(OnchainUtxo(OnchainOutpoint("gone", 0u), 5_000uL))
+
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        verify(toastManager).enqueue(argThat { testTag == "InsufficientSavingsToast" })
+        verify(toastManager, never()).enqueue(argThat { testTag == "SendCoinsChangedToast" })
+        verifyOnchainSendCount(1)
+    }
+
     @Test
     fun `max onchain send pays the exact amount when the max cannot be estimated`() = test {
         val address = "bcrt1qmaxsendfailure"

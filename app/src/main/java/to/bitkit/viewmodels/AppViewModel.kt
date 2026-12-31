@@ -205,6 +205,7 @@ import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.addressWait
+import to.bitkit.onchain.isCoinGone
 import to.bitkit.onchain.redacted
 import to.bitkit.onchain.refusalOnSend
 import to.bitkit.onchain.refusalOnSendAgain
@@ -8588,6 +8589,7 @@ class AppViewModel @Inject constructor(
         val isSendCurrent = session == sendSession
         val hasOwnScreen = contactPaymentContext?.isInitialSubscriptionPayment != true
         val reason = OnchainError.of(error)
+        if (error.isCoinGone && hasOwnScreen && isSendShown(session) && askWithOtherCoins(session)) return
         if (reason != null && hasOwnScreen && isSendShown(session) && showRefusalOnReview(reason, session)) return
         val refusalText = reason?.refusalOnSend()?.let { context.textOf(it) }
         if (isSendCurrent && !hasOwnScreen) {
@@ -8621,16 +8623,68 @@ class AppViewModel @Inject constructor(
                 confirmedWarnings = persistentListOf(),
             )
         }
-        toast(
-            type = Toast.ToastType.WARNING,
-            title = context.getString(R.string.wallet__send_amount_changed_title),
-            description = context.getString(R.string.wallet__send_amount_changed)
-                .replace("{amount}", "$BITCOIN_SYMBOL ${formatMoneyValue(amountSats)}"),
-            testTag = "SendAmountChangedToast",
-        )
+        toastAmountChanged(amountSats)
         setSendEffect(SendEffect.ReviewAgain)
         refreshOnchainSendIfNeeded()
     }
+
+    private suspend fun toastAmountChanged(amountSats: ULong) = toast(
+        type = Toast.ToastType.WARNING,
+        title = context.getString(R.string.wallet__send_amount_changed_title),
+        description = context.getString(R.string.wallet__send_amount_changed)
+            .replace("{amount}", "$BITCOIN_SYMBOL ${formatMoneyValue(amountSats)}"),
+        testTag = "SendAmountChangedToast",
+    )
+
+    /**
+     * Nothing was sent, as a coin of this payment was spent meanwhile. Coins that Bitkit picked are picked again and
+     * shown with their fee for a new swipe. Coins the user picked stay, with the reason. False when the payment cannot
+     * be shown again.
+     */
+    private suspend fun askWithOtherCoins(session: Long): Boolean {
+        val before = _sendUiState.value
+        if (before.payMethod != SendMethod.ONCHAIN || before.hardwareWalletId != null) return false
+        // Its answer was for the coins that are gone
+        paidAnyway = null
+        _sendUiState.update {
+            it.copy(
+                shouldConfirmPay = false,
+                showSanityWarningDialog = null,
+                confirmedWarnings = persistentListOf(),
+            )
+        }
+        if (!settingsStore.data.first().coinSelectAuto) {
+            val refusal = SendRefusal(context.getString(R.string.wallet__send_error_coin_gone), activityId = null)
+            _sendUiState.update { if (it.session == session) it.copy(refusal = refusal) else it }
+            return true
+        }
+        refreshOnchainSendIfNeeded { _sendUiState.update { it.copy(selectedUtxos = null) } }?.join()
+        if (!isSendShown(session)) return true
+        val after = _sendUiState.value
+        val feeSats = after.onchainFeeUi.sats
+        when {
+            !after.isAmountInputValid -> toastInsufficientSavings(hardwareWalletId = null)
+            feeSats == null -> return false
+            after.amount != before.amount -> toastAmountChanged(after.amount)
+            else -> toastCoinsChanged(feeSats, isFeeChanged = feeSats != before.onchainFeeUi.sats)
+        }
+        setSendEffect(SendEffect.ReviewAgain)
+        return true
+    }
+
+    private suspend fun toastCoinsChanged(feeSats: Long, isFeeChanged: Boolean) = toast(
+        type = Toast.ToastType.WARNING,
+        title = context.getString(
+            if (isFeeChanged) {
+                R.string.lightning__spending_confirm__fees_changed_title
+            } else {
+                R.string.wallet__error_sending_title
+            }
+        ),
+        description = context.getString(R.string.wallet__send_coins_changed)
+            .replace("{amount}", "$BITCOIN_SYMBOL ${formatMoneyValue(feeSats.toULong())}"),
+        testTag = "SendCoinsChangedToast",
+    )
 
     /**
      * Shows the prepared send on the confirmation and returns once it is approved again, by the swipe and the PIN or

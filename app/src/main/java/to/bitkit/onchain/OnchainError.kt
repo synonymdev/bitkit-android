@@ -6,6 +6,10 @@ import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 
+/** The wallet refused to build the transaction, as one of the coins it was asked to spend is not there any more. */
+val Throwable.isCoinGone: Boolean
+    get() = generateSequence(this) { it.cause }.any { it is OnchainWalletException.UtxoNotSpendable }
+
 /**
  * Why an on-chain transaction could not be built or sent, the same for every wallet behind [OnchainBackend]. The
  * wallets throw their own errors, so each keeps its text; [of] tells code which case one is. No case decides that

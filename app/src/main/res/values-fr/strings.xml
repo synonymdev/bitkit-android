@@ -1062,6 +1062,7 @@
     <string name="wallet__send_pending__nav_title">Paiement en attente</string>
     <string name="wallet__send_max_spending__description">Le montant maximum pouvant être dépensé est un peu moins élevé en raison d\'un solde de Réserve requis.</string>
     <string name="wallet__send_review">Confirmer</string>
+    <string name="wallet__send_coins_changed">Une des pièces de ce paiement a été dépensée entre-temps, Bitkit en a donc choisi d\'autres. Les frais de réseau sont maintenant de {amount}. Rien n\'a été envoyé. Glissez à nouveau pour confirmer.</string>
     <string name="wallet__send_confirming_in">Confirmation en</string>
     <string name="wallet__send_contact_title">Sélectionnez un contact</string>
     <string name="wallet__send_invoice_expiration">Expiration de la facture</string>
@@ -1080,6 +1081,7 @@
     <string name="wallet__send_dropped_prompt_title">Un paiement précédent n\'a pas atteint le réseau</string>
     <string name="wallet__send_dropped_prompt_view">Voir le paiement précédent</string>
     <string name="wallet__send_error_address_unsettled">Un paiement précédent à cette adresse n\'est pas encore réglé. Demandez une nouvelle adresse ou réessayez dans environ une heure.</string>
+    <string name="wallet__send_error_coin_gone">Une des pièces que vous avez choisies n\'est plus disponible. Rien n\'a été envoyé. Choisissez à nouveau vos pièces.</string>
     <string name="wallet__send_error_coins_not_worth_fee">À ce niveau de frais, l\'envoi des pièces coûte plus que leur valeur. Choisissez des frais plus bas.</string>
     <string name="wallet__send_sent">Envoi de bitcoins</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>

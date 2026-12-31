@@ -1045,6 +1045,7 @@
     <string name="wallet__send_amount">Cantidad de Bitcoin</string>
     <string name="wallet__send_available_spending">Disponible (para gasto)</string>
     <string name="wallet__send_review">Confirmar</string>
+    <string name="wallet__send_coins_changed">Una de las monedas de este pago se ha gastado mientras tanto, así que Bitkit ha elegido otras. La comisión de red ahora es {amount}. No se ha enviado nada. Deslice de nuevo para confirmar.</string>
     <string name="wallet__send_confirming_in">Confirmando en</string>
     <string name="wallet__send_contact_title">Seleccionar contacto</string>
     <string name="wallet__send_invoice_expiration">Expiración de la factura</string>
@@ -1063,6 +1064,7 @@
     <string name="wallet__send_dropped_prompt_title">Un pago anterior no llegó a la red</string>
     <string name="wallet__send_dropped_prompt_view">Ver el pago anterior</string>
     <string name="wallet__send_error_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Pide una dirección nueva o inténtalo de nuevo en una hora aproximadamente.</string>
+    <string name="wallet__send_error_coin_gone">Una de las monedas que eligió ya no está disponible. No se ha enviado nada. Elija sus monedas de nuevo.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Con esta comisión, enviar las monedas cuesta más de lo que valen. Elige una comisión más baja.</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_error_tx_failed">Transacción ha fallado</string>

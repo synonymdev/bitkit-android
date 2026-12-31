@@ -1144,6 +1144,7 @@
     <string name="wallet__send_bitcoin">Αποστολή Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Αντίγραψε μια διεύθυνση ή τιμολόγιο.</string>
     <string name="wallet__send_clipboard_empty_title">Κενό πρόχειρο</string>
+    <string name="wallet__send_coins_changed">Ένα από τα νομίσματα αυτής της πληρωμής ξοδεύτηκε στο μεταξύ, οπότε το Bitkit επέλεξε άλλα. Το τέλος δικτύου είναι τώρα {amount}. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.</string>
     <string name="wallet__send_confirming_in">Επιβεβαίωση σε</string>
     <string name="wallet__send_details">Λεπτομέρειες</string>
     <string name="wallet__send_dialog1">Φαίνεται ότι στέλνεις πάνω από $100. Θέλεις να συνεχίσεις;</string>
@@ -1158,6 +1159,7 @@
     <string name="wallet__send_dropped_prompt_title">Μια προηγούμενη πληρωμή δεν έφτασε στο δίκτυο</string>
     <string name="wallet__send_dropped_prompt_view">Προβολή προηγούμενης πληρωμής</string>
     <string name="wallet__send_error_address_unsettled">Μια προηγούμενη πληρωμή σε αυτή τη διεύθυνση δεν έχει διευθετηθεί ακόμη. Ζητήστε νέα διεύθυνση ή δοκιμάστε ξανά σε περίπου μία ώρα.</string>
+    <string name="wallet__send_error_coin_gone">Ένα από τα νομίσματα που επέλεξες δεν είναι πλέον διαθέσιμο. Δεν στάλθηκε τίποτα. Επίλεξε ξανά τα νομίσματά σου.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Με αυτή τη χρέωση, η αποστολή των νομισμάτων κοστίζει περισσότερο από την αξία τους. Επιλέξτε χαμηλότερη χρέωση.</string>
     <string name="wallet__send_error_create_tx">Δεν ήταν δυνατή η μετάδοση της συναλλαγής. Δοκίμασε ξανά.</string>
     <string name="wallet__send_error_parent_dropped">Στείλτε πρώτα ξανά την προηγούμενη πληρωμή από την οποία εξαρτάται αυτή.</string>

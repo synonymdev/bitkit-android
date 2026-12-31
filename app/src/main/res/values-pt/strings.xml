@@ -919,6 +919,7 @@
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
     <string name="wallet__send_max_spending__description">O valor máximo utilizável é um pouco menor devido a um saldo de reserva obrigatório.</string>
     <string name="wallet__send_review">Confirmar</string>
+    <string name="wallet__send_coins_changed">Uma das moedas deste pagamento foi gasta entretanto, por isso o Bitkit escolheu outras. A taxa de rede é agora {amount}. Nada foi enviado. Deslize novamente para confirmar.</string>
     <string name="wallet__send_confirming_in">Confirmando em</string>
     <string name="wallet__send_invoice_expiration">Vencimento do invoice</string>
     <string name="wallet__send_swap_route">Rota</string>
@@ -936,6 +937,7 @@
     <string name="wallet__send_dropped_prompt_title">Um pagamento anterior não chegou à rede</string>
     <string name="wallet__send_dropped_prompt_view">Ver o pagamento anterior</string>
     <string name="wallet__send_error_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Peça um novo endereço ou tente novamente dentro de cerca de uma hora.</string>
+    <string name="wallet__send_error_coin_gone">Uma das moedas que escolheu já não está disponível. Nada foi enviado. Escolha novamente as suas moedas.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Com esta taxa, enviar as moedas custa mais do que elas valem. Escolha uma taxa mais baixa.</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>

@@ -1165,6 +1165,7 @@
     <string name="wallet__send_bitcoin">Invia Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Si prega di copiare un indirizzo o una fattura.</string>
     <string name="wallet__send_clipboard_empty_title">Appunti Vuoti</string>
+    <string name="wallet__send_coins_changed">Una delle monete di questo pagamento è stata spesa nel frattempo, quindi Bitkit ne ha scelte altre. La commissione di rete ora è {amount}. Non è stato inviato nulla. Scorri di nuovo per confermare.</string>
     <string name="wallet__send_confirming_in">Conferma in</string>
     <string name="wallet__send_contact_title">Seleziona Contatto</string>
     <string name="wallet__send_details">Dettagli</string>
@@ -1180,6 +1181,7 @@
     <string name="wallet__send_dropped_prompt_title">Un pagamento precedente non ha raggiunto la rete</string>
     <string name="wallet__send_dropped_prompt_view">Vedi il pagamento precedente</string>
     <string name="wallet__send_error_address_unsettled">Un pagamento precedente a questo indirizzo non è ancora concluso. Chiedi un nuovo indirizzo o riprova tra circa un\'ora.</string>
+    <string name="wallet__send_error_coin_gone">Una delle monete che hai scelto non è più disponibile. Non è stato inviato nulla. Scegli di nuovo le tue monete.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Con questa commissione inviare le monete costa più del loro valore. Scegli una commissione più bassa.</string>
     <string name="wallet__send_error_create_tx">Impossibile trasmettere la transazione. Per favore riprova.</string>
     <string name="wallet__send_error_parent_dropped">Invia prima di nuovo il pagamento precedente da cui dipende questo.</string>

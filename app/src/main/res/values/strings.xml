@@ -1749,6 +1749,7 @@
     <string name="wallet__send_bitcoin">Send Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Please copy an address or an invoice.</string>
     <string name="wallet__send_clipboard_empty_title">Clipboard Empty</string>
+    <string name="wallet__send_coins_changed">One of the coins for this payment was spent meanwhile, so Bitkit picked others. The network fee is now {amount}. Nothing was sent. Swipe again to confirm.</string>
     <string name="wallet__send_confirming_in">Confirming in</string>
     <string name="wallet__send_contact_empty">You don\'t have any contacts yet.</string>
     <string name="wallet__send_contact_title">Select Contact</string>
@@ -1765,6 +1766,7 @@
     <string name="wallet__send_dropped_prompt_title">An earlier payment did not reach the network</string>
     <string name="wallet__send_dropped_prompt_view">View earlier payment</string>
     <string name="wallet__send_error_address_unsettled">An earlier payment to this address is not settled yet. Ask for a new address, or try again in about an hour.</string>
+    <string name="wallet__send_error_coin_gone">One of the coins you picked is no longer available. Nothing was sent. Choose your coins again.</string>
     <string name="wallet__send_error_coins_not_worth_fee">At this fee the coins cost more to send than they hold. Choose a lower fee.</string>
     <string name="wallet__send_error_create_tx">Unable to broadcast the transaction. Please try again.</string>
     <string name="wallet__send_error_parent_dropped">Send the earlier payment this one depends on again first.</string>
