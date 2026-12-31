@@ -111,6 +111,8 @@ data class PaykitSubscription(
     val isWithPaykit: Boolean = true,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
+    /** Whether the user's cancel isn't recorded yet, see [PaykitIncomingRequest.isCancelUnrecorded]. */
+    val isCancelUnrecorded: Boolean = false,
     /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
     val isAnswerable: Boolean = true,
     /** Whether Paykit pays nothing of it for now, though it still runs: its record needs a check first. */
@@ -264,6 +266,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
             else -> PaykitSubscription.State.PROPOSED
         },
         wasAccepted = isSubscribed || acceptedAtMs != null || paidPeriods.isNotEmpty(),
+        isCancelUnrecorded = isCancelUnrecorded,
         isAnswerable = isPayable,
         isUnavailable = isSubscribed && status == PaykitIncomingRequest.Status.UNAVAILABLE,
         isAmountSupported = isAmountSupported(isUsdtEnabled),
