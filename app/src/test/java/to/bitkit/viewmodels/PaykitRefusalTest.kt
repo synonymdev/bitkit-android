@@ -63,6 +63,14 @@ class PaykitRefusalTest {
     }
 
     @Test
+    fun `an earlier payment without an end is told in words that name Activity, not a failure`() {
+        val refusal = PaykitRefusal.EARLIER_UNCLEAR
+
+        assertEquals(R.string.slashtags__error_pay_title, refusal.title(isRequest = false))
+        assertEquals(R.string.usdt__error_sent_earlier, refusal.description(isRequest = false))
+    }
+
+    @Test
     fun `a payment refused as another phone goes on with the wallet reads as the card that says so`() {
         for (isRequest in listOf(true, false)) {
             val refusal = PaykitRefusal.of("paused", isRequest)

@@ -246,8 +246,11 @@ internal enum class PaykitRefusal(
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
 
-    /** An earlier payment to the contact has no answer yet, and this one can be made after that. */
+    /** An earlier payment to the contact didn't end yet, and this one can be made after that. */
     EARLIER_WAITS(R.string.usdt__error_pending, "ContactPaymentPendingToast"),
+
+    /** Nothing told how an earlier payment to the contact ended, and this one can be made once the user knows. */
+    EARLIER_UNCLEAR(R.string.usdt__error_sent_earlier, "ContactPaymentUnclearToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
     ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
 
@@ -272,7 +275,8 @@ internal enum class PaykitRefusal(
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
     private val namesNoRequest: Boolean
-        get() = this in setOf(WAITING, CLOCK_BEHIND, CONTACT_UNCHECKED, UNDER_WAY, EARLIER_WAITS, PAUSED)
+        get() = this in
+            setOf(WAITING, CLOCK_BEHIND, CONTACT_UNCHECKED, UNDER_WAY, EARLIER_WAITS, EARLIER_UNCLEAR, PAUSED)
 
     /** Whether the review stays open for another swipe. */
     val keepsReview: Boolean

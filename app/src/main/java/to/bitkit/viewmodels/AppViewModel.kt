@@ -257,6 +257,7 @@ import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitContactHold
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
@@ -792,6 +793,7 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var activeContactPayment: ContactPaymentContext? = null
     private var paymentRequestJob: Job? = null
+    private var unclearPaymentJob: Job? = null
     private val _openingContact = MutableStateFlow<String?>(null)
 
     /** The contact whose payment details are read before Send opens on its payment. */
@@ -3343,14 +3345,19 @@ class AppViewModel @Inject constructor(
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */
     fun openContactPayment(publicKey: String) {
         if (_openingContact.value != null) return
-        if (paykitRequests.isPayingContact(publicKey)) {
-            return toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
-        }
         val sheet = currentSheet.value
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
         _openingContact.update { publicKey }
         val job = viewModelScope.launch {
+            // Asked before Paykit is, which may wait for the contact's details only because of that payment.
+            when (paykitRequests.contactHold(publicKey)) {
+                PaykitContactHold.OPEN ->
+                    return@launch toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
+
+                PaykitContactHold.UNCLEAR -> return@launch tellUnclearPayment(publicKey)
+                null -> Unit
+            }
             val opened = PaykitContactPayment.resolve(paykitRequests, publicKey)
             // A contact picked in Send belongs to that visit, and one picked elsewhere opens over nothing else.
             if (currentSheet.value !== sheet || !canPrepareSend(walletGeneration)) return@launch
@@ -3361,6 +3368,25 @@ class AppViewModel @Inject constructor(
         }
         paymentRequestJob = job
         job.invokeOnCompletion { _openingContact.update { null } }
+    }
+
+    // It counts as told only once the screen shows it, so a payment never goes out with nobody told.
+    private fun tellUnclearPayment(publicKey: String) {
+        val refusal = PaykitRefusal.EARLIER_UNCLEAR
+        val toast = Toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(refusal.title(isRequest = false)),
+            description = context.getString(refusal.description(isRequest = false)),
+            autoHide = true,
+            testTag = refusal.testTag,
+            replaceKey = publicKey,
+        )
+        shownToast.update { shown -> shown.takeUnless { it == toast } }
+        unclearPaymentJob?.cancel()
+        unclearPaymentJob = viewModelScope.launch {
+            showQueued(toast, shownToast)
+            withContext(NonCancellable) { paykitRequests.noteToldUnclear(publicKey) }
+        }
     }
 
     /** Drops a contact's payment that didn't open yet, as the screen it was picked on was left. */

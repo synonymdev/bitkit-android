@@ -31,6 +31,8 @@ data class PaykitMethodAttempt(
     val failure: PaykitPaymentFailure? = null,
     /** The key of the request, or of the billing period of one, it pays; null when nobody asked for the payment. */
     val paysFor: String? = null,
+    /** The key of who is paid, as lowercase hex. One saved by an older version doesn't say so. */
+    val payee: String? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
@@ -77,6 +79,8 @@ data class PaykitMethodAttempt(
     val allowance: String? = null,
     /** The user was told that this payment under an Allowance went through, which Paykit says only later. */
     val isToldPaid: Boolean = false,
+    /** The user was told that this payment to a contact may have gone out, so it holds back no other one. */
+    val isToldUnclear: Boolean = false,
 ) {
     /** The hash of the request it pays. */
     val requestHash: ByteArray? get() = paysFor?.let(PaykitIncomingRequest::requestHash)
@@ -184,6 +188,12 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             nowMs - it.createdAtMs in 0 until RECENT.inWholeMilliseconds
     }
 
+    /** The payments to [payee], its key as hex, for no request, without a known end that the user was told of. */
+    fun openTo(payee: String): List<PaykitMethodAttempt> = attempts().filter {
+        it.state == PaykitMethodAttempt.State.SUBMITTING && it.payee == payee && it.paysFor == null &&
+            !it.isToldUnclear
+    }
+
     private fun <T> writing(block: () -> T): T = synchronized(lock) { file.withFile(block) }
 
     private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
@@ -274,6 +284,11 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     /** Saves that the user was told that [attemptId] was paid. */
     fun noteToldPaid(attemptId: String) {
         update(attemptId) { it.copy(isToldPaid = true) }
+    }
+
+    /** Saves that the user was told that [attemptId] may have gone out. */
+    fun noteToldUnclear(attemptId: String) {
+        update(attemptId) { it.copy(isToldUnclear = true) }
     }
 }
 

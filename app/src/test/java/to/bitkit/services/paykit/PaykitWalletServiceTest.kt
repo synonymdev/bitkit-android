@@ -13055,6 +13055,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a wallet that opens shows its open payments before the node runs`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+        openAttempts.value = setOf("first")
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        runCurrent()
+
+        verifyBlocking(requests) { showOpenPayments() }
+    }
+
+    @Test
     fun `an open payment resumes only while the node runs, and at each start of it`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
         openAttempts.value = setOf("first")

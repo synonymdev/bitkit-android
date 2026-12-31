@@ -1464,6 +1464,21 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `insertMissing adds an activity of the open wallet, unless the user deleted it`() = test {
+        val deletions = listOf(emptyList(), listOf("activity1"))
+        for (deleted in deletions) {
+            whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(deletedActivities = deleted)))
+
+            assertTrue(sut.insertMissing(testActivity).isSuccess)
+        }
+
+        val isCurrent = argumentCaptor<() -> Boolean>()
+        verify(coreService.activity).insertMissing(eq(listOf(testActivity)), isCurrent.capture())
+        assertTrue(isCurrent.firstValue())
+        verify(coreService.activity, never()).upsert(any(), any())
+    }
+
+    @Test
     fun `replaceActivity updates activity and copies tags`() = test {
         val activityId = "activity123"
         val activityToDeleteId = "activity456"

@@ -92,6 +92,7 @@ import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
@@ -203,7 +204,7 @@ class PaykitWalletRequests internal constructor(
         /** Paykit's code for a call whose wait for the user's own Dispatch the app ended, before anything was made. */
         private const val WAIT_ENDED = "wait_ended"
 
-        /** The app's own: nothing was paid, as an earlier payment to the same contact has no answer yet. */
+        /** The app's own: nothing was paid, as an earlier payment to the same contact didn't end yet. */
         private const val EARLIER_UNANSWERED = "earlier_payment_unanswered"
 
         /** Paykit's code for a rejection of a request already accepted, which a payment of it that failed did. */
@@ -2440,13 +2441,40 @@ class PaykitWalletRequests internal constructor(
     // one as another payment.
     private val contactPayments = ConcurrentHashMap<String, Any>()
 
-    /** Whether a payment to [publicKey] without a request has no answer yet, so [payContact] makes no other one. */
-    fun isPayingContact(publicKey: String): Boolean =
-        PubkyPublicKeyFormat.toBytes(publicKey)?.let { contactPayments.containsKey(it.toHex()) } == true
+    /**
+     * Why [payContact] pays [publicKey] nothing now, null when it can. The journal knows of an earlier payment also
+     * after its call was answered and after a restart, until it learns how that ended.
+     */
+    suspend fun contactHold(publicKey: String): PaykitContactHold? {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return null
+        return if (contactPayments.containsKey(payee)) PaykitContactHold.OPEN else holdOfOpenPayments(payee)
+    }
+
+    private suspend fun holdOfOpenPayments(payee: String): PaykitContactHold? = withContext(ioDispatcher) {
+        // While the journal can't be read no payment begins either.
+        val open = runSuspendCatching { journal.openTo(payee) }
+            .onFailure { Logger.warn("Failed to read the open payments to a contact", it, context = TAG) }
+            .getOrDefault(emptyList())
+        val nowMs = clock.nowMs()
+        val longest = PaykitWalletPaymentMethod.LONGEST_COMPLETION.inWholeMilliseconds
+        when {
+            open.isEmpty() -> null
+            open.any { nowMs - it.createdAtMs in 0 until longest } -> PaykitContactHold.OPEN
+            else -> PaykitContactHold.UNCLEAR
+        }
+    }
+
+    /** The user was told of the payments behind [PaykitContactHold.UNCLEAR], and decides whether to pay again. */
+    suspend fun noteToldUnclear(publicKey: String) = withContext(ioDispatcher) {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return@withContext
+        runSuspendCatching { journal.openTo(payee).forEach { journal.noteToldUnclear(it.attemptId) } }
+            .onFailure { Logger.warn("Failed to save that an open payment was told", it, context = TAG) }
+        Unit
+    }
 
     /**
      * Pays a contact without a request, to exactly the reviewed [destination]. While an earlier payment to the contact
-     * has no answer yet, it is refused. See [pay] for the rest.
+     * holds it back, see [contactHold], it is refused. See [pay] for the rest.
      */
     suspend fun payContact(
         publicKey: String,
@@ -2470,8 +2498,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Has [pay] make a payment to [payee], unless an earlier one has no answer yet, or it isn't noted yet that one may
-     * have gone out. [pay] hands over what notes that.
+     * Has [pay] make a payment to [payee], unless an earlier one can still go through, or it isn't noted yet that one
+     * may have gone out. [pay] hands over what notes that.
      */
     private suspend fun payingAlone(
         payee: ByteArray,
@@ -2479,17 +2507,19 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment {
         val key = payee.toHex()
         val call = Any()
-        if (contactPayments.putIfAbsent(key, call) != null) {
-            Logger.warn("Refused a payment to a contact, as an earlier one has no answer yet", context = TAG)
-            return PaykitPayment(PaykitPayResult.Refused(EARLIER_UNANSWERED), attempt = null)
-        }
+        if (contactPayments.putIfAbsent(key, call) != null) return refusedForEarlier()
         var noting: Job? = null
         try {
-            return pay { noting = it }
+            return if (holdOfOpenPayments(key) == null) pay { noting = it } else refusedForEarlier()
         } finally {
             val free: CompletionHandler = { contactPayments.remove(key, call) }
             noting?.invokeOnCompletion(free) ?: free(null)
         }
+    }
+
+    private fun refusedForEarlier(): PaykitPayment {
+        Logger.warn("Refused a payment to a contact, as an earlier one didn't end yet", context = TAG)
+        return PaykitPayment(PaykitPayResult.Refused(EARLIER_UNANSWERED), attempt = null)
     }
 
     /**
@@ -3973,6 +4003,22 @@ class PaykitWalletRequests internal constructor(
         return journal.open
     }
 
+    /**
+     * Shows the open payments that left on the node in the activity. The node saves one only after sending it, so it
+     * may lack one the app ended with.
+     */
+    suspend fun showOpenPayments() = withContext(ioDispatcher) {
+        val since = journal.running.events()
+        runSuspendCatching { journal.attempts() }.getOrDefault(emptyList())
+            .filter { it.state == PaykitMethodAttempt.State.SUBMITTING && it.lightningRail == LightningRail.Ldk }
+            // One still being sent can be refused by the node, which then tells how it ended.
+            .filterNot { journal.running.isMoving(it.attemptId, since, ownCalls = 0) }
+            .forEach { attempt ->
+                runSuspendCatching { effects()?.showOpen(attempt) }
+                    .onFailure { Logger.warn("Failed to show an open payment", it, context = TAG) }
+            }
+    }
+
     /** Whether a USDT payment was just made, see [PaykitMethodJournal.recentUsdt]. */
     fun hasRecentUsdt(): Boolean = journal.recentUsdt(clock.nowMs()).isNotEmpty()
 
@@ -4549,6 +4595,15 @@ class PaykitWalletRequests internal constructor(
     }
 }
 
+/** What an earlier payment to a contact, made for no request, does to another one. */
+enum class PaykitContactHold {
+    /** It can still go through or fail, so another one waits for that. */
+    OPEN,
+
+    /** Nothing told how it ended within the time a payment takes. The user hears so once, and may then pay again. */
+    UNCLEAR,
+}
+
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
     /**
@@ -4575,6 +4630,9 @@ interface PaykitOutcomeEffects {
         periodStartsAt: ULong? = null,
         isToldPaid: Boolean = false,
     )
+
+    /** Shows [attempt], a Lightning payment whose end isn't known, as pending, unless the activity has or had it. */
+    suspend fun showOpen(attempt: PaykitMethodAttempt)
 
     /** Tells that [attempt], whose screen closed, went through, unless it was told before. */
     suspend fun tellPaid(attempt: PaykitMethodAttempt)

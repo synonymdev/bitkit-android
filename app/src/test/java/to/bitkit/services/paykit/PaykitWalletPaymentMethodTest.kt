@@ -978,6 +978,24 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the journal names who is paid before anything leaves, from any balance`() = runTest {
+        val usdt = FakeUsdt(spendable = 2_000_000uL)
+        val sut = method(usdt)
+
+        for ((plan, payment) in reviewedPayments()) {
+            rails.reviewed = destination(payment)
+            rails.plan = plan
+            var savedPayee: String? = null
+            rails.beforeCheck = { savedPayee = journal().attempt(payment.attemptId)?.payee }
+            usdt.beforeCheck = rails.beforeCheck
+
+            sut.pay(payment)
+
+            assertEquals(PAYEE.toHex(), savedPayee, payment.attemptId)
+        }
+    }
+
+    @Test
     fun `a payment that starts once its wallet closed goes into no journal, from any balance`() = runTest {
         val usdt = FakeUsdt(spendable = 2_000_000uL)
 

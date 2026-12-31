@@ -259,6 +259,7 @@ import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitContactHold
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -24280,16 +24281,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact whose payment has no answer yet can't be picked for another one`() = test {
-        for (isPaying in listOf(true, false)) {
-            whenever(paykitRequests.isPayingContact(testPublicKey)).thenReturn(isPaying)
+    fun `a contact whose payment didn't end yet can't be picked for another one, and nothing is looked up`() = test {
+        for (hold in listOf(PaykitContactHold.OPEN, null)) {
+            whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(hold)
             val told = toldByToasts()
 
             openContact(private = { listOf(onchainDestination(1u)) })
 
-            assertEquals(if (isPaying) listOf("ContactPaymentPendingToast") else emptyList(), told)
-            assertEquals(!isPaying, sut.currentSheet.value is Sheet.Send)
+            val isHeld = hold != null
+            assertEquals(if (isHeld) listOf("ContactPaymentPendingToast") else emptyList(), told)
+            assertEquals(!isHeld, sut.currentSheet.value is Sheet.Send)
+            assertNull(sut.openingContact.value)
+            verifyBlocking(paykitRequests, if (isHeld) never() else atLeastOnce()) {
+                contactDestinations(any(), any(), any(), any())
+            }
         }
+    }
+
+    @Test
+    fun `an earlier payment without an end counts as told once the screen shows it, on each tap until then`() = test {
+        whenever { paykitRequests.contactHold(testPublicKey) }.thenReturn(PaykitContactHold.UNCLEAR)
+        sut.setIsAuthenticated(true)
+        val toasts = showToasts(isDrawn = false)
+
+        for (isDrawn in listOf(false, false, true)) {
+            sut.openContactPayment(testPublicKey)
+            runCurrent()
+            val toast = checkNotNull(toasts.currentToast.value)
+            assertEquals("ContactPaymentUnclearToast", toast.testTag)
+
+            if (isDrawn) sut.onToastShown(toast) else toasts.dismissCurrentToast()
+            runCurrent()
+
+            verifyBlocking(paykitRequests, times(if (isDrawn) 1 else 0)) { noteToldUnclear(testPublicKey) }
+        }
+        assertNull(sut.currentSheet.value)
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), any(), any()) }
     }
 
     @Test

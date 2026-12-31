@@ -1029,6 +1029,24 @@ class ActivityRepo @Inject constructor(
         }
     }
 
+    /** Saves [activity] as [upsertActivity] does, unless there is one with its ID or the user deleted that. */
+    suspend fun insertMissing(activity: Activity): Result<Unit> {
+        val walletGeneration = connectionRecovery.currentGeneration()
+        return withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (cacheStore.data.first().isActivityDeleted(activity.rawId(), activity.walletId())) {
+                    return@runSuspendCatching
+                }
+                coreService.activity.insertMissing(listOf(activity)) {
+                    walletGeneration == null || connectionRecovery.isCurrentGeneration(walletGeneration)
+                }
+                notifyActivitiesChanged()
+            }.onFailure {
+                Logger.error("Failed to insert a missing activity", it, context = TAG)
+            }
+        }
+    }
+
     suspend fun addActivityToPendingBoost(pendingBoostActivity: PendingBoostActivity) = withContext(bgDispatcher) {
         cacheStore.addActivityToPendingBoost(pendingBoostActivity)
     }
