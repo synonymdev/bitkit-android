@@ -2664,15 +2664,15 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether [bolt11] has a payment on either rail that went through or still can, as a send of it asks first. Fails
-     * when that can't be told. It doesn't wait for a node that isn't running, but asks the kept sends then.
+     * The payment of [bolt11] on either rail that went through or still can, as a send of it asks first. Fails when
+     * that can't be told. It doesn't wait for a node that isn't running, but asks the kept sends then.
      */
-    suspend fun hasEarlierSend(bolt11: String, paymentHash: String): Result<Boolean> = runSuspendCatching {
+    suspend fun earlierSend(bolt11: String, paymentHash: String): Result<EarlierSend?> = runSuspendCatching {
         // Spark tells a send as paid before its list does.
-        sparkRepo.isToldPaid(paymentHash) ||
-            earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash)) != null ||
+        EarlierSend.Paid(paymentHash).takeIf { sparkRepo.isToldPaid(paymentHash) }
+            ?: earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash))
             // The address of its code, which is paid instead, doesn't expire with it.
-            earlierSparkSend(bolt11, paymentHash, holdsExpired = true) != null
+            ?: earlierSparkSend(bolt11, paymentHash, holdsExpired = true)
     }.onFailure {
         Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
     }

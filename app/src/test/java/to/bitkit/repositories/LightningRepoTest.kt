@@ -5115,31 +5115,37 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `an earlier send of an invoice is told only when both rails can tell`() = test {
-        suspend fun earlierSend() = sut.hasEarlierSend("bolt11", "hash").getOrNull()
+        suspend fun earlierSend() = sut.earlierSend("bolt11", "hash")
         val complete = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = 1L)
         whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashesCompleteAt = null)))
-        assertNull(earlierSend(), "The kept sends can lack one")
+        assertTrue(earlierSend().isFailure, "The kept sends can lack one")
         whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashes = listOf("hash"))))
-        assertNull(earlierSend(), "Only the node knows how the kept one ended")
+        assertTrue(earlierSend().isFailure, "Only the node knows how the kept one ended")
         whenever(cacheStore.data).thenReturn(flowOf(complete))
-        assertEquals(false, earlierSend())
+        assertNull(earlierSend().getOrThrow())
 
         startNodeForTesting()
         for (status in PaymentStatus.entries) {
             whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", status)))
-            assertEquals(status != PaymentStatus.FAILED, earlierSend(), "$status")
+            // Its hash is what the node lists
+            val told = when (status) {
+                PaymentStatus.PENDING -> EarlierSend.Pending("bolt11")
+                PaymentStatus.SUCCEEDED -> EarlierSend.Paid("bolt11")
+                PaymentStatus.FAILED -> null
+            }
+            assertEquals(told, earlierSend().getOrThrow(), "$status")
         }
         whenever(lightningService.listPayments()).thenReturn(emptyList())
-        assertEquals(false, earlierSend())
+        assertNull(earlierSend().getOrThrow())
         for (send in listOf(EarlierSend.Pending("hash"), EarlierSend.Paid("hash"))) {
             whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(send)
-            assertEquals(true, earlierSend(), "$send")
+            assertEquals(send, earlierSend().getOrThrow())
         }
         whenever(sparkRepo.earlierLightningSend("bolt11", "hash"))
             .doSuspendableAnswer { throw SparkError.RestoredInvoiceUnverified() }
-        assertNull(earlierSend(), "Spark can't tell")
+        assertTrue(earlierSend().isFailure, "Spark can't tell")
         whenever(sparkRepo.isToldPaid("hash")).thenReturn(true)
-        assertEquals(true, earlierSend(), "Told as paid, not listed yet")
+        assertEquals(EarlierSend.Paid("hash"), earlierSend().getOrThrow(), "Told as paid, not listed yet")
     }
 
     @Test
@@ -5155,10 +5161,10 @@ class LightningRepoTest : BaseUnitTest() {
             .doSuspendableAnswer { if (isShownUnsent) null else throw SparkError.RestoredInvoiceUnverified() }
         whenever(sparkRepo.earlierLightningSend("bolt11", "hash", 100L, 160L)).thenReturn(null)
 
-        assertIs<SparkError.RestoredInvoiceUnverified>(sut.hasEarlierSend("bolt11", "hash").exceptionOrNull())
+        assertIs<SparkError.RestoredInvoiceUnverified>(sut.earlierSend("bolt11", "hash").exceptionOrNull())
 
         isShownUnsent = true
-        assertEquals(false, sut.hasEarlierSend("bolt11", "hash").getOrThrow())
+        assertNull(sut.earlierSend("bolt11", "hash").getOrThrow())
     }
 
     @Test

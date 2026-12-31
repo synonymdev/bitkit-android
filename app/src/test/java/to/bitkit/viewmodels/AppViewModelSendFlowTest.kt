@@ -194,6 +194,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -854,7 +855,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("activity not found")))
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
-        whenever { lightningRepo.hasEarlierSend(any(), any()) }.thenReturn(Result.success(false))
+        whenever { lightningRepo.earlierSend(any(), any()) }.thenReturn(Result.success(null))
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
@@ -8941,7 +8942,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
         verify(lightningRepo, never()).awaitNodeId()
-        verify(lightningRepo, never()).hasEarlierSend(any(), any())
+        verify(lightningRepo, never()).earlierSend(any(), any())
     }
 
     @Test
@@ -9284,7 +9285,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (move in movesToSavings) {
             showUnifiedReview(bolt11)
             sut.sendEffect.test {
-                whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
+                whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
                 repeat(2) {
                     sut.setSendEvent(move)
                     advanceUntilIdle()
@@ -9295,7 +9296,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     assertTrue(sut.sendUiState.value.canSwitchWallet, "$move")
                 }
 
-                whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(false))
+                whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.success(null))
                 sut.setSendEvent(move)
                 advanceUntilIdle()
 
@@ -9314,9 +9315,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
         for (move in movesToSavings) {
             showUnifiedReview(bolt11)
-            val answer = CompletableDeferred<Result<Boolean>>()
+            val answer = CompletableDeferred<Result<EarlierSend?>>()
             // As the node's list, which goes on when nobody waits for it any more
-            whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer {
+            whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer {
                 withContext(NonCancellable) { answer.await() }
             }
 
@@ -9333,7 +9334,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod, "$move")
                 assertEquals("bcrt1qtest", sut.sendUiState.value.address, "$move")
 
-                answer.complete(Result.success(false))
+                answer.complete(Result.success(null))
                 advanceUntilIdle()
                 expectNoEvents()
                 assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod, "$move")
@@ -9347,8 +9348,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for ((isSwiped, wasSent) in listOf(false to false, true to false, true to true)) {
             showUnifiedReview("lnbcrt1swipedwhilelooking")
             setSendState(sut.sendUiState.value.copy(isAmountInputValid = true))
-            val answer = CompletableDeferred<Result<Boolean>>()
-            whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+            val answer = CompletableDeferred<Result<EarlierSend?>>()
+            whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { answer.await() }
 
             sut.sendEffect.test {
                 sut.setSendEvent(SendEvent.SpeedAndFee)
@@ -9361,7 +9362,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 advanceTimeBy(SWIPE_IDLE_RELEASE + 1.milliseconds)
                 val isTaken = sut.isSendSwipeRunning.value || sut.sendUiState.value.shouldConfirmPay
                 sut.onSendApprovalChange(isTaken)
-                answer.complete(Result.success(wasSent))
+                answer.complete(Result.success(EarlierSend.Paid("").takeIf { wasSent }))
                 advanceUntilIdle()
 
                 if (!isSwiped) assertEquals(SendEffect.NavigateToFee, awaitItem())
@@ -9383,8 +9384,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         for ((tap, screen) in taps) {
             showUnifiedReview("lnbcrt1tappedwhilelooking")
-            val answer = CompletableDeferred<Result<Boolean>>()
-            whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+            val answer = CompletableDeferred<Result<EarlierSend?>>()
+            whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { answer.await() }
 
             sut.sendEffect.test {
                 sut.setSendEvent(SendEvent.SpeedAndFee)
@@ -9393,7 +9394,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 runCurrent()
                 assertEquals(screen, expectMostRecentItem())
                 // In time, and before the other screen is there
-                answer.complete(Result.success(false))
+                answer.complete(Result.success(null))
                 advanceUntilIdle()
 
                 expectNoEvents()
@@ -9435,15 +9436,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a fee tapped while the switch to savings looks for an earlier send opens no speed picker`() = test {
         showUnifiedReview("lnbcrt1feewhilelooking")
-        val answer = CompletableDeferred<Result<Boolean>>()
-        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+        val answer = CompletableDeferred<Result<EarlierSend?>>()
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { answer.await() }
 
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
             runCurrent()
             sut.setSendEvent(SendEvent.SpeedAndFee)
             runCurrent()
-            answer.complete(Result.success(false))
+            answer.complete(Result.success(null))
             advanceUntilIdle()
 
             expectNoEvents()
@@ -9454,7 +9455,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a fee tapped as its code turns out to be sent before opens no speed picker`() = test {
         showUnifiedReview("lnbcrt1feeafterswitch")
-        whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
+        whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.success(EarlierSend.Paid("")))
 
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
@@ -9477,7 +9478,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.SpeedAndFee)
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.onchainFeeUi.isLoading)
-            whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
+            whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.success(EarlierSend.Paid("")))
             sut.setSendEvent(SendEvent.SpeedAndFee)
             advanceUntilIdle()
             assertEquals("", sut.sendUiState.value.address)
@@ -9492,7 +9493,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a fee tapped right before a swipe changes nothing of what the swipe approved`() = test {
         showUnifiedReview("lnbcrt1feebeforeswipe")
         setSendState(sut.sendUiState.value.copy(isAmountInputValid = true))
-        whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
+        whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.success(EarlierSend.Paid("")))
 
         // Both in one turn of the main thread, which handles the tap only after the swipe
         launch {
@@ -9502,15 +9503,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals("bcrt1qtest", sut.sendUiState.value.address)
-        verify(lightningRepo, never()).hasEarlierSend(any(), any())
+        verify(lightningRepo, never()).earlierSend(any(), any())
     }
 
     @Test
     fun `an answer about an earlier send that comes after its Send ended changes nothing of the next`() = test {
         for (isClosed in listOf(true, false)) {
             showUnifiedReview("lnbcrt1answeredlate")
-            val answer = CompletableDeferred<Result<Boolean>>()
-            whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+            val answer = CompletableDeferred<Result<EarlierSend?>>()
+            whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { answer.await() }
 
             sut.setSendEvent(SendEvent.SpeedAndFee)
             runCurrent()
@@ -9519,7 +9520,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             // The next one, whose balances were not worked out from the state it has now
             setSendState(SendUiState(canSwitchWallet = true, canSwitchFundingSource = true))
             val next = sut.sendUiState.value
-            answer.complete(Result.success(true))
+            answer.complete(Result.success(EarlierSend.Paid("")))
             runCurrent()
 
             assertEquals(next, sut.sendUiState.value, "Closed: $isClosed")
@@ -9560,7 +9561,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val invoice = lightningInvoice(bolt11, 2_000u).copy(isExpired = isExpired)
             whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
             whenever(lightningRepo.canSend(any())).thenReturn(isExpired)
-            whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
+            whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
 
             sut.onScannerSheetResult(uri)
             advanceUntilIdle()
@@ -9574,7 +9575,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 advanceUntilIdle()
             }
 
-            whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(false))
+            whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.success(null))
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
             advanceUntilIdle()
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, "Expired: $isExpired")
@@ -9611,7 +9612,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a unified code Lightning can pay is reviewed with savings while nobody can tell of an earlier send`() = test {
         enableQuickPay()
         whenever(lightningRepo.canSend(any())).thenReturn(true)
-        whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
+        whenever(lightningRepo.earlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
         sut.setIsAuthenticated(true)
 
         sut.onScannerSheetResult(stubCodeWithTwoAmounts("lnbcrt1payableunknown"))
@@ -9633,9 +9634,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
         enableQuickPay()
         whenever(lightningRepo.canSend(any())).thenReturn(true)
-        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer {
             isExpired = true
-            Result.success(false)
+            Result.success(null)
         }
         sut.setIsAuthenticated(true)
 
@@ -9663,7 +9664,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
-        verify(lightningRepo, times(1)).hasEarlierSend(any(), any())
+        verify(lightningRepo, times(1)).earlierSend(any(), any())
     }
 
     @Test
@@ -9865,8 +9866,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             EarlierLightningSend.PENDING_IN_SEND, EarlierLightningSend.RAILS, null -> Unit
         }
         whenever(pendingPaymentRepo.isPending(hash)).thenReturn(this == EarlierLightningSend.PENDING_IN_SEND)
-        whenever(lightningRepo.hasEarlierSend(bolt11, hash))
-            .thenReturn(Result.success(this == EarlierLightningSend.RAILS))
+        whenever(lightningRepo.earlierSend(bolt11, hash))
+            .thenReturn(Result.success(EarlierSend.Pending(hash).takeIf { this == EarlierLightningSend.RAILS }))
     }
 
     /** The review of the invoice alone, whose swipe shows its earlier send. */

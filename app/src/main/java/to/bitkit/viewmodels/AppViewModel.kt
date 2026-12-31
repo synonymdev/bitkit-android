@@ -203,6 +203,7 @@ import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -7937,28 +7938,39 @@ class AppViewModel @Inject constructor(
         return LightningRepeat(paymentHash, invoice.bolt11, earlierSentSats)
     }
 
+    /** Whether the invoice has a Lightning payment that went through or still can: null when that can't be told. */
+    private suspend fun LightningInvoice.wasSentBefore(): Boolean? = earlierSend().map { it != null }.getOrNull()
+
     /**
-     * Whether the invoice has a Lightning payment that went through or still can: null when that can't be told, also
-     * within [EARLIER_SEND_TIMEOUT].
+     * The Lightning payment of the invoice that went through or still can. Fails when that can't be told, also within
+     * [EARLIER_SEND_TIMEOUT].
      */
-    private suspend fun LightningInvoice.wasSentBefore(): Boolean? {
+    private suspend fun LightningInvoice.earlierSend(): Result<EarlierSend?> {
         // Left behind at the limit, as the node's list can't be stopped while it is read.
-        val asked = viewModelScope.async(bgDispatcher) { askSentBefore() }
+        val asked = viewModelScope.async(bgDispatcher) { askEarlierSend() }
         return try {
             withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
+                ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
         } finally {
             asked.cancel()
         }
     }
 
-    private suspend fun LightningInvoice.askSentBefore(): Boolean? {
+    /** What the app knows itself comes first, as the rails can take too long to tell. */
+    private suspend fun LightningInvoice.askEarlierSend(): Result<EarlierSend?> {
         val hash = paymentHash.toHex()
-        val wasShownPaid = synchronized(processedPaymentsLock) { hash in processedPayments }
-        if (wasShownPaid || pendingPaymentRepo.isPending(hash)) return true
+        if (synchronized(processedPaymentsLock) { hash in processedPayments }) {
+            return Result.success(EarlierSend.Paid(hash))
+        }
+        if (pendingPaymentRepo.isPending(hash)) return Result.success(EarlierSend.Pending(hash))
         val activity = activityRepo.getActivity(hash)
         val sent = (activity.getOrNull() as? Activity.Lightning)?.v1?.takeIf { it.txType == PaymentType.SENT }
-        if (sent != null && sent.status != PaymentState.FAILED) return true
-        return lightningRepo.hasEarlierSend(bolt11, hash).getOrNull()?.takeIf { it || activity.isSuccess }
+        when (sent?.status) {
+            PaymentState.SUCCEEDED -> return Result.success(EarlierSend.Paid(hash))
+            PaymentState.PENDING -> return Result.success(EarlierSend.Pending(hash))
+            PaymentState.FAILED, null -> Unit
+        }
+        return lightningRepo.earlierSend(bolt11, hash).mapCatching { it ?: activity.map { null }.getOrThrow() }
     }
 
     private suspend fun earlierLightningSend(paymentHash: String): LightningActivity? =
