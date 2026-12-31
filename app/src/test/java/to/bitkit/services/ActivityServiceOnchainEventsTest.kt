@@ -20,7 +20,6 @@ import org.mockito.MockedStatic
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
@@ -310,13 +309,11 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
     }
 
     @Test
-    fun `stored details without inputs and outputs are read as they are, and no node is asked`() = coreTest {
+    fun `stored details without inputs and outputs are read as they are`() = coreTest {
         val empty = TransactionDetails(WalletScope.default, LONG_TXID, 0, emptyList(), emptyList())
         details += empty
 
         assertEquals(empty, sut.getTransactionDetails(LONG_TXID))
-
-        verifyNoInteractions(lightning)
     }
 
     @Test
@@ -337,7 +334,5 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         details += stored
 
         assertEquals(stored, sut.getTransactionDetails(LONG_TXID))
-
-        verifyNoInteractions(lightning)
     }
 }

@@ -1177,7 +1177,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 anyOrNull(),
             )
         }.thenReturn(Result.success(Unit))
-        whenever { activityRepo.setContact(any(), any(), any(), any()) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.setContact(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.scheduleSavedContactPreparation(any<Collection<String>>(), any()) }
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.pruneUnsavedContactState(any<Collection<String>>(), any()) }
@@ -9824,7 +9824,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(pendingPaymentRepo).resolve(PendingPaymentResolution.Success(paymentHash))
         assertEquals(nextContactKey, activeContactPaymentContext()?.publicKey)
-        verify(activityRepo, never()).setContact(any(), eq(paymentHash), any(), any())
+        verify(activityRepo, never()).setContact(any(), eq(paymentHash), any())
     }
 
     @Test
@@ -24029,7 +24029,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         advanceUntilIdle()
         assertEquals(testPublicKey, activeContactPaymentContext()?.publicKey)
-        verify(activityRepo, never()).setContact(any(), eq(txid), any(), any())
+        verify(activityRepo, never()).setContact(any(), eq(txid), any())
         assertEquals(txid, sut.successSendUiState.value.paymentHashOrTxId)
     }
 
@@ -24060,7 +24060,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
         )
         advanceUntilIdle()
-        verify(activityRepo, never()).setContact(any(), eq(txid), any(), any())
+        verify(activityRepo, never()).setContact(any(), eq(txid), any())
     }
 
     @Test
@@ -29091,7 +29091,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
 
             val payments = if (hasContact) 1 else 0
-            verify(activityRepo, times(payments)).setContact(eq(testPublicKey), eq(txid), any(), any())
+            verify(activityRepo, times(payments)).setContact(eq(testPublicKey), eq(txid), any())
             assertEquals(!hasContact, activeContactPaymentContext() != null)
         }
     }
