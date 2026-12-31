@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performClick
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -104,14 +106,20 @@ class SavingsWaitSheetTest {
                 }
             }
         }
+        // Without touch mode Android gives a cleared focus back to the first field
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         composeRule.runOnUiThread { focusRequester.requestFocus() }
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.onNodeWithTag("field").assertIsFocused()
 
-        isWaiting = true
+        composeRule.runOnUiThread {
+            isWaiting = true
+            Snapshot.sendApplyNotifications()
+        }
         composeRule.mainClock.advanceTimeBy(500)
-        composeRule.onNodeWithTag("field").assertIsNotFocused()
+        composeRule.onNodeWithText("connecting", substring = true, ignoreCase = true).assertExists()
         assertFalse(keyboard.isShown)
+        composeRule.onNodeWithTag("field").assertIsNotFocused()
 
         // The screen below is built again and asks for the keyboard
         composeRule.runOnUiThread {
@@ -124,8 +132,8 @@ class SavingsWaitSheetTest {
             ViewCompat.dispatchApplyWindowInsets(view.rootView, insets)
         }
         composeRule.mainClock.advanceTimeBy(500)
-        composeRule.onNodeWithTag("field").assertIsNotFocused()
         assertFalse(keyboard.isShown)
+        composeRule.onNodeWithTag("field").assertIsNotFocused()
     }
 
     @Test
