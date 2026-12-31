@@ -1008,6 +1008,7 @@ fun SendSheet(
                             )
                         },
                         beginPaymentSubmission = appViewModel::beginHardwarePaymentSubmission,
+                        onEndedWithoutBroadcast = appViewModel::onHardwarePaymentNotSent,
                         onPaymentDeadlineExpired = { attempted ->
                             appViewModel.onHardwarePaymentDeadlineExpired(
                                 attempted,

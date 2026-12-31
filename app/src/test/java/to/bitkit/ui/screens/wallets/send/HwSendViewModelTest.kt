@@ -1054,6 +1054,57 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that ends without a broadcast says so, whatever ended it`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        var ended = 0
+        suspend fun send(request: HwSendRequest = request(), isAuthorized: Boolean = true) {
+            sut.signAndBroadcast(
+                request,
+                authorizeContactPayment = { isAuthorized },
+                onEndedWithoutBroadcast = { ended++ },
+            )
+            advanceUntilIdle()
+        }
+
+        // Nobody answered whether the server has it, also when the next try is not allowed any more
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
+            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        send()
+        send(isAuthorized = false)
+        assertEquals(0, ended)
+
+        // No server was reached
+        sut = newViewModel()
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
+            .thenReturn(Result.failure(BroadcastException.ElectrumException("Failed to connect to Electrum: refused")))
+        send()
+        assertEquals(1, ended)
+
+        // The signed bytes could not be kept
+        sut = newViewModel()
+        whenever {
+            proofRepo.retainHardwareOnchainCandidate(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull())
+        }.thenReturn(false)
+        send(
+            request().copy(
+                paymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
+                paymentIdentity = "original-identity",
+            ),
+        )
+        assertEquals(2, ended)
+    }
+
+    @Test
+    fun `a payment that was sent does not end without a broadcast`() = test {
+        stubSuccessfulPayment()
+        var ended = 0
+        sut.signAndBroadcast(request(), onEndedWithoutBroadcast = { ended++ })
+        advanceUntilIdle()
+        assertEquals(0, ended)
+    }
+
+    @Test
     fun `cancel cannot discard signed hardware receipt while candidate save is suspended`() = test {
         val fixture = stubSuccessfulPayment()
         val original = request().copy(
@@ -1167,8 +1218,9 @@ class HwSendViewModelTest : BaseUnitTest() {
             paymentIdentity = "original-identity",
         )
         var emitted = 0
+        var ended = 0
         backgroundScope.launch { sut.results.collect { emitted++ } }
-        sut.signAndBroadcast(original)
+        sut.signAndBroadcast(original, onEndedWithoutBroadcast = { ended++ })
         runCurrent()
         assertTrue(sut.uiState.value.isBroadcastUnresolved)
         var completed: HwSendResult? = null
@@ -1176,6 +1228,7 @@ class HwSendViewModelTest : BaseUnitTest() {
         assertEquals(original.paymentRequestId, completed?.paymentRequestId)
         resume.complete(Unit)
         advanceUntilIdle()
+        assertEquals(0, ended)
         assertEquals(0, emitted)
         assertFalse(sut.uiState.value.hasPendingBroadcast)
         assertFalse(sut.uiState.value.isBroadcastUnresolved)

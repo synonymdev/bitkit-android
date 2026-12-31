@@ -8119,8 +8119,11 @@ class AppViewModel @Inject constructor(
 
     /** Before the hand-over: an app that ends in between keeps a note too many and never a payment without its note. */
     private suspend fun notePaidAnyway(session: Long) {
+        notedPaidAnyway = null
         val answer = paidAnyway?.takeIf { it.session == session } ?: return
-        if (earlierPayment.onPayAnyway(answer.question, answer.new)) notedPaidAnyway = answer
+        withContext(NonCancellable) {
+            if (earlierPayment.onPayAnyway(answer.question, answer.new)) notedPaidAnyway = answer
+        }
     }
 
     /** The payment of [session] ended before anything was sent, so no other payment was made after all. */
@@ -11032,13 +11035,15 @@ class AppViewModel @Inject constructor(
             activeContactPaymentContext?.incomingPaymentRequest?.submissionDeadline(paykitPaymentTerms)
         }
 
+    /** A hardware payment ended without a broadcast, also after its last check. */
+    suspend fun onHardwarePaymentNotSent() = takeBackPaidAnyway(sendSession)
+
     suspend fun onHardwarePaymentDeadlineExpired(
         hasAttemptedBroadcast: Boolean,
         requestId: PaykitPaymentRequestId? = activeIncomingPaymentRequest()?.id,
         identity: String? = hardwarePaymentIdentity(),
         walletId: String? = _sendUiState.value.hardwareWalletId,
     ) {
-        if (!hasAttemptedBroadcast) takeBackPaidAnyway(sendSession)
         val context = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
         val request = context?.incomingPaymentRequest ?: return
         if (request.id != requestId || identity == null || walletId == null ||

@@ -22708,7 +22708,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a hardware payment is noted when it goes out, and not any more when its time is over before`() = test {
+    fun `a hardware payment is noted when it goes out, and not any more when it did not`() = test {
         val question = earlierQuestion()
         whenever(earlierPayment.questionBefore(any(), any())).thenReturn(question)
         sut.setIsAuthenticated(true)
@@ -22729,10 +22729,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
         verify(earlierPayment).onPayAnyway(eq(question), any())
 
-        sut.onHardwarePaymentDeadlineExpired(hasAttemptedBroadcast = true)
         verify(earlierPayment, never()).takeBackPayAnyway(any())
-        sut.onHardwarePaymentDeadlineExpired(hasAttemptedBroadcast = false)
+
+        sut.onHardwarePaymentNotSent()
         verify(earlierPayment).takeBackPayAnyway(question)
+
+        // The note of a payment that went out stays when a later one did not
+        assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
+        whenever(earlierPayment.onPayAnyway(any(), any())).thenReturn(false)
+        assertTrue(sut.authorizeHardwareContactPayment(hasAttemptedBroadcast = false))
+        sut.onHardwarePaymentNotSent()
+        verify(earlierPayment, times(1)).takeBackPayAnyway(question)
     }
 
     @Test
