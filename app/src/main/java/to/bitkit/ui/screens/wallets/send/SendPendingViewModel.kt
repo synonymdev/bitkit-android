@@ -408,7 +408,7 @@ class SendPendingViewModel @Inject constructor(
                 onchainReadiness.state.map { it.lastSyncAt to it.isViewComplete },
                 openPayments.openPayments,
                 lightningRepo.onchainSendAttemptUpdates,
-                uiState.map { it.isAbandoning || it.isRecovering || it.isAskingCancel },
+                uiState.map { it.isWorking || it.isAskingCancel },
             ) { sync, payments, updates, isBusy -> listOf(sync, payments, updates, isBusy) }
                 .distinctUntilChanged()
                 .first { isOfferFinal(attempt) }
@@ -421,7 +421,7 @@ class SendPendingViewModel @Inject constructor(
         val state = _uiState.value
         if (state.recoveryAttempt?.attemptId != shown.attemptId || state.isCancelWaiting) return true
         // Its own work holds coins of the attempt
-        if (state.isAbandoning || state.isRecovering || state.isAskingCancel) return false
+        if (state.isWorking || state.isAskingCancel) return false
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
         if (!attempt.isUnresolved) return true
@@ -743,6 +743,9 @@ data class SendPendingUiState(
     /** The wallet is asked for the rate a retry starts from. */
     val isFindingRate: Boolean = false,
 ) {
+    /** The screen's own work holds coins of the payment, also while the wallet is asked for a rate. */
+    val isWorking: Boolean get() = isAbandoning || isRecovering || isFindingRate
+
     /**
      * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every
      * transaction of the payment, and at least what the wallet named. A payment of everything has no coins left for a
