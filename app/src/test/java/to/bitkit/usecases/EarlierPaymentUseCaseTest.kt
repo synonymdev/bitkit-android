@@ -270,6 +270,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         assertTrue(sut.sendAgain(question, new()).isFailure)
         // Paid by hand all the same
         whenever(openPayments.isUnmarkedRequest(any())).thenReturn(false)
+        whenever(openPayments.markPaidOtherwise(any(), any())).thenReturn(true)
         sut.onPayAnyway(question, new())
         verify(openPayments, never()).forgetUnmarkedRequest(any())
 

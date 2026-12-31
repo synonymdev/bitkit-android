@@ -403,12 +403,15 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(setOf(request.id), unmarked)
 
         unmarked.clear()
-        whenever(sdk.allowanceAccountingState()).thenAnswer { throw TestAllowanceError("read") }
+        var isReadable = false
+        whenever(sdk.allowanceAccountingState()).thenAnswer {
+            if (isReadable) accountingState else throw TestAllowanceError("read")
+        }
         assertTrue(sut.markManualOnly(request).isFailure)
         assertEquals(setOf(request.id), unmarked)
 
         unmarked.clear()
-        whenever(sdk.allowanceAccountingState()).thenAnswer { accountingState }
+        isReadable = true
         whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
             fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
         }

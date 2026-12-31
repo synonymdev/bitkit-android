@@ -801,8 +801,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         val refusing = OnchainOpenPayment("tx", listOf("tx"), OnchainOpenPayment.State.UNKNOWN)
         val error = OnchainSendNotDispatchedError(OnchainWalletException.UnsettledBroadcastPaysAddress("tx"))
+        var refreshed = listOf(refusing)
         whenever(openPaymentsRepo.refresh()).doSuspendableAnswer {
-            openPayments.value = listOf(refusing)
+            openPayments.value = refreshed
             true
         }
         sut.initOnchain(original.txid, amount)
@@ -819,7 +820,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.canRetry)
 
         // It is not open any more: the user reads why, and can try again
-        whenever(openPaymentsRepo.refresh()).thenReturn(true)
+        refreshed = emptyList()
         sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
         advanceUntilIdle()
         assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)

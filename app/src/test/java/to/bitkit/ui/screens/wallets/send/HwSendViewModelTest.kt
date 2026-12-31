@@ -1067,15 +1067,7 @@ class HwSendViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
         }
 
-        // Nobody answered whether the server has it, also when the next try is not allowed any more
-        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
-            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection lost")))
-        send()
-        send(isAuthorized = false)
-        assertEquals(0, ended)
-
         // No server was reached
-        sut = newViewModel()
         whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
             .thenReturn(Result.failure(BroadcastException.ElectrumException("Failed to connect to Electrum: refused")))
         send()
@@ -1092,6 +1084,14 @@ class HwSendViewModelTest : BaseUnitTest() {
                 paymentIdentity = "original-identity",
             ),
         )
+        assertEquals(2, ended)
+
+        // Nobody answered whether the server has it, also when the next try is not allowed any more
+        sut = newViewModel()
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
+            .thenReturn(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        send()
+        send(isAuthorized = false)
         assertEquals(2, ended)
     }
 
