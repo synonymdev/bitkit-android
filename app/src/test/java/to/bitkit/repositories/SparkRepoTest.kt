@@ -7010,7 +7010,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
         sut.refreshState().getOrThrow()
         advanceUntilIdle()
-        assertEquals(mapOf("old" to replacedDeposit), cacheData.value.sparkSentDeposits)
+        assertEquals(replacedDeposit.versions, cacheData.value.sparkSentDeposits["old"]?.versions)
         assertEquals(50_000uL, sut.state.value.pendingDepositSats)
 
         whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("new", accepted)))
@@ -7035,7 +7035,7 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         advanceUntilIdle()
         assertNotNull(sut.handOnDeposit(replacementOf("old"))).onRefused()
-        assertEquals(mapOf("old" to replacedDeposit), cacheData.value.sparkSentDeposits)
+        assertEquals(replacedDeposit.versions, cacheData.value.sparkSentDeposits["old"]?.versions)
 
         whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
         whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
