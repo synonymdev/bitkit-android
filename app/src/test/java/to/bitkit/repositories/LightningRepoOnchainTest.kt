@@ -1636,6 +1636,33 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an update whose node does not start is no wallet setup, a restore is`() = test {
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { error("fee rates timed out") }
+        val setups = mutableListOf<Boolean>()
+        val states = launch(start = CoroutineStart.UNDISPATCHED) {
+            sut.lightningState.collect { setups += it.isSettingUpWallet }
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        // Between the two tries a call still waits for the node
+        assertEquals(NodeLifecycleState.Initializing, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(start.await().isFailure)
+
+        assertIs<NodeLifecycleState.ErrorStarting>(sut.lightningState.value.nodeLifecycleState)
+        assertFalse(true in setups)
+
+        sut.setInitNodeLifecycleState()
+        assertTrue(sut.lightningState.value.isSettingUpWallet)
+        val retry = async { sut.start() }
+        runCurrent()
+        assertTrue(sut.lightningState.value.isSettingUpWallet)
+        assertTrue(retry.await().isFailure)
+        states.cancel()
+    }
+
+    @Test
     fun `a stop that comes while the wallet opens keeps the node off, one before the start does not`() = test {
         sut.stop()
         val opened = CompletableDeferred<Unit>()
