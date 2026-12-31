@@ -5,6 +5,7 @@ import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -254,6 +255,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Test
     fun `a savings transfer runs and ends without its progress screen`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        stubSlowWithdrawal(Result.success(Unit))
         sut.loadSparkWithdrawFee(SPARK_SATS)
 
         assertTrue(sut.confirmSavingsSwipe(SPARK_SATS, SPARK_FEE))
@@ -342,7 +344,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Test
     fun `a failed savings transfer says so in a toast only while its progress is closed`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
-        whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.failure(AppError(PAY_ERROR)))
+        stubSlowWithdrawal(Result.failure(AppError(PAY_ERROR)))
         val toasts = mutableListOf<Toast>()
         val collecting = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
@@ -358,6 +360,14 @@ class TransferViewModelTest : BaseUnitTest() {
 
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         collecting.cancel()
+    }
+
+    /** Spark takes a second, so the test can look at a transfer that runs. */
+    private fun stubSlowWithdrawal(result: Result<Unit>) {
+        whenever { sparkRepo.withdrawAll(any(), any()) }.doSuspendableAnswer {
+            delay(1.seconds)
+            result
+        }
     }
 
     private fun TestScope.finishTransfer() {

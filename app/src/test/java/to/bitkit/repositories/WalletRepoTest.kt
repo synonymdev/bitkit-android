@@ -367,7 +367,7 @@ class WalletRepoTest : BaseUnitTest() {
         keepCache(AppCacheData(balance = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)))
         val guess = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)
         val dropped = guess.copy(totalLightningSats = 0uL)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenAnswer {
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
             order += cached.nodeRecord?.spending?.totalSats
             Result.success(if (order.size < 3) guess else dropped)
         }
@@ -610,7 +610,7 @@ class WalletRepoTest : BaseUnitTest() {
         verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
         verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any(), any())
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any())
-        assertEquals(saved, cached.copy(balance = null))
+        assertEquals(saved, cached.copy(balance = null, nodeRecord = null))
     }
 
     @Test
@@ -892,7 +892,8 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getSavingsReading()).thenReturn(OnchainBalance(61_000uL, 61_000uL))
         whenever(lightningRepo.quoteMaxSend(anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(OnchainSendAllQuote(1_000uL, 60_000uL, 0u, 0uL)))
-        sut = createSut(balances = realBalances(sparkRepo))
+        val spark = sparkRepoWith(MutableStateFlow(SparkState(isSupported = true)))
+        sut = createSut(spark = spark, balances = realBalances(spark))
 
         sut.syncBalances()
         val updated = known.copy(totalOnchainSats = 61_000uL, maxSendOnchainSats = 60_000uL)
