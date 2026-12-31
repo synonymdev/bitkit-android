@@ -16,6 +16,7 @@ import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.time.Clock
@@ -30,6 +31,7 @@ class HealthRepoTest : BaseUnitTest() {
     private val sparkRepo = mock<SparkRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val cacheStore = mock<CacheStore>()
+    private val paykitStoreBackups = mock<PaykitStoreBackups>()
     private val clock: Clock = mock()
 
     private lateinit var sut: HealthRepo
@@ -54,6 +56,7 @@ class HealthRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             sparkExitRepo = sparkExitRepo,
             cacheStore = cacheStore,
+            paykitStoreBackups = paykitStoreBackups,
             clock = clock,
         )
     }
@@ -156,6 +159,21 @@ class HealthRepoTest : BaseUnitTest() {
             assertEquals(HealthState.READY, state.backups)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `backup status leaves out a paykit store that waits for its first read, or has no app`() = test {
+        val now = fixedTime.toEpochMilliseconds()
+        val overdue = BackupItemStatus(
+            synced = now - 10.minutes.inWholeMilliseconds,
+            required = now - 6.minutes.inWholeMilliseconds,
+        )
+        whenever(cacheStore.backupStatuses).thenReturn(flowOf(mapOf(BackupCategory.PAYKIT_STORE to overdue)))
+
+        assertEquals(HealthState.READY, createSut().healthState.value.backups)
+
+        whenever(paykitStoreBackups.isReady).thenReturn(true)
+        assertEquals(HealthState.ERROR, createSut().healthState.value.backups)
     }
 
     @Test

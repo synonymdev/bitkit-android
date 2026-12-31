@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
@@ -19,6 +20,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
+import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -31,6 +33,7 @@ class BackupsViewModelTest : BaseUnitTest() {
     private val lightningRepo: LightningRepo = mock()
     private val vssClients: VssClientCoordinator = mock()
     private val sparkRepo: SparkRepo = mock()
+    private val paykitStoreBackups: PaykitStoreBackups = mock { on { isReady } doReturn true }
 
     @Test
     fun `backup rows leave out the blocktank orders`() = test {
@@ -38,7 +41,7 @@ class BackupsViewModelTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true)))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
 
-        val sut = BackupsViewModel(cacheStore, backupRepo, lightningRepo, vssClients, sparkRepo)
+        val sut = BackupsViewModel(cacheStore, backupRepo, lightningRepo, vssClients, sparkRepo, paykitStoreBackups)
 
         val categories = sut.uiState.value.categories.map { it.category }
         assertFalse(BackupCategory.BLOCKTANK in categories)
@@ -52,7 +55,7 @@ class BackupsViewModelTest : BaseUnitTest() {
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(statuses))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true)))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        return BackupsViewModel(cacheStore, backupRepo, lightningRepo, vssClients, sparkRepo)
+        return BackupsViewModel(cacheStore, backupRepo, lightningRepo, vssClients, sparkRepo, paykitStoreBackups)
     }
 
     private fun BackupsViewModel.walletRow() =
@@ -73,6 +76,10 @@ class BackupsViewModelTest : BaseUnitTest() {
         assertEquals(synced, createSut(mapOf(BackupCategory.WALLET to synced, store to synced)).walletRow())
         val underWay = failed.copy(running = true)
         assertEquals(synced, createSut(mapOf(BackupCategory.WALLET to synced, store to underWay)).walletRow())
+
+        // It waits for the first read of its feed, or there is no Paykit app.
+        whenever(paykitStoreBackups.isReady).thenReturn(false)
+        assertEquals(synced, createSut(mapOf(BackupCategory.WALLET to synced, store to failed)).walletRow())
     }
 
     @Test

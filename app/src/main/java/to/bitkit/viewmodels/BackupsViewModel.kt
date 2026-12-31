@@ -21,6 +21,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
+import to.bitkit.services.paykit.PaykitStoreBackups
 import javax.inject.Inject
 
 @HiltViewModel
@@ -30,6 +31,7 @@ class BackupsViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val vssClients: VssClientCoordinator,
     private val sparkRepo: SparkRepo,
+    private val paykitStoreBackups: PaykitStoreBackups,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BackupStatusUiState())
@@ -84,9 +86,10 @@ class BackupsViewModel @Inject constructor(
         }
     }
 
-    // The store of Paykit has no row of its own, so the wallet's shows that its backup failed.
+    // The store of Paykit has no row of its own, so the wallet's shows that its backup failed. Until the first
+    // read of its feed, which never comes without a Paykit app, it only waits.
     private fun BackupItemStatus.failedWith(store: BackupItemStatus?): BackupItemStatus {
-        if (store == null || !store.isRequired || store.running) return this
+        if (store == null || !store.isRequired || store.running || !paykitStoreBackups.isReady) return this
         return copy(required = maxOf(required, synced + 1))
     }
 }
