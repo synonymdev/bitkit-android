@@ -74,6 +74,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
+import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
@@ -113,6 +114,7 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainListing
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
@@ -125,6 +127,7 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainTypeUse
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletStarter
@@ -1941,19 +1944,65 @@ class LightningRepo @Inject constructor(
 
     /** Until a payment is confirmed its coins can come back to [type], where a wallet without the type loses them. */
     private suspend fun openPaymentRefusal(type: AddressType): AppError? {
-        val coins = runSuspendCatching {
-            val attempt = onchainSendAttemptStore.current()?.takeIf { it.isUnresolved }
-            onchainBackend.pendingBroadcasts().map { coinsOf(it.txid) } + listOfNotNull(attempt?.let { coinsOf(it) })
-        }.getOrElse {
+        // The amounts in the list are net of the loaded types, so all that were used have to be loaded or looked at
+        if (runSuspendCatching { onchainBackend.isTypeLookOwed() }.getOrDefault(true)) {
+            return OnchainHistoryNotCompleteError()
+        }
+        val listed = runSuspendCatching {
+            // A sync that runs has listed payments whose coins are not stored yet
+            onchainBackend.listedTransactions() ?: run {
+                onchainStarter.get().sync(OnchainSyncReason.RETRY)
+                onchainBackend.listedTransactions()
+            }
+        }.getOrNull()
+        return when (typeUse(listOf(type), listed).getValue(type)) {
+            OnchainTypeUse.NONE -> null
+            OnchainTypeUse.COINS -> AppError("Cannot disable monitoring: address type has balance")
+            OnchainTypeUse.OPEN_PAYMENT -> AddressTypeInOpenPaymentError()
+            OnchainTypeUse.UNKNOWN -> AppError("Cannot disable monitoring: failed to verify open payments")
+        }
+    }
+
+    /**
+     * What each of [types] is needed for, with the wallet's [listed] transactions, null when they cannot be told. An
+     * unconfirmed payment to a type needs no look of its own: it is in the balance until another one spends it.
+     */
+    private suspend fun typeUse(
+        types: Collection<AddressType>,
+        listed: Map<String, OnchainListing>?,
+    ): Map<AddressType, OnchainTypeUse> {
+        val spent = runSuspendCatching { typesOfRecordedPayments() + typesOfListedPayments(listed) }.onFailure {
             Logger.warn("Failed to read the open payments: ${redacted(it)}", context = TAG)
-            return AppError("Cannot disable monitoring: failed to verify open payments")
+        }.getOrDefault(setOf(null))
+        return types.associateWith { type ->
+            val balance = getBalanceForAddressType(type).getOrNull()
+            when {
+                balance != null && balance > 0uL -> OnchainTypeUse.COINS
+                type in spent -> OnchainTypeUse.OPEN_PAYMENT
+                balance == null || null in spent -> OnchainTypeUse.UNKNOWN
+                else -> OnchainTypeUse.NONE
+            }
         }
-        val types = coins.map { spent -> addressTypesOf(spent).takeIf { it.isNotEmpty() && null !in it } }
-        return when {
-            types.any { it != null && type in it } -> AddressTypeInOpenPaymentError()
-            null in types -> AppError("Cannot disable monitoring: failed to verify open payments")
-            else -> null
-        }
+    }
+
+    /** The types the wallet's broadcast records and the open attempt spend from, with null when one cannot be told. */
+    private suspend fun typesOfRecordedPayments(): Set<AddressType?> {
+        val attempt = onchainSendAttemptStore.current()?.takeIf { it.isUnresolved }
+        val coins = onchainBackend.pendingBroadcasts().map { coinsOf(it.txid) } +
+            listOfNotNull(attempt?.let { coinsOf(it) })
+        return coins.flatMap { spent -> addressTypesOf(spent).ifEmpty { setOf(null) } }.toSet()
+    }
+
+    /**
+     * The same for the unconfirmed transactions among [listed], whoever sent them: the wallet has no record of what a
+     * released version or another phone sent. One is a payment of this wallet when its [OnchainListing.netSats] is
+     * negative. A listed parent does not tell that: who pays the wallet twice can spend the change of the first
+     * payment.
+     */
+    private suspend fun typesOfListedPayments(listed: Map<String, OnchainListing>?): Set<AddressType?> {
+        if (listed == null) return setOf(null)
+        return listed.filterValues { it.height == 0u && it.netSats < 0 }.keys
+            .flatMap { addressTypesOf(coinsOf(it)).ifEmpty { setOf(null) } }.toSet()
     }
 
     private suspend fun coinsOf(txid: String): List<OnchainOutpoint> =
@@ -2017,12 +2066,52 @@ class LightningRepo @Inject constructor(
         turnedOn
     }
 
+    /**
+     * Ends the look at the address types that were off when this wallet was first scanned: those with coins or an open
+     * payment are turned on and the others are taken away again. It does nothing while there is no look to end. What
+     * fails, or meets another change of a type, is done after the next sync, and by the next start if the app dies.
+     */
+    suspend fun endTypeLook(): Unit = withContext(bgDispatcher) {
+        if (!isChangingAddressType.compareAndSet(false, true)) return@withContext
+        val isSameWallet = notWipedSinceNow()
+        try {
+            val look = onchainBackend.typeLook() ?: return@withContext
+            val typesOn = typesOn()
+            val uses = typeUse(look.types.filter { it !in typesOn }, look.listed)
+            val used = uses.filterValues { it != OnchainTypeUse.NONE }.keys
+            if (!isSameWallet()) return@withContext
+            if (used.isNotEmpty()) onchainBackend.addTypesToTell(used)
+            used.forEach { startMonitoring(it).getOrThrow() }
+            if (!isSameWallet()) return@withContext
+            if (!onchainBackend.endTypeLook(unused = uses.keys - used)) return@withContext
+            val types = look.types.joinToString { it.toSettingsString() }
+            val outcome = uses.entries.joinToString { "${it.key.toSettingsString()}=${it.value}" }
+            val tookMs = nowMillis() - look.startedAtMs
+            Logger.info("Looked at address types '$types' in '$tookMs' ms: '$outcome'", context = TAG)
+        } finally {
+            isChangingAddressType.set(false)
+        }
+    }
+
+    /** The types [endTypeLook] turned on, that are still on, until [toldTypes]. */
+    suspend fun typesToTell(): Set<AddressType> = withContext(bgDispatcher) {
+        onchainBackend.typesToTell().takeIf { it.isNotEmpty() }?.intersect(typesOn()).orEmpty()
+    }
+
+    suspend fun toldTypes(types: Set<AddressType>): Unit = withContext(bgDispatcher) {
+        runSuspendCatching { onchainBackend.toldTypes(types) }
+            .onFailure { Logger.warn("Failed to write that types were told: ${redacted(it)}", context = TAG) }
+    }
+
+    private suspend fun typesOn(): Set<AddressType> = settingsStore.data.first().withRequiredNativeSegwitMonitoring()
+        .let { it.addressTypesToMonitor + it.selectedAddressType }.mapNotNull { it.toAddressType() }.toSet()
+
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()
 
     /**
      * Takes the address types without a balance away that a restore added. False when it could not look: while a type
      * is being changed, the history of the wallet is not complete, no sync works, or the node has a channel or money of
-     * a closed one, or does not tell. The caller asks again later then.
+     * a closed one, or does not tell, and when it kept a type for an open payment. The caller asks again later then.
      *
      * The node pays a closed channel to the address type that was selected when the channel was opened, and savings
      * would not show that money without the type. So the balances are read after a sync that began when the node had
@@ -2068,14 +2157,17 @@ class LightningRepo @Inject constructor(
                 monitored.any { it != typeStr && it.toAddressType() in NATIVE_WITNESS_TYPES }
             wouldLeaveNativeWitness
         }
+        var isDone = true
         for (typeStr in empty) {
             // The settings can have changed while the balances were read, as by a restore
             val current = settingsStore.data.first()
             if (typeStr in current.addressTypesToMonitor && typeStr != current.selectedAddressType) {
-                dropAddressType(typeStr, isSameWallet)
+                // One that an open payment needs can go once that is confirmed
+                val error = dropAddressType(typeStr, isSameWallet).exceptionOrNull()
+                if (error is AddressTypeInOpenPaymentError || error is OnchainHistoryNotCompleteError) isDone = false
             }
         }
-        return true
+        return isDone
     }
 
     private fun isLastRequiredNativeWitnessWallet(addressType: AddressType, monitoredTypes: List<String>): Boolean {
