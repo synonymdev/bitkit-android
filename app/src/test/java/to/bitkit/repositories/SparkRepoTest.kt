@@ -885,6 +885,41 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept spark send is open while spark doesn't answer, unless spark told that it isn't`() = test {
+        cacheData.value = AppCacheData(
+            sparkSendHashes = listOf("hash"),
+            sparkUncertainSends = mapOf("uncertain" to now.epochSeconds),
+        )
+        val restarted = createSut()
+        assertTrue(restarted.isKeptSendOpen("HASH"), "Started")
+        assertTrue(restarted.isKeptSendOpen("uncertain"), "Uncertain")
+        assertFalse(restarted.isKeptSendOpen("other"), "Not kept")
+        whenever(cacheStore.data).thenReturn(flow { throw IOException("locked") })
+        assertTrue(restarted.isKeptSendOpen("other"), "Not readable")
+        whenever(cacheStore.data).thenReturn(cacheData)
+
+        cacheData.value = AppCacheData(sparkSendHashes = listOf("hash", "unlisted"))
+        whenever(sparkService.isConnected).thenReturn(true)
+        var listed: List<Payment>? = emptyList()
+        whenever { sparkService.listPayments() }.doSuspendableAnswer { listed ?: awaitCancellation() }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        for (hash in listOf("hash", "unlisted")) {
+            listed = null
+            withTimeoutOrNull(1.seconds) { sut.earlierLightningSend("lnbc-$hash", hash) }
+            assertTrue(sut.isKeptSendOpen(hash), "No answer: $hash")
+
+            listed = listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
+            assertNull(sut.earlierLightningSend("lnbc-$hash", hash))
+            assertFalse(sut.isKeptSendOpen(hash), "Answered: $hash")
+
+            listed = null
+            withTimeoutOrNull(1.seconds) { sut.earlierLightningSend("lnbc-$hash", hash) }
+            assertTrue(sut.isKeptSendOpen(hash), "No answer again: $hash")
+        }
+    }
+
+    @Test
     fun `a spark send is recorded before it goes out`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
@@ -969,6 +1004,19 @@ class SparkRepoTest : BaseUnitTest() {
         val earlier = sut.earlierLightningSend("lnbc1280n1other", "hash")
 
         assertEquals(EarlierSend.Pending("hash"), earlier, "The node may pay an unexpired invoice Spark already paid")
+    }
+
+    @Test
+    fun `an uncertain send is pending while spark can't list`() = test {
+        cacheData.value = AppCacheData(sparkUncertainSends = mapOf("uncertain" to now.epochSeconds))
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        whenever { sparkService.listPayments() }.thenThrow(IllegalStateException("list failed"))
+
+        assertEquals(EarlierSend.Pending("uncertain"), sut.earlierLightningSend("lnbc1280n1send", "uncertain"))
+        assertNull(sut.earlierLightningSend("lnbc1280n1other", "other"))
     }
 
     @Test
