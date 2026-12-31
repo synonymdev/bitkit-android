@@ -1,6 +1,8 @@
 package to.bitkit.onchain
 
+import com.synonym.bitkitcore.OnchainBroadcastRejection
 import com.synonym.bitkitcore.OnchainBroadcastState
+import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineScope
@@ -23,9 +25,11 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.OnchainPreparedSender
+import to.bitkit.repositories.OnchainPreparedSenderAdapter
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendCoordinator
+import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainTransferContext
 import to.bitkit.repositories.PaykitPaymentRequestId
@@ -36,6 +40,7 @@ import java.io.FileOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -317,6 +322,86 @@ class OnchainSendJournalTest : BaseUnitTest() {
     @Test
     fun `a transfer at a fee rate above 999 is on disk before it is handed over, and in the backup`() = test {
         sendsThroughTheJournal(isMax = true, isTransfer = true)
+    }
+
+    @Test
+    fun `a dropped payment sent again through the journal keeps its versions, rate and amount`() = test {
+        for (isMax in listOf(false, true)) {
+            var saved: String? = null
+            whenever(keychain.loadString(KEY, 0)).thenAnswer { saved }
+            whenever(keychain.upsertString(eq(KEY), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
+            val store = store()
+            val open = OnchainOpenWallet(wallet) { isOpen }
+            wallet.rows = emptyList()
+            wallet.rebroadcasts.clear()
+            val core = corePrepared(TXID, listOf(COIN)) { OnchainSendResult.Unknown(TXID, 141uL) }
+            wallet.send = { _, _, _ -> core }
+            wallet.sendAll = { _, _, _ -> core }
+            val sendWallet = FakeOnchainSendWallet().apply {
+                send = { address, amount, rate, _ -> coreSend.prepareSend(open, address, amount, rate, null, null) }
+                sendAll = { address, rate -> coreSend.prepareSendAll(open, address, rate, null, null) }
+                retry = { attempt, rate, deadline -> coreSend.prepareRetry(open, attempt, rate, deadline) }
+                status = { coreSend.broadcastStatus(wallet, it) }
+            }
+            val sender = OnchainPreparedSenderAdapter(sendWallet)
+            val coordinator = OnchainSendCoordinator(store, sender, sendWallet, testDispatcher)
+            val admitted = store.admit(
+                walletId = WalletScope.default,
+                requestId = null,
+                orderId = null,
+                address = ADDRESS,
+                amountSats = 1_000uL,
+                isMaxAmount = isMax,
+                feeRateSatsPerVByte = 3uL,
+                isTransfer = false,
+                channelId = null,
+                tags = emptyList(),
+                beforeSendAttempt = {},
+            )
+            coordinator.sendInitial(admitted).getOrThrow()
+            val sent = requireNotNull(store().current())
+            val dropped = listOf(coreRow(TXID, OnchainBroadcastState.DROPPED))
+            suspend fun sendAgain(approve: () -> Unit = {}) = coordinator.retryOriginal(
+                attemptId = sent.attemptId,
+                walletId = sent.walletId,
+                feeRateSatsPerVByte = 3uL,
+                approvePrepared = { approve() },
+            ) {}
+
+            fun assertSamePayment(attempt: OnchainSendAttempt?) {
+                assertEquals(listOf(TXID), attempt?.candidateTxids)
+                assertEquals(mapOf(TXID to 3uL), attempt?.candidateFeeRates)
+                assertEquals(mapOf(TXID to 141uL), attempt?.candidateMiningFees)
+                assertEquals(1_000uL, attempt?.amountSats)
+                assertEquals(listOf(COIN), attempt?.originalInputs)
+            }
+
+            // Found again while the user approved: nothing is handed over
+            wallet.rows = dropped
+            val found = sendAgain { wallet.rows = listOf(coreRow(TXID, OnchainBroadcastState.UNKNOWN)) }
+            val error = assertIs<OnchainSendNotDispatchedError>(found.exceptionOrNull())
+            assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is OnchainPaymentNoLongerDropped })
+            assertEquals(emptyList(), wallet.rebroadcasts)
+            assertSamePayment(store().current())
+            assertEquals(true, store().current()?.blocksNextSend)
+
+            wallet.rows = dropped
+            wallet.rebroadcast = { OnchainRebroadcastResult.Refused(it, OnchainBroadcastRejection.FEE_TOO_LOW) }
+            val refused = OnchainSendOutcome.Unknown(TXID, 141uL, refusal = "FEE_TOO_LOW")
+            assertEquals(refused, sendAgain().getOrThrow())
+            assertSamePayment(store().current())
+            assertEquals(OnchainSendEvidence.Unknown, store().current()?.evidence)
+
+            wallet.rebroadcast = {
+                assertTrue(Json.decodeFromString<OnchainSendAttempt>(requireNotNull(saved)).initialDispatchAttempted)
+                OnchainRebroadcastResult.Accepted(it)
+            }
+            assertEquals(OnchainSendOutcome.Accepted(TXID), sendAgain().getOrThrow())
+            assertSamePayment(store().current())
+            assertEquals(OnchainSendEvidence.Accepted, store().current()?.evidence)
+            assertEquals(listOf(TXID, TXID), wallet.rebroadcasts)
+            verify(core).broadcast()
+        }
     }
 
     private suspend fun sendsThroughTheJournal(isMax: Boolean, isTransfer: Boolean, feeRate: ULong = 1_000uL) {
