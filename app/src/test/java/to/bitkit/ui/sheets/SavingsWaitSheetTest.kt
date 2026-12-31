@@ -1,7 +1,10 @@
 package to.bitkit.ui.sheets
 
 import android.view.View
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -23,10 +26,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,18 +99,20 @@ class SavingsWaitSheetTest {
             CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
                 AppThemeSurface {
                     Box {
-                        BasicTextField(
-                            value = "",
-                            onValueChange = {},
-                            modifier = Modifier.focusRequester(focusRequester).testTag("field")
-                        )
+                        Column {
+                            // Without touch mode Android gives a cleared focus to the first element that can take it
+                            Box(modifier = Modifier.size(10.dp).focusable())
+                            BasicTextField(
+                                value = "",
+                                onValueChange = {},
+                                modifier = Modifier.focusRequester(focusRequester).testTag("field")
+                            )
+                        }
                         if (isWaiting) wait()
                     }
                 }
             }
         }
-        // Without touch mode Android gives a cleared focus back to the first field
-        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         composeRule.runOnUiThread { focusRequester.requestFocus() }
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.onNodeWithTag("field").assertIsFocused()
