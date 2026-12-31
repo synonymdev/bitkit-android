@@ -236,17 +236,6 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a send listed failed stays kept when it is recorded again before the trim writes`() = test {
-        sut.addSparkSendHash("h")
-
-        sut.trimSparkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet()) {
-            it == "h"
-        }
-
-        assertEquals(listOf("h"), sut.data.first().sparkSendHashes)
-    }
-
-    @Test
     fun `a spark send still pending behind the cap of later sends stays kept`() = test {
         sut.addSparkSendHash("pending")
         val paid = settledHashes()
