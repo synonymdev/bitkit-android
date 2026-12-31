@@ -3044,6 +3044,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     sparkUnsavedOwnFailures = emptySet(),
     ldkSendHashes = emptyList(),
     ldkSendExpiries = emptyMap(),
+    ldkUncertainSends = emptySet(),
     ldkFailedSends = emptySet(),
     backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldRowIds = null) },
 )

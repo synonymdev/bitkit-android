@@ -360,23 +360,73 @@ class CacheStoreTest : BaseUnitTest() {
         store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
         assertEquals(emptySet(), store.data.first().ldkFailedSends, "Listed")
 
-        for ((paid, pending) in listOf(setOf("H") to emptySet(), emptySet<String>() to setOf("H"))) {
-            store.addLdkSendHash("h")
-            store.addLdkFailedSend("h")
-            store.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = setOf("H"), live = pending)
-            assertEquals(listOf("h"), store.data.first().ldkSendHashes, "Paid: $paid, pending: $pending")
-            assertEquals(emptySet(), store.data.first().ldkFailedSends, "Paid: $paid, pending: $pending")
-        }
-
+        store.addLdkSendHash("h")
         store.addLdkFailedSend("h")
-        store.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = emptySet(), live = emptySet())
-        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Not listed")
+        store.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = setOf("h"), live = setOf("h"))
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Under way as the listing began")
+        store.trimOpenAgain(isLive = true)
+        assertEquals(setOf("h"), store.data.first().ldkFailedSends, "Recorded since")
+        store.trimOpenAgain()
+        assertEquals(listOf("h"), store.data.first().ldkSendHashes)
+        assertEquals(emptySet(), store.data.first().ldkFailedSends, "Open again")
 
         store.addLdkSendHash("h")
         store.addLdkFailedSend("h")
         store.removeLdkSendHash("h")
         assertEquals(emptySet(), store.data.first().ldkFailedSends, "Removed")
     }
+
+    @Test
+    fun `a node's uncertain send listed as failed is kept until its invoice expired long ago`() = test {
+        for ((expiresAt, left) in listOf(
+            NOW - UNLISTED_SEND_SETTLE_SECS + 1 to setOf("h"),
+            NOW - UNLISTED_SEND_SETTLE_SECS to emptySet(),
+        )) {
+            val store = expiringStore()
+            store.addLdkSendHash("h", expiresAt)
+            store.addLdkUncertainSend("H")
+            store.addLdkFailedSend("h")
+            assertEquals(emptySet(), store.data.first().ldkFailedSends, "The failure can be an earlier one's")
+
+            store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
+
+            assertEquals(left.toList(), store.data.first().ldkSendHashes)
+            assertEquals(left, store.data.first().ldkUncertainSends)
+        }
+    }
+
+    @Test
+    fun `a node's send is uncertain until it is listed as open, settled or dropped`() = test {
+        val store = expiringStore()
+        store.addLdkUncertainSend("h")
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends, "It isn't kept")
+        store.addLdkSendHash("h")
+        store.addLdkUncertainSend("H")
+        store.addLdkSendHash("h")
+        store.trimOpenAgain(isLive = true)
+        store.removeLdkUncertainSend("h") { false }
+        assertEquals(setOf("h"), store.data.first().ldkUncertainSends)
+
+        val ends = mapOf<String, suspend () -> Unit>(
+            "listed" to { store.trimOpenAgain() },
+            "settled" to { store.removeLdkUncertainSend("H") },
+            "dropped" to { store.removeLdkSendHash("h") },
+        )
+        for ((name, end) in ends) {
+            store.addLdkUncertainSend("h")
+            end()
+            assertEquals(emptySet(), store.data.first().ldkUncertainSends, name)
+        }
+    }
+
+    /** A listing that shows the node's send "h" as pending. */
+    private suspend fun CacheStore.trimOpenAgain(isLive: Boolean = false) = trimLdkSendHashes(
+        paid = emptySet(),
+        failed = emptySet(),
+        listed = setOf("h"),
+        live = setOf("h"),
+        reopened = setOf("h"),
+    ) { isLive }
 
     @Test
     fun `of two invoices with one payment hash the later expiry counts`() = test {

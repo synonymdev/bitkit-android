@@ -8185,6 +8185,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment of a code that begins on a rail after its answer keeps a hardware wallet from paying`() = test {
+        val hash = lightningInvoice(HARDWARE_CODE_INVOICE, 2_000u).paymentHash.toHex()
+        val uri = openHardwareSend()
+        whenever(lightningRepo.sparkSendMark()).thenReturn(7L)
+        val begins = mapOf<String, (Boolean) -> Unit>(
+            "node" to { whenever { lightningRepo.isNodeSendOpen(hash) }.thenReturn(it) },
+            "Spark" to { whenever(lightningRepo.hasSparkSendSince(7L, hash)).thenReturn(it) },
+        )
+        for ((rail, stubBegun) in begins) {
+            null.stub()
+            stubBegun(true)
+            sut.setSendEvent(SendEvent.AddressContinue(uri))
+            advanceUntilIdle()
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, rail)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+
+            stubBegun(false)
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.AddressContinue(uri))
+                advanceUntilIdle()
+                assertEquals(SendEffect.NavigateToConfirm, awaitItem(), rail)
+            }
+            assertHardwarePays(rail)
+            assertTrue(sut.maySignHardwareSend(sut.sendUiState.value.session), rail)
+
+            stubBegun(true)
+            assertFalse(sut.maySignHardwareSend(sut.sendUiState.value.session), rail)
+            assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, rail)
+            sut.onEarlierSendRead()
+            advanceUntilIdle()
+            stubBegun(false)
+        }
+
+        begins.getValue("Spark")(true)
+        whenever(lightningRepo.earlierSend(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        sut.setSendEvent(SendEvent.AddressContinue(uri))
+        advanceUntilIdle()
+        assertEquals(EarlierSend.Pending(hash), sut.sendUiState.value.refusedByEarlierSend, "The node takes long")
+    }
+
+    @Test
     fun `a hardware wallet looks for no earlier payment of an address without an invoice`() = test {
         openHardwareSend()
         val lnurls = listOf("lnurl1dp68gurn8ghj7", "bitkit://lnurl1dp68gurn8ghj7", "bitkit://user@example.com")

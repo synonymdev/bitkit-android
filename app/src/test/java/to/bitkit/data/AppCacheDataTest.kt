@@ -55,6 +55,18 @@ class AppCacheDataTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a backup holds which of the node's sends may be out`() {
+        val backedUp = AppCacheData(ldkSendHashes = listOf("h"), ldkUncertainSends = setOf("h"))
+            .withoutDeviceOnlyFields()
+
+        val restored = json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).withoutDeviceOnlyFields()
+
+        assertEquals(listOf("h"), restored.ldkSendHashes)
+        assertEquals(setOf("h"), restored.ldkUncertainSends)
+        assertEquals(emptySet(), json.decodeFromString<AppCacheData>("{}").ldkUncertainSends)
+    }
+
+    @Test
     fun `which of the node's sends failed is kept on this phone`() {
         val stored = json.encodeToString(AppCacheData(ldkFailedSends = setOf("h")))
 

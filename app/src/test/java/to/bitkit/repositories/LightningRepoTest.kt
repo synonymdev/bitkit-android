@@ -4501,6 +4501,164 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send the node may have made without a record of it stays open whatever is told of the one before`() = test {
+        val (store, tell) = startWithKeptSends()
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        var thrown: Throwable? = null
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .doSuspendableAnswer { throw checkNotNull(thrown) }
+        for (error in listOf(LdkError(NodeException.PersistenceFailed("sent, not saved")), AppError("unknown"))) {
+            store.removeLdkSendHash("h")
+            thrown = error
+            assertTrue(sut.payInvoice("h").isFailure)
+
+            tell(nodeFailure("h"))
+            assertTrue(sut.isNodeSendOpen("h"), "Told late: $error")
+            assertTrue(repoWith(store).isNodeSendOpen("h"), "Told late, restarted: $error")
+
+            assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow(), "Listed: $error")
+            assertTrue(repoWith(store).isNodeSendOpen("h"), "Listed, restarted: $error")
+        }
+
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a send that ended before the node sent it is closed by the failure the node lists`() = test {
+        val (store) = startWithKeptSends()
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        var thrown: Throwable? = null
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .doSuspendableAnswer { throw checkNotNull(thrown) }
+        val errors = listOf(
+            LdkError(NodeException.NotRunning("stopped")),
+            AppError(ServiceError.PaymentDeadlineExpired()),
+            AppError(WalletBackupRestorePendingError()),
+        )
+        for (error in errors) {
+            thrown = error
+            assertTrue(sut.payInvoice("h").isFailure)
+            assertTrue(sut.isNodeSendOpen("h"), "Not listed: ${error.cause ?: error}")
+
+            assertNull(sut.earlierSend("h", "h").getOrThrow(), "Listed: ${error.cause ?: error}")
+            assertFalse(repoWith(store).isNodeSendOpen("h"), "Listed, restarted: ${error.cause ?: error}")
+        }
+    }
+
+    @Test
+    fun `a send the node may have made is open until a later one or a listing tells of it`() = test {
+        val (store, tell) = startWithKeptSends()
+        val failed = nodeSend("h", PaymentStatus.FAILED)
+        whenever(lightningService.sentPayment("h")).thenReturn(failed)
+        var thrown: NodeException? = null
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .doSuspendableAnswer { thrown?.let { throw LdkError(it) } ?: "h" }
+        suspend fun send(error: NodeException?) {
+            thrown = error
+            sut.payInvoice("h")
+        }
+        val ends = mapOf<String, suspend () -> Unit>(
+            "refused" to { send(NodeException.PaymentSendingFailed("refused")) },
+            "accepted" to { send(null) },
+            "listed" to {
+                whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.PENDING)))
+                assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow())
+                assertTrue(sut.isNodeSendOpen("h"), "Listed as pending")
+                whenever(lightningService.listPayments()).thenReturn(listOf(failed))
+                assertNull(sut.earlierSend("h", "h").getOrThrow())
+            },
+        )
+        for ((name, end) in ends) {
+            send(NodeException.PersistenceFailed("sent, not saved"))
+            send(NodeException.DuplicatePayment("still under way"))
+            send(NodeException.NotRunning("stopped"))
+            tell(nodeFailure("h"))
+            assertTrue(sut.isNodeSendOpen("h"), name)
+
+            end()
+
+            assertFalse(sut.isNodeSendOpen("h"), name)
+            assertFalse(repoWith(store).isNodeSendOpen("h"), "$name, restarted")
+        }
+    }
+
+    @Test
+    fun `a listing opens a failed send again only if it began after the failure`() = test {
+        val (store, tell) = startWithKeptSends()
+        val failed = nodeSend("h", PaymentStatus.FAILED)
+        val pending = nodeSend("h", PaymentStatus.PENDING)
+        var listed = CompletableDeferred<List<PaymentDetails>>()
+        whenever(lightningService.listPayments()).doSuspendableAnswer { listed.await() }
+        val refuse = CompletableDeferred<Unit>()
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            refuse.await()
+            throw LdkError(NodeException.PaymentSendingFailed("refused"))
+        }
+        whenever(lightningService.sentPayment("h")).thenReturn(failed)
+        val send = launch { sut.payInvoice("h") }
+        runCurrent()
+        val listing = launch { sut.earlierSend("other", "other") }
+        runCurrent()
+        refuse.complete(Unit)
+        send.join()
+        assertFalse(sut.isNodeSendOpen("h"), "Refused")
+        listed.complete(listOf(failed))
+        listing.join()
+        assertFalse(repoWith(store).isNodeSendOpen("h"), "Under way as the listing began")
+
+        store.addLdkSendHash("h")
+        listed = CompletableDeferred()
+        val laterListing = launch { sut.earlierSend("other", "other") }
+        runCurrent()
+        tell(nodeFailure("h"))
+        listed.complete(listOf(pending))
+        laterListing.join()
+        assertFalse(repoWith(store).isNodeSendOpen("h"), "Failed while the listing was read")
+
+        sut.earlierSend("other", "other")
+        assertTrue(repoWith(store).isNodeSendOpen("h"), "Sent again on another phone")
+    }
+
+    @Test
+    fun `a node send that begins while spark is asked is open though neither rail told of one`() = test {
+        startWithKeptSends()
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+        val answer = CompletableDeferred<EarlierSend?>()
+        whenever(sparkRepo.earlierLightningSend("h", "h")).doSuspendableAnswer { answer.await() }
+        val sent = CompletableDeferred<String>()
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            sent.await()
+        }
+        val asked = async { sut.earlierSend("h", "h") }
+        runCurrent()
+        val send = launch { sut.payInvoice("h") }
+        runCurrent()
+        answer.complete(null)
+
+        assertNull(asked.await().getOrThrow())
+        assertTrue(sut.isNodeSendOpen("h"), "Under way")
+        sent.complete("h")
+        send.join()
+        assertTrue(sut.isNodeSendOpen("h"), "Accepted")
+    }
+
+    @Test
+    fun `a spark send that begins after its answer is told by the mark read before`() = test {
+        stubSparkSendRecords()
+        recordSparkSend()
+        val mark = sut.sparkSendMark()
+        assertFalse(sut.hasSparkSendSince(mark, "h"))
+        whenever(sparkRepo.isSendInFlight("h")).thenReturn(true)
+        assertTrue(sut.hasSparkSendSince(mark, "h"), "Under way")
+        whenever(sparkRepo.isSendInFlight("h")).thenReturn(false)
+        recordSparkSend()
+        assertTrue(sut.hasSparkSendSince(mark, "h"), "Recorded")
+    }
+
+    @Test
     fun `a send that begins while the kept ones are read is open`() = test {
         for (returns in listOf(true, false)) {
             val kept = InMemoryDataStore(
@@ -5120,7 +5278,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .thenAnswer { throw AppError("Route not found") }
+            .thenAnswer { throw LdkError(NodeException.PaymentSendingFailed("Route not found")) }
 
         assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
         // The node retries and fails before anything leaves.
@@ -5286,6 +5444,7 @@ class LightningRepoTest : BaseUnitTest() {
                 listed = eq(setOf("pending", "paid", "failed")),
                 live = eq(setOf("pending")),
                 sends = argThat { isWhole && expiries == mapOf<String, Long?>("pending" to null, "paid" to null) },
+                reopened = eq(emptySet()),
                 isWalletCurrent = any(),
                 isLive = any(),
             )

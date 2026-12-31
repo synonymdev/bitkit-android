@@ -387,11 +387,30 @@ class CacheStore internal constructor(
         }
     }
 
-    /** Keeps that the node's last send of [paymentHash] failed, if [isLast] still holds inside the write. */
+    /** Keeps that the node's last send of [paymentHash] ended without telling whether it went out. */
+    suspend fun addLdkUncertainSend(paymentHash: String) {
+        val hash = paymentHash.lowercase()
+        store.updateData {
+            if (hash in it.ldkSendHashes) it.copy(ldkUncertainSends = it.ldkUncertainSends + hash) else it
+        }
+    }
+
+    /** Ends that a send of [paymentHash] is uncertain, if [isLast] still holds inside the write. */
+    suspend fun removeLdkUncertainSend(paymentHash: String, isLast: () -> Boolean = { true }) {
+        val hash = paymentHash.lowercase()
+        if (hash !in store.data.first().ldkUncertainSends) return
+        store.updateData { if (isLast()) it.copy(ldkUncertainSends = it.ldkUncertainSends - hash) else it }
+    }
+
+    /**
+     * Keeps that the node's last send of [paymentHash] failed, if [isLast] still holds inside the write. Never of an
+     * uncertain one, as the failure can be the one's before it.
+     */
     suspend fun addLdkFailedSend(paymentHash: String, isLast: () -> Boolean = { true }) {
         val hash = paymentHash.lowercase()
         store.updateData {
-            if (hash in it.ldkSendHashes && isLast()) it.copy(ldkFailedSends = it.ldkFailedSends + hash) else it
+            val canFail = hash in it.ldkSendHashes && hash !in it.ldkUncertainSends
+            if (canFail && isLast()) it.copy(ldkFailedSends = it.ldkFailedSends + hash) else it
         }
     }
 
@@ -472,6 +491,9 @@ class CacheStore internal constructor(
      * invoice's expiry isn't known stays, as does one that may be pending ([live], or [isLive] inside the write, as
      * for one recorded since the listing). Writes nothing unless [isWalletCurrent], as [seedLdkSendHashes] does.
      *
+     * One that is uncertain is kept as if it weren't shown, as the failure can be the one's before it. The [reopened]
+     * ones, shown as pending or paid since they were kept as failed or uncertain, are neither anymore.
+     *
      * The listing's [sends] that aren't kept are kept first, in the same write. The kept ones are complete as of then,
      * [AppCacheData.ldkSendHashesCompleteAt], unless [sends] aren't whole and they weren't complete before.
      */
@@ -481,6 +503,7 @@ class CacheStore internal constructor(
         listed: Set<String>,
         live: Set<String>,
         sends: ListedLdkSends? = null,
+        reopened: Set<String> = emptySet(),
         isWalletCurrent: () -> Boolean = { true },
         isLive: (String) -> Boolean = { false },
     ) {
@@ -490,14 +513,16 @@ class CacheStore internal constructor(
             val hashes = (shown.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
             val listedExpiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap()
             val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
+            val open = reopened.filterNot(isLive).toSet()
+            val uncertain = data.ldkUncertainSends - open
             val (kept, expiries) =
-                withoutSettled(hashes.toList(), data.ldkSendExpiries.withLater(listedExpiries), listing)
+                withoutSettled(hashes.toList(), data.ldkSendExpiries.withLater(listedExpiries), listing, uncertain)
             val completeAt = data.ldkSendHashesCompleteAt
             data.copy(
                 ldkSendHashes = kept,
                 ldkSendExpiries = expiries,
-                // One listed as pending or paid was sent again, maybe on another phone
-                ldkFailedSends = data.ldkFailedSends intersect kept.toSet() - listing.live - listing.paid,
+                ldkUncertainSends = uncertain intersect kept.toSet(),
+                ldkFailedSends = data.ldkFailedSends intersect kept.toSet() - open,
                 ldkSendHashesCompleteAt = when {
                     sends == null -> completeAt
                     else -> sends.listedAt.takeIf { sends.isWhole || completeAt != null }
@@ -528,15 +553,16 @@ class CacheStore internal constructor(
         hashes: List<String>,
         expiries: Map<String, Long>,
         listing: SendListing,
+        uncertain: Set<String> = emptySet(),
     ): Pair<List<String>, Map<String, Long>> {
         val now = clock.now().epochSeconds
 
         // Compared against now minus the window, as an invoice that never expires is kept at Long.MAX_VALUE.
         fun isExpired(hash: String, settleSecs: Long = 0) = expiries[hash]?.let { it <= now - settleSecs } == true
         fun isSettled(hash: String) = hash !in listing.live && (
-            hash in listing.failed ||
+            hash in listing.failed && hash !in uncertain ||
                 hash in listing.paid && isExpired(hash) ||
-                hash !in listing.listed && isExpired(hash, UNLISTED_SEND_SETTLE_SECS)
+                (hash !in listing.listed || hash in uncertain) && isExpired(hash, UNLISTED_SEND_SETTLE_SECS)
             )
         val kept = hashes.filterNot(::isSettled)
         val keptSet = kept.toSet()
@@ -555,6 +581,7 @@ class CacheStore internal constructor(
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash,
                 ldkSendExpiries = it.ldkSendExpiries - hash,
+                ldkUncertainSends = it.ldkUncertainSends - hash,
                 ldkFailedSends = it.ldkFailedSends - hash,
             )
         }
@@ -672,6 +699,12 @@ data class AppCacheData(
     val ldkSendHashes: List<String> = listOf(),
     /** Invoice expiry in epoch seconds of the [ldkSendHashes] that know it. */
     val ldkSendExpiries: Map<String, Long> = mapOf(),
+    /**
+     * The [ldkSendHashes] whose last send ended in an error that leaves open whether it went out. The node can still
+     * show the failure of the one before it then, so one listed as pending or paid or a later send ends this. The
+     * backup holds them too, as an outdated one only keeps a send open.
+     */
+    val ldkUncertainSends: Set<String> = setOf(),
     /**
      * Set once the node's own list has filled [ldkSendHashes], as node sends made before hashes were kept carry none
      * there. Until then an unlistable node holds every Spark send.
