@@ -127,6 +127,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -9051,6 +9052,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
         verify(lightningRepo, never()).awaitNodeId()
+        verify(lightningRepo, never()).hasEarlierSend(any(), any())
     }
 
     @Test
@@ -9542,6 +9544,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee tapped while the switch to savings looks for an earlier send opens no speed picker`() = test {
+        showUnifiedReview("lnbcrt1feewhilelooking")
+        val answer = CompletableDeferred<Result<Boolean>>()
+        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            runCurrent()
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            runCurrent()
+            answer.complete(Result.success(false))
+            advanceUntilIdle()
+
+            expectNoEvents()
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        }
+    }
+
+    @Test
     fun `a fee tapped as its code turns out to be sent before opens no speed picker`() = test {
         showUnifiedReview("lnbcrt1feeafterswitch")
         whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.success(true))
@@ -9672,6 +9693,260 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a unified code Lightning can pay again goes to QuickPay only if it wasn't sent before`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (earlier in EarlierLightningSend.entries + null) {
+            val bolt11 = "lnbcrt1payableagain$earlier"
+            val uri = stubCodeWithTwoAmounts(bolt11)
+            earlier.stub(bolt11)
+
+            sut.onScannerSheetResult(uri)
+            advanceUntilIdle()
+
+            if (earlier != null) {
+                assertOffersOnlyLightning(bolt11, "$earlier")
+            } else {
+                assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a unified code Lightning can pay is reviewed with savings while nobody can tell of an earlier send`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.hasEarlierSend(any(), any())).thenReturn(Result.failure(AppError("unknown")))
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(stubCodeWithTwoAmounts("lnbcrt1payableunknown"))
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertTrue(sut.sendUiState.value.canSwitchFundingSource)
+    }
+
+    @Test
+    fun `an invoice that expires while an earlier send is looked for leaves the address of its code to pay`() = test {
+        val bolt11 = "lnbcrt1expiresmeanwhile"
+        val uri = stubCodeWithTwoAmounts(bolt11)
+        val invoice = spy(lightningInvoice(bolt11, 2_000u))
+        var isExpired = false
+        whenever(invoice.isExpired).thenAnswer { isExpired }
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer {
+            isExpired = true
+            Result.success(false)
+        }
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(uri)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(3_000uL, sut.sendUiState.value.amount)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
+    fun `an earlier send of a unified code is looked for once while the node is stopped`() = test {
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)),
+        )
+        sut = createViewModel()
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(stubCodeWithTwoAmounts("lnbcrt1stoppedlook"))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        verify(lightningRepo, times(1)).hasEarlierSend(any(), any())
+    }
+
+    @Test
+    fun `a speed picked for a unified code pays what its address asks for`() = test {
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.success(141uL))
+        sut.setIsAuthenticated(true)
+        for (speed in listOf(TransactionSpeed.Fast, TransactionSpeed.Custom(4u))) {
+            for (savings in listOf(100_000uL, 2_500uL)) {
+                val case = "$speed with $savings"
+                val uri = stubCodeWithTwoAmounts("lnbcrt1speedamount${speed.serialized()}$savings")
+                balanceState.value = BalanceState(maxSendOnchainSats = savings, maxSendLightningSats = 100_000u)
+                sut.onScannerSheetResult(uri)
+                advanceUntilIdle()
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                sut.setSendEvent(SendEvent.SpeedAndFee)
+                advanceUntilIdle()
+                assertEquals(141L, sut.sendUiState.value.onchainFeeUi.estimates[FeeRate.FAST], case)
+
+                sut.onSelectSpeed(speed)
+                advanceUntilIdle()
+
+                assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, case)
+                assertEquals(3_000uL, sut.sendUiState.value.amount, case)
+                assertEquals(savings >= 3_000uL, sut.sendUiState.value.isAmountInputValid, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+        verify(lightningRepo, never())
+            .calculateTotalFee(eq(2_000uL), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `an expired invoice is offered in neither menu once its code is paid from another balance`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        val moves = mapOf(
+            "savings" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings)) },
+            "hardware" to {
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+            },
+            "speed" to { sut.onSelectSpeed(TransactionSpeed.Fast) },
+        )
+        for ((name, move) in moves) {
+            for (isExpired in listOf(true, false)) {
+                val case = "$name, expired: $isExpired"
+                showUnifiedReview("lnbcrt1expiredleft")
+                val invoice = lightningInvoice("lnbcrt1expiredleft", 2_000u).copy(isExpired = isExpired)
+                setSendState(sut.sendUiState.value.copy(decodedInvoice = invoice))
+
+                move()
+                advanceUntilIdle()
+
+                val state = sut.sendUiState.value
+                assertEquals(SendMethod.ONCHAIN, state.payMethod, case)
+                assertEquals("bcrt1qtest", state.address, case)
+                val spending = state.fundingOptions.single { it.source == SendFundingSource.Spending }
+                assertEquals(!isExpired, spending.enabled, case)
+                assertEquals(!isExpired && name != "hardware", state.canSwitchWallet, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    @Test
+    fun `an amount entered for an amountless invoice comes back with spending also after savings failed`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        sut.setIsAuthenticated(true)
+        val leaves = mapOf(
+            "savings" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings)) },
+            "hardware" to {
+                sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+            },
+            "speed" to { sut.onSelectSpeed(TransactionSpeed.Fast) },
+        )
+        val returns = mapOf(
+            "spending" to { sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending)) },
+            "instant" to { sut.switchToLightning() },
+        )
+        for ((leave, leaveSpending) in leaves) {
+            for ((back, returnToSpending) in returns) {
+                val case = "$leave, $back"
+                val bolt11 = "lnbcrt1entered$leave$back"
+                val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+                stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = null)
+                whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, 0u)))
+                balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+                sut.onScannerSheetResult(uri)
+                advanceUntilIdle()
+                sut.setSendEvent(SendEvent.AmountChange(2_000u))
+                sut.setSendEvent(SendEvent.AmountContinue)
+                advanceUntilIdle()
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                    .thenReturn(Result.failure(AppError("offline")))
+                whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+                    .thenReturn(Result.failure(AppError("offline")))
+
+                leaveSpending()
+                advanceUntilIdle()
+                assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, case)
+                assertEquals(20_000uL, sut.sendUiState.value.amount, case)
+                returnToSpending()
+                advanceUntilIdle()
+
+                assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod, case)
+                assertEquals(2_000uL, sut.sendUiState.value.amount, case)
+                assertTrue(sut.sendUiState.value.isAmountInputValid, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    @Test
+    fun `a unified code offers its fees if each balance covers what it would pay itself`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        whenever(context.getString(R.string.other__pay_insufficient_savings_amount_description)).thenReturn("{amount}")
+        whenever(formatMoneyValue(500uL)).thenReturn("500")
+        sut.setIsAuthenticated(true)
+        suspend fun scan(invoiceSats: ULong, savings: ULong, spending: ULong): String {
+            sut.hideSheet()
+            advanceUntilIdle()
+            val uri = stubCodeWithTwoAmounts("lnbcrt1covers$invoiceSats$savings", invoiceSats)
+            balanceState.value = BalanceState(maxSendOnchainSats = savings, maxSendLightningSats = spending)
+            whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                .thenReturn(Result.success(savings))
+            sut.onScannerSheetResult(uri)
+            advanceUntilIdle()
+            assertEquals(invoiceSats, sut.sendUiState.value.amount)
+            return "invoice $invoiceSats, savings $savings, spending $spending"
+        }
+        suspend fun select(source: SendFundingSource) {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(source))
+            advanceUntilIdle()
+        }
+
+        val savingsLacks = scan(invoiceSats = 2_000u, savings = 2_500u, spending = 100_000u)
+        assertFalse(sut.sendUiState.value.canSwitchWallet, savingsLacks)
+        select(SendFundingSource.Savings)
+        assertFalse(sut.sendUiState.value.isAmountInputValid, savingsLacks)
+        select(SendFundingSource.Hardware(HARDWARE_WALLET_ID))
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId, savingsLacks)
+        assertEquals(3_000uL, sut.sendUiState.value.amount, savingsLacks)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, savingsLacks)
+
+        val savingsCovers = scan(invoiceSats = 5_000u, savings = 4_000u, spending = 100_000u)
+        assertTrue(sut.sendUiState.value.canSwitchWallet, savingsCovers)
+
+        val spendingCovers = scan(invoiceSats = 2_000u, savings = 100_000u, spending = 2_500u)
+        select(SendFundingSource.Savings)
+        assertTrue(sut.sendUiState.value.canSwitchWallet, spendingCovers)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, spendingCovers)
+    }
+
+    /** A code whose address asks for 3,000 sats and whose invoice asks for [invoiceSats]. */
+    private suspend fun stubCodeWithTwoAmounts(bolt11: String, invoiceSats: ULong = 2_000u): String {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(lightningInvoice(bolt11, invoiceSats)))
+        return uri
     }
 
     @Test
@@ -23442,14 +23717,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `the speed picker asked for behind a slow event never opens over another screen`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         for (isLeft in listOf(false, true)) {
-            val composed = holdSendEvents()
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            advanceUntilIdle()
+            val maximum = CompletableDeferred<Result<ULong>>()
+            whenever { lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull()) }
+                .doSuspendableAnswer { maximum.await() }
             sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.CoinSelectionContinue(emptyList()))
+                runCurrent()
                 sut.setSendEvent(SendEvent.SpeedAndFee)
                 if (isLeft) sut.endFundingSourceWait()
-                composed.complete(Unit)
+                maximum.complete(Result.success(99_000uL))
                 advanceUntilIdle()
 
+                assertEquals(SendEffect.NavigateToConfirm, awaitItem())
                 if (!isLeft) assertEquals(SendEffect.NavigateToFee, awaitItem())
                 expectNoEvents()
             }
