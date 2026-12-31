@@ -276,6 +276,12 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         it.copy(heldRequests = others + HeldPaymentRequest(requestId, known.firstOrNull()?.txid, isUnmarked = true))
     }
 
+    /** Takes back [noteUnmarkedRequest]. The payment an allowance held the request for stays noted. */
+    suspend fun forgetUnmarkedRequest(requestId: PaykitPaymentRequestId) = cacheStore.update { data ->
+        val held = data.heldRequests.map { if (it.requestId == requestId) it.copy(isUnmarked = false) else it }
+        data.copy(heldRequests = held.filter { it.isUnmarked || it.txid != null })
+    }
+
     /** Whether [requestId] was left to the user while Paykit could not mark it. */
     suspend fun isUnmarkedRequest(requestId: PaykitPaymentRequestId): Boolean =
         cacheStore.data.first().heldRequests.any { it.requestId == requestId && it.isUnmarked }

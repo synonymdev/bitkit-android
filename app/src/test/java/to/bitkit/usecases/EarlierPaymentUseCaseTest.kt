@@ -107,6 +107,7 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
         whenever { authorizeSendAgain(any()) }.thenReturn(Result.success(null))
         whenever { proofRepo.requestOfOnchainPayment(any()) }.thenReturn(Result.success(null))
         whenever { allowanceRepo.markManualOnly(any()) }.thenReturn(Result.success(Unit))
+        whenever { openPayments.isUnmarkedRequest(any()) }.thenReturn(false)
         whenever { lightningRepo.rebroadcastOnchain(any(), any()) }.doSuspendableAnswer { call ->
             runCatching {
                 call.getArgument<suspend () -> Unit>(1)()
@@ -252,6 +253,28 @@ class EarlierPaymentUseCaseTest : BaseUnitTest() {
             assertSame(failure, sut.sendAgain(question, new()).exceptionOrNull())
         }
         verify(lightningRepo, never()).rebroadcastOnchain(any(), any())
+    }
+
+    @Test
+    fun `a note goes again when nothing is sent, unless it was there before`() = test {
+        activity()
+        open()
+        val question = requireNotNull(sut.questionBefore(new()))
+        sut.sendAgain(question, new()).getOrThrow()
+        verify(openPayments, never()).forgetUnmarkedRequest(any())
+
+        whenever(allowanceRepo.markManualOnly(any())).thenReturn(Result.failure(IllegalStateException("disk")))
+        whenever(openPayments.isUnmarkedRequest(any())).thenReturn(true)
+        assertTrue(sut.sendAgain(question, new()).isFailure)
+        whenever(openPayments.isUnmarkedRequest(any())).doSuspendableAnswer { error("unreadable") }
+        assertTrue(sut.sendAgain(question, new()).isFailure)
+        // Paid by hand all the same
+        whenever(openPayments.isUnmarkedRequest(any())).thenReturn(false)
+        sut.onPayAnyway(question, new())
+        verify(openPayments, never()).forgetUnmarkedRequest(any())
+
+        assertTrue(sut.sendAgain(question, new()).isFailure)
+        verify(openPayments).forgetUnmarkedRequest(REQUEST_ID)
     }
 
     @Test

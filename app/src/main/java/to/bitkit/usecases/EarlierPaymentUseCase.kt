@@ -5,6 +5,8 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.runSuspendCatching
@@ -292,15 +294,26 @@ class EarlierPaymentUseCase @Inject constructor(
 
     /**
      * Sends the earlier payment again in the place of [new], after the user approved it. The request of [new] is left
-     * to the user for good first: when that fails, or a payment of the request runs or is done, nothing is sent.
+     * to the user for good first: when that fails, or a payment of the request runs or is done, nothing is sent, and
+     * the request is not left to the user by this either.
      */
     suspend fun sendAgain(question: EarlierPaymentQuestion, new: NewPayment): Result<OnchainRebroadcastOutcome> {
         new.request?.let { request ->
-            paykitAllowanceRepo.markManualOnly(request).onFailure { return Result.failure(it) }
+            // One that cannot be read counts as noted: it is not ours to take back
+            val wasNoted = runSuspendCatching { openPayments.isUnmarkedRequest(request.id) }.getOrDefault(true)
+            paykitAllowanceRepo.markManualOnly(request).onFailure {
+                if (!wasNoted) forgetUnmarked(request)
+                return Result.failure(it)
+            }
         }
         return lightningRepo.rebroadcastOnchain(question.txid) {
             authorizeSendAgain(closedPayment(question)).getOrThrow()
         }
+    }
+
+    private suspend fun forgetUnmarked(request: PaykitPaymentRequest) = withContext(NonCancellable) {
+        runSuspendCatching { openPayments.forgetUnmarkedRequest(request.id) }
+            .onFailure { Logger.warn("Failed to take back the note of a request: ${redacted(it)}", context = TAG) }
     }
 
     /**

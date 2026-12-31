@@ -676,6 +676,14 @@ class OnchainOpenPaymentsRepoTest : BaseUnitTest() {
         assertFalse(sut.isUnmarkedRequest(REQUEST))
         assertEquals("aa", sut.heldRequestTxid(period))
 
+        sut.forgetUnmarkedRequest(period)
+        assertFalse(sut.isUnmarkedRequest(period))
+        assertEquals("aa", sut.heldRequestTxid(period))
+        sut.noteUnmarkedRequest(REQUEST)
+        sut.forgetUnmarkedRequest(REQUEST)
+        assertEquals(listOf(period), cache.data.first().heldRequests.map { it.requestId })
+        sut.noteUnmarkedRequest(period)
+
         // It is being paid
         sut.keepHeldRequests(setOf(REQUEST), ended = emptySet())
         assertTrue(sut.isUnmarkedRequest(period))
