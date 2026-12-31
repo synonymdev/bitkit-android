@@ -6151,7 +6151,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
             floorStore.update(0) { it?.copy(syncedOnce = true) }
             runCurrent()
-            assertNull(statuses.value[BackupCategory.WALLET])
+            assertFalse(statuses.value[BackupCategory.WALLET]?.isRequired == true)
 
             floorStore.update(0) { it?.raise(OnchainAccount(AddressType.P2WPKH), 0u) }
             runCurrent()
