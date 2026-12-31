@@ -1989,7 +1989,6 @@
     <string name="subscriptions__phone_paused_use">استخدام هذا الهاتف</string>
     <string name="subscriptions__review_and_subscribe">المراجعة والاشتراك</string>
     <string name="subscriptions__subscription">الاشتراك</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">اسحب للاشتراك والدفع</string>
     <string name="wallet__activity_details_unavailable">تفاصيل المعاملة غير متاحة.</string>
     <string name="wallet__activity_pending_nav_title">الدفعة معلقة</string>
     <string name="wallet__balance_hidden_message">اسحب رصيد محفظتك لإظهاره مرة أخرى.</string>

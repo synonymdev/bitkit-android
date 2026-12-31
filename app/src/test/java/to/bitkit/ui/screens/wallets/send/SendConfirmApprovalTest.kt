@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -152,6 +153,16 @@ class SendConfirmApprovalTest {
         }
         composeRule.waitUntil { events.any { it is SendEvent.SwipeToPay } }
         composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a first payment with its own review asks for the payment alone, as the user has subscribed`() {
+        shown = reviewed.copy(isInitialSubscriptionPayment = true)
+
+        renderSend()
+
+        composeRule.onNodeWithText("Subscription").assertExists()
+        composeRule.onNodeWithText("Swipe To Pay").assertExists()
     }
 
     @Test

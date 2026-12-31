@@ -1984,7 +1984,6 @@
     <string name="subscriptions__phone_paused_use">Usar este telefone</string>
     <string name="subscriptions__review_and_subscribe">Rever e subscrever</string>
     <string name="subscriptions__subscription">Subscrição</string>
-    <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para subscrever e pagar</string>
     <string name="wallet__activity_details_unavailable">Detalhes da transação indisponíveis.</string>
     <string name="wallet__activity_pending_nav_title">Pagamento pendente</string>
     <string name="wallet__balance_hidden_message">Deslize o saldo da carteira para o voltar a mostrar.</string>

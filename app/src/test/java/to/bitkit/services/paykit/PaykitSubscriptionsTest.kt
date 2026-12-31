@@ -12,6 +12,7 @@ import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.StoppedBy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -288,6 +289,21 @@ class PaykitSubscriptionsTest {
         assertEquals(listOf(PaykitIncomingRequest.Status.PAYABLE), ended.duePayments().map { it.status })
         assertTrue(cancelled.duePayments().isEmpty())
         assertEquals(listOf(PaykitIncomingRequest.Status.HELD), held.duePayments().map { it.status })
+    }
+
+    @Test
+    fun `a cancel is unrecorded only until Paykit names who canceled the subscription`() = withDays {
+        val now = START.toLong()
+        fun isUnrecorded(status: RecurringRequestStatus, stoppedBy: StoppedBy? = null) =
+            incoming(status, emptyList(), now, stoppedBy = stoppedBy).toSubscription()?.isCancelUnrecorded
+
+        assertEquals(true, isUnrecorded(RecurringRequestStatus.CANCELLED))
+        for (stoppedBy in StoppedBy.entries) {
+            assertEquals(false, isUnrecorded(RecurringRequestStatus.CANCELLED, stoppedBy), "$stoppedBy")
+        }
+        for (status in listOf(RecurringRequestStatus.SUBSCRIBED, RecurringRequestStatus.REJECTED)) {
+            assertEquals(false, isUnrecorded(status), "$status")
+        }
     }
 
     @Test
@@ -672,6 +688,7 @@ class PaykitSubscriptionsTest {
         mayBePaid: List<BillingPeriod> = emptyList(),
         beingPaid: List<BillingPeriod> = emptyList(),
         isDivergent: Boolean = false,
+        stoppedBy: StoppedBy? = null,
     ) =
         PaykitIncomingRequest.from(
             RecurringRequest(
@@ -689,7 +706,7 @@ class PaykitSubscriptionsTest {
                 metadataJson = null,
                 status = status,
                 stopReason = null,
-                stoppedBy = null,
+                stoppedBy = stoppedBy,
                 held = null,
                 manualOnly = true,
                 divergent = isDivergent,
