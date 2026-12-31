@@ -6077,7 +6077,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
         val bolt11 = "lnbcrt1maxspark"
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 40_000uL }
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<Long>(0).toULong() <= 40_000uL }
         val quote = CompletableDeferred<Result<ULong>>()
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
@@ -6111,7 +6111,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
         val bolt11 = "lnbcrt1maxaccepted"
         balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
-        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<ULong>(0) <= 195_000uL }
+        whenever(lightningRepo.canSend(any())).thenAnswer { it.getArgument<Long>(0).toULong() <= 195_000uL }
         whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
         setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
         sut.setSendEvent(SendEvent.AmountChange(194_999u))
@@ -17952,6 +17952,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private suspend fun TestScope.routerNone(maxSendLightningSats: ULong) {
         val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
         balanceState.value = BalanceState(maxSendLightningSats = maxSendLightningSats)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
         setSendState(
