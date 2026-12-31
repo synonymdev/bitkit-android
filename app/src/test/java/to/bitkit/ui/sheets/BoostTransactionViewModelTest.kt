@@ -105,7 +105,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
 
     private val time = TestTimeSource()
     private val made = mutableListOf<Made>()
-    private var feeAt: (ULong) -> ULong = { totalFee }
+    private var feeAt: (ULong) -> ULong? = { totalFee }
     private var amountAt: (ULong) -> ULong = { testValue }
     private var refusal: (ULong) -> Throwable? = { null }
     private var beforePrepared: suspend () -> Unit = {}
@@ -1084,6 +1084,21 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         assertFalse(sheet.isFeeReady)
         assertEquals("half", sheet.note)
         sut.onConfirmBoost()
+        verify(lightningRepo, never()).sendBoost(any(), any(), any())
+    }
+
+    @Test
+    fun `a transaction that names no fee is released and cannot be swiped`() = runTest {
+        for (fee in listOf(null, 0uL)) {
+            feeAt = { fee }
+            sut.boostTransactionEffect.test {
+                openSheet()
+                assertEquals(BoostTransactionEffects.OnBoostFailed, awaitItem().effect)
+            }
+            assertTrue(made.last().isReleased)
+            assertFalse(sheet.isFeeReady)
+            sut.onConfirmBoost()
+        }
         verify(lightningRepo, never()).sendBoost(any(), any(), any())
     }
 

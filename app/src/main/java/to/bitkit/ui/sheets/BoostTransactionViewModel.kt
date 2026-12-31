@@ -42,6 +42,7 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.RbfBoostRepo
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
 import javax.inject.Inject
@@ -337,7 +338,12 @@ class BoostTransactionViewModel @Inject constructor(
             }
             made.fold(
                 onSuccess = { send ->
-                    val current = Prepared(send, rate, timeSource.markNow())
+                    val feeSats = send.receipt.miningFeeSats?.takeIf { it > 0uL }
+                    if (feeSats == null) {
+                        send.releaseAndWait()
+                        return@withContext Outcome.Refused(BoostFeeUnknownError())
+                    }
+                    val current = Prepared(send, rate, feeSats, timeSource.markNow())
                     prepared = current
                     Outcome.Ready(current, note)
                 },
@@ -586,10 +592,13 @@ class BoostTransactionViewModel @Inject constructor(
         }
     }
 
-    /** [send] at [rate], with the time it was made. */
-    private class Prepared(val send: PreparedOnchainSend, val rate: ULong, private val madeAt: TimeMark) {
-        val feeSats: ULong = send.receipt.miningFeeSats ?: 0uL
-
+    /** [send] at [rate], which pays [feeSats], with the time it was made. */
+    private class Prepared(
+        val send: PreparedOnchainSend,
+        val rate: ULong,
+        val feeSats: ULong,
+        private val madeAt: TimeMark,
+    ) {
         fun isUsable() = send.isUsable && madeAt.elapsedNow() < PREPARED_LIFETIME
 
         fun isWithin(shown: Prepared) =
@@ -607,6 +616,9 @@ class BoostTransactionViewModel @Inject constructor(
         internal val walletGeneration: Long?,
     )
 }
+
+/** A prepared boost does not tell its fee, so there is nothing to show and nothing is sent. */
+class BoostFeeUnknownError : AppError("The prepared boost names no fee")
 
 sealed interface BoostTransactionEffects {
     data object OnBoostSuccess : BoostTransactionEffects
