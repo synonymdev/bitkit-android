@@ -8116,16 +8116,20 @@ class AppViewModel @Inject constructor(
                 session,
             )
 
-            SendMethod.LIGHTNING -> proceedWithLightningPayment(
-                send,
-                paymentTerms,
-                incomingPaymentRequest,
-                preparedPaymentProofRequest,
-                contactPaymentContext,
-                amount,
-                allowanceAttemptId,
-                session,
-            )
+            SendMethod.LIGHTNING -> try {
+                proceedWithLightningPayment(
+                    send,
+                    paymentTerms,
+                    incomingPaymentRequest,
+                    preparedPaymentProofRequest,
+                    contactPaymentContext,
+                    amount,
+                    allowanceAttemptId,
+                    session,
+                )
+            } finally {
+                allowanceAttemptId?.let { paykitAllowanceRepo.releaseManualLightningPayment(it) }
+            }
         }
     }
 
@@ -8213,7 +8217,10 @@ class AppViewModel @Inject constructor(
 
     private fun finishManualAllowancePayment(attemptId: String?, succeeded: Boolean?, transactionId: String? = null) {
         if (attemptId == null) return
-        viewModelScope.launch { paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId) }
+        // Also when the app is closed in the middle of the send: else the attempt stays open until the next start
+        viewModelScope.launch(NonCancellable) {
+            paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId)
+        }
     }
 
     private fun keepLnurlInvoice(invoice: LightningInvoice, session: Long) = _sendUiState.update {

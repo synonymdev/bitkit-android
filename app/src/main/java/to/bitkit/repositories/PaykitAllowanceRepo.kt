@@ -784,6 +784,9 @@ class PaykitAllowanceRepo @Inject constructor(
     suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String): Boolean =
         executor.manualLightningPaymentSent(attemptId, paymentHash)
 
+    /** See [PaykitAllowanceExecutor.releaseManualLightningPayment]. */
+    fun releaseManualLightningPayment(attemptId: String) = executor.releaseManualLightningPayment(attemptId)
+
     suspend fun manualLightningPaymentRefused(attemptId: String) = executor.manualLightningPaymentRefused(attemptId)
 
     /** See [PaykitAllowanceExecutor.markManualOnly]. */

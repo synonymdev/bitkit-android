@@ -19196,6 +19196,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
         verify(paykitAllowanceRepo).finishManualPayment("ended-attempt", false, null)
+        verify(paykitAllowanceRepo).releaseManualLightningPayment("ended-attempt")
         verify(paykitPaymentProofRepo).failLightningPayment(paymentHash, request.id)
     }
 

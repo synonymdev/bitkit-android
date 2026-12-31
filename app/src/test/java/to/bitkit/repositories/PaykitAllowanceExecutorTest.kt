@@ -29,6 +29,8 @@ import com.synonym.paykit.PaymentRequestScope
 import com.synonym.paykit.PrivateStreamIntakeReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -2212,6 +2214,70 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         assertIs<PaykitAllowanceError.AttemptEnded>(result.exceptionOrNull())
         assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+    }
+
+    @Test
+    fun `a manual payment cancelled while it begins is released`() = test {
+        sut.activate(identity)
+        val reached = CompletableDeferred<Unit>()
+        whenever(sdk.beginPaymentExecution(any(), any())).doSuspendableAnswer {
+            reached.complete(Unit)
+            awaitCancellation()
+        }
+        val payment = launch { sut.beginManualPayment(fixtures.paymentRequest(), fixtures.onchainIdentifier) }
+        reached.await()
+
+        payment.cancelAndJoin()
+
+        assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+        // Not live any more: a ledger that did not hear of it is told again
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(MANUAL_ATTEMPT_ID, PaymentExecutionStatus.SUBMITTED)),
+        )
+        recordedOutcomes.clear()
+        sut.recover(identity)
+        assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
+    }
+
+    @Test
+    fun `recovery settles a handed over manual lightning payment whose event never came`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier).getOrThrow(),
+        )
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        // Spark does not list it yet
+        sut.recover(identity)
+        assertEquals(emptyList(), recordedOutcomes.filter { it.outcome == PaymentOutcome.FAILED })
+
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
+        sut.recover(identity)
+        assertEquals(PaymentOutcomeReport(attemptId, PaymentOutcome.SUCCEEDED), recordedOutcomes.last())
+    }
+
+    @Test
+    fun `a handed over manual lightning payment whose send was not saved stays open`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        failSave = { true }
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        failSave = { false }
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), recordedOutcomes)
     }
 
     @Test
