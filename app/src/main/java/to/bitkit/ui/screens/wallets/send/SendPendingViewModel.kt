@@ -209,6 +209,7 @@ class SendPendingViewModel @Inject constructor(
                             it.copy(
                                 recoveredTxid = current.txid.takeUnless { current.isTransfer },
                                 recoveredTransfer = current.takeIf { current.isTransfer },
+                                amount = current.paidSats.toLong(),
                                 currentTxid = current.txid,
                                 recoveryAttempt = null,
                                 recoveryError = null,
@@ -281,6 +282,7 @@ class SendPendingViewModel @Inject constructor(
                         it.copy(
                             recoveredTxid = completed?.txid.takeUnless { original.isTransfer },
                             recoveredTransfer = completed?.takeIf { original.isTransfer },
+                            amount = completed?.paidSats?.toLong() ?: it.amount,
                             recoveryAttempt = if (completed != null) null else it.recoveryAttempt,
                             recoveryError = refusedFor,
                             coreRefusal = refusedFor?.let { reason -> OnchainError.Refused(reason).refusalOnRetry() },
@@ -564,14 +566,15 @@ data class SendPendingUiState(
     /**
      * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every
      * transaction of the payment, and at least what the wallet named. A payment of everything has no coins left for a
-     * higher fee, so it starts from its own rate. One that was dropped is sent again as it is, at the rate it has.
+     * higher fee, so it starts from its own rate until a later version, which pays less, went out at a higher one. One
+     * that was dropped is sent again as it is, at the rate it has.
      */
     val retryFeeRate: ULong?
         get() {
             val attempt = recoveryAttempt ?: return null
             val own = attempt.feeRateSatsPerVByte
             val highest = maxOf(own, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL, sentFeeRate)
-            val next = droppedFeeRate ?: if (attempt.isMaxAmount) own else highest + 1uL
+            val next = droppedFeeRate ?: if (attempt.isMaxAmount && highest == own) own else highest + 1uL
             return maxOf(next, namedFeeRate).coerceAtMost(OnchainRecoveryFeeRate.maximum)
         }
 

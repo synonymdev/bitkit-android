@@ -124,6 +124,8 @@ data class OnchainPreparedReceipt(
     val amountSats: ULong,
     val feeRateSatsPerVByte: ULong? = null,
     val miningFeeSats: ULong? = null,
+    /** On a retry that pays another amount than the newest version of the payment: what that one pays. */
+    val insteadOfSats: ULong? = null,
 )
 
 /**

@@ -1035,6 +1035,7 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit nie mógł zsynchronizować się z siecią. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Przelewy na saldo wydatków nie są już dostępne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tego przelewu do Twojego portfela, aby pierwotny przelew nigdy nie został potwierdzony. Wiąże się to z opłatą sieciową.</string>
     <string name="wallet__send_retry_not_sent">Ta próba nie została wysłana. Pierwsza płatność może jeszcze dojść do skutku. Sprawdź ponownie, zanim zapłacisz w inny sposób.</string>
+    <string name="wallet__send_retry_smaller_amount">Przy tej opłacie odbiorca otrzyma {amount} zamiast {previous}.</string>
     <string name="wallet__send_to">Do</string>
     <string name="wallet__send_unknown_prompt_text">Wysłano {amount} do {recipient}, a Bitkit jeszcze nie wie, czy płatność dotarła do sieci. Poczekaj na nią, zamiast płacić drugi raz.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Wysłano wcześniejszą płatność do {recipient}, a Bitkit jeszcze nie wie, czy dotarła do sieci. Poczekaj na nią, zamiast płacić drugi raz.</string>
@@ -1090,6 +1091,8 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Wysłano wcześniejszą płatność do {recipient}, a sieć już jej nie ma. Nadal może dojść do skutku. Ta płatność użyje tych samych monet, więc tylko jedna z nich może dojść do skutku.</string>
     <string name="wallet__send_retry_address_dropped">Sieć porzuciła wcześniejszą płatność na ten adres. Najpierw wyślij ponownie tamtą.</string>
     <string name="wallet__send_retry_address_unsettled">Wcześniejsza płatność na ten adres nie jest jeszcze rozliczona. Spróbuj ponownie za kilka minut.</string>
+    <string name="wallet__send_retry_amount_fixed">Ta płatność wysłała wszystkie swoje monety, a jej kwota jest stała. Opłatę będzie można podnieść, gdy będziesz mieć inne potwierdzone monety.</string>
+    <string name="wallet__send_retry_checking">Bitkit nadal sprawdza tę płatność. Spróbuj innej opłaty za kilka minut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit nie może zmienić opłaty tej płatności. Wyślij ją ponownie z tą samą opłatą lub poczekaj na potwierdzenie.</string>
     <string name="wallet__send_retry_fee_minimum">Ta ponowna próba wymaga co najmniej {rate} sat/vB. Pierwsza płatność nadal może dojść do skutku.</string>
     <string name="wallet__send_error_tx_failed">Transakcja nie powiodła się</string>

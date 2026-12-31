@@ -2306,7 +2306,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         sut.onAppBackgrounded()
 
         assertEquals(20_000uL, sut.state.value.fundingSeenSats)
-        verify(lightning, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+        verify(lightning, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -2335,7 +2335,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val refused = refusedSavingsPayment()
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             whenever(lightning.currentOnchainSendAttempt())
                 .thenReturn(refused.copy(evidence = OnchainSendEvidence.Accepted, txid = "again"))
@@ -2352,7 +2352,8 @@ class SparkExitRepoTest : BaseUnitTest() {
 
         // The same attempt at the rate the user approved: it spends the refused payment's inputs, so at most one of
         // the two can ever confirm. No new payment picks other coins.
-        verify(lightning).retryOriginalOnchainSend(eq("attempt"), eq("wallet"), eq(9uL), anyOrNull(), any(), any())
+        verify(lightning)
+            .retryOriginalOnchainSend(eq("attempt"), eq("wallet"), eq(9uL), anyOrNull(), any(), any(), any())
         verify(lightning, never()).sendOnChain(
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
             any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
@@ -2374,7 +2375,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val refused = refusedSavingsPayment()
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // The error carries no txid: the send journal holds it, unresolved, for the funding address.
             whenever(lightning.currentOnchainSendAttempt())
@@ -2402,7 +2403,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refusedSavingsPayment())
         // It failed before it went out: the journal stays refused, though the error names the unsent candidate.
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         ).thenReturn(Result.failure(OnchainSendPendingError(IOException("not sent"), "candidate")))
         val sut = quotedSut(FakeSparkExitRecovering())
         sut.load().getOrThrow()
@@ -2511,11 +2512,11 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         var utxos = "[]"
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // Another wallet funded the address while the payment was prepared.
             utxos = """[{"txid":"${"f0".repeat(32)}","vout":0,"value":21000,"status":{"confirmed":false}}]"""
-            val authorize = it.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)
+            val authorize = it.getArgument<suspend (OnchainSendAttempt) -> Unit>(6)
             runCatching { authorize(refused) }.map { OnchainSendOutcome.Accepted("again") }
         }
         val sut = quotedSut(FakeSparkExitRecovering(), fundingChain { utxos })
@@ -2536,7 +2537,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         val gate = CompletableDeferred<Unit>()
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // Savings accepted it: the attempt is no longer unresolved, but the exit has not recorded it yet.
             whenever(lightning.currentOnchainSendAttempt())

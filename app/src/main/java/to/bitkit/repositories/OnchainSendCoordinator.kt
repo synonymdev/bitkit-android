@@ -26,7 +26,7 @@ object OnchainRecoveryFeeRate {
     fun parse(input: String): ULong? = input.toULongOrNull()?.takeIf(::isValid)
 }
 
-/** Recovery always uses the original actual recipient amount and exact inputs, including an initial Max send. */
+/** Recovery pays the same recipient, never more than the newest version, and shares a coin with every version. */
 interface OnchainPreparedSender {
     suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend
     suspend fun prepareRecovery(
@@ -167,6 +167,7 @@ class OnchainSendCoordinator(
         walletId: String,
         feeRateSatsPerVByte: ULong,
         paymentDeadlineAt: Instant? = null,
+        mayPayLess: Boolean = false,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
@@ -181,6 +182,7 @@ class OnchainSendCoordinator(
                         walletId,
                         feeRateSatsPerVByte,
                         paymentDeadlineAt,
+                        mayPayLess,
                         approvePrepared,
                         authorizeOriginal,
                     )
@@ -211,6 +213,7 @@ class OnchainSendCoordinator(
         walletId: String,
         feeRateSatsPerVByte: ULong,
         paymentDeadlineAt: Instant?,
+        mayPayLess: Boolean,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit,
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): OnchainSendOutcome {
@@ -223,9 +226,17 @@ class OnchainSendCoordinator(
             throw OnchainSendBlockedError(attempt)
         }
         require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
-        val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
+        // The sender reads from the attempt whether its amount is fixed
+        val asked = if (mayPayLess || attempt.hasFixedAmount) attempt else attempt.copy(isAmountFixed = true)
+        val prepared = sender.prepareRecovery(asked, feeRateSatsPerVByte, paymentDeadlineAt)
         try {
-            approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
+            val newestAmount = attempt.newestAmountSats
+            approvePrepared(
+                prepared.receipt.copy(
+                    feeRateSatsPerVByte = feeRateSatsPerVByte,
+                    insteadOfSats = newestAmount.takeIf { it != prepared.receipt.amountSats },
+                )
+            )
             // The approval can take long. A payment the wallet holds by now is not paid again: the retry ends
             // here, and the settle after it records that payment.
             if (isPaidByNow(attempt)) throw OnchainSendBlockedError(attempt)

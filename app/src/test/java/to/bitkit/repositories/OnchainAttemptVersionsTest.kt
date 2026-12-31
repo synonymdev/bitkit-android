@@ -14,6 +14,7 @@ import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -125,6 +126,53 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
         assertEquals(AMOUNT, attempt.paidSats)
         assertEquals(99_000uL, attempt.copy(txid = second, evidence = OnchainSendEvidence.Accepted).paidSats)
         assertEquals(AMOUNT, attempt.copy(txid = first, evidence = OnchainSendEvidence.Observed).paidSats)
+    }
+
+    @Test
+    fun `a smaller version keeps the asked amount, and no later one pays more`() = test {
+        val smaller = sent().retry(receipt(second, coinA, amount = 99_000uL))
+        assertEquals(AMOUNT, smaller.amountSats)
+        assertEquals(99_000uL, smaller.newestAmountSats)
+        assertEquals(mapOf(first to AMOUNT, second to 99_000uL), smaller.candidateAmounts)
+
+        val third = "ef".repeat(32)
+        for (amount in listOf(AMOUNT, 99_001uL)) {
+            assertFailsWith<IllegalArgumentException> { smaller.retry(receipt(third, coinA, coinB, amount = amount)) }
+        }
+        assertEquals(98_000uL, smaller.retry(receipt(third, coinA, amount = 98_000uL)).newestAmountSats)
+    }
+
+    @Test
+    fun `a version that is sent again pays its own amount`() = test {
+        val smaller = sent().retry(receipt(second, coinA, amount = 99_000uL))
+
+        assertFailsWith<IllegalArgumentException> { smaller.retry(receipt(first, coinA, coinB, amount = 99_000uL)) }
+        val again = smaller.retry(receipt(first, coinA, coinB))
+        assertEquals(smaller.candidateAmounts, again.candidateAmounts)
+        assertEquals(smaller.candidateInputs, again.candidateInputs)
+    }
+
+    @Test
+    fun `a version that could confirm beside another is not kept`() = test {
+        val smaller = sent().retry(receipt(second, coinA, amount = 99_000uL))
+        val third = "ef".repeat(32)
+        val refused = listOf(
+            receipt(third, coinB, amount = 98_000uL),
+            receipt(third, coinA, coinC, amount = 98_000uL),
+        )
+        for (receipt in refused) {
+            assertFailsWith<IllegalArgumentException> { smaller.retry(receipt) }
+        }
+        assertEquals(smaller, store.current())
+    }
+
+    @Test
+    fun `a fixed amount is not kept as a smaller version`() = test {
+        val attempt = admit(isFixed = true)
+        store.retainPreparedReceipt(attempt.attemptId, 0, receipt(first, coinA, coinB), isRecovery = false)
+        val sent = store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(first), 0)
+
+        assertFailsWith<IllegalArgumentException> { sent.retry(receipt(second, coinA, coinB, amount = 99_000uL)) }
     }
 
     @Test

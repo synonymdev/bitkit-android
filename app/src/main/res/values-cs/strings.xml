@@ -1225,9 +1225,12 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Odeslali jste předchozí platbu na {recipient} a síť ji už nemá. Stále může projít. Tato platba použije stejné mince, takže projít může jen jedna z nich.</string>
     <string name="wallet__send_retry_address_dropped">Předchozí platbu na tuto adresu síť zahodila. Nejdříve odešlete znovu tu.</string>
     <string name="wallet__send_retry_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Zkuste to znovu za několik minut.</string>
+    <string name="wallet__send_retry_amount_fixed">Tato platba odeslala všechny své mince a její částka je pevná. Poplatek půjde zvýšit, až budete mít další potvrzené mince.</string>
+    <string name="wallet__send_retry_checking">Bitkit tuto platbu stále ověřuje. Zkuste jiný poplatek za několik minut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit nemůže změnit poplatek této platby. Odešlete ji znovu se stejným poplatkem nebo počkejte na potvrzení.</string>
     <string name="wallet__send_retry_fee_minimum">Tento nový pokus potřebuje alespoň {rate} sat/vB. První platba stále může projít.</string>
     <string name="wallet__send_retry_not_sent">Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jiným způsobem, zkontrolujte to znovu.</string>
+    <string name="wallet__send_retry_smaller_amount">Při tomto poplatku dostane příjemce {amount} místo {previous}.</string>
     <string name="wallet__send_review">Potvrdit</string>
     <string name="wallet__send_sent">bitcoin odeslán</string>
     <string name="wallet__send_swap_route">Trasa</string>

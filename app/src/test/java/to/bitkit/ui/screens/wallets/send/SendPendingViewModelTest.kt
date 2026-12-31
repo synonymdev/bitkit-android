@@ -908,7 +908,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
             sut.initOnchain(original.txid, amount)
             openPayments.value = listOf(dropped.copy(state = OnchainOpenPayment.State.UNKNOWN))
             advanceUntilIdle()
-            assertEquals(if (original.isMaxAmount) 1uL else 7uL, sut.uiState.value.retryFeeRate)
+            assertEquals(7uL, sut.uiState.value.retryFeeRate)
 
             // Another payment that was dropped says nothing about this one
             openPayments.value = listOf(dropped.copy(attempt = original.copy(attemptId = "another")))
@@ -923,6 +923,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
         val state = SendPendingUiState(recoveryAttempt = original.copy(isMaxAmount = true))
         assertEquals(original.feeRateSatsPerVByte, state.retryFeeRate)
         assertEquals(7uL, state.copy(namedFeeRate = 7uL).retryFeeRate)
+        // A later, smaller version went out at a higher rate
+        val smaller = original.copy(isMaxAmount = true, candidateFeeRates = mapOf("ef".repeat(32) to 9uL))
+        assertEquals(10uL, SendPendingUiState(recoveryAttempt = smaller).retryFeeRate)
 
         val highest = OnchainRecoveryFeeRate.maximum
         val atTheTop = SendPendingUiState(recoveryAttempt = original.copy(feeRateSatsPerVByte = highest))

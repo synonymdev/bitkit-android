@@ -1218,9 +1218,12 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Je hebt een eerdere betaling naar {recipient} verzonden en het netwerk heeft deze niet meer. Deze kan nog doorgaan. Deze nieuwe betaling gebruikt dezelfde munten, dus slechts één van de twee kan doorgaan.</string>
     <string name="wallet__send_retry_address_dropped">Een eerdere betaling naar dit adres is door het netwerk verwijderd. Verzend die eerst opnieuw.</string>
     <string name="wallet__send_retry_address_unsettled">Een eerdere betaling naar dit adres is nog niet afgerond. Probeer het over een paar minuten opnieuw.</string>
+    <string name="wallet__send_retry_amount_fixed">Deze betaling heeft al haar munten verzonden en het bedrag staat vast. De kosten kunnen omhoog zodra je andere bevestigde munten hebt.</string>
+    <string name="wallet__send_retry_checking">Bitkit controleert deze betaling nog. Probeer over een paar minuten andere kosten.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit kan de kosten van deze betaling niet wijzigen. Verzend de betaling opnieuw met dezelfde kosten of wacht op bevestiging.</string>
     <string name="wallet__send_retry_fee_minimum">Deze nieuwe poging heeft minstens {rate} sat/vB nodig. De eerste betaling kan nog doorgaan.</string>
     <string name="wallet__send_retry_not_sent">Deze poging is niet verzonden. Je eerste betaling kan nog steeds doorgaan. Controleer het opnieuw voordat je op een andere manier betaalt.</string>
+    <string name="wallet__send_retry_smaller_amount">Met deze kosten krijgt de ontvanger {amount} in plaats van {previous}.</string>
     <string name="wallet__send_review">Bevestigen</string>
     <string name="wallet__send_sent">Bitcoin verzonden</string>
     <string name="wallet__send_swap_route">Route</string>

@@ -1227,9 +1227,12 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y la red ya no lo tiene. Todavía puede completarse. Este pago usará las mismas monedas, así que solo uno de los dos puede completarse.</string>
     <string name="wallet__send_retry_address_dropped">La red descartó un pago anterior a esta dirección. Envía primero ese de nuevo.</string>
     <string name="wallet__send_retry_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Inténtalo de nuevo en unos minutos.</string>
+    <string name="wallet__send_retry_amount_fixed">Este pago envió todas sus monedas y su monto es fijo. Podrás subir la comisión cuando tengas otras monedas confirmadas.</string>
+    <string name="wallet__send_retry_checking">Bitkit todavía está comprobando este pago. Prueba otra comisión en unos minutos.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.</string>
     <string name="wallet__send_retry_fee_minimum">Este reintento necesita al menos {rate} sat/vB. El primer pago todavía puede completarse.</string>
     <string name="wallet__send_retry_not_sent">Este intento no se envió. Tu primer pago todavía puede completarse. Compruébalo de nuevo antes de pagar de otra forma.</string>
+    <string name="wallet__send_retry_smaller_amount">Con esta comisión, el destinatario recibe {amount} en lugar de {previous}.</string>
     <string name="wallet__send_review">Confirmar</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_swap_route">Ruta</string>

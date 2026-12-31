@@ -26,6 +26,12 @@ sealed interface OnchainError {
 
     /** Another payment spent the coins of the one that was to be sent again. */
     data object CoinsSpent : OnchainError
+
+    /** The payment sent all of its coins and may not pay less, so its fee cannot be raised with them. */
+    data object AmountFixed : OnchainError
+
+    /** Whether the payment is on the network is not known yet, and its coins count as spent until then. */
+    data object StillChecking : OnchainError
     data object TooManyUnconfirmed : OnchainError
     data class UnsettledPayment(val txid: String) : OnchainError
     data class DroppedPayment(val txid: String) : OnchainError
@@ -50,6 +56,8 @@ sealed interface OnchainError {
             is LdkError -> error.nodeException?.let(::ofNode)
             is OnchainSendRefusedByServer -> Refused(error.reason)
             is OnchainCancelCannotOutbid -> CoinsNotWorthFee
+            is OnchainRetryAmountFixed -> AmountFixed
+            is OnchainRetryStillChecking -> StillChecking
             is OnchainWalletNotOpen,
             is OnchainWalletScanOwed,
             is OnchainReservedIndexesUnreadable,

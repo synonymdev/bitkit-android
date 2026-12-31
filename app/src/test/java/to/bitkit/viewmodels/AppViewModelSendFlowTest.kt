@@ -1149,6 +1149,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { paykitPaymentProofRepo.captureOriginalOnchainPayer(any()) }
             .thenReturn(Result.success("pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"))
         whenever { paykitPaymentProofRepo.verifyOriginalOnchainPayer(any(), any()) }.thenReturn(Result.success(Unit))
+        whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever {
             paykitPaymentProofRepo.prepare(
                 any(),
@@ -23842,9 +23843,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(Exception("USD unavailable")))
-        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { invocation ->
-                val approve = invocation.getArgument<suspend (to.bitkit.onchain.OnchainPreparedReceipt) -> Unit>(4)
+                val approve = invocation.getArgument<suspend (to.bitkit.onchain.OnchainPreparedReceipt) -> Unit>(5)
                 runCatching {
                     approve(receipt)
                     OnchainSendOutcome.Unknown(receipt.txid)
@@ -23869,9 +23870,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             evidence = OnchainSendEvidence.Unknown,
         )
         var dispatched = 0
-        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { invocation ->
-                val authorize = invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)
+                val authorize = invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(6)
                 runCatching {
                     authorize(original)
                     dispatched++
@@ -23914,7 +23915,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
 
-        verify(lightningRepo, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+        verify(lightningRepo, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertEquals(Sheet.TransferUnavailable, sut.currentSheet.value)
     }
 

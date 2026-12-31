@@ -1822,9 +1822,12 @@
     <string name="wallet__send_replace_prompt_text_no_amount">You sent an earlier payment to {recipient} and the network no longer has it. It can still go through. This payment will use the same coins, so only one of the two can go through.</string>
     <string name="wallet__send_retry_address_dropped">An earlier payment to this address was dropped by the network. Send that one again first.</string>
     <string name="wallet__send_retry_address_unsettled">An earlier payment to this address is not settled yet. Try again in a few minutes.</string>
+    <string name="wallet__send_retry_amount_fixed">This payment sent all of its coins and its amount is fixed. Its fee can be raised once you have other confirmed coins.</string>
+    <string name="wallet__send_retry_checking">Bitkit is still checking this payment. Try another fee in a few minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit cannot change the fee of this payment. Send it again at the same fee, or wait until it confirms.</string>
     <string name="wallet__send_retry_fee_minimum">This retry needs at least {rate} sat/vB. The first payment can still go through.</string>
     <string name="wallet__send_retry_not_sent">This try was not sent. Your first payment may still go through. Check again before you pay in another way.</string>
+    <string name="wallet__send_retry_smaller_amount">At this fee the recipient gets {amount} instead of {previous}.</string>
     <string name="wallet__send_review">Confirm</string>
     <string name="wallet__send_sent">Bitcoin Sent</string>
     <string name="wallet__send_swap_route">Route</string>

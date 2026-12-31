@@ -892,6 +892,7 @@
     <string name="wallet__send_pending__abandon_sync">A Bitkit não conseguiu sincronizar com a rede. Verifique a ligação e tente novamente.</string>
     <string name="wallet__send_pending__abandon_transfer_note">As transferências para o saldo de gastos já não estão disponíveis. A Bitkit verifica primeiro a rede e depois devolve as moedas desta transferência à sua carteira, para que a transferência original nunca seja confirmada. Isto tem uma taxa de rede.</string>
     <string name="wallet__send_retry_not_sent">Esta tentativa não foi enviada. O seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.</string>
+    <string name="wallet__send_retry_smaller_amount">Com esta taxa, o destinatário recebe {amount} em vez de {previous}.</string>
     <string name="wallet__send_to">Para</string>
     <string name="wallet__send_unknown_prompt_text">Enviou {amount} para {recipient} e o Bitkit ainda não sabe se o pagamento chegou à rede. Aguarde em vez de pagar uma segunda vez.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Enviou um pagamento anterior para {recipient} e o Bitkit ainda não sabe se chegou à rede. Aguarde em vez de pagar uma segunda vez.</string>
@@ -944,6 +945,8 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Enviou um pagamento anterior para {recipient} e a rede já não o tem. Ainda pode ser concluído. Este pagamento usará as mesmas moedas, por isso só um dos dois pode ser concluído.</string>
     <string name="wallet__send_retry_address_dropped">Um pagamento anterior para este endereço foi descartado pela rede. Envie primeiro esse novamente.</string>
     <string name="wallet__send_retry_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Tente novamente dentro de alguns minutos.</string>
+    <string name="wallet__send_retry_amount_fixed">Este pagamento enviou todas as suas moedas e o montante é fixo. A taxa poderá ser aumentada quando tiver outras moedas confirmadas.</string>
+    <string name="wallet__send_retry_checking">O Bitkit ainda está a verificar este pagamento. Tente outra taxa dentro de alguns minutos.</string>
     <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o novamente com a mesma taxa ou aguarde a confirmação.</string>
     <string name="wallet__send_retry_fee_minimum">Esta nova tentativa precisa de pelo menos {rate} sat/vB. O primeiro pagamento ainda pode ser concluído.</string>
     <string name="wallet__send_error_tx_failed">Falha na Transação</string>

@@ -8595,17 +8595,21 @@ class AppViewModel @Inject constructor(
                 IllegalStateException(context.getString(R.string.lightning__transfer_unavailable__nav_title))
             )
         }
+        // A Spark exit needs the amount it asked for, and one that cannot be read may be the one that is paid
+        val isExitFunding = runSuspendCatching { paykitPaymentProofRepo.isSparkExitFunding(original) }
+            .getOrDefault(true)
         val result = lightningRepo.retryOriginalOnchainSend(
             original.attemptId,
             original.walletId,
             feeRateSatsPerVByte,
             paymentDeadlineAt = paymentDeadline,
+            mayPayLess = !isExitFunding,
             approvePrepared = { receipt ->
                 val fee = requireNotNull(receipt.miningFeeSats)
                 check(fee <= Long.MAX_VALUE.toULong())
                 val feeInUsd = currencyRepo.convertSatsToFiat(fee.toLong(), USD).getOrNull()
                 val warnings = buildList {
-                    if (fee > original.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
+                    if (fee > receipt.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
                     if (feeInUsd != null && feeInUsd.value > BigDecimal(TEN_USD)) add(SanityWarning.FEE_OVER_10_USD)
                 }
                 approvePrepared(receipt, warnings)

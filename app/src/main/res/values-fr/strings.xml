@@ -1033,6 +1033,7 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit n\'a pas pu se synchroniser avec le réseau. Vérifiez votre connexion et réessayez.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferts vers le solde de dépenses ne sont plus disponibles. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce transfert vers votre portefeuille afin que le transfert d\'origine ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_retry_not_sent">Cette tentative n’a pas été envoyée. Votre premier paiement peut encore aboutir. Vérifiez à nouveau avant de payer autrement.</string>
+    <string name="wallet__send_retry_smaller_amount">Avec ces frais, le destinataire reçoit {amount} au lieu de {previous}.</string>
     <string name="wallet__send_to">Pour</string>
     <string name="wallet__send_unknown_prompt_text">Vous avez envoyé {amount} à {recipient} et Bitkit ne sait pas encore si le paiement a atteint le réseau. Attendez-le au lieu de payer une seconde fois.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Vous avez envoyé un paiement précédent à {recipient} et Bitkit ne sait pas encore s\'il a atteint le réseau. Attendez-le au lieu de payer une seconde fois.</string>
@@ -1088,6 +1089,8 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Vous avez envoyé un paiement précédent à {recipient} et le réseau ne l\'a plus. Il peut encore aboutir. Ce paiement utilisera les mêmes pièces, un seul des deux peut donc aboutir.</string>
     <string name="wallet__send_retry_address_dropped">Un paiement précédent à cette adresse a été abandonné par le réseau. Renvoyez d\'abord celui-là.</string>
     <string name="wallet__send_retry_address_unsettled">Un paiement précédent à cette adresse n\'est pas encore réglé. Réessayez dans quelques minutes.</string>
+    <string name="wallet__send_retry_amount_fixed">Ce paiement a envoyé toutes ses pièces et son montant est fixe. Ses frais pourront être augmentés dès que vous aurez d\'autres pièces confirmées.</string>
+    <string name="wallet__send_retry_checking">Bitkit vérifie encore ce paiement. Essayez d\'autres frais dans quelques minutes.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit ne peut pas modifier les frais de ce paiement. Renvoyez-le avec les mêmes frais ou attendez sa confirmation.</string>
     <string name="wallet__send_retry_fee_minimum">Cette nouvelle tentative nécessite au moins {rate} sat/vB. Le premier paiement peut encore aboutir.</string>
     <string name="wallet__send_error_tx_failed">Échec de la transaction</string>

@@ -258,12 +258,12 @@ class EarlierPaymentUseCase @Inject constructor(
             txid = earlier.txid,
             txids = earlier.txids.toImmutableList(),
             isDropped = isDropped,
-            amountSats = activity?.value ?: attempt?.amountSats,
+            amountSats = activity?.value ?: attempt?.paidSats,
             recipient = recipientOf(earlier, new),
             wayOut = when {
                 attempt != null -> EarlierPaymentQuestion.WayOut.ViewPending(
                     txid = attempt.txid ?: earlier.txid,
-                    amountSats = attempt.amountSats,
+                    amountSats = attempt.paidSats,
                     requestId = attempt.requestId,
                 )
 

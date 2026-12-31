@@ -1194,9 +1194,12 @@
     <string name="wallet__send_replace_prompt_text_no_amount">أرسلت دفعة سابقة إلى {recipient} ولم تعد لدى الشبكة. لا يزال من الممكن أن تكتمل. ستستخدم هذه الدفعة العملات نفسها، لذلك يمكن أن تكتمل واحدة فقط من الاثنتين.</string>
     <string name="wallet__send_retry_address_dropped">أسقطت الشبكة دفعة سابقة إلى هذا العنوان. أرسل تلك الدفعة مرة أخرى أولًا.</string>
     <string name="wallet__send_retry_address_unsettled">لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. حاول مرة أخرى بعد بضع دقائق.</string>
+    <string name="wallet__send_retry_amount_fixed">أرسلت هذه الدفعة كل عملاتها ومبلغها ثابت. يمكن رفع رسومها عندما تتوفر لديك عملات أخرى مؤكدة.</string>
+    <string name="wallet__send_retry_checking">لا يزال Bitkit يتحقق من هذه الدفعة. جرّب رسومًا أخرى بعد بضع دقائق.</string>
     <string name="wallet__send_retry_fee_fixed">لا يستطيع Bitkit تغيير رسوم هذه الدفعة. أرسلها مرة أخرى بالرسوم نفسها، أو انتظر حتى يتم تأكيدها.</string>
     <string name="wallet__send_retry_fee_minimum">تحتاج إعادة المحاولة هذه إلى {rate} sat/vB على الأقل. لا يزال من الممكن أن تكتمل الدفعة الأولى.</string>
     <string name="wallet__send_retry_not_sent">لم يتم إرسال هذه المحاولة. قد تكتمل دفعتك الأولى رغم ذلك. تحقق مرة أخرى قبل أن تدفع بطريقة أخرى.</string>
+    <string name="wallet__send_retry_smaller_amount">بهذه الرسوم يحصل المستلم على {amount} بدلًا من {previous}.</string>
     <string name="wallet__send_review">تأكيد</string>
     <string name="wallet__send_sent">تم إرسال Bitcoin</string>
     <string name="wallet__send_swap_route">المسار</string>

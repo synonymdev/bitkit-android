@@ -44,8 +44,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
+import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
+import to.bitkit.models.formatToModernDisplay
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.refusalText
@@ -305,6 +307,17 @@ private fun RecoveryAuthorization(
         ) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 RecoveryRecipient(approval.receipt.address, approval.receipt.amountSats.toLong())
+                approval.receipt.insteadOfSats?.let { insteadOf ->
+                    val amount = approval.receipt.amountSats.formatToModernDisplay()
+                    val previous = insteadOf.formatToModernDisplay()
+                    VerticalSpacer(16.dp)
+                    BodyM(
+                        stringResource(R.string.wallet__send_retry_smaller_amount)
+                            .replace("{amount}", "$BITCOIN_SYMBOL $amount")
+                            .replace("{previous}", "$BITCOIN_SYMBOL $previous"),
+                        modifier = Modifier.testTag("RetryOtherAmount")
+                    )
+                }
                 VerticalSpacer(16.dp)
                 Caption13Up(stringResource(R.string.wallet__send_fee_and_speed), color = Colors.White64)
                 VerticalSpacer(8.dp)
@@ -384,7 +397,7 @@ private fun RecoveryFeeDialog(
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             BodyM(
                 stringResource(
-                    if (original.isMaxAmount) {
+                    if (original.isMaxAmount && !original.hasFixedAmount) {
                         R.string.wallet__send_pending__retry_description_max
                     } else {
                         R.string.wallet__send_pending__retry_description
@@ -393,7 +406,7 @@ private fun RecoveryFeeDialog(
                 color = Colors.White64,
             )
             VerticalSpacer(16.dp)
-            RecoveryRecipient(original.address, original.amountSats.toLong())
+            RecoveryRecipient(original.address, original.paidSats.toLong())
             VerticalSpacer(16.dp)
             Caption13Up(stringResource(R.string.wallet__send_fee_custom), color = Colors.White64)
             VerticalSpacer(8.dp)

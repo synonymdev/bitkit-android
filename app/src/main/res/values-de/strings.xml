@@ -1032,6 +1032,7 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit konnte sich nicht mit dem Netzwerk synchronisieren. Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_retry_not_sent">Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf andere Weise zahlst.</string>
+    <string name="wallet__send_retry_smaller_amount">Bei dieser Gebühr erhält der Empfänger {amount} statt {previous}.</string>
     <string name="wallet__send_to">An</string>
     <string name="wallet__send_unknown_prompt_text">Du hast {amount} an {recipient} gesendet und Bitkit weiß noch nicht, ob die Zahlung das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und Bitkit weiß noch nicht, ob sie das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
@@ -1087,6 +1088,8 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und das Netzwerk hat sie nicht mehr. Sie kann noch ankommen. Diese Zahlung verwendet dieselben Coins, daher kann nur eine der beiden ankommen.</string>
     <string name="wallet__send_retry_address_dropped">Eine frühere Zahlung an diese Adresse wurde vom Netzwerk verworfen. Sende zuerst diese erneut.</string>
     <string name="wallet__send_retry_address_unsettled">Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Versuche es in ein paar Minuten erneut.</string>
+    <string name="wallet__send_retry_amount_fixed">Diese Zahlung hat alle ihre Coins gesendet und ihr Betrag steht fest. Die Gebühr lässt sich erhöhen, sobald du andere bestätigte Coins hast.</string>
+    <string name="wallet__send_retry_checking">Bitkit prüft diese Zahlung noch. Versuche in ein paar Minuten eine andere Gebühr.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit kann die Gebühr dieser Zahlung nicht ändern. Sende sie mit derselben Gebühr erneut oder warte, bis sie bestätigt ist.</string>
     <string name="wallet__send_retry_fee_minimum">Dieser neue Versuch braucht mindestens {rate} sat/vB. Die erste Zahlung kann noch ankommen.</string>
     <string name="wallet__send_error_tx_failed">Transaktion fehlgeschlagen</string>

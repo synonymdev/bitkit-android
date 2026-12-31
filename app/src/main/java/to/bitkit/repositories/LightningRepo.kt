@@ -3351,6 +3351,7 @@ class LightningRepo @Inject constructor(
         walletId: String,
         feeRateSatsPerVByte: ULong,
         paymentDeadlineAt: Instant? = null,
+        mayPayLess: Boolean = false,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withOnchainWallet("retryOriginalOnchainSend") {
@@ -3360,6 +3361,7 @@ class LightningRepo @Inject constructor(
             walletId,
             feeRateSatsPerVByte,
             paymentDeadlineAt,
+            mayPayLess,
             approvePrepared,
             authorizeOriginal,
         )
@@ -3430,7 +3432,7 @@ class LightningRepo @Inject constructor(
         coreService.activity.createSentOnchainActivityFromSendResult(
             txid = txId,
             address = attempt.address,
-            amount = attempt.amountSats,
+            amount = attempt.paidSats,
             fee = fee,
             feeRate = feeRate,
             isTransfer = attempt.isTransfer,

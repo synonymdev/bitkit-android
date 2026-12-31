@@ -95,9 +95,14 @@ data class OnchainSendAttempt(
     val candidateAmounts: Map<String, ULong>? = null,
     val candidateInputs: Map<String, List<OnchainOutpoint>>? = null,
 ) {
-    /** What the payment pays the address: shown and stored as paid. A proof compares with [amountSats]. */
-    val paidSats: ULong
-        get() = paidAmountSats ?: txid?.takeIf { hasPositiveEvidence }?.let(::amountOf) ?: amountSats
+    /**
+     * What the payment pays the address: shown and stored as paid. A retry of a payment of everything can pay less than
+     * asked. A proof compares with [amountSats].
+     */
+    val paidSats: ULong get() = paidAmountSats ?: txid?.let(::amountOf) ?: amountSats
+
+    /** What the newest version pays: the user approved it last, so the next one never pays more. */
+    val newestAmountSats: ULong get() = candidateTxids.lastOrNull()?.let(::amountOf) ?: amountSats
 
     /**
      * Whether a version may never pay less than asked. A transfer to Spending counts as fixed: what is claimed there
@@ -108,7 +113,7 @@ data class OnchainSendAttempt(
 
     /** An attempt that was made before the versions' amounts and inputs were kept. Every version pays the same then. */
     private val isWithoutVersionDetails: Boolean
-        get() = isAmountFixed == null && candidateAmounts == null && candidateInputs == null
+        get() = candidateAmounts == null && candidateInputs == null
 
     /** What the version [txid] pays the address, or null when the journal cannot tell. */
     fun amountOf(txid: String): ULong? {
@@ -266,31 +271,33 @@ class OnchainSendAbandonSyncError : AppError("The on-chain wallet could not sync
 class OnchainSendAbandonPendingError : AppError("The release transaction was sent but is not confirmed yet.")
 
 /**
- * Whether a release that spends [inputs] shares a coin with every version of [attempt], so that no version can confirm
- * once it does. [inputs] are those of the prepared transaction: a send of everything leaves out a coin that is not
- * worth its fee. [versions] are the coins of each version. After a restore another phone can have made a version nobody
- * here knows; it spends at least one original coin, so only a release that spends all of them conflicts with it.
+ * Whether a new version or a release that spends [inputs] shares a coin with every version of [attempt], so that only
+ * one of them can confirm. [inputs] are those of the prepared transaction: a send of everything leaves out a coin that
+ * is not worth its fee. [versions] are the coins of each version, null for one that is unknown. After a restore another
+ * phone can have made one that is not even listed. Each spends at least one original coin, so only a transaction that
+ * spends all of them is sure to conflict with those.
  */
-fun releaseConflicts(
+fun conflictsWithEvery(
+    versions: List<Set<OnchainOutpoint>?>,
     inputs: List<OnchainOutpoint>,
     attempt: OnchainSendAttempt,
-    versions: List<Set<OnchainOutpoint>>,
 ): Boolean {
     val original = attempt.originalInputs.orEmpty()
     if (inputs.none { it in original }) return false
-    if (attempt.restoredFromBackup && !inputs.containsAll(original)) return false
-    return versions.all { version -> inputs.any { it in version } }
+    val mustSpendAll = attempt.restoredFromBackup || versions.any { it == null }
+    if (mustSpendAll && !inputs.containsAll(original)) return false
+    return versions.filterNotNull().all { version -> inputs.any { it in version } }
 }
 
 /**
- * A release must conflict with every version ([releaseConflicts]) and pay more than any, so it replaces a version a
+ * A release must conflict with every version ([conflictsWithEvery]) and pay more than any, so it replaces a version a
  * node may still hold. Only the journal is read here; the wallet that builds the release also checks the versions the
  * journal cannot tell.
  */
 fun releaseOutbids(receipt: OnchainPreparedReceipt, attempt: OnchainSendAttempt): Boolean {
     val fee = receipt.miningFeeSats ?: return false
     val versions = attempt.candidateTxids.mapNotNull { attempt.inputsOf(it, stored = null) }
-    return releaseConflicts(receipt.inputs, attempt, versions) && fee > attempt.highestCandidateFee
+    return conflictsWithEvery(versions, receipt.inputs, attempt) && fee > attempt.highestCandidateFee
 }
 
 /**
@@ -533,11 +540,7 @@ class OnchainSendAttemptStore @Inject constructor(
             if (current.requestId != null) require(!current.payerIdentity.isNullOrBlank())
             require(receipt.amountSats > 0uL)
             if (isRecovery) {
-                requireNotNull(current.originalInputs)
-                require(current.candidateTxids.isNotEmpty())
-                // The same coins again, or a fee bump, which may add a coin: every original coin is spent either way.
-                require(receipt.inputs.containsAll(current.originalInputs))
-                require(receipt.amountSats == current.amountSats)
+                requireRetryOf(current, receipt)
             } else {
                 require(current.originalInputs == null && current.candidateTxids.isEmpty() && current.txid == null)
                 require((current.isMaxAmount && current.requestId == null) || receipt.amountSats == current.amountSats)
@@ -559,7 +562,8 @@ class OnchainSendAttemptStore @Inject constructor(
             val existingFeeRate = current.candidateFeeRates[receipt.txid.lowercase()]
             require(existingFeeRate == null || existingFeeRate == feeRate)
             current.withVersionOf(receipt).copy(
-                amountSats = receipt.amountSats,
+                // What was asked for stays, also when a later version pays less
+                amountSats = if (isRecovery) current.amountSats else receipt.amountSats,
                 originalInputs = current.originalInputs ?: receipt.inputs,
                 candidateTxids = (current.candidateTxids + receipt.txid.lowercase()).distinct(),
                 candidateFeeRates = current.candidateFeeRates + (receipt.txid.lowercase() to feeRate),
@@ -574,6 +578,26 @@ class OnchainSendAttemptStore @Inject constructor(
                 if (isRecovery) inFlightPreparations -= attemptId
             }
         }
+    }
+
+    /**
+     * A new version pays what the newest one pays, or less when the amount is not fixed; the user approved it either
+     * way. The sender compared its coins with the versions the wallet's details tell; here it is compared with the
+     * journal's.
+     */
+    private fun requireRetryOf(current: OnchainSendAttempt, receipt: OnchainPreparedReceipt) {
+        val original = requireNotNull(current.originalInputs)
+        require(current.candidateTxids.isNotEmpty())
+        val version = receipt.txid.lowercase()
+        if (version in current.candidateTxids) {
+            return require(receipt.amountSats == (current.amountOf(version) ?: current.amountSats))
+        }
+        val versions = current.candidateTxids.mapNotNull { current.inputsOf(it, stored = null) }
+        require(conflictsWithEvery(versions, receipt.inputs, current))
+        if (receipt.amountSats == current.newestAmountSats) return
+        require(!current.hasFixedAmount && receipt.amountSats < current.newestAmountSats)
+        // A fee bump may add a coin, a smaller amount pays its fee from the original ones
+        require(original.containsAll(receipt.inputs))
     }
 
     private fun retainedMiningFees(current: OnchainSendAttempt, receipt: OnchainPreparedReceipt): Map<String, ULong> {
