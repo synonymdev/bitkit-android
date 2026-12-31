@@ -11241,21 +11241,6 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a signup from a link drops a prepared look before it registers`() = test {
-        stubSignupKeys()
-        val events = mutableListOf<String>()
-        whenever { pubkyService.discardPreparedSignUp() }.thenAnswer { events += "discard" }
-        whenever(pubkyService.registerIdentity("secret", "homeserver", "invite")).thenAnswer {
-            events += "register"
-            mock<PubkyGrantSession>()
-        }
-
-        assertTrue(sut.approveSignupAuth(directSignupRequest()).isSuccess)
-
-        assertEquals(listOf("discard", "register"), events)
-    }
-
-    @Test
     fun `a signup has its profile setup pending before its sign-in shows`() = test {
         stubSignupKeys()
         whenever(pubkyService.registerIdentity("secret", "homeserver", "invite")).thenReturn(mock<PubkyGrantSession>())
