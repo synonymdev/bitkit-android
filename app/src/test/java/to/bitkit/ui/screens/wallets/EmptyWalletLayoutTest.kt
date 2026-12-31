@@ -111,7 +111,7 @@ class EmptyWalletLayoutTest {
                         onActivityItemClick = {},
                         onTransferToSpendingClick = {},
                         onBackClick = {},
-                        forceCloseRemainingDuration = "14d",
+                        sparkExitRemainingDuration = "14d",
                         balances = BalanceState(balanceInTransferToSavings = 25_000u),
                     )
                 }

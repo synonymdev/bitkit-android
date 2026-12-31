@@ -79,7 +79,6 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
-import to.bitkit.ext.channelId
 import to.bitkit.ext.create
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.rawId
@@ -549,31 +548,6 @@ class ActivityService(
     ): OnchainActivity? = ServiceQueue.CORE.background {
         getActivityByTxId(walletId = walletId, txId = txId)
     }
-
-    /**
-     * Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
-     * the mempool, such as a cooperative close a force close replaced, is no sign of a sweep.
-     */
-    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean =
-        channelReceipts(channelId).any { it.doesExist }
-
-    /** The channel's close receipt left the mempool and no other receipt exists, as when a force close replaces it. */
-    suspend fun isChannelCloseEvicted(channelId: String): Boolean {
-        val receipts = channelReceipts(channelId)
-        return receipts.isNotEmpty() && receipts.none { it.doesExist }
-    }
-
-    private suspend fun channelReceipts(channelId: String): List<OnchainActivity> =
-        get(
-            filter = ActivityFilter.ONCHAIN,
-            txType = PaymentType.RECEIVED,
-            limit = 50u,
-            sortDirection = SortDirection.DESC,
-        ).mapNotNull { (it as? Activity.Onchain)?.v1 }
-            .filter { it.channelId == channelId && it.txType == PaymentType.RECEIVED }
-
-    suspend fun hasOnchainActivityForTxid(txid: String): Boolean =
-        getOnchainActivityByTxId(txid) != null
 
     suspend fun get(
         walletId: String? = defaultWalletId,

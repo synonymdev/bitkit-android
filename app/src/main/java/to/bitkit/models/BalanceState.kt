@@ -19,24 +19,19 @@ data class BalanceState(
     val balanceInTransferToSpending: ULong = 0uL,
     val hardwareWallets: List<HwWalletBalance> = emptyList(),
     /**
-     * ldk-node's share of [totalLightningSats] and of [balanceInTransferToSpending], kept for while the node does not
-     * run. Null until the node and Spark both told their share, as in a balance an earlier version saved.
+     * Spark's part of [totalLightningSats], for while Spark cannot be read. Null in a balance an earlier version saved,
+     * whose total can hold money of its Lightning node, until Spark was read once.
      */
-    val nodeSpendingSats: ULong? = null,
-    val nodePendingSats: ULong? = null,
-    /** Spark's share of [totalLightningSats], for while Spark cannot be read. Null until it was read once. */
     val sparkSpendingSats: ULong? = null,
-    /** Spark's share of [balanceInTransferToSpending]. */
+    /** Spark's part of [balanceInTransferToSpending]. */
     val sparkPendingDepositSats: ULong? = null,
-    /** What an earlier version saved in place of [sparkSpendingSats]. It is null there during an emergency exit. */
-    val sparkBalanceSats: ULong? = null,
-    /** The closes and sweeps the node named last, on their way to savings. Null until it named them once. */
+    /** The sweeps of closed channels an earlier version knew. They only tell that a payment is a transfer. */
     val closesToSavings: List<CloseToSavings>? = null,
     /** What the running Spark exit still brings to savings, until its record is loaded. */
     val sparkExitToSavings: SparkExitToSavings? = null,
 ) {
-    /** Whether the split of Spending is a guess: it is shown and not saved. */
-    val isSpendingSplitGuessed get() = nodeSpendingSats == null
+    /** Whether Spending is not Spark's own number yet. It is only shown: nothing is sent or checked against it. */
+    val isSpendingGuessed get() = sparkSpendingSats == null
 
     val isMaxOnchainKnown get() = unquotedOnchainSats == null
 
@@ -57,21 +52,9 @@ data class BalanceState(
     val totalWithHardwareSats get() = totalSats.safe() + totalHardwareSats.safe()
 }
 
-/**
- * The money of a closed channel that is not in savings yet.
- *
- * @property txid The sweep that brings it, once there is one.
- * @property transferId The open transfer it belongs to. A close by the peer has none.
- * @property isListed The on-chain wallet lists the sweep, so savings have it. Kept for while its list is not known.
- */
+/** A closed channel and the sweep that brings its money to savings, once there was one. */
 @Serializable
-data class CloseToSavings(
-    val channelId: String?,
-    val txid: String?,
-    val sats: ULong,
-    val transferId: String? = null,
-    val isListed: Boolean = false,
-)
+data class CloseToSavings(val channelId: String?, val txid: String?)
 
 @Serializable
 data class SparkExitToSavings(val transferId: String, val sats: ULong)

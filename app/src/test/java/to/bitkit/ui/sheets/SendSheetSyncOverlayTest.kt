@@ -132,15 +132,6 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `amount entry and its Max quote use the capacity of the available rails`() {
-        assertEquals(40_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = false))
-        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = false))
-        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = true))
-        assertEquals(100_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = true))
-        assertEquals(100_000uL, lightningAmountLimit(100_000u, null, hasUsableChannels = true))
-    }
-
-    @Test
     fun `a withdrawal spark receives skips the wait for the node`() {
         val variable = withdraw(minWithdrawable = 1_000uL, maxWithdrawable = 50_000uL)
         val fixedSubSat = withdraw(minWithdrawable = 222_538uL, maxWithdrawable = 222_538uL)

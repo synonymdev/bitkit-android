@@ -2,7 +2,6 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.TransactionDetails
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.services.LightningService
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -11,18 +10,12 @@ import javax.inject.Singleton
 @Singleton
 class CoreOnchainReader @Inject constructor(
     private val wallet: OnchainWalletService,
-    private val lightningService: LightningService,
 ) : OnchainReader {
     private companion object {
         const val TAG = "CoreOnchainReader"
     }
 
-    override suspend fun balanceReading() = OnchainBalanceReading(
-        node = readOrNull("the node's balances") { lightningService.balances },
-        onchain = readOrNull("the balance") { wallet.balance() },
-    )
-
-    override suspend fun walletTxids(): Set<String>? = readOrNull("the transactions") { wallet.listedHeights().keys }
+    override suspend fun balance(): OnchainBalance? = readOrNull("the balance") { wallet.balance() }
 
     override suspend fun confirmationHeights(txids: Collection<String>): Map<String, UInt>? {
         val listed = readOrNull("the transactions") { wallet.listedHeights() } ?: return null

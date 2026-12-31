@@ -30,7 +30,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.SyncType
@@ -69,7 +68,6 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.di.json
 import to.bitkit.ext.nowTimestamp
-import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.BalanceState
 import to.bitkit.models.CloseToSavings
@@ -77,6 +75,7 @@ import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.Network
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaymentEvent
+import to.bitkit.models.SavedSpending
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBalance
@@ -100,7 +99,6 @@ import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.screens.wallets.receive.getInvoiceForTab
 import to.bitkit.ui.screens.wallets.receive.getSavingsCopyText
 import to.bitkit.ui.screens.wallets.receive.nearbyReceiveRequest
-import to.bitkit.usecases.BalanceNotSteady
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.usecases.WalletAlreadyExists
@@ -119,6 +117,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Instant
 
 class WalletRepoTest : BaseUnitTest() {
@@ -148,6 +147,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val sparkExitState = MutableStateFlow(SparkExitState())
     private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
     private val wipeCoordinator = mock<WipeCoordinator>()
+    private val clock = mock<Clock> { on { now() } doReturn Instant.fromEpochSeconds(FOUND_AT) }
 
     /** What the updates of the cache made of it. Only [keepCache] lets the repository read more than the address. */
     private var cached = AppCacheData(onchainAddress = ADDRESS)
@@ -159,6 +159,7 @@ class WalletRepoTest : BaseUnitTest() {
         const val INVOICE = "testInvoice"
         const val INVOICE_REPLACEMENT = "replacementInvoice"
         const val SATS = 1000uL
+        const val FOUND_AT = 1_000L
         val error = RuntimeException("Test Error")
         val channels = listOf(
             mock<ChannelDetails> {
@@ -211,7 +212,7 @@ class WalletRepoTest : BaseUnitTest() {
             .thenReturn(false)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(BalanceState()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(BalanceState()))
 
         whenever(coreService.onchain).thenReturn(onchainService)
         whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any(), any()))
@@ -280,12 +281,13 @@ class WalletRepoTest : BaseUnitTest() {
         saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, mock(), testDispatcher, cacheStore),
         onchainReadiness = onchainReadiness,
         onchainStarter = { onchainStarter },
+        clock = clock,
     )
 
     @Test
     fun `the saved savings are not overwritten before the wallet synced once`() = test {
-        val derived = BalanceState(nodeSpendingSats = 0uL, totalOnchainSats = 5uL, totalLightningSats = 9uL)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(derived))
+        val derived = BalanceState(sparkSpendingSats = 0uL, totalOnchainSats = 5uL, totalLightningSats = 9uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(derived))
         onchainReadiness.update { it.copy(syncedOnce = false) }
 
         sut.syncBalances()
@@ -303,51 +305,24 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `savings are published and saved while the node still answers`() = test {
-        val savings = BalanceState(totalOnchainSats = 5uL, nodeSpendingSats = 0uL)
-        val whole = savings.copy(totalLightningSats = 9uL, nodeSpendingSats = 9uL)
-        val node = mock<BalanceDetails>()
-        val answer = CompletableDeferred<Unit>()
-        whenever(lightningRepo.getNodeBalances()).doSuspendableAnswer {
-            answer.await()
-            node
-        }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), eq(null))).thenReturn(Result.success(savings))
-        whenever(deriveBalanceStateUseCase.invoke(savings, node)).thenReturn(Result.success(whole))
-
-        val sync = launch { sut.syncBalances() }
-        testScheduler.runCurrent()
-        try {
-            assertEquals(savings, sut.balanceState.value)
-            assertEquals(savings, cached.balance)
-        } finally {
-            answer.complete(Unit)
-            sync.join()
-        }
-
-        assertEquals(whole, sut.balanceState.value)
-        assertEquals(whole, cached.balance)
-    }
-
-    @Test
-    fun `a refresh without a steady reading keeps the numbers and their time, and the next one shows its own`() = test {
-        val shown = BalanceState(totalOnchainSats = 5uL, nodeSpendingSats = 0uL)
+    fun `a refresh that cannot be read keeps the numbers and their time, and the next one shows its own`() = test {
+        val shown = BalanceState(totalOnchainSats = 5uL, sparkSpendingSats = 0uL)
         val next = shown.copy(totalOnchainSats = 7uL)
         val first = Instant.fromEpochSeconds(100)
         val second = Instant.fromEpochSeconds(200)
         onchainReadiness.update { it.copy(lastSyncAt = first) }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(shown))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(shown))
         sut.syncBalances()
 
         onchainReadiness.update { it.copy(lastSyncAt = second) }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull()))
-            .thenReturn(Result.failure(BalanceNotSteady()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull()))
+            .thenReturn(Result.failure(IOException("unreadable")))
         sut.syncBalances()
         assertEquals(shown, sut.balanceState.value)
         assertEquals(shown, cached.balance)
         assertEquals(first, sut.savingsSyncedAt.value)
 
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(next))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(next))
         sut.syncBalances()
         assertEquals(next, sut.balanceState.value)
         assertEquals(second, sut.savingsSyncedAt.value)
@@ -358,12 +333,12 @@ class WalletRepoTest : BaseUnitTest() {
         val first = Instant.fromEpochSeconds(100)
         val second = Instant.fromEpochSeconds(200)
         onchainReadiness.update { it.copy(lastSyncAt = first) }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull()))
             .thenReturn(Result.failure(IOException("unreadable")))
         sut.syncBalances()
         assertEquals(null, sut.savingsSyncedAt.value)
 
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).doSuspendableAnswer {
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
             // A sync that ends while the balance is read can be missing in it
             onchainReadiness.update { it.copy(lastSyncAt = second) }
             Result.success(BalanceState(totalOnchainSats = 5uL))
@@ -371,7 +346,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.syncBalances()
         assertEquals(first, sut.savingsSyncedAt.value)
 
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull()))
             .thenReturn(Result.success(BalanceState(totalOnchainSats = 5uL)))
         sut.syncBalances()
         assertEquals(second, sut.savingsSyncedAt.value)
@@ -385,16 +360,63 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a guessed split of Spending is shown and not saved`() = test {
-        val saved = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL, sparkBalanceSats = 7uL)
+    fun `the Spending of an earlier version is recorded before a number is shown, and never replaced`() = test {
+        val order = mutableListOf<ULong?>()
+        keepCache(AppCacheData(balance = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)))
+        val guess = BalanceState(totalOnchainSats = 1uL, totalLightningSats = 120_000uL)
+        val dropped = guess.copy(totalLightningSats = 0uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenAnswer {
+            order += cached.nodeRecord?.spending?.totalSats
+            Result.success(if (order.size < 3) guess else dropped)
+        }
+
+        // Three starts without an answer of Spark, the last one online
+        repeat(3) {
+            sut = createSut()
+            sut.syncBalances()
+        }
+
+        assertEquals(listOf<ULong?>(120_000uL, 120_000uL, 120_000uL), order)
+        assertEquals(dropped, cached.balance)
+        assertEquals(SavedSpending(120_000uL, FOUND_AT), cached.nodeRecord?.spending)
+
+        whenever(clock.now()).thenReturn(Instant.fromEpochSeconds(FOUND_AT + 500))
+        val read = guess.copy(totalLightningSats = 90_000uL, sparkSpendingSats = 90_000uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(
+            Result.success(read),
+            Result.success(read.copy(sparkSpendingSats = 10uL)),
+        )
+        repeat(2) { sut.syncBalances() }
+
+        val record = SavedSpending(120_000uL, FOUND_AT, sparkSats = 90_000uL, sparkReadAt = FOUND_AT + 500)
+        assertEquals(record, cached.nodeRecord?.spending)
+        assertEquals(30_000uL, record.estimatedNodeSats)
+    }
+
+    @Test
+    fun `the saved balance is recorded when it is shown at the start`() = test {
+        val saved = BalanceState(totalLightningSats = 120_000uL, maxSendLightningSats = 100_000uL)
         keepCache(AppCacheData(balance = saved))
-        val guess = BalanceState(totalOnchainSats = 2uL, totalLightningSats = 120_000uL, maxSendOnchainSats = 1uL)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(guess))
 
-        sut.syncBalances()
+        sut.loadFromCache()
+        testScheduler.runCurrent()
 
-        assertEquals(guess, sut.balanceState.value)
-        assertEquals(saved.copy(totalOnchainSats = 2uL, maxSendOnchainSats = 1uL), cached.balance)
+        assertEquals(SavedSpending(120_000uL, FOUND_AT), cached.nodeRecord?.spending)
+        assertEquals(saved, cached.balance)
+        assertEquals(120_000uL, sut.balanceState.value.totalLightningSats)
+        // It can be a channel's
+        assertEquals(0uL, sut.balanceState.value.maxSendLightningSats)
+    }
+
+    @Test
+    fun `a wallet this version made has no record`() = test {
+        keepCache()
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull()))
+            .thenReturn(Result.success(BalanceState(totalLightningSats = 5uL, sparkSpendingSats = 5uL)))
+
+        repeat(2) { sut.syncBalances() }
+
+        assertEquals(null, cached.nodeRecord)
     }
 
     @Test
@@ -482,7 +504,7 @@ class WalletRepoTest : BaseUnitTest() {
         // Something else about the wallet asks for nothing
         onchainReadiness.update { it.copy(syncedOnce = !it.syncedOnce) }
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
 
         onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
         testScheduler.runCurrent()
@@ -681,17 +703,17 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut(spark = sparkRepoWith(sparkState))
         sparkState.update { it.copy(balanceSats = 4_000uL) }
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
 
         readable = true
         sut.setWalletExistsState()
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
         clearInvocations(deriveBalanceStateUseCase)
 
         sparkState.update { it.copy(balanceSats = 9_000uL) }
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
 
         // Reset preserves wallet presence until the wipe refreshes it from the keychain.
         sut.resetState()
@@ -702,7 +724,7 @@ class WalletRepoTest : BaseUnitTest() {
         clearInvocations(deriveBalanceStateUseCase)
         sparkState.update { it.copy(balanceSats = 10_000uL) }
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
     }
 
     @Test
@@ -716,31 +738,25 @@ class WalletRepoTest : BaseUnitTest() {
         sparkState.update { it.copy(balanceSats = 9_000uL, keptBalanceSats = null) }
         testScheduler.runCurrent()
 
-        verify(deriveBalanceStateUseCase).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
     }
 
     @Test
     fun `Spark balance changes update spending while the node is stopped`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getNodeBalances()).thenReturn(nodeWith20kSats())
         whenever(lightningRepo.getSavingsReading()).thenReturn(OnchainBalance(50_000uL, 0uL))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         val sparkState = MutableStateFlow(newSpark(99_865uL, 600uL))
         val spark = sparkRepoWith(sparkState)
         sut = createSut(spark = spark, balances = realBalances(spark))
         testScheduler.runCurrent()
-        assertEquals(119_865uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(99_865uL, sut.balanceState.value.totalLightningSats)
 
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        whenever(lightningRepo.getNodeBalances()).thenReturn(null)
         for (remaining in listOf(98_659uL, 97_653uL, 0uL)) {
             sparkState.update { it.copy(balanceSats = remaining, pendingDepositSats = 100uL) }
             testScheduler.runCurrent()
 
-            assertEquals(20_000uL + remaining, sut.balanceState.value.totalLightningSats)
+            assertEquals(remaining, sut.balanceState.value.totalLightningSats)
             assertEquals(50_000uL, sut.balanceState.value.totalOnchainSats)
             assertEquals(100uL, sut.balanceState.value.balanceInTransferToSpending)
             assertEquals(SparkFees.sendableSats(remaining), sut.balanceState.value.maxSendLightningSats)
@@ -748,101 +764,87 @@ class WalletRepoTest : BaseUnitTest() {
         }
         sparkState.update { it.copy(keptBalanceSats = 97_653uL) }
         testScheduler.runCurrent()
-        assertEquals(117_653uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(97_653uL, sut.balanceState.value.totalLightningSats)
         assertEquals(0uL, sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test
-    fun `Spark balance changes after a finished exit update spending while the node starts`() = test {
+    fun `Spark balance changes after a finished exit update spending`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record(SparkExitRecord.Phase.Done))
-        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getNodeBalances()).thenReturn(nodeWith20kSats())
         whenever(lightningRepo.getSavingsReading()).thenReturn(OnchainBalance(50_000uL, 0uL))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         val sparkState = MutableStateFlow(newSpark(99_865uL, 600uL))
         val spark = sparkRepoWith(sparkState)
         sut = createSut(spark = spark, balances = realBalances(spark))
         testScheduler.runCurrent()
-        assertEquals(119_865uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(99_865uL, sut.balanceState.value.totalLightningSats)
 
-        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
-        whenever(lightningRepo.getNodeBalances()).thenReturn(null)
         sparkState.update { it.copy(balanceSats = 50_000uL, pendingDepositSats = 100uL) }
         testScheduler.runCurrent()
 
-        assertEquals(70_000uL, sut.balanceState.value.totalLightningSats)
-        assertEquals(50_000uL, sut.balanceState.value.totalOnchainSats)
+        assertEquals(50_000uL, sut.balanceState.value.totalLightningSats)
         assertEquals(100uL, sut.balanceState.value.balanceInTransferToSpending)
         assertEquals(SparkFees.sendableSats(50_000uL), sut.balanceState.value.maxSendLightningSats)
         assertEquals(sut.balanceState.value, cached.balance)
-
-        val recovered = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn 55_000_000uL
-        }
-        whenever(lightningRepo.getChannels()).thenAnswer { nodeState.value.channels }
-        whenever(lightningRepo.getSavingsReading()).doSuspendableAnswer {
-            nodeState.value = LightningState(
-                nodeLifecycleState = NodeLifecycleState.Running,
-                channels = listOf(recovered).toImmutableList(),
-            )
-            sut.refreshMaxSendLightning()
-            OnchainBalance(50_000uL, 0uL)
-        }
-        sparkState.update { it.copy(balanceSats = 40_000uL) }
-        testScheduler.runCurrent()
-
-        assertEquals(60_000uL, sut.balanceState.value.totalLightningSats)
-        assertEquals(
-            maxOf(listOf(recovered).totalNextOutboundHtlcLimitSats(), sparkState.value.sendableSats),
-            sut.balanceState.value.maxSendLightningSats,
-        )
     }
 
     @Test
-    fun `the balance an earlier version saved follows Spark once Spark told its share`() = test {
-        val known = BalanceState(
-            totalOnchainSats = 50_000uL,
-            totalLightningSats = 120_000uL,
-            balanceInTransferToSpending = 3_000uL,
-            sparkBalanceSats = 100_000uL,
-            sparkPendingDepositSats = 1_000uL,
+    fun `the balance an earlier version saved gives way to Spark's own once Spark was read`() = test {
+        // As 3.2.1 saves it: one number for its node and Spark, and a maximum that can be a channel's
+        val saved = json.decodeFromString<BalanceState>(
+            """{"totalOnchainSats":50000,"totalLightningSats":120000,"maxSendLightningSats":110000,""" +
+                """"balanceInTransferToSpending":3000}""",
         )
-        assertEquals(known, json.decodeFromString<BalanceState>(json.encodeToString(known)))
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-        keepCache(AppCacheData(balance = known))
+        keepCache(AppCacheData(balance = saved))
         val state = MutableStateFlow(SparkState(isSupported = true))
         val spark = sparkRepoWith(state)
         sut = createSut(spark = spark, balances = realBalances(spark))
         testScheduler.runCurrent()
         assertEquals(120_000uL, sut.balanceState.value.totalLightningSats)
         assertEquals(3_000uL, sut.balanceState.value.balanceInTransferToSpending)
+        assertEquals(0uL, sut.balanceState.value.maxSendLightningSats)
 
-        state.update { newSpark(0uL) }
+        state.update { newSpark(100_000uL) }
         testScheduler.runCurrent()
-        assertEquals(20_000uL, sut.balanceState.value.totalLightningSats)
-        assertEquals(2_000uL, sut.balanceState.value.balanceInTransferToSpending)
+        assertEquals(100_000uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(0uL, sut.balanceState.value.balanceInTransferToSpending)
         assertEquals(50_000uL, sut.balanceState.value.totalOnchainSats)
+        assertEquals(SparkFees.sendableSats(100_000uL), sut.balanceState.value.maxSendLightningSats)
+        assertEquals(20_000uL, cached.nodeRecord?.spending?.estimatedNodeSats)
     }
 
     @Test
-    fun `without a node the savings follow their own wallet and every other number stays`() = test {
+    fun `the saved Spending drops when Spark's start fails online`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        keepCache(AppCacheData(balance = BalanceState(totalLightningSats = 120_000uL)))
+        val state = MutableStateFlow(SparkState(isSupported = true, hasStartFailed = true))
+        val spark = sparkRepoWith(state)
+        sut = createSut(spark = spark, balances = realBalances(spark))
+        testScheduler.runCurrent()
+        assertEquals(120_000uL, sut.balanceState.value.totalLightningSats)
+
+        state.update { it.copy(hasFailedOnline = true) }
+        testScheduler.runCurrent()
+
+        assertEquals(0uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(0uL, cached.balance?.totalLightningSats)
+        assertEquals(120_000uL, cached.nodeRecord?.spending?.totalSats)
+    }
+
+    @Test
+    fun `while Spark is away the savings follow their own wallet and every other number stays`() = test {
         val known = BalanceState(
             totalOnchainSats = 50_000uL,
             maxSendOnchainSats = 40_000uL,
             totalLightningSats = 20_000uL,
-            balanceInTransferToSavings = 3_000uL,
             balanceInTransferToSpending = 2_000uL,
-            nodeSpendingSats = 20_000uL,
-            nodePendingSats = 2_000uL,
-            sparkSpendingSats = 0uL,
-            sparkPendingDepositSats = 0uL,
-            closesToSavings = listOf(CloseToSavings("channel", "sweep", 3_000uL)),
+            sparkSpendingSats = 20_000uL,
+            sparkPendingDepositSats = 2_000uL,
+            closesToSavings = listOf(CloseToSavings("channel", "sweep")),
         )
         keepCache(AppCacheData(balance = known))
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
@@ -866,8 +868,6 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `cached wallet data loads during serialized balance reads`() = test {
-        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
-        whenever(lightningRepo.lightningState).thenReturn(node)
         val stored = AppCacheData(
             balance = BalanceState(totalOnchainSats = 50_000uL),
             onchainAddress = ADDRESS,
@@ -877,10 +877,10 @@ class WalletRepoTest : BaseUnitTest() {
         keepCache(stored)
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val fresh = BalanceState(nodeSpendingSats = 0uL, totalOnchainSats = 60_000uL)
-        val latest = BalanceState(nodeSpendingSats = 0uL, totalOnchainSats = 70_000uL)
+        val fresh = BalanceState(sparkSpendingSats = 0uL, totalOnchainSats = 60_000uL)
+        val latest = BalanceState(sparkSpendingSats = 0uL, totalOnchainSats = 70_000uL)
         var reads = 0
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).doSuspendableAnswer {
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
             if (reads++ == 0) {
                 reading.complete(Unit)
                 release.await()
@@ -914,9 +914,9 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `balance writes and cache hydration cannot overtake a pending update`() = test {
         keepCache()
-        val first = BalanceState(nodeSpendingSats = 0uL, totalLightningSats = 120_000uL)
-        val latest = BalanceState(nodeSpendingSats = 0uL, totalLightningSats = 20_000uL)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull()))
+        val first = BalanceState(sparkSpendingSats = 0uL, totalLightningSats = 120_000uL)
+        val latest = BalanceState(sparkSpendingSats = 0uL, totalLightningSats = 20_000uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull()))
             .thenReturn(Result.success(first), Result.success(latest))
         val held = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -941,8 +941,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `failed cache write keeps the latest visible balance during hydration`() = test {
-        val latest = BalanceState(nodeSpendingSats = 0uL, totalLightningSats = 20_000uL)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(latest))
+        val latest = BalanceState(sparkSpendingSats = 0uL, totalLightningSats = 20_000uL)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(latest))
         whenever(cacheStore.update(any())).doSuspendableAnswer { throw IOException("cache unavailable") }
         whenever(cacheStore.data).thenReturn(
             flowOf(AppCacheData(balance = BalanceState(totalLightningSats = 120_000uL))),
@@ -962,7 +962,7 @@ class WalletRepoTest : BaseUnitTest() {
         val release = CompletableDeferred<Unit>()
         keepCache()
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(
             Result.success(BalanceState(totalLightningSats = 50_000uL)),
         )
         whenever(cacheStore.update(any())).doSuspendableAnswer {
@@ -981,11 +981,11 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(null, cached.balance)
 
         val next = BalanceState(
-            nodeSpendingSats = 0uL,
+            sparkSpendingSats = 0uL,
             totalLightningSats = 10_000uL,
             maxSendLightningSats = SparkFees.sendableSats(10_000uL),
         )
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(next))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(next))
         state.update { it.copy(balanceSats = 10_000uL) }
         testScheduler.runCurrent()
         assertEquals(next, sut.balanceState.value)
@@ -993,24 +993,17 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `balance publication preserves native limits and later channel refreshes`() = test {
-        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(node)
+    fun `balance publication keeps a maximum Spark told while the balance was saved`() = test {
+        val state = MutableStateFlow(SparkState(isSupported = true))
         keepCache()
-        val fresh = BalanceState(nodeSpendingSats = 0uL, totalLightningSats = 20_000uL, maxSendLightningSats = 5_000uL)
-        val published = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn 2_000_000uL
-        }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            node.update { it.copy(channels = listOf(published).toImmutableList()) }
-            Result.success(fresh)
-        }
+        val fresh = BalanceState(
+            totalLightningSats = 20_000uL,
+            sparkSpendingSats = 20_000uL,
+            maxSendLightningSats = 5_000uL,
+        )
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(fresh))
+        sut = createSut(spark = sparkRepoWith(state))
         sut.syncBalances()
-        assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
-        sut.loadFromCache()
-        testScheduler.runCurrent()
         assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
 
         val held = CompletableDeferred<Unit>()
@@ -1021,21 +1014,14 @@ class WalletRepoTest : BaseUnitTest() {
         }
         val sync = launch { sut.syncBalances() }
         held.await()
-        val recovered = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn 7_000_000uL
-        }
-        node.update { it.copy(channels = listOf(recovered).toImmutableList()) }
+        state.value = newSpark(7_000uL)
         sut.refreshMaxSendLightning()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
+        assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
         release.complete(Unit)
         sync.join()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
+
+        assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
         assertEquals(20_000uL, sut.balanceState.value.totalLightningSats)
-        sut.loadFromCache()
-        testScheduler.runCurrent()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test
@@ -1045,8 +1031,6 @@ class WalletRepoTest : BaseUnitTest() {
                 balance = BalanceState(
                     totalOnchainSats = 50_000uL,
                     totalLightningSats = 120_000uL,
-                    sparkBalanceSats = 100_000uL,
-                    sparkPendingDepositSats = 0uL,
                 ),
             ),
         )
@@ -1058,7 +1042,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         sut.loadFromCache()
         testScheduler.runCurrent()
-        assertEquals(25_000uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(5_000uL, sut.balanceState.value.totalLightningSats)
         assertEquals(50_000uL, sut.balanceState.value.totalOnchainSats)
         assertEquals(SparkFees.sendableSats(5_000uL), sut.balanceState.value.maxSendLightningSats)
     }
@@ -1083,7 +1067,7 @@ class WalletRepoTest : BaseUnitTest() {
         sparkExitState.update { it.copy(fundingSeenSats = 5_000uL) }
         testScheduler.runCurrent()
 
-        verify(deriveBalanceStateUseCase).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
     }
 
     @Test
@@ -1097,7 +1081,7 @@ class WalletRepoTest : BaseUnitTest() {
         sparkExitState.update { it.copy(tipHeight = 1_000u, lastError = "error") }
         testScheduler.runCurrent()
 
-        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull(), anyOrNull())
+        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
     }
 
     private fun newSpark(balanceSats: ULong, pendingDepositSats: ULong = 0uL) = SparkState(
@@ -1106,15 +1090,6 @@ class WalletRepoTest : BaseUnitTest() {
         hasReadState = true,
         balanceSats = balanceSats,
         pendingDepositSats = pendingDepositSats,
-    )
-
-    private fun nodeWith20kSats() = BalanceDetails(
-        totalOnchainBalanceSats = 0uL,
-        spendableOnchainBalanceSats = 0uL,
-        totalAnchorChannelsReserveSats = 0uL,
-        totalLightningBalanceSats = 20_000uL,
-        lightningBalances = emptyList(),
-        pendingBalancesFromChannelClosures = emptyList(),
     )
 
     private fun sparkRepoWith(state: MutableStateFlow<SparkState>): SparkRepo = mock {
@@ -2306,8 +2281,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `refreshMaxSendLightning reads what spark can send and keeps the limit until spark is ready`() = test {
-        val syncedState = BalanceState(totalOnchainSats = 100_000u, maxSendLightningSats = 1_000u)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(syncedState))
+        val syncedState = BalanceState(100_000u, maxSendLightningSats = 1_000u, sparkSpendingSats = 0u)
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(syncedState))
         val state = MutableStateFlow(SparkState(isSupported = true))
         sut = createSut(spark = sparkRepoWith(state))
         sut.syncBalances()
@@ -2326,12 +2301,13 @@ class WalletRepoTest : BaseUnitTest() {
         val expectedState = BalanceState(
             totalOnchainSats = 100_000u,
             totalLightningSats = 50_000u,
+            sparkSpendingSats = 50_000u,
             maxSendLightningSats = 1000u,
             maxSendOnchainSats = 0u,
             balanceInTransferToSavings = 0u,
             balanceInTransferToSpending = 0u,
         )
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(expectedState))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(expectedState))
 
         sut.syncBalances()
 

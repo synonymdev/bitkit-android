@@ -37,7 +37,6 @@ import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.ServiceRouteLeg
-import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.paykit.PaymentConversion
 import com.synonym.paykit.PaymentRequestLifecycleState
@@ -112,11 +111,7 @@ import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.WatchResult
-import to.bitkit.ext.amountOnClose
-import to.bitkit.ext.amountSats
 import to.bitkit.ext.callbackAmountMsats
-import to.bitkit.ext.channelId
-import to.bitkit.ext.claimableAtHeight
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.getClipboardText
@@ -168,7 +163,6 @@ import to.bitkit.models.SendFailureDetails
 import to.bitkit.models.Suggestion
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.models.TransferType
 import to.bitkit.models.TransportType
 import to.bitkit.models.USD
 import to.bitkit.models.WalletScope
@@ -461,7 +455,7 @@ class AppViewModel @Inject constructor(
     var splashVisible by mutableStateOf(true)
         private set
 
-    val forceCloseRemainingDuration = transferRepo.forceCloseRemainingDuration
+    val sparkExitRemainingDuration = transferRepo.sparkExitRemainingDuration
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _sendUiState = MutableStateFlow(SendUiState())
@@ -3144,13 +3138,8 @@ class AppViewModel @Inject constructor(
     private suspend fun handleChannelPending() = transferRepo.syncTransferStates()
 
     private suspend fun handleChannelClosed(event: Event.ChannelClosed) {
-        val reason = event.reason
-        if (reason != null) {
-            val (isCounterpartyClose, isForceClose) = classifyClosureReason(reason)
-            if (isCounterpartyClose) {
-                createTransferForCounterpartyClose(event.channelId, isForceClose)
-                if (isSavingsWaiting()) isConnectionClosedQueued = true else showSheet(Sheet.ConnectionClosed)
-            }
+        if (event.reason?.isByCounterparty() == true) {
+            if (isSavingsWaiting()) isConnectionClosedQueued = true else showSheet(Sheet.ConnectionClosed)
         }
         transferRepo.syncTransferStates()
         walletRepo.syncBalances()
@@ -3158,49 +3147,14 @@ class AppViewModel @Inject constructor(
         refreshPrivatePaykitEndpointsIfEnabled("channel closed")
     }
 
-    private suspend fun createTransferForCounterpartyClose(channelId: String, isForceClose: Boolean) {
-        val transferType = if (isForceClose) TransferType.FORCE_CLOSE else TransferType.COOP_CLOSE
+    private fun ClosureReason.isByCounterparty() = when (this) {
+        is ClosureReason.CounterpartyForceClosed,
+        is ClosureReason.CommitmentTxConfirmed,
+        is ClosureReason.CounterpartyInitiatedCooperativeClosure,
+        is ClosureReason.CounterpartyCoopClosedUnfundedChannel,
+        -> true
 
-        val balances = lightningRepo.getBalancesAsync().getOrNull()
-        val lightningBalance = balances?.lightningBalances?.find { it.channelId() == channelId }
-        var channelBalance = lightningBalance?.amountSats() ?: 0uL
-
-        // The sweep holds what the close actually paid us.
-        if (channelBalance == 0uL) {
-            channelBalance = balances?.pendingBalancesFromChannelClosures.orEmpty()
-                .filter { it.channelId() == channelId }
-                .fold(0uL) { total, sweep -> total.safe() + sweep.amountSats().safe() }
-        }
-
-        // Last resort, from the record kept at close: outbound capacity plus our reserve, which overstates a balance
-        // below the reserve, but never the channel capacity.
-        if (channelBalance == 0uL) {
-            val closedChannels = runCatching {
-                coreService.activity.closedChannels(SortDirection.DESC)
-            }.getOrNull()
-            channelBalance = closedChannels
-                ?.firstOrNull { it.channelId == channelId }
-                ?.amountOnClose ?: 0uL
-        }
-
-        if (channelBalance > 0uL) {
-            transferRepo.createTransfer(
-                type = transferType,
-                amountSats = channelBalance.toLong(),
-                channelId = channelId,
-                claimableAtHeight = lightningBalance?.claimableAtHeight(),
-            )
-        }
-    }
-
-    private fun classifyClosureReason(reason: ClosureReason): Pair<Boolean, Boolean> {
-        return when (reason) {
-            is ClosureReason.CounterpartyForceClosed -> true to true
-            is ClosureReason.CommitmentTxConfirmed -> true to true
-            is ClosureReason.CounterpartyInitiatedCooperativeClosure -> true to false
-            is ClosureReason.CounterpartyCoopClosedUnfundedChannel -> true to false
-            else -> false to false
-        }
+        else -> false
     }
 
     private suspend fun handleSyncCompleted(canPublish: () -> Boolean) {

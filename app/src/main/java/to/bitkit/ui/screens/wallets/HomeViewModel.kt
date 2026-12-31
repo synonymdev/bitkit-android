@@ -305,7 +305,7 @@ class HomeViewModel @Inject constructor(
     private suspend fun createBannersFlow() {
         combine(
             walletRepo.balanceState,
-            transferRepo.forceCloseRemainingDuration,
+            transferRepo.sparkExitRemainingDuration,
         ) { balanceState, remainingDuration ->
             val defaultTitle = context.getString(R.string.lightning__transfer_in_progress)
             val savingsTitle = remainingDuration?.let {

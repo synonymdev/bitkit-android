@@ -52,7 +52,6 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
@@ -706,54 +705,6 @@ class LightningService internal constructor(
         }
     }
 
-    // endregion
-
-    // region channels
-    suspend fun closeChannel(
-        channel: ChannelDetails,
-        force: Boolean = false,
-        forceCloseReason: String? = null,
-    ) {
-        val node = this.node ?: throw ServiceError.NodeNotStarted()
-        val channelId = channel.channelId
-        val userChannelId = channel.userChannelId
-        val counterpartyNodeId = channel.counterpartyNodeId
-
-        try {
-            ServiceQueue.LDK.background(ldkQueue) {
-                keychain.requireWalletRestoreComplete()
-                Logger.debug("Initiating channel close (force=$force): '$channelId'", context = TAG)
-                if (force) {
-                    node.forceCloseChannel(userChannelId, counterpartyNodeId, forceCloseReason.orEmpty())
-                } else {
-                    node.closeChannel(userChannelId, counterpartyNodeId)
-                }
-            }
-            Logger.info("Channel close initiated (force=$force): '$channelId'", context = TAG)
-        } catch (e: NodeException) {
-            val error = LdkError(e)
-            Logger.error("Failed to initiate channel close for '$channelId' with force '$force'", error, context = TAG)
-            logCloseChannelPeerState(node, channel)
-            throw LdkError(e)
-        }
-    }
-
-    private fun logCloseChannelPeerState(node: Node, channel: ChannelDetails) {
-        runCatching {
-            val peer = node.listPeers().firstOrNull { it.nodeId == channel.counterpartyNodeId }
-            Logger.info(
-                "Collected close peer state for channel '${channel.channelId}': " +
-                    "counterparty='${channel.counterpartyNodeId}', " +
-                    "peerFound='${peer != null}', " +
-                    "peerAddress='${peer?.address}', " +
-                    "peerConnected='${peer?.isConnected}', " +
-                    "peerPersisted='${peer?.isPersisted}'",
-                context = TAG,
-            )
-        }.onFailure {
-            Logger.warn("Failed to collect close peer state for channel '${channel.channelId}'", it, context = TAG)
-        }
-    }
     // endregion
 
     // region probing

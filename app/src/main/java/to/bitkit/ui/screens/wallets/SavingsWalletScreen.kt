@@ -72,7 +72,7 @@ fun SavingsWalletScreen(
     onActivityItemClick: (Activity) -> Unit,
     onTransferToSpendingClick: () -> Unit,
     onBackClick: () -> Unit,
-    forceCloseRemainingDuration: String? = null,
+    sparkExitRemainingDuration: String? = null,
     isSyncing: Boolean = false,
     balances: BalanceState = LocalBalances.current,
 ) {
@@ -146,7 +146,7 @@ fun SavingsWalletScreen(
                         SavingsWalletHeader(
                             balances = balances,
                             isSyncing = isSyncing,
-                            forceCloseRemainingDuration = forceCloseRemainingDuration,
+                            sparkExitRemainingDuration = sparkExitRemainingDuration,
                         )
                     }
 
@@ -168,7 +168,7 @@ fun SavingsWalletScreen(
                     SavingsWalletHeader(
                         balances = balances,
                         isSyncing = isSyncing,
-                        forceCloseRemainingDuration = forceCloseRemainingDuration,
+                        sparkExitRemainingDuration = sparkExitRemainingDuration,
                     )
                 }
 
@@ -209,7 +209,7 @@ fun SavingsWalletScreen(
 private fun SavingsWalletHeader(
     balances: BalanceState,
     isSyncing: Boolean,
-    forceCloseRemainingDuration: String?,
+    sparkExitRemainingDuration: String?,
 ) {
     StatusBarSpacer()
     TopBarSpacer()
@@ -227,7 +227,7 @@ private fun SavingsWalletHeader(
     if (balances.balanceInTransferToSavings > 0u) {
         IncomingTransfer(
             amount = balances.balanceInTransferToSavings,
-            remainingDuration = forceCloseRemainingDuration,
+            remainingDuration = sparkExitRemainingDuration,
             modifier = Modifier.padding(vertical = 8.dp)
         )
     }

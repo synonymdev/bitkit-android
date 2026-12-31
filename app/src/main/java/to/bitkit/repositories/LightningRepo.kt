@@ -47,7 +47,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.lightningdevkit.ldknode.Address
-import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDetails
@@ -74,9 +73,7 @@ import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
-import to.bitkit.ext.channelId
 import to.bitkit.ext.getSatsPerVByteFor
-import to.bitkit.ext.latestSpendingTxid
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -104,7 +101,6 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
-import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainError
@@ -217,7 +213,6 @@ class LightningRepo @Inject constructor(
     private val admittedSends = HashSet<String>()
 
     private val channelCache = ConcurrentHashMap<String, ChannelDetails>()
-    private val sweepCache = ConcurrentHashMap<String, String>()
     private val probeOutcomeCache = ConcurrentHashMap<PaymentId, ProbeOutcome>()
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
@@ -1438,23 +1433,6 @@ class LightningRepo @Inject constructor(
         probeOutcomeCache.clear()
     }
 
-    /** The funding outputs of the channels the node had open in this run, with their channel ids. */
-    fun knownChannelFundings(): Map<OnchainOutpoint, String> = channelCache.values.mapNotNull { channel ->
-        channel.fundingTxo?.let { OnchainOutpoint(it.txid, it.vout) to channel.channelId }
-    }.toMap()
-
-    /**
-     * The sweeps of closed channels the node told of in this run, by txid, each with a channel it pays. From memory:
-     * the event pump asks while it holds its turn, so the node is not asked here. See [getNodeBalances].
-     */
-    fun knownSweepChannels(): Map<String, String> = sweepCache.toMap()
-
-    private fun rememberSweeps(balances: BalanceDetails) =
-        balances.pendingBalancesFromChannelClosures.forEach { sweep ->
-            val channelId = sweep.channelId() ?: return@forEach
-            sweep.latestSpendingTxid()?.let { sweepCache[it.lowercase()] = channelId }
-        }
-
     private suspend fun registerClosedChannel(channelId: String, reason: ClosureReason?) = withContext(bgDispatcher) {
         runCatching {
             val channel = channelCache[channelId] ?: run {
@@ -2567,14 +2545,6 @@ class LightningRepo @Inject constructor(
         if (tip < height) 0u else tip - height + 1u
     }
 
-    /**
-     * The transactions the on-chain wallet lists, in lower case. Null when it has no list: before its first sync an
-     * empty one says nothing, and a sweep would count as missing from savings.
-     */
-    suspend fun walletTxids(): Set<String>? = withContext(bgDispatcher) {
-        if (onchainReadiness.state.value.syncedOnce) onchainReader.walletTxids() else null
-    }
-
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }
@@ -3604,17 +3574,6 @@ class LightningRepo @Inject constructor(
         return fastRate
     }
 
-    suspend fun closeChannel(
-        channel: ChannelDetails,
-        force: Boolean = false,
-        forceCloseReason: String? = null,
-    ): Result<Unit> = executeWhenNodeRunning("closeChannel") {
-        requireWalletRestoreComplete()
-        runCatching { lightningService.closeChannel(channel, force, forceCloseReason) }.also {
-            syncState()
-        }
-    }
-
     /**
      * Re-reads channels and peers from the running node, leaving balances as they are (see [syncState]).
      * A peer reconnecting makes a channel usable again without any node event, so callers poll this.
@@ -3698,16 +3657,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun awaitPeerConnected(timeout: Duration = 30.seconds) = withContext(bgDispatcher) {
-        if (lightningService.peers?.any { it.isConnected } == true) return@withContext
-        Logger.debug("Waiting for peer to reconnect (timeout='$timeout')...", context = TAG)
-        withTimeoutOrNull(timeout) {
-            while (lightningService.peers?.any { it.isConnected } != true) {
-                delay(1.seconds)
-            }
-        }
-    }
-
     /** What became of a Spark withdrawal attempt of exactly [amountSats] to [address], from Spark's payment list. */
     suspend fun sparkWithdrawalOutcome(
         address: String,
@@ -3751,29 +3700,14 @@ class LightningRepo @Inject constructor(
             null
         }
 
-    /** The balances for a support log. Null when neither the node nor the wallet tells any. */
-    suspend fun getSupportBalances(): OnchainBalanceReading? = withContext(bgDispatcher) {
-        onchainReader.balanceReading().takeIf { it.node != null || it.onchain != null }
-    }
+    /** The on-chain balance for a support log. Null while the wallet cannot be read. */
+    suspend fun getSupportBalance(): OnchainBalance? = withContext(bgDispatcher) { onchainReader.balance() }
 
     /** The on-chain balance as the wallet has it now. It waits for no sync. Null while the wallet cannot be read. */
     suspend fun getSavingsReading(): OnchainBalance? = withContext(bgDispatcher) {
         runSuspendCatching { onchainBackend.balance().sendable() }.onFailure {
             if (it !is OnchainWalletNotOpen) Logger.warn("Failed to read savings: ${redacted(it)}", context = TAG)
         }.getOrNull()
-    }
-
-    /** What the node tells of Lightning and of closed channels. Null while it does not run: it waits for no start. */
-    suspend fun getNodeBalances(): BalanceDetails? = withContext(bgDispatcher) {
-        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext null
-        runSuspendCatching { lightningService.balances?.also(::rememberSweeps) }
-            .onFailure { Logger.warn("Failed to read the node's balances", it, context = TAG) }
-            .getOrNull()
-    }
-
-    suspend fun getBalancesAsync(): Result<BalanceDetails> = executeWhenNodeRunning("getBalancesAsync") {
-        lightningService.balances?.let { Result.success(it) }
-            ?: Result.failure(AppError("Balances not available"))
     }
 
     suspend fun getOnchainBalance(): Result<OnchainBalance> = withOnchainWallet("getOnchainBalance") {

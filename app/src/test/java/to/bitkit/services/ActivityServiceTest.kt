@@ -20,7 +20,6 @@ import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.never
-import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
@@ -83,52 +82,6 @@ class ActivityServiceTest : BaseUnitTest() {
                 assertNull(sut.getTransactionDetails(txid))
                 assertNull(sut.getTransactionDetails(txid, "hardware-wallet"))
                 verifyNoInteractions(lightningService)
-            }
-        }
-    }
-
-    @Test
-    fun `only a received activity counts as a channel's onchain activity`() = test {
-        val funding = activity().v1.copy(txType = PaymentType.SENT, channelId = CHANNEL_ID)
-        val sweep = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
-        ServiceQueue.CORE.background {
-            var rows = listOf<Activity>(Activity.Onchain(funding))
-            mockStatic(binding).use { native ->
-                native.`when`<List<Activity>> {
-                    getActivities(
-                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
-                    )
-                }.thenAnswer { rows }
-
-                assertFalse(sut.hasOnchainActivityForChannel(CHANNEL_ID))
-                rows = rows + Activity.Onchain(sweep)
-                assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
-            }
-        }
-    }
-
-    @Test
-    fun `a close receipt that left the mempool marks the close replaced until a receipt exists`() = test {
-        val evictedClose = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID, doesExist = false)
-        val sweep = activity().v1.copy(id = "sweep", txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
-        ServiceQueue.CORE.background {
-            var rows = listOf<Activity>()
-            mockStatic(binding).use { native ->
-                native.`when`<List<Activity>> {
-                    getActivities(
-                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
-                    )
-                }.thenAnswer { rows }
-
-                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
-                rows = listOf(Activity.Onchain(evictedClose))
-                assertTrue(sut.isChannelCloseEvicted(CHANNEL_ID))
-                assertFalse(sut.hasOnchainActivityForChannel(CHANNEL_ID))
-                rows = rows + Activity.Onchain(sweep)
-                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
-                assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
             }
         }
     }

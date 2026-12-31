@@ -97,7 +97,6 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
-import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
@@ -444,6 +443,7 @@ class LightningRepoTest : BaseUnitTest() {
             saveWalletSeed = mock(),
             onchainReadiness = onchainReadiness,
             onchainStarter = { idleOnchainStarter() },
+            clock = Clock.System,
         )
     }
 
@@ -2745,12 +2745,11 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `pending restore blocks explicit recovery channel close and fee mutations`() = test {
+    fun `pending restore blocks explicit recovery and fee mutations`() = test {
         startNodeForTesting()
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         val results = listOf(
             sut.retryOriginalOnchainSend("attempt", "wallet", 1uL, mock()) { error("Must not authorize") },
-            sut.closeChannel(createChannelDetails()),
             sut.prepareBoost("txid", 1uL, isChild = false),
             sut.prepareBoost("txid", 1uL, isChild = true),
             sut.sendBoost("txid", preparedOutcome(OnchainSendOutcome.Accepted("replacement"))),
@@ -3105,21 +3104,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `closeChannel should fail when node is not running`() = test {
-        val result = sut.closeChannel(createChannelDetails())
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `closeChannel should succeed when node is running`() = test {
-        startNodeForTesting()
-        whenever(lightningService.closeChannel(any(), any(), anyOrNull())).thenReturn(Unit)
-
-        val result = sut.closeChannel(createChannelDetails())
-        assertTrue(result.isSuccess)
-    }
-
-    @Test
     fun `getNodeId should return null when node is not running`() = test {
         assertNull(sut.getNodeId())
     }
@@ -3134,13 +3118,13 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the support log gets the balances whatever the node does`() = test {
-        val reading = OnchainBalanceReading(node = null, onchain = OnchainBalance(80_000uL, 80_000uL))
-        whenever(onchainReader.balanceReading()).thenReturn(reading)
-        assertEquals(reading, sut.getSupportBalances())
+    fun `the support log gets the balance whatever the node does`() = test {
+        val savings = OnchainBalance(80_000uL, 80_000uL)
+        whenever(onchainReader.balance()).thenReturn(savings)
+        assertEquals(savings, sut.getSupportBalance())
 
-        whenever(onchainReader.balanceReading()).thenReturn(OnchainBalanceReading())
-        assertNull(sut.getSupportBalances())
+        whenever(onchainReader.balance()).thenReturn(null)
+        assertNull(sut.getSupportBalance())
     }
 
     @Test
@@ -3167,14 +3151,11 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `what the wallet lists is unknown until it synced once`() = test {
-        whenever(onchainReader.walletTxids()).thenReturn(setOf("aa"))
         whenever(onchainReader.confirmationHeights(any())).thenReturn(mapOf("aa" to 0u))
         onchainReadiness.update { it.copy(syncedOnce = false) }
-        assertNull(sut.walletTxids())
         assertNull(sut.onchainConfirmations("aa"))
 
         onchainReadiness.update { it.copy(syncedOnce = true) }
-        assertEquals(setOf("aa"), sut.walletTxids())
         assertEquals(0u, sut.onchainConfirmations("aa"))
     }
 

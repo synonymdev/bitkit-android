@@ -16,6 +16,9 @@ import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.models.NodeChannels
+import to.bitkit.models.NodeRecord
+import to.bitkit.models.SavedSpending
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
@@ -38,6 +41,19 @@ class CacheStoreTest : BaseUnitTest() {
 
     @After
     fun tearDown() = runBlocking { sut.reset() }
+
+    @Test
+    fun `what the node left survives a restart and leaves the phone in no backup`() = test {
+        val record = NodeRecord(
+            spending = SavedSpending(totalSats = 9uL, foundAt = 1L, sparkSats = 4uL, sparkReadAt = 2L),
+            channels = NodeChannels(entries = 4, open = 3, notBlocktank = 2, unknownOrigin = 1),
+            paidOrdersWithoutChannel = listOf("order"),
+        )
+        sut.update { it.copy(nodeRecord = record) }
+
+        assertEquals(record, CacheStore(context).data.first().nodeRecord)
+        assertNull(sut.data.first().withoutDeviceOnlyFields().nodeRecord)
+    }
 
     @Test
     fun `an own spark invoice is known in either case until it expires`() = test {

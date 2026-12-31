@@ -168,6 +168,8 @@ class SparkRepoTest : BaseUnitTest() {
 
     /** The Spark operators' answer to a send status fetch; unreachable unless a test says otherwise. */
     private var sendStatus: () -> PaymentStatus? = { throw IllegalStateException("operators unreachable") }
+    private val connectivity = MutableStateFlow(ConnectivityState.CONNECTED)
+    private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn connectivity }
     private val clock = object : Clock {
         override fun now() = this@SparkRepoTest.now
     }
@@ -189,6 +191,7 @@ class SparkRepoTest : BaseUnitTest() {
         payoutChain = payoutChain,
         watchGuards = watchGuards,
         nodeServiceFgState = NodeServiceFgState(),
+        connectivityRepo = connectivityRepo,
     )
 
     @get:Rule
@@ -342,6 +345,27 @@ class SparkRepoTest : BaseUnitTest() {
         advanceTimeBy(1.minutes)
         settled.await().getOrThrow()
         verify(sparkService).syncWallet()
+    }
+
+    @Test
+    fun `only a start that failed online says that Spark gave no answer, and it stays so`() = test {
+        whenever { sparkService.connect(any(), any()) }.thenThrow(IllegalStateException("no answer"))
+        val sut = createSut()
+
+        for (state in listOf(ConnectivityState.DISCONNECTED, ConnectivityState.CONNECTING)) {
+            connectivity.value = state
+            assertTrue(sut.start(0).isFailure)
+            assertTrue(sut.state.value.hasStartFailed)
+            assertFalse(sut.state.value.hasFailedOnline, "$state")
+        }
+
+        connectivity.value = ConnectivityState.CONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
+
+        connectivity.value = ConnectivityState.DISCONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
     }
 
     @Test

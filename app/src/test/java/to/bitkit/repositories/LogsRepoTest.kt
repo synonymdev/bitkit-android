@@ -3,16 +3,28 @@ package to.bitkit.repositories
 import android.content.Context
 import android.os.PowerManager
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
 import to.bitkit.env.Env
 import to.bitkit.ext.fromBase64
+import to.bitkit.models.NodeChannels
+import to.bitkit.models.NodeRecord
+import to.bitkit.models.SavedSpending
 import to.bitkit.utils.LogSource
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -114,19 +126,57 @@ class LogsRepoTest {
     }
 
     @Test
-    fun `the logs are zipped when the balances cannot be read`() = runTest {
-        Env.initAppStoragePath(tempFolder.root.path)
-        val powerManager = mock<PowerManager>()
-        val context = mock<Context> { on { getSystemService(Context.POWER_SERVICE) } doReturn powerManager }
-        val lightningRepo = mock<LightningRepo>()
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        whenever { lightningRepo.getSupportBalances() }.doSuspendableAnswer { error("released") }
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val sut = LogsRepo(context, dispatcher, dispatcher, mock(), lightningRepo)
+    fun `the logs are zipped when the balance and the record cannot be read`() = runTest {
+        val lightningRepo = newLightningRepo()
+        whenever { lightningRepo.getSupportBalance() }.doSuspendableAnswer { error("released") }
+        val cacheStore = mock<CacheStore> { on { data } doReturn flow { error("store busy") } }
+        val sut = newRepo(testScheduler, lightningRepo, cacheStore)
 
         val encoded = sut.zipLogs().getOrThrow()
 
         assertEquals(listOf("support_snapshot.json"), encoded.zipEntryNames())
+    }
+
+    @Test
+    fun `the snapshot has what an earlier version's node may have left, as an estimate`() = runTest {
+        val lightningRepo = newLightningRepo()
+        val record = NodeRecord(
+            spending = SavedSpending(totalSats = 9_000uL, foundAt = 100L, sparkSats = 2_000uL, sparkReadAt = 200L),
+            channels = NodeChannels(entries = 3, open = 2, notBlocktank = 1, unknownOrigin = 0),
+            paidOrdersWithoutChannel = listOf("order"),
+        )
+        val cacheStore = mock<CacheStore> { on { data } doReturn flowOf(AppCacheData(nodeRecord = record)) }
+
+        val snapshot = newRepo(testScheduler, lightningRepo, cacheStore).zipLogs().getOrThrow().zipEntry()
+
+        val node = Json.parseToJsonElement(snapshot).jsonObject.getValue("earlierNode").jsonObject
+        assertEquals("9000", node.getValue("savedSpendingSats").jsonPrimitive.content)
+        assertEquals("100", node.getValue("savedSpendingFoundAt").jsonPrimitive.content)
+        assertEquals("2000", node.getValue("firstSparkSats").jsonPrimitive.content)
+        assertEquals("200", node.getValue("firstSparkReadAt").jsonPrimitive.content)
+        assertEquals("7000", node.getValue("estimatedNodeSats").jsonPrimitive.content)
+        assertEquals("true", node.getValue("isEstimateAbove1000Sats").jsonPrimitive.content)
+        assertEquals("1", node.getValue("channels").jsonObject.getValue("notBlocktank").jsonPrimitive.content)
+        val orders = node.getValue("paidOrdersWithoutChannelByLastStoredState").jsonArray
+        assertEquals(listOf("order"), orders.map { it.jsonPrimitive.content })
+    }
+
+    private fun newLightningRepo() = mock<LightningRepo> {
+        on { lightningState } doReturn MutableStateFlow(LightningState())
+    }
+
+    private fun newRepo(scheduler: TestCoroutineScheduler, lightningRepo: LightningRepo, cache: CacheStore): LogsRepo {
+        Env.initAppStoragePath(tempFolder.root.path)
+        val powerManager = mock<PowerManager>()
+        val context = mock<Context> { on { getSystemService(Context.POWER_SERVICE) } doReturn powerManager }
+        val dispatcher = StandardTestDispatcher(scheduler)
+        return LogsRepo(context, dispatcher, dispatcher, mock(), lightningRepo, cache)
+    }
+
+    /** The text of the first entry. */
+    private fun String.zipEntry(): String = ZipInputStream(ByteArrayInputStream(fromBase64())).use {
+        it.nextEntry
+        it.readBytes().decodeToString()
     }
 
     private fun createLogFile(name: String, seed: Int): File {

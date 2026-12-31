@@ -2,52 +2,40 @@ package to.bitkit.repositories
 
 import app.cash.turbine.test
 import com.synonym.bitkitcore.Activity
-import com.synonym.bitkitcore.AddressType
-import com.synonym.bitkitcore.ClosedChannelDetails
 import com.synonym.bitkitcore.FundingTx
 import com.synonym.bitkitcore.IBtChannel
 import com.synonym.bitkitcore.IBtOrder
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
-import com.synonym.bitkitcore.SortDirection
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.BalanceDetails
-import org.lightningdevkit.ldknode.ChannelDetails
-import org.lightningdevkit.ldknode.LightningBalance
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
-import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
-import to.bitkit.data.SettingsData
-import to.bitkit.data.SettingsStore
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.ext.create
-import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.TransferType
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -58,38 +46,38 @@ class TransferRepoTest : BaseUnitTest() {
     private lateinit var sut: TransferRepo
 
     private val transferDao = mock<TransferDao>()
-    private val lightningRepo = mock<LightningRepo>()
+    private val backupRepo = mock<BackupRepo>()
+    private val nodeRecordRepo = mock<NodeRecordRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
     private val activityService = mock<ActivityService>()
     private val coreService = mock<CoreService> {
         on { activity } doReturn activityService
     }
     private val clock = mock<Clock>()
-    private val settingsStore = mock<SettingsStore> {
-        on { data } doReturn flowOf(SettingsData())
-    }
 
     companion object Fixtures {
         private const val ID_ORDER = "test-order-id"
         private const val ID_CHANNEL = "test-channel-id"
         private const val ID_TRANSFER = "test-transfer-id"
-        private val fundingTxo = OutPoint(txid = "test-funding-tx-id", vout = 0u)
+        private const val ID_FUNDING = "test-funding-tx-id"
+        private const val ID_PAYMENT = "test-payment-tx-id"
     }
 
     @Before
     fun setUp() {
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever { activityService.closedChannelFundings() }.thenReturn(emptyMap())
+        whenever { activityService.getWalletIds() }.thenReturn(emptySet())
         whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
 
         sut = TransferRepo(
             bgDispatcher = testDispatcher,
-            lightningRepo = lightningRepo,
             blocktankRepo = blocktankRepo,
             coreService = coreService,
             transferDao = transferDao,
-            settingsStore = settingsStore,
             clock = clock,
             onchainEventPump = { onchainEventPump },
+            backupRepo = { backupRepo },
+            nodeRecordRepo = nodeRecordRepo,
         )
     }
 
@@ -123,7 +111,7 @@ class TransferRepoTest : BaseUnitTest() {
             type = TransferType.COOP_CLOSE,
             amountSats = 75000L,
             channelId = ID_CHANNEL,
-            fundingTxId = fundingTxo.txid,
+            fundingTxId = ID_FUNDING,
             lspOrderId = null,
         )
 
@@ -140,7 +128,7 @@ class TransferRepoTest : BaseUnitTest() {
             type = TransferType.FORCE_CLOSE,
             amountSats = 75000L,
             channelId = ID_CHANNEL,
-            fundingTxId = fundingTxo.txid,
+            fundingTxId = ID_FUNDING,
             lspOrderId = null,
         )
 
@@ -157,7 +145,7 @@ class TransferRepoTest : BaseUnitTest() {
             type = TransferType.MANUAL_SETUP,
             amountSats = 100000L,
             channelId = ID_CHANNEL, // Available immediately from ChannelPending event
-            fundingTxId = fundingTxo.txid, // Available immediately from ChannelPending event
+            fundingTxId = ID_FUNDING, // Available immediately from ChannelPending event
             lspOrderId = null, // No LSP order for manual channels
         )
 
@@ -313,1105 +301,172 @@ class TransferRepoTest : BaseUnitTest() {
         createdAt = 1000L,
     )
 
-    // MARK: - syncTransferStates
+    // MARK: - settling
 
     @Test
-    fun `syncTransferStates returns early when no active transfers`() = test {
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
+    fun `every transfer of a channel settles whatever is known of it, and a Spark exit does not`() = test {
+        val settledAt = setupClockNowMock()
+        whenever(blocktankRepo.getOrder(any())).thenReturn(Result.success(null))
+        val transfers = TransferType.entries.map { transfer(it) }
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(transfers))
 
-        val result = sut.syncTransferStates()
+        assertTrue(sut.syncTransferStates().isSuccess)
 
-        assertTrue(result.isSuccess)
-        verify(lightningRepo, never()).getChannels()
+        TransferType.entries.forEach {
+            verify(transferDao, times(if (it == TransferType.SPARK_EXIT) 0 else 1)).markSettled(it.name, settledAt)
+        }
+    }
+
+    @Test
+    fun `the record is written from the open transfers before the first one settles`() = test {
+        setupClockNowMock()
+        val transfers = listOf(transfer(TransferType.TO_SPENDING), transfer(TransferType.SPARK_EXIT))
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(transfers))
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+
+        inOrder(nodeRecordRepo, transferDao) {
+            verifyBlocking(nodeRecordRepo) { recordOrders(listOf(transfers.first())) }
+            verifyBlocking(transferDao) { markSettled(eq(TransferType.TO_SPENDING.name), any()) }
+        }
+        verify(nodeRecordRepo).recordChannels()
+    }
+
+    @Test
+    fun `nothing settles while the record cannot be written, and the next sync settles`() = test {
+        val settledAt = setupClockNowMock()
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer(TransferType.FORCE_CLOSE))))
+        whenever { nodeRecordRepo.recordOrders(any()) }.thenThrow(IllegalStateException("store busy"))
+
+        assertTrue(sut.syncTransferStates().isFailure)
+        verify(transferDao, never()).markSettled(any(), any())
+
+        reset(nodeRecordRepo)
+        assertTrue(sut.syncTransferStates().isSuccess)
+        verify(transferDao).markSettled(TransferType.FORCE_CLOSE.name, settledAt)
+    }
+
+    @Test
+    fun `a restore settles its transfers itself`() = test {
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(true)
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer(TransferType.TO_SPENDING))))
+        setupClockNowMock()
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+        verify(transferDao, never()).markSettled(any(), any())
+        verify(nodeRecordRepo, never()).recordChannels()
+
+        assertTrue(sut.settleChannelTransfers().isSuccess)
+        verify(transferDao).markSettled(eq(TransferType.TO_SPENDING.name), any())
+    }
+
+    @Test
+    fun `transfers settle when the closes of channels cannot be marked`() = test {
+        setupClockNowMock()
+        whenever(onchainEventPump.markChannelCloses()).thenThrow(RuntimeException("store busy"))
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer(TransferType.COOP_CLOSE))))
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+
+        verify(transferDao).markSettled(eq(TransferType.COOP_CLOSE.name), any())
+    }
+
+    @Test
+    fun `the closes of channels are marked without an open transfer`() = test {
+        assertTrue(sut.syncTransferStates().isSuccess)
+
         verifyBlocking(onchainEventPump) { markChannelCloses() }
     }
 
     @Test
-    fun `transfers are read when the closes of channels cannot be marked`() = test {
-        whenever(onchainEventPump.markChannelCloses()).thenThrow(RuntimeException("store busy"))
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
-
-        clearInvocations(transferDao)
+    fun `the payment of an order is marked with the closed channel it funded`() = test {
+        setupClockNowMock()
+        val transfer = transfer(TransferType.TO_SPENDING).copy(fundingTxId = ID_PAYMENT, lspOrderId = ID_ORDER)
+        val payment = givenPayment()
+        val order = orderFundedBy(ID_FUNDING)
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
+        whenever(blocktankRepo.getOrder(ID_ORDER)).thenReturn(Result.success(order))
+        whenever { activityService.closedChannelFundings() }
+            .thenReturn(mapOf(OnchainOutpoint(ID_FUNDING, 1u) to ID_CHANNEL))
 
         assertTrue(sut.syncTransferStates().isSuccess)
-        verify(transferDao).getActiveTransfers()
+
+        verify(transferDao).update(transfer.copy(channelId = ID_CHANNEL))
+        verify(activityService).update(payment.id, Activity.Onchain(payment.copy(channelId = ID_CHANNEL)))
+        verify(transferDao).markSettled(eq(transfer.id), any())
     }
 
     @Test
-    fun `syncTransferStates settles TO_SPENDING transfer when channel is ready`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val channelDetails = createChannelDetails().copy(
-            channelId = ID_CHANNEL,
-            isChannelReady = true,
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(listOf(channelDetails))
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates does not settle TO_SPENDING transfer when channel is not ready`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val channelDetails = createChannelDetails().copy(
-            channelId = ID_CHANNEL,
-            isChannelReady = false,
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(listOf(channelDetails))
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates persists resolved channel and marks activity for TO_SPENDING transfer`() = test {
+    fun `the payment of a manual channel is marked with the channel its transfer names`() = test {
         setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null,
-            fundingTxId = fundingTxo.txid,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-        val channelDetails = createChannelDetails().copy(
-            channelId = ID_CHANNEL,
-            fundingTxo = fundingTxo,
-            isChannelReady = false,
-        )
-        val activity = OnchainActivity.create(
+        val transfer = transfer(TransferType.MANUAL_SETUP).copy(fundingTxId = ID_PAYMENT, channelId = ID_CHANNEL)
+        val payment = givenPayment()
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+
+        verify(transferDao, never()).update(any())
+        verify(activityService).update(payment.id, Activity.Onchain(payment.copy(channelId = ID_CHANNEL)))
+    }
+
+    @Test
+    fun `a payment whose channel is not known stays a transfer`() = test {
+        setupClockNowMock()
+        val transfer = transfer(TransferType.TO_SPENDING).copy(fundingTxId = ID_PAYMENT, lspOrderId = ID_ORDER)
+        val payment = givenPayment(isTransfer = false)
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
+        whenever(blocktankRepo.getOrder(ID_ORDER)).thenReturn(Result.failure(AppError("no orders")))
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+
+        verify(activityService).update(payment.id, Activity.Onchain(payment.copy(isTransfer = true)))
+        verify(transferDao).markSettled(eq(transfer.id), any())
+    }
+
+    @Test
+    fun `a payment that cannot be marked does not keep its transfer open`() = test {
+        setupClockNowMock()
+        val transfer = transfer(TransferType.TO_SPENDING).copy(fundingTxId = ID_PAYMENT)
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
+        whenever { activityService.getWalletIds() }.thenThrow(IllegalStateException("store busy"))
+
+        assertTrue(sut.syncTransferStates().isSuccess)
+
+        verify(transferDao).markSettled(eq(transfer.id), any())
+    }
+
+    private fun transfer(type: TransferType) = TransferEntity(
+        id = type.name,
+        type = type,
+        amountSats = 50_000L,
+        isSettled = false,
+        createdAt = 1_000L,
+    )
+
+    private fun orderFundedBy(txid: String): IBtOrder {
+        val fundingTx = FundingTx(id = txid, vout = 1uL)
+        val channel = mock<IBtChannel> { on { this.fundingTx } doReturn fundingTx }
+        return mock<IBtOrder> { on { this.channel } doReturn channel }
+    }
+
+    /** The payment as the activity list of a paired hardware wallet has it. */
+    private suspend fun givenPayment(isTransfer: Boolean = true): OnchainActivity {
+        val payment = OnchainActivity.create(
             walletId = "hardware-wallet",
-            id = fundingTxo.txid,
+            id = ID_PAYMENT,
             txType = PaymentType.SENT,
-            txId = fundingTxo.txid,
+            txId = ID_PAYMENT,
             value = 50_000uL,
             fee = 0uL,
             address = "bc1qtest",
-            timestamp = 1000uL,
-            isTransfer = true,
+            timestamp = 1_000uL,
+            isTransfer = isTransfer,
             channelId = null,
         )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(listOf(channelDetails))
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-        whenever(blocktankRepo.getOrder(ID_ORDER)).thenReturn(Result.success(null))
-        whenever(activityService.getWalletIds())
-            .thenReturn(setOf(WalletScope.default, "hardware-wallet"))
-        whenever(activityService.getOnchainActivityByTxId(fundingTxo.txid, WalletScope.default))
-            .thenReturn(null)
-        whenever(activityService.getOnchainActivityByTxId(fundingTxo.txid, "hardware-wallet"))
-            .thenReturn(activity)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).update(transfer.copy(channelId = ID_CHANNEL))
-        verify(activityService).update(
-            eq(activity.id),
-            eq(Activity.Onchain(activity.copy(isTransfer = true, channelId = ID_CHANNEL))),
-        )
-    }
-
-    @Test
-    fun `syncTransferStates does not settle TO_SPENDING transfer when channel not found`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates settles TO_SAVINGS transfer when balance is swept`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SAVINGS,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates does not settle TO_SAVINGS transfer when balance still exists`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SAVINGS,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val lightningBalance = LightningBalance.ClaimableOnChannelClose(
-            channelId = ID_CHANNEL,
-            counterpartyNodeId = "node123",
-            amountSatoshis = 75000u,
-            transactionFeeSatoshis = 0u,
-            outboundPaymentHtlcRoundedMsat = 0u,
-            outboundForwardedHtlcRoundedMsat = 0u,
-            inboundClaimingHtlcRoundedMsat = 0u,
-            inboundHtlcRoundedMsat = 0u,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 75000u,
-            lightningBalances = listOf(lightningBalance),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle TO_SAVINGS transfer when balances are unavailable`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SAVINGS,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.failure(AppError("Balances unavailable")))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates handles mixed transfer types correctly`() = test {
-        val settledAt = setupClockNowMock()
-        val toSpendingTransfer = TransferEntity(
-            id = "spending-transfer",
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = "spending-channel",
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val toSavingsTransfer = TransferEntity(
-            id = "savings-transfer",
-            type = TransferType.TO_SAVINGS,
-            amountSats = 75000L,
-            channelId = "savings-channel",
-            isSettled = false,
-            createdAt = 2000L,
-        )
-
-        val readyChannel = createChannelDetails().copy(
-            channelId = "spending-channel",
-            isChannelReady = true,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(
-            flowOf(listOf(toSpendingTransfer, toSavingsTransfer))
-        )
-        whenever(lightningRepo.getChannels()).thenReturn(listOf(readyChannel))
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq("spending-transfer"), eq(settledAt))
-        verify(transferDao).markSettled(eq("savings-transfer"), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates handles failure gracefully`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val exception = Exception("Lightning repo error")
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenAnswer { throw exception }
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isFailure)
-        assertEquals(exception, result.exceptionOrNull())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle COOP_CLOSE while LDK balance exists`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.COOP_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val lightningBalance = LightningBalance.ClaimableAwaitingConfirmations(
-            channelId = ID_CHANNEL,
-            counterpartyNodeId = "node123",
-            amountSatoshis = 75000u,
-            confirmationHeight = 344u,
-            source = org.lightningdevkit.ldknode.BalanceSource.COOP_CLOSE,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 75000u,
-            lightningBalances = listOf(lightningBalance),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle COOP_CLOSE when balances are unavailable`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.COOP_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.failure(AppError("Balances unavailable")))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates settles COOP_CLOSE when LDK balance is gone`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.COOP_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 75000u,
-            spendableOnchainBalanceSats = 75000u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    // MARK: - syncTransferStates (closed channel settlement)
-
-    @Test
-    fun `syncTransferStates settles TO_SPENDING transfer when resolved channel has a closed record`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = ID_CHANNEL)
-        val closedChannel = mock<ClosedChannelDetails> {
-            on { channelId } doReturn ID_CHANNEL
-        }
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-        whenever(activityService.closedChannels(SortDirection.DESC)).thenReturn(listOf(closedChannel))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates settles TO_SPENDING transfer with a Blocktank order without fetching it`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = null)
-            .copy(lspOrderId = ID_ORDER)
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-        whenever(blocktankRepo.getOrder(ID_ORDER)).thenReturn(Result.success(null))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-        verify(blocktankRepo).getOrder(ID_ORDER)
-        verifyNoMoreInteractions(blocktankRepo)
-        verify(activityService, never()).closedChannels(any())
-    }
-
-    @Test
-    fun `syncTransferStates keeps a Blocktank order transfer while its channel is opening`() = test {
-        setupClockNowMock()
-        val transfer = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = ID_CHANNEL)
-            .copy(lspOrderId = ID_ORDER)
-        val channelDetails = createChannelDetails().copy(channelId = ID_CHANNEL, isChannelReady = false)
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(listOf(channelDetails))
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(mock()))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle TO_SPENDING transfer when channels are unavailable`() = test {
-        val transfer = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = ID_CHANNEL)
-            .copy(lspOrderId = ID_ORDER)
-        val closedChannel = mock<ClosedChannelDetails> {
-            on { channelId } doReturn ID_CHANNEL
-        }
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(null)
-        whenever(activityService.closedChannels(SortDirection.DESC)).thenReturn(listOf(closedChannel))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-        verify(activityService, never()).closedChannels(any())
-    }
-
-    @Test
-    fun `syncTransferStates keeps transfer active and settles to-savings when closed channels fail`() = test {
-        val settledAt = setupClockNowMock()
-        val toSpending = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = ID_CHANNEL)
-        val toSavings = TransferEntity(
-            id = "savings-transfer",
-            type = TransferType.TO_SAVINGS,
-            amountSats = 75000L,
-            channelId = "savings-channel",
-            isSettled = false,
-            createdAt = 2000L,
-        )
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 75000u,
-            spendableOnchainBalanceSats = 75000u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(toSpending, toSavings)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.closedChannels(SortDirection.DESC))
-            .thenAnswer { throw AppError("Closed channels unavailable") }
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(activityService).closedChannels(SortDirection.DESC)
-        verify(transferDao, never()).markSettled(eq(ID_TRANSFER), any())
-        verify(transferDao).markSettled(eq("savings-transfer"), eq(settledAt))
-    }
-
-    // MARK: - syncTransferStates (force close sweep handling)
-
-    @Test
-    fun `syncTransferStates settles FORCE_CLOSE when on-chain activity exists for channel`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.FORCE_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val sweepActivity = OnchainActivity.create(
-            walletId = "wallet0",
-            id = "sweep-activity-id",
-            txType = PaymentType.RECEIVED,
-            txId = "sweep-txid",
-            value = 75000u,
-            fee = 0u,
-            address = "bc1test",
-            timestamp = 1000u,
-            isTransfer = false,
-            channelId = ID_CHANNEL,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(true)
-        whenever(
-            activityService.get(
-                walletId = anyOrNull(),
-                filter = anyOrNull(),
-                txType = anyOrNull(),
-                tags = anyOrNull(),
-                search = anyOrNull(),
-                minDate = anyOrNull(),
-                maxDate = anyOrNull(),
-                limit = anyOrNull(),
-                sortDirection = anyOrNull(),
-            )
-        )
-            .thenReturn(listOf(Activity.Onchain(sweepActivity)))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-        verify(activityService).update(
-            eq(sweepActivity.id),
-            eq(Activity.Onchain(sweepActivity.copy(isTransfer = true, channelId = ID_CHANNEL))),
-        )
-    }
-
-    @Test
-    fun `syncTransferStates settles FORCE_CLOSE when no pending sweeps remain`() = test {
-        val settledAt = setupClockNowMock()
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.FORCE_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates does not settle FORCE_CLOSE when pending sweep still exists`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.FORCE_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val pendingSweep = PendingSweepBalance.PendingBroadcast(
-            channelId = ID_CHANNEL,
-            amountSatoshis = 75000u,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = listOf(pendingSweep),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle a replaced COOP_CLOSE while its sweep is pending`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.COOP_CLOSE,
-            amountSats = 99_724L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-        val pendingSweep = PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 99_056u)
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = listOf(pendingSweep),
-        )
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates settles FORCE_CLOSE when its sweep is dust`() = test {
-        val settledAt = setupClockNowMock()
-        // Stored with the channel capacity, as transfers created before the amount fix were.
-        val transfer = forceCloseTransfer(amountSats = 20_000L)
-        val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
-            channelId = ID_CHANNEL,
-            latestBroadcastHeight = 800000u,
-            latestSpendingTxid = "rejected-sweep-txid",
-            amountSatoshis = 388u,
-        )
-        givenForceCloseSweeps(transfer, listOf(pendingSweep))
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-    }
-
-    @Test
-    fun `syncTransferStates does not settle FORCE_CLOSE as dust when the wallet holds its sweep`() = test {
-        setupClockNowMock()
-        // Swept to native SegWit change, then the user switched to Taproot, whose dust limit the sweep misses.
-        val transfer = forceCloseTransfer(amountSats = 420L)
-        val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
-            channelId = ID_CHANNEL,
-            latestBroadcastHeight = 800000u,
-            latestSpendingTxid = "VALID-SWEEP-TXID",
-            amountSatoshis = 420u,
-        )
-        givenForceCloseSweeps(transfer, listOf(pendingSweep))
-        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(selectedAddressType = "taproot")))
-        whenever(lightningRepo.walletTxids()).thenReturn(setOf("valid-sweep-txid"))
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle FORCE_CLOSE as dust when the wallet payments are unreadable`() = test {
-        setupClockNowMock()
-        val transfer = forceCloseTransfer(amountSats = 20_000L)
-        val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
-            channelId = ID_CHANNEL,
-            latestBroadcastHeight = 800000u,
-            latestSpendingTxid = "rejected-sweep-txid",
-            amountSatoshis = 388u,
-        )
-        givenForceCloseSweeps(transfer, listOf(pendingSweep))
-        whenever(lightningRepo.walletTxids()).thenReturn(null)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle FORCE_CLOSE as dust while the address type is changing`() = test {
-        val transfer = forceCloseTransfer(amountSats = 20_000L)
-        givenForceCloseSweeps(
-            transfer,
-            listOf(PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 388u)),
-        )
-        whenever(lightningRepo.isChangingAddressType()).thenReturn(true)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `syncTransferStates does not settle FORCE_CLOSE when its dust sweep is batched into a sweepable one`() = test {
-        val transfer = forceCloseTransfer(amountSats = 20_000L)
-        val sweeps = listOf(
-            PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 388u),
-            PendingSweepBalance.PendingBroadcast(channelId = "other-channel", amountSatoshis = 388u),
-        )
-        givenForceCloseSweeps(transfer, sweeps)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao, never()).markSettled(any(), any())
-    }
-
-    @Test
-    fun `isUnsweepable is true when change after the floor fee is below the change dust limit`() {
-        val sweep = listOf(PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 388u))
-
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2WPKH))
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2TR))
-    }
-
-    @Test
-    fun `isUnsweepable follows the change address type`() {
-        val sweep = listOf(PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 500u))
-
-        // 500 sats leave a P2WPKH or P2TR output but are below the legacy and nested SegWit dust limits.
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2WPKH))
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2TR))
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2SH))
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2PKH))
-    }
-
-    @Test
-    fun `isUnsweepable matches the bounds of one anchor input at the fee floor`() {
-        fun sweepOf(sats: ULong) = listOf(
-            PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = sats),
-        )
-
-        // 442 WU at 253 sat/kW is 111 sats, plus 294 sats of P2WPKH dust.
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweepOf(404u), AddressType.P2WPKH))
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, sweepOf(405u), AddressType.P2WPKH))
-        // 490 WU at 253 sat/kW is 123 sats, plus 330 sats of P2TR dust.
-        assertTrue(TransferRepo.isUnsweepable(ID_CHANNEL, sweepOf(452u), AddressType.P2TR))
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, sweepOf(453u), AddressType.P2TR))
-    }
-
-    @Test
-    fun `isUnsweepable keeps a sweepable counterparty close output waiting`() {
-        // 410 sats leave 299 sats of native SegWit change at the floor, above its 294-sat dust limit.
-        val sweep = listOf(PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 410u))
-
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, sweep, AddressType.P2WPKH))
-    }
-
-    @Test
-    fun `isUnsweepable is false without an unconfirmed sweep for the channel`() {
-        val confirmed = PendingSweepBalance.AwaitingThresholdConfirmations(
-            channelId = ID_CHANNEL,
-            latestSpendingTxid = "sweep-txid",
-            confirmationHash = "block-hash",
-            confirmationHeight = 800000u,
-            amountSatoshis = 388u,
-        )
-
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, emptyList(), AddressType.P2TR))
-        assertFalse(TransferRepo.isUnsweepable(ID_CHANNEL, listOf(confirmed), AddressType.P2TR))
-    }
-
-    private fun forceCloseTransfer(amountSats: Long) = TransferEntity(
-        id = ID_TRANSFER,
-        type = TransferType.FORCE_CLOSE,
-        amountSats = amountSats,
-        channelId = ID_CHANNEL,
-        isSettled = false,
-        createdAt = 1000L,
-    )
-
-    private suspend fun givenForceCloseSweeps(transfer: TransferEntity, sweeps: List<PendingSweepBalance>) {
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = sweeps,
-        )
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
-        whenever(activityService.hasOnchainActivityForTxid(any())).thenReturn(false)
-        whenever(lightningRepo.walletTxids()).thenReturn(emptySet())
-    }
-
-    @Test
-    fun `syncTransferStates settles FORCE_CLOSE via batched sweep txid`() = test {
-        val settledAt = setupClockNowMock()
-        val sweepTxid = "batched-sweep-txid"
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.FORCE_CLOSE,
-            amountSats = 75000L,
-            channelId = ID_CHANNEL,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val sweepActivity = OnchainActivity.create(
-            walletId = "wallet0",
-            id = "sweep-activity-id",
-            txType = PaymentType.RECEIVED,
-            txId = sweepTxid,
-            value = 75000u,
-            fee = 0u,
-            address = "bc1test",
-            timestamp = 1000u,
-            isTransfer = false,
-        )
-
-        val pendingSweep = PendingSweepBalance.BroadcastAwaitingConfirmation(
-            channelId = ID_CHANNEL,
-            latestBroadcastHeight = 800000u,
-            latestSpendingTxid = sweepTxid,
-            amountSatoshis = 75000u,
-        )
-
-        val balances = BalanceDetails(
-            totalOnchainBalanceSats = 0u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 0u,
-            totalLightningBalanceSats = 0u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = listOf(pendingSweep),
-        )
-
-        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
-        whenever(activityService.hasOnchainActivityForTxid(sweepTxid)).thenReturn(true)
-        whenever(activityService.getWalletIds()).thenReturn(setOf(WalletScope.default))
-        whenever(activityService.getOnchainActivityByTxId(sweepTxid, WalletScope.default))
-            .thenReturn(sweepActivity)
-        whenever(transferDao.markSettled(any(), any())).thenReturn(Unit)
-
-        val result = sut.syncTransferStates()
-
-        assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
-        verify(activityService).update(
-            eq(sweepActivity.id),
-            eq(Activity.Onchain(sweepActivity.copy(isTransfer = true, channelId = ID_CHANNEL))),
-        )
-    }
-
-    // MARK: - resolveChannelIdForTransfer
-
-    @Test
-    fun `resolveChannelIdForTransfer returns null for LSP transfer when order not yet available`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null, // LSP flow - not known yet
-            fundingTxId = null,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(null)) // Order not found yet
-
-        val result = sut.resolveChannelIdForTransfer(transfer, emptyList())
-
-        assertNull(result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer returns channelId directly for manual channel - no resolution needed`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.MANUAL_SETUP,
-            amountSats = 100000L,
-            channelId = ID_CHANNEL, // Already set in manual flow
-            fundingTxId = fundingTxo.txid,
-            lspOrderId = null,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val result = sut.resolveChannelIdForTransfer(transfer, emptyList())
-
-        assertEquals(ID_CHANNEL, result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer finds channel via LSP order funding tx for settlement check`() = test {
-        val channelMock = mock<IBtChannel> {
-            on { fundingTx } doReturn FundingTx(id = fundingTxo.txid, vout = fundingTxo.vout.toULong())
-        }
-
-        val order = mock<IBtOrder>()
-        whenever(order.channel).thenReturn(channelMock)
-
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null, // LSP flow - not set initially
-            fundingTxId = null, // LSP flow - not set initially
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val channelDetails = mock<ChannelDetails>()
-        whenever(channelDetails.fundingTxo).thenReturn(fundingTxo)
-        whenever(channelDetails.channelId).thenReturn(ID_CHANNEL)
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(order))
-
-        val result = sut.resolveChannelIdForTransfer(transfer, listOf(channelDetails))
-
-        assertEquals(ID_CHANNEL, result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer finds channel via transfer funding tx when order lacks channel data`() = test {
-        val order = mock<IBtOrder>()
-        whenever(order.channel).thenReturn(null)
-
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null,
-            fundingTxId = fundingTxo.txid,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val channelDetails = mock<ChannelDetails>()
-        whenever(channelDetails.fundingTxo).thenReturn(fundingTxo)
-        whenever(channelDetails.channelId).thenReturn(ID_CHANNEL)
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(order))
-
-        val result = sut.resolveChannelIdForTransfer(transfer, listOf(channelDetails))
-
-        assertEquals(ID_CHANNEL, result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer returns null when LSP order not found`() = test {
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null,
-            fundingTxId = null,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(null))
-
-        val result = sut.resolveChannelIdForTransfer(transfer, emptyList())
-
-        assertNull(result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer returns null when LSP order has no funding tx`() = test {
-        val channelMock = mock<IBtChannel>()
-        whenever(channelMock.fundingTx).thenReturn(null)
-
-        val order = mock<IBtOrder>()
-        whenever(order.channel).thenReturn(channelMock)
-
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null,
-            fundingTxId = null,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(order))
-
-        val result = sut.resolveChannelIdForTransfer(transfer, emptyList())
-
-        assertNull(result)
-    }
-
-    @Test
-    fun `resolveChannelIdForTransfer returns null when funding tx does not match any channel`() = test {
-        val fundingTx = FundingTx(id = fundingTxo.txid, vout = fundingTxo.vout.toULong())
-
-        val channelMock = mock<IBtChannel>()
-        whenever(channelMock.fundingTx).thenReturn(fundingTx)
-
-        val order = mock<IBtOrder>()
-        whenever(order.channel).thenReturn(channelMock)
-
-        val transfer = TransferEntity(
-            id = ID_TRANSFER,
-            type = TransferType.TO_SPENDING,
-            amountSats = 50000L,
-            channelId = null,
-            fundingTxId = null,
-            lspOrderId = ID_ORDER,
-            isSettled = false,
-            createdAt = 1000L,
-        )
-
-        val differentFundingTxo = OutPoint(txid = "different-funding-tx-id", vout = 0u)
-        val channelDetails = mock<ChannelDetails>()
-        whenever(channelDetails.fundingTxo).thenReturn(differentFundingTxo)
-
-        whenever(blocktankRepo.getOrder(ID_ORDER))
-            .thenReturn(Result.success(order))
-
-        val result = sut.resolveChannelIdForTransfer(transfer, listOf(channelDetails))
-
-        assertNull(result)
+        whenever(activityService.getWalletIds()).thenReturn(setOf(WalletScope.default, "hardware-wallet"))
+        whenever(activityService.getOnchainActivityByTxId(ID_PAYMENT, WalletScope.default)).thenReturn(null)
+        whenever(activityService.getOnchainActivityByTxId(ID_PAYMENT, "hardware-wallet")).thenReturn(payment)
+        return payment
     }
 
     // MARK: - activeTransfers
@@ -1441,13 +496,13 @@ class TransferRepoTest : BaseUnitTest() {
         // Create a new instance to use the updated flow
         val testSut = TransferRepo(
             bgDispatcher = testDispatcher,
-            lightningRepo = lightningRepo,
             blocktankRepo = blocktankRepo,
             coreService = coreService,
             transferDao = transferDao,
-            settingsStore = settingsStore,
             clock = clock,
             onchainEventPump = { onchainEventPump },
+            backupRepo = { backupRepo },
+            nodeRecordRepo = nodeRecordRepo,
         )
 
         testSut.activeTransfers.test {

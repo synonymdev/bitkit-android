@@ -1,35 +1,9 @@
 package to.bitkit.ext
 
-import com.synonym.bitkitcore.ClosedChannelDetails
 import org.lightningdevkit.ldknode.ChannelConfig
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.MaxDustHtlcExposure
 import to.bitkit.models.msatFloorOf
-import to.bitkit.models.safe
-
-/**
- * Calculates our total balance in the channel (see `value_to_self_msat` in rust-lightning).
- *
- * This represents the amount we would receive if the channel closes now (excluding fees).
- * Approximates ldk-node's `ClaimableOnChannelClose.amountSatoshis` (excluding HTLCs).
- *
- * Formula: outbound_capacity + our_reserve
- * - outbound_capacity: What we can spend now over Lightning
- * - our_reserve: Our reserve that we get back on close
- */
-val ChannelDetails.amountOnClose: ULong
-    @Suppress("ForbiddenComment")
-    get() {
-        // TODO: use channelDetails.claimableOnCloseSats
-        val outboundCapacitySat = msatFloorOf(this.outboundCapacityMsat)
-        val ourReserve = this.unspendablePunishmentReserve ?: 0u
-
-        return outboundCapacitySat + ourReserve
-    }
-
-/** Our balance in a closed channel as recorded at close: outbound capacity plus our reserve, never the capacity. */
-val ClosedChannelDetails.amountOnClose: ULong
-    get() = msatFloorOf(this.outboundCapacityMsat).safe() + this.unspendablePunishmentReserve.safe()
 
 /** Returns only `open` channels, filtering out pending ones. */
 fun List<ChannelDetails>.filterOpen(): List<ChannelDetails> = this.filter { it.isChannelReady }

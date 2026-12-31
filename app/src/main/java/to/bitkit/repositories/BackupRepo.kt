@@ -87,7 +87,6 @@ import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.env.Env
-import to.bitkit.ext.channelId
 import to.bitkit.ext.formatPlural
 import to.bitkit.ext.isPaykitIdentityError
 import to.bitkit.ext.isPaykitStateFromNewerVersion
@@ -189,6 +188,7 @@ class BackupRepo @Inject constructor(
     private val keychain: Keychain,
     private val onchainSendAttemptStore: OnchainSendAttemptStore,
     private val lightningRepo: Provider<LightningRepo>,
+    private val transferRepo: Provider<TransferRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
@@ -1318,28 +1318,17 @@ class BackupRepo @Inject constructor(
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
         val local = localForMerge { walletMergeFields() }
         val merged = mergeByRules(BackupCategory.WALLET, json.encodeToJsonElement(local), dataBytes)
-        val localTransfers = local.transfers.associateBy { it.id }
-        val (held, added) = merged.read<List<JsonElement>>("transfers").orEmpty()
+        val localTransferIds = local.transfers.map { it.id }.toSet()
+        merged.read<List<JsonElement>>("transfers").orEmpty()
             .mapNotNull { it.readAs<TransferEntity>() }
-            .partition { it.id in localTransfers }
-        added
+            .filterNot { it.id in localTransferIds }
             // An exit still running on the other device has no record here to settle it, so it would stay counted.
             .filterNot { it.type == TransferType.SPARK_EXIT && !it.isSettled }
             .takeIf { it.isNotEmpty() }
             ?.let { db.transferDao().upsert(it) }
-        // A transfer settled on the other device settles this device's pending row in place, which keeps its own
-        // details. A Spark exit settles only by its own record here: another device settles one it has no record for.
-        // A channel this node still holds a balance for stays pending too: the other device's node may not hold it.
-        // While this node's balances are unknown (not started, or restarting), no channel row settles from the merge.
-        val claimed = lightningService.balances?.let { balances ->
-            balances.lightningBalances.map { it.channelId() } +
-                balances.pendingBalancesFromChannelClosures.mapNotNull { it.channelId() }
-        }?.toSet()
-        held.filter { theirs ->
-            val mine = localTransfers.getValue(theirs.id)
-            val heldHere = mine.channelId != null && (claimed == null || mine.channelId in claimed)
-            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT && !heldHere
-        }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
+        // A Spark exit settles only by its own record here: another device settles one it has no record for. Every
+        // other transfer settles, also one an earlier version on the other device still waits for.
+        transferRepo.get().settleChannelTransfers()
         mergeStoredReservations(
             local = local,
             ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
@@ -2190,6 +2179,8 @@ class BackupRepo @Inject constructor(
                     restored.createdAt
                 }
 
+                transferRepo.get().settleChannelTransfers()
+
                 if (failedCategories.isEmpty()) {
                     Logger.info("Full restore success", context = TAG)
                 } else {
@@ -2298,6 +2289,7 @@ class BackupRepo @Inject constructor(
                 sparkRestoredAt = restoredAt,
                 // A deposit's claim is followed by the install that sent it, never started again from a backup.
                 sparkSentDeposits = it.sparkSentDeposits,
+                nodeRecord = it.nodeRecord,
                 // The higher index of each wallet, so an exit never funds from an address an earlier one used.
                 sparkExitNextFundingIndexes = SparkExitMath.mergeFundingIndexes(
                     it.sparkExitNextFundingIndexes,

@@ -358,9 +358,9 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what spends the funding output of an open channel is its close, and a known sweep is marked by its txid`() =
+    fun `what spends the funding output of a channel is its close, and a known sweep is marked by its txid`() =
         pumpTest {
-            activities.open = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
+            activities.closed = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
             activities.sweeps = mapOf(OTHER_TX to "swept")
 
             drain(received(TX, inputs = listOf(input("funding", 0u))), received(OTHER_TX))
@@ -1925,7 +1925,6 @@ internal class FakeEventActivities : OnchainEventActivities {
     var spark = emptySet<String>()
     var deposits = emptySet<String>()
     var closed = emptyMap<OnchainOutpoint, String>()
-    var open = emptyMap<OnchainOutpoint, String>()
     var sweeps = emptyMap<String, String>()
     val stored = mutableMapOf<String, OnchainStoredTransaction>()
 
@@ -2038,8 +2037,6 @@ internal class FakeEventActivities : OnchainEventActivities {
     }
 
     override suspend fun closedChannelFundings() = call("closedChannelFundings") { closed }
-
-    override suspend fun openChannelFundings() = call("openChannelFundings") { open }
 
     override suspend fun sweepChannels() = call("sweepChannels") { sweeps }
 

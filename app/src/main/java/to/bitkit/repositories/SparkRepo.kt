@@ -118,6 +118,7 @@ class SparkRepo @Inject constructor(
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val connectivityRepo: ConnectivityRepo,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -378,7 +379,10 @@ class SparkRepo @Inject constructor(
             }
         }.onFailure {
             Logger.error("Failed to start Spark wallet", it, context = TAG)
-            _state.update { it.copy(hasStartFailed = true) }
+            val isOnline = connectivityRepo.isOnline.value == ConnectivityState.CONNECTED
+            _state.update { state ->
+                state.copy(hasStartFailed = true, hasFailedOnline = state.hasFailedOnline || isOnline)
+            }
         }
     }
 
@@ -3434,6 +3438,8 @@ data class SparkState(
     val hasReadState: Boolean = false,
     /** The last start failed; the next start clears it when it begins. */
     val hasStartFailed: Boolean = false,
+    /** A start failed in this run of the app while the phone was online: Spark was asked and gave no answer. */
+    val hasFailedOnline: Boolean = false,
     /** What Spark read, which sends and withdrawals use. */
     val balanceSats: ULong = 0uL,
     /**
