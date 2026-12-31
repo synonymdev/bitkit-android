@@ -1088,8 +1088,10 @@ class SparkExitRepo @Inject constructor(
                 "The Spark exit could not be read"
             }
             if (stored.record?.isFundedBy(replacement) != true) return@withContext null
-            load(replacement.walletIndex).getOrThrow()
-            val previous = withTickLockInTime { saveReplacement(replacement) } ?: return@withContext null
+            // The load can wait for the tick lock too. It goes on by itself, so a wait cut short here loses none of it
+            val previous = withTickLockInTime(
+                before = { scope.async { load(replacement.walletIndex) }.await().getOrThrow() },
+            ) { saveReplacement(replacement) } ?: return@withContext null
             object : OnchainHandedOn {
                 override suspend fun onNotSent() = settle(isKept = false)
 
@@ -1150,12 +1152,14 @@ class SparkExitRepo @Inject constructor(
     }
 
     /**
-     * Runs [block] under the tick lock, or throws when it is not free in time. The exit's own payments wait for the
-     * send journal while they hold it, so a payment that holds the journal must not wait for it without an end.
+     * Runs [block] under the tick lock, or throws when [before] and the wait for the lock do not end in time. The
+     * exit's own payments wait for the send journal while they hold it, so a payment that holds the journal must not
+     * wait for it without an end.
      */
-    private suspend fun <T> withTickLockInTime(block: () -> T): T {
+    private suspend fun <T> withTickLockInTime(before: suspend () -> Unit = {}, block: () -> T): T {
         var isLocked = false
         withTimeoutOrNull(HAND_ON_LOCK_TIMEOUT) {
+            before()
             while (!isLocked) {
                 isLocked = tickMutex.tryLock()
                 if (!isLocked) delay(HAND_ON_LOCK_RETRY)

@@ -1380,16 +1380,19 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun takeBackDeposit(version: String) = withContext(bgDispatcher + NonCancellable) {
-        sentDepositsMutex.withLock {
-            val txid = sentDepositWith(listOf(version)) ?: return@withLock
-            sentDeposits.computeIfPresent(txid) { _, sent ->
-                sent.copy(versions = (sent.versions - version).takeIf { it.size > 1 }.orEmpty())
-            }
-            runSuspendCatching { persistSentDeposits() }
-                .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
+    private suspend fun takeBackDeposit(version: String) {
+        withContext(bgDispatcher + NonCancellable) {
+            // Left in place it is one more transaction to look for, which the wallet never lists
+            runSuspendCatching {
+                withSentDepositsInTime {
+                    val txid = sentDepositWith(listOf(version)) ?: return@withSentDepositsInTime
+                    sentDeposits.computeIfPresent(txid) { _, sent ->
+                        sent.copy(versions = (sent.versions - version).takeIf { it.size > 1 }.orEmpty())
+                    }
+                    persistSentDeposits()
+                }
+            }.onFailure { Logger.warn("Failed to take back a sent Spark deposit", it, context = TAG) }
         }
-        Unit
     }
 
     private suspend fun restoreSentDeposits() = sentDepositsMutex.withLock { readSentDeposits() }

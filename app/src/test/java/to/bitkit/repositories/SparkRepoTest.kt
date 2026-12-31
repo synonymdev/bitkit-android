@@ -7018,6 +7018,30 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replacement that was not sent is not waited for longer than the limit`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        val handedOn = assertNotNull(sut.handOnDeposit(replacementOf("old")))
+        // A refresh holds the deposits while the wallet does not answer
+        val wallet = CompletableDeferred<List<OnchainPendingBroadcastEntry>>()
+        whenever { onchainBackend.pendingBroadcasts() }.doSuspendableAnswer { wallet.await() }
+        whenever(sparkService.isConnected).thenReturn(true)
+        val refresh = async { sut.refreshState() }
+        runCurrent()
+        val start = currentTime
+
+        handedOn.onNotSent()
+
+        assertEquals(20_000L, currentTime - start)
+        val versions = cacheData.value.sparkSentDeposits["old"]?.versions
+        assertEquals(listOf("old", "new"), versions, "one more to look for")
+        wallet.complete(emptyList())
+        refresh.await()
+    }
+
+    @Test
     fun `saved deposits that never come end the hand-on after its limit`() = test {
         val silent = mock<CacheStore> { on { data } doReturn flow { awaitCancellation() } }
 

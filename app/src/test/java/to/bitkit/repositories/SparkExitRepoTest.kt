@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Rule
@@ -3011,6 +3012,36 @@ class SparkExitRepoTest : BaseUnitTest() {
         val saved = assertNotNull(store.load())
         assertEquals("own", saved.fundingPaymentTxid)
         assertEquals(listOf("refused", "own"), saved.fundingPaymentVersions)
+    }
+
+    /** The first load of an exit reads the send journal under the tick lock, and Payment Pending holds the journal. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an exit that is not loaded in time refuses the payment and frees the send journal`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val started = SparkExitRecord.SavingsSendStarted(funding, atHeight = 1u, earlierAttemptId = null)
+        store.save(awaitingRecord().copy(savingsSendStarted = started))
+        val refused = refusedSavingsPayment()
+        val journal = Mutex()
+        var journalReads = 0
+        whenever(lightning.currentOnchainSendAttempt()).doSuspendableAnswer {
+            journalReads++
+            journal.withLock { refused }
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+
+        val handedOn = journal.withLock { runCatching { sut.handOnFunding(replacementOf("old")) } }
+
+        assertTrue(handedOn.isFailure, "the payment that could not be saved must not go out")
+        assertEquals(20_000L, currentTime)
+        assertEquals(1, journalReads)
+        assertTrue(assertNotNull(store.load()).fundingPaymentVersions.isEmpty())
+        // The load ends once the journal is free, and the next try is saved
+        runCurrent()
+        assertNotNull(sut.handOnFunding(replacementOf("old")))
+        assertEquals(20_000L, currentTime)
+        assertEquals(listOf("old", "new"), assertNotNull(store.load()).fundingPaymentVersions)
+        sut.onAppBackgrounded()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
