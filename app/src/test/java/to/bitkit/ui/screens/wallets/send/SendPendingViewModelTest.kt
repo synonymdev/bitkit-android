@@ -570,7 +570,14 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).thenReturn(false)
         whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
             .thenReturn(Result.failure(IllegalStateException("its request is open")))
+        // Without a complete view the look tells nothing, so the offer stays
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.canRetry)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+        assertEquals(AbandonError.MayStillConfirm, sut.uiState.value.abandonError)
+
+        syncEnds(atSecs = 1)
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.canRetry)
