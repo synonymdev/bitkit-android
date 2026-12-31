@@ -10052,14 +10052,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var told = 0
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
         suspend fun shown() = withoutPaidWith { requests.incomingRead().requests.size }
-        suspend fun fetch(vararg blocked: ByteArray) {
-            // Paykit marks an open request of someone blocked in its list of requests, so that is read again, too.
-            val status = if (blocked.isEmpty()) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
-            stubLists(wallet, request(BOB_BYTES, status))
-            whenever(wallet.blockedCounterparties()).thenReturn(blocked.toList())
-            whenever(wallet.allowList()).thenReturn(allowList(deny = blocked.toList()))
-            service.contacts()
-        }
+        suspend fun fetch(vararg blocked: ByteArray) = service.fetchBlocks(wallet, *blocked)
         assertEquals(1, shown())
 
         fetch()
@@ -10079,6 +10072,86 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         fetch()
         assertEquals(3, told)
         assertEquals(1, shown(), "Unblocked there")
+    }
+
+    /** Fetches the contacts once another app left only [blocked] blocked, which marks Bob's request. */
+    private suspend fun PaykitWalletService.fetchBlocks(wallet: NativeWallet, vararg blocked: ByteArray) {
+        // Paykit marks an open request of someone blocked in its list of requests, so that is read again, too.
+        val status = if (blocked.isEmpty()) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
+        stubLists(wallet, request(BOB_BYTES, status))
+        whenever(wallet.blockedCounterparties()).thenReturn(blocked.toList())
+        whenever(wallet.allowList()).thenReturn(allowList(deny = blocked.toList()))
+        contacts()
+    }
+
+    @Test
+    fun `the contacts' fetch is compared with the block list only if that was read since the last news`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(BOB_BYTES))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+
+        service.fetchBlocks(wallet)
+        assertEquals(1, told, "Unblocked on another device since the lists were read")
+        service.fetchBlocks(wallet, BOB_BYTES)
+        service.fetchBlocks(wallet)
+        assertEquals(1, told, "Nothing was read since")
+
+        // Reads the requests, but not who is blocked, as none of them is recurring
+        assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
+        service.fetchBlocks(wallet, BOB_BYTES)
+        assertEquals(2, told, "Blocked again since the requests were read")
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+        verify(wallet, times(3)).requestLists()
+    }
+
+    @Test
+    fun `a block list still being read as the contacts' fetch names someone is read again`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        val answer = CompletableDeferred<Unit>()
+        var blocked = emptyList<ByteArray>()
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+            // What the wallet has as it is asked
+            val peers = blocked
+            answer.await()
+            peers
+        }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        val read = async { withoutPaidWith { requests.incomingRead() } }
+        runCurrent()
+        verify(wallet).blockedCounterparties()
+
+        whenever(wallet.allowList()).thenReturn(allowList())
+        service.contacts()
+        assertEquals(0, told, "Nobody is blocked")
+        blocked = listOf(BOB_BYTES)
+        val marked = requestList(request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
+        whenever(wallet.requests()).thenReturn(marked)
+        whenever(wallet.allowList()).thenReturn(allowList(deny = blocked))
+        service.contacts()
+        assertEquals(1, told)
+
+        answer.complete(Unit)
+        read.await()
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+        verify(wallet, times(2)).blockedCounterparties()
     }
 
     @Test

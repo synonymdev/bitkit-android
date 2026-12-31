@@ -36,6 +36,7 @@ internal class PaykitSharedRead<T> private constructor(
 
     private interface Source<T> {
         val hasBegun: Boolean
+        val sinceNews: Timed<T>?
 
         /**
          * What was read last if [takes] takes it and it isn't from before [sinceMs], or else a new read, which it is
@@ -65,13 +66,16 @@ internal class PaykitSharedRead<T> private constructor(
         @Volatile
         private var last: Result<T>? = null
 
+        // The news that the last read began after.
         @Volatile
-        override var hasBegun = false
-            private set
+        private var begunAt: Long? = null
+
+        override val hasBegun get() = begunAt == news()
+        override val sinceNews get() = last?.takeIf { it.news == news() }?.read
 
         override fun forget() {
             last = null
-            hasBegun = false
+            begunAt = null
         }
 
         override suspend fun read(
@@ -91,7 +95,7 @@ internal class PaykitSharedRead<T> private constructor(
                         ?.read?.takeIf { takes(it, false) }?.let { return@withLock it }
                     if (!mayAsk()) return@withLock null
                     val startedMs = nowMs()
-                    hasBegun = true
+                    begunAt = current
                     val value = ask(wallet)
                     Timed(value, readTimeMs(startedMs, nowMs())).also {
                         last = Result(wallet, current, it)
@@ -108,11 +112,11 @@ internal class PaykitSharedRead<T> private constructor(
     /** Whether it was read since the app started, or since [forget]. */
     val wasRead: Boolean get() = last != null
 
-    /** Whether a read of it began since the app started, or since [forget], also one that still goes on. */
+    /** Whether a read of it began since the last news, also one that still goes on. */
     val hasBegun: Boolean get() = source.hasBegun
 
-    /** What was read last, however old, null until [wasRead]. */
-    val lastValue: T? get() = last?.value
+    /** What was read since the last news, null until then. */
+    val currentValue: T? get() = source.sinceNews?.value
 
     /** What was read is another store's. */
     fun forget() {
@@ -129,6 +133,7 @@ internal class PaykitSharedRead<T> private constructor(
         fun of(read: Timed<T>) = Timed(select(read.value), read.atMs)
         val part = object : Source<P> {
             override val hasBegun get() = source.hasBegun
+            override val sinceNews get() = source.sinceNews?.let(::of)
 
             override suspend fun read(
                 wallet: NativeWallet,
