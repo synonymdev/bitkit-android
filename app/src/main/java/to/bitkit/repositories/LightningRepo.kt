@@ -1982,7 +1982,7 @@ class LightningRepo @Inject constructor(
         for ((txid, coins) in payments) {
             val types = addressTypesOf(coins)
             if (types.isEmpty() || null in types) {
-                Logger.warn("Failed to read the address type of each coin of '$txid'", context = TAG)
+                Logger.warn("Failed to read the address type of each coin of a payment", context = TAG)
             }
             for (type in types.filterNotNull()) {
                 val settings = settingsStore.data.first()
@@ -4135,7 +4135,7 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { onchainBackend.rebroadcast(txid) }
                 .onSuccess { onchainStarter.get().afterOwnTransaction() }
                 .onFailure {
-                    Logger.error("Failed to send '$txid' again: ${redacted(it)}", context = TAG)
+                    Logger.error("Failed to send a payment again: ${redacted(it)}", context = TAG)
                     onchainStarter.get().requestSync(OnchainSyncReason.SEND_REFUSED)
                 }
         }
