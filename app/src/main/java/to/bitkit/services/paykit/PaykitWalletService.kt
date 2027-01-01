@@ -1708,14 +1708,17 @@ class PaykitWalletService @Inject constructor(
                 read.copy(
                     requests = incoming.filterNot { request -> checks.any { it.isFor(request) } }
                         .map { if (it.key in left) it.copy(awaitsAutomaticPayment = true) else it },
-                    isSure = mayBeCovered.isEmpty(),
+                    mayBeCovered = mayBeCovered,
                 )
             }
         }.getOrElse {
             if (isFromPause(it)) throw it
             Logger.warn("Failed to read what is left to pay for a wake: '${describe(it)}'", context = TAG)
             null
-        } ?: read.copy(requests = incoming.map { it.copy(awaitsAutomaticPayment = true) }, isSure = false)
+        } ?: read.copy(
+            requests = incoming.map { it.copy(awaitsAutomaticPayment = true) },
+            mayBeCovered = incoming.map { it.key }.toSet(),
+        )
     }
 
     /**

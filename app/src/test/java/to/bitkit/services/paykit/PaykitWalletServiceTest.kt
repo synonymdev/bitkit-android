@@ -16308,14 +16308,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                     other,
                     unsure.copy(awaitsAutomaticPayment = mayCover.isNotEmpty()),
                 ),
-                isSure = mayCover.isEmpty(),
+                mayBeCovered = mayCover,
             )
             assertEquals(expected, sut.unpaidOnWake(wallet, PaykitWakeRead(incoming), tried = setOf(other.key)))
         }
 
         // While that can't be told none counts as the user's.
         doAnswer { error("no records") }.whenever(leftRecords).paymentChecks(anyOrNull())
-        val held = PaykitWakeRead(incoming.map { it.copy(awaitsAutomaticPayment = true) }, isSure = false)
+        val held = PaykitWakeRead(
+            incoming.map { it.copy(awaitsAutomaticPayment = true) },
+            mayBeCovered = incoming.map { it.key }.toSet(),
+        )
         assertEquals(held, sut.unpaidOnWake(wallet, PaykitWakeRead(incoming)))
         doAnswer { throw PaykitRequestsError.WalletPaused() }.whenever(leftRecords).paymentChecks(anyOrNull())
         assertFailsWith<PaykitRequestsError.WalletPaused> { sut.unpaidOnWake(wallet, PaykitWakeRead(incoming)) }
@@ -17116,7 +17119,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertEquals(listOf(open.id), read?.requests?.map { it.id })
             assertEquals(takes.isInfinite(), read?.requests?.single()?.awaitsAutomaticPayment)
-            assertEquals(takes.isFinite(), read?.isSure)
+            val uncertain = if (takes.isFinite()) emptySet() else setOf(PaykitIncomingRequest.key(open.id))
+            assertEquals(uncertain, read?.mayBeCovered)
             assertEquals(true, read?.hasAll)
             assertEquals(listOf("allowance:a"), read?.offers?.allowances?.waiting?.map { it.key })
         }
