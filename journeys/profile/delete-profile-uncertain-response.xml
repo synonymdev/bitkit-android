@@ -1,0 +1,24 @@
+<journey name="profile deletion uncertain response">
+  <description>
+    Use a disposable profile created in Bitkit with public payment addresses enabled and a readable Bitkit copy.
+    Never use a personal profile. Configure a controlled homeserver proxy to accept one profile deletion but
+    lose its acknowledgement. Keep the copy removal blocked through any session refresh. Keep only redacted counts of profile writes, deletions and public address
+    publications. Repeat in a fresh fixture with deletion acknowledged but removal of Bitkit's copy refused.
+    Android can make a second deletion attempt with a refreshed session before showing the failure dialog.
+    Record the attempts separately and keep the fault active until the user chooses to retry after restart.
+  </description>
+  <actions>
+    <action>Open Edit Profile and confirm deletion</action>
+    <action>After the server deletes the profile, trigger the configured failure</action>
+    <action>Verify failure options are shown and no success notification or onboarding navigation occurs</action>
+    <action>Once failure options appear, verify no further deletion starts without user action</action>
+    <action>Press back to close the failure dialog, without tapping Retry or Disconnect, and verify the app does not retry deletion</action>
+    <action>Restart the app without choosing Retry and verify it does not automatically repeat the deletion</action>
+    <action>Open Profile from the Home header and verify Add Tag (id "ProfileAddTag") is disabled</action>
+    <action>Tap Edit (id "ProfileEdit")</action>
+    <action>Verify the proxy saw no recreation of the pubky.app profile or republication of public payment addresses since deletion</action>
+    <action>Confirm the fixture shows the remote profile is gone and only Bitkit's copy remains, then remove the fault</action>
+    <action>Scroll to Delete Profile (id "ProfileEditDelete"), tap it and confirm deletion</action>
+    <action>Verify profile onboarding appears and the proxy saw the copy removed once without recreating the profile or republishing public addresses</action>
+  </actions>
+</journey>

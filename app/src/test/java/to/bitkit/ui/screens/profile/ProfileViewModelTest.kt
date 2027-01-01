@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -354,6 +355,51 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `tags never change while only the copy of a profile being deleted is left`() = test {
+        val profile = createProfile()
+        val isDeletionOpen = MutableStateFlow(true)
+        val sut = createSut(
+            profile = profile,
+            publicKey = profile.publicKey,
+            revision = null,
+            isDeletionOpen = isDeletionOpen,
+        )
+        sut.uiState.test {
+            advanceUntilIdle()
+            expectMostRecentItem().let {
+                assertTrue(it.canEdit)
+                assertFalse(it.canEditTags)
+            }
+            isDeletionOpen.value = false
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().canEditTags)
+            sut.removeTag(profile.tags.first())
+            advanceUntilIdle()
+            // The save itself refuses once a deletion is open, also from a sheet opened before it began.
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), argThat { keepsDeletion })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `tags of a profile that is still there change after a deletion that failed`() = test {
+        val profile = createProfile()
+        val sut = createSut(
+            profile = profile,
+            publicKey = profile.publicKey,
+            isDeletionOpen = MutableStateFlow(true),
+        )
+        sut.uiState.test {
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().canEditTags)
+            sut.removeTag(profile.tags.first())
+            advanceUntilIdle()
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `adding an existing tag closes the sheet without saving`() = test {
         val sut = createSut(createProfile())
         advanceUntilIdle()
@@ -565,6 +611,8 @@ class ProfileViewModelTest : BaseUnitTest() {
         isRestoringFlow: MutableStateFlow<Boolean> = MutableStateFlow(false),
         cachedProfile: PubkyCachedProfile? = null,
         signIn: MutableStateFlow<PubkySignIn?> = MutableStateFlow(SIGN_IN),
+        revision: String? = "revision",
+        isDeletionOpen: MutableStateFlow<Boolean> = MutableStateFlow(false),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
     ): ProfileViewModel {
@@ -572,8 +620,9 @@ class ProfileViewModelTest : BaseUnitTest() {
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(profileFlow)
         whenever(pubkyRepo.profileEditBase()).thenAnswer {
-            ProfileEditBase(profileFlow.value, "revision", signIn = signIn.value)
+            ProfileEditBase(profileFlow.value, revision, signIn = signIn.value)
         }
+        whenever(pubkyRepo.isProfileDeletionOpen).thenReturn(isDeletionOpen)
         whenever(pubkyRepo.signIn).thenReturn(signIn)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.readOnlyProfile).thenReturn(readOnlyProfileFlow)

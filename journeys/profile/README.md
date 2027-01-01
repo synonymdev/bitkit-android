@@ -1,7 +1,7 @@
 # Profile
 
 Contact payments have no setting: Settings shows no private or public payment toggles, which
-`create-profile.xml` checks. This build publishes no public payment endpoints. The Paykit v0.1
+`create-profile.xml` checks. Bitkit can share public payment addresses once a profile is set up. The Paykit v0.1
 endpoint files are removed once per identity after the update from v0.1, and again by each sign-out
 the user asks for, profile deletion included; a failed removal is logged and doesn't stop the
 sign-out. Checking the remote files needs remote storage access beyond the UI journey.
@@ -18,6 +18,8 @@ says so. Where one can't end, as with a Ring identity, or didn't within 30 secon
 is deleted.
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
+
+`delete-profile-uncertain-response.xml` checks that interrupted deletion leaves public payment addresses withdrawn and lets the user retry after restart when Bitkit's copy survives. It needs a disposable profile and a controlled homeserver proxy.
 
 `delete-profile-with-subscriptions.xml` verifies that the question names the subscriptions, that Cancel leaves them, and that both sides' subscriptions end with the profile. It needs a second Bitkit wallet.
 
