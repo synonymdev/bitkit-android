@@ -13,7 +13,9 @@ import com.synonym.bitkitcore.decode as decodeWithCore
 private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 private val BECH32_GENERATOR = intArrayOf(0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
 private const val BECH32_CHECKSUM_LENGTH = 6
-private val BOLT11_NETWORKS = listOf("lnbcrt", "lntbs", "lnbc", "lntb")
+
+/** The prefixes of an invoice by network, a longer one before the shorter one it starts with. */
+internal val BOLT11_NETWORKS = listOf("lnbcrt", "lntbs", "lnbc", "lntb")
 
 /**
  * Whether [value] is a BOLT11 invoice: a mainnet, testnet, signet or regtest prefix the decoder reads as BOLT11, an

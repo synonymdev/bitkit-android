@@ -62,7 +62,6 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.Bolt11
 import to.bitkit.models.Network
 import to.bitkit.models.safe
 import to.bitkit.repositories.SparkExitRecovering
@@ -160,10 +159,27 @@ class SparkService @Inject constructor(
         /** The route hint short channel id under which an invoice carries its Spark address, as spark-sdk sets it. */
         private const val SPARK_ADDRESS_HINT_SCID = 17_592_187_092_992_000_001uL
 
-        /** Whether [shortChannelIds], an invoice's route hint hops, carry a Spark address. */
-        internal fun hasSparkAddressHint(shortChannelIds: List<ULong>): Boolean =
-            SPARK_ADDRESS_HINT_SCID in shortChannelIds
+        /**
+         * Whether a route hint of [invoice] carries a Spark address. Throws when a hop's channel cannot be read, so
+         * another way of the SDK to print it is never taken for an invoice without a Spark address.
+         */
+        internal fun hasSparkAddressHint(invoice: Bolt11InvoiceDetails): Boolean =
+            invoice.routingHints.flatMap { it.hops }
+                .map { shortChannelIdOf(it.shortChannelId) ?: throw SparkError.InvoiceUnreadable() }
+                .contains(SPARK_ADDRESS_HINT_SCID)
 
+        /** The number of a short channel id as the SDK prints it, block x transaction x output. Null when it is not. */
+        internal fun shortChannelIdOf(text: String): ULong? {
+            val parts = text.split('x').map { part ->
+                part.takeIf { it.isNotEmpty() && it.all { char -> char in '0'..'9' } }?.toULongOrNull() ?: return null
+            }
+            if (parts.size != SCID_PARTS) return null
+            val (block, transaction, output) = parts
+            if (block > SCID_TX_MASK || transaction > SCID_TX_MASK || output > SCID_OUTPUT_MASK) return null
+            return (block shl SCID_BLOCK_SHIFT) or (transaction shl SCID_TX_SHIFT) or output
+        }
+
+        private const val SCID_PARTS = 3
         private const val SCID_BLOCK_SHIFT = 40
         private const val SCID_TX_SHIFT = 16
         private const val SCID_TX_MASK = 0xFFFFFFuL
@@ -425,9 +441,16 @@ class SparkService @Inject constructor(
     suspend fun lightningSendStatus(bolt11: String): PaymentStatus? =
         requireSdk().fetchLightningSendStatus(FetchLightningSendStatusRequest(bolt11)).status
 
-    /** Whether [bolt11] carries a Spark address, so a send preferring Spark pays it as a direct transfer. */
-    fun carriesSparkAddress(bolt11: String): Boolean =
-        hasSparkAddressHint(Bolt11.parse(bolt11).routeHintChannelIds)
+    /**
+     * Whether [bolt11] carries a Spark address, so a send preferring Spark pays it as a direct transfer. Throws when it
+     * cannot be read.
+     */
+    suspend fun carriesSparkAddress(bolt11: String): Boolean =
+        hasSparkAddressHint(invoiceDetails(bolt11) ?: throw SparkError.InvoiceUnreadable())
+
+    /** Whether [bolt11] names a channel to reach its payee through. False when it isn't a BOLT11 invoice. */
+    suspend fun hasRouteHints(bolt11: String): Boolean =
+        invoiceDetails(bolt11)?.routingHints?.any { it.hops.isNotEmpty() } == true
 
     /** Exports what a unilateral exit needs if the Spark operators stop cooperating; it can reach several MB. */
     suspend fun exportExitState(): String = requireSdk().exportUnilateralExitState().exitState

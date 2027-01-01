@@ -8,7 +8,6 @@ import com.synonym.paykit.PrivatePaymentResolutionState
 import com.synonym.paykit.PrivatePaymentResolutionStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
-import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -74,7 +73,7 @@ class PrivatePaykitAllowancePaymentTest : BaseUnitTest(StandardTestDispatcher())
                 Result.success(coreService.isAddressUsed(address))
             }
         }
-        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        whenever { lightningRepo.hasRouteHints(any()) }.thenReturn(true)
         whenever { sparkRepo.receivedLightningPaymentHashes() }.thenReturn(emptySet())
         whenever { lightningRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
 
@@ -96,11 +95,6 @@ class PrivatePaykitAllowancePaymentTest : BaseUnitTest(StandardTestDispatcher())
             profileRemovalStore = profileRemovalStore,
             onchainReadiness = readyOnchainReadiness(),
         )
-    }
-
-    @After
-    fun tearDown() {
-        PublicPaykitRepo.lightningRouteHintsValidator = null
     }
 
     @Test

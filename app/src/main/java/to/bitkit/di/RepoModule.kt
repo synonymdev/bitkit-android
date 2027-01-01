@@ -6,6 +6,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Bolt11
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.repositories.CurrencyRepo
@@ -31,7 +32,7 @@ abstract class RepoModule {
 
         @Provides
         fun provideQuickPayInvoiceParser(): QuickPayInvoiceParser = QuickPayInvoiceParser { bolt11 ->
-            runCatching { Bolt11.parse(bolt11).paymentHash }.getOrNull()
+            runSuspendCatching { Bolt11.parse(bolt11).paymentHash }.getOrNull()
         }
 
         /** The Lightning sends of the wallet, one row per invoice. Null while they can't be listed. */

@@ -307,7 +307,7 @@ class QuickPayRepo @Inject constructor(
         record != null && record != refund.reservation
     }
 
-    private fun invoiceHashOrEmit(session: QuickPaySession, invoice: ResolvedInvoice): String? {
+    private suspend fun invoiceHashOrEmit(session: QuickPaySession, invoice: ResolvedInvoice): String? {
         val invoiceHash = invoiceParser.parse(invoice.bolt11)
         if (invoiceHash != null) return invoiceHash
         emitToSession(
@@ -1132,7 +1132,7 @@ sealed interface QuickPayChange {
 }
 
 fun interface QuickPayInvoiceParser {
-    fun parse(bolt11: String): String?
+    suspend fun parse(bolt11: String): String?
 }
 
 fun interface QuickPayPaymentLookup {

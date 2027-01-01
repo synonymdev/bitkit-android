@@ -8,6 +8,7 @@ import com.synonym.paykit.PaymentRequestLocalRole
 import com.synonym.paykit.PaymentRequestRecord
 import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.mock
 import to.bitkit.ext.toHex
@@ -107,7 +108,7 @@ class PaykitReceiptMatcherTest {
         outputs: Map<String, ULong>? = mapOf(address.lowercase() to sats),
     ) = bitcoinReceive(TXID, PaykitReceiptRail.Onchain, sats, address, receivedAt, contact, outputs)
 
-    private fun match(
+    private suspend fun match(
         vararg records: PaymentRequestRecord,
         lightning: List<PaykitRecordedReceive> = emptyList(),
         onchain: List<PaykitRecordedReceive> = emptyList(),
@@ -120,11 +121,11 @@ class PaykitReceiptMatcherTest {
         network = Network.REGTEST,
     ) { value ->
         require(value == INVOICE)
-        Bolt11(paymentHash = HASH, amountMsat = null, network = Network.REGTEST, routeHintChannelIds = emptyList())
+        Bolt11(paymentHash = HASH, amountMsat = null, network = Network.REGTEST)
     }
 
     @Test
-    fun `lightning proof with a recorded receive receipts what arrived`() {
+    fun `lightning proof with a recorded receive receipts what arrived`() = runTest {
         val request = payeeRequest(proofs = listOf(proof("bitcoin-bolt11-preimage", PREIMAGE, BOLT11_METHOD)))
         val partial = bitcoinReceive(HASH, PaykitReceiptRail.Lightning, 1_000uL)
 
@@ -138,14 +139,14 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `a proof without a recorded receive issues nothing`() {
+    fun `a proof without a recorded receive issues nothing`() = runTest {
         val request = payeeRequest(proofs = listOf(proof("bitcoin-bolt11-preimage", PREIMAGE, BOLT11_METHOD)))
 
         assertTrue(match(request).isEmpty())
     }
 
     @Test
-    fun `a bare txid proof from another paykit app is matched to the recorded receive`() {
+    fun `a bare txid proof from another paykit app is matched to the recorded receive`() = runTest {
         val txidProof = mock<PaymentProofRecord> {
             val json = mock<PrivateJsonObject> { on { exportText() }.thenReturn("""{"txid":"$TXID"}""") }
             on { proof }.thenReturn(json)
@@ -163,7 +164,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `requests the wallet pays are never receipted`() {
+    fun `requests the wallet pays are never receipted`() = runTest {
         val request = payeeRequest(
             role = PaymentRequestLocalRole.PAYER,
             proofs = listOf(proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)),
@@ -175,7 +176,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `market request receipts an overpayment to its own address without a proof`() {
+    fun `market request receipts an overpayment to its own address without a proof`() = runTest {
         val request = payeeRequest(endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)))
         val overpaid = onchainReceive(20_000uL, address = ADDRESS)
 
@@ -187,7 +188,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `market request receipts a payment to its own invoice`() {
+    fun `market request receipts a payment to its own invoice`() = runTest {
         val request = payeeRequest(endpoints = mapOf(BOLT11_METHOD to payload(INVOICE)))
 
         val candidate = match(request, lightning = listOf(bitcoinReceive(HASH, PaykitReceiptRail.Lightning, 15_000uL)))
@@ -197,7 +198,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `a payment two requests claim is left alone`() {
+    fun `a payment two requests claim is left alone`() = runTest {
         val claim = proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)
         val first = payeeRequest(proofs = listOf(claim))
         val second = payeeRequest(requestId = "5f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", proofs = listOf(claim))
@@ -207,7 +208,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `an on-chain proof for a receive not attributed to the payer is ignored`() {
+    fun `an on-chain proof for a receive not attributed to the payer is ignored`() = runTest {
         val request = payeeRequest(proofs = listOf(proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)))
         val unattributed = onchainReceive(50_000uL, address = ADDRESS)
 
@@ -215,7 +216,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `a receive recorded well before the request was proposed is not receipted`() {
+    fun `a receive recorded well before the request was proposed is not receipted`() = runTest {
         val request = payeeRequest(
             proofs = listOf(proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)),
             proposedAt = "2026-11-14T12:00:00.123456789+00:00",
@@ -235,7 +236,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `an on-chain receipt counts only what was paid to the request`() {
+    fun `an on-chain receipt counts only what was paid to the request`() = runTest {
         val request = payeeRequest(endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)))
         val batch = onchainReceive(5_000uL, outputs = mapOf(ADDRESS.lowercase() to 3_000uL, "bcrt1qother" to 2_000uL))
 
@@ -245,7 +246,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `an on-chain proof counts only what was paid to the request's own address`() {
+    fun `an on-chain proof counts only what was paid to the request's own address`() = runTest {
         val request = payeeRequest(
             proofs = listOf(proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)),
             endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)),
@@ -263,7 +264,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `one transaction paying two requests receipts each`() {
+    fun `one transaction paying two requests receipts each`() = runTest {
         val claim = proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)
         val first = payeeRequest(proofs = listOf(claim), endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)))
         val second = payeeRequest(
@@ -289,7 +290,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `one transaction paying two of a request's addresses is receipted in full`() {
+    fun `one transaction paying two of a request's addresses is receipted in full`() = runTest {
         val request = payeeRequest(
             endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS), TAPROOT_METHOD to payload("bcrt1psecond")),
         )
@@ -300,7 +301,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `an endpoint-only request paid in a batch shown under another address is receipted`() {
+    fun `an endpoint-only request paid in a batch shown under another address is receipted`() = runTest {
         val request = payeeRequest(endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)))
         val batch = onchainReceive(
             40_000uL,
@@ -312,14 +313,14 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `an on-chain receipt is withheld when its outputs are unknown`() {
+    fun `an on-chain receipt is withheld when its outputs are unknown`() = runTest {
         val request = payeeRequest(endpoints = mapOf(ONCHAIN_METHOD to payload(ADDRESS)))
 
         assertTrue(match(request, onchain = listOf(onchainReceive(5_000uL, outputs = null))).isEmpty())
     }
 
     @Test
-    fun `a lightning receive from before the request was proposed is not receipted`() {
+    fun `a lightning receive from before the request was proposed is not receipted`() = runTest {
         val request = payeeRequest(
             proofs = listOf(proof("bitcoin-bolt11-preimage", PREIMAGE, BOLT11_METHOD)),
             proposedAt = "2026-11-14T12:00:00.123456789+00:00",
@@ -332,7 +333,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `a lightning receive in the same second as the request is receipted`() {
+    fun `a lightning receive in the same second as the request is receipted`() = runTest {
         val request = payeeRequest(
             proofs = listOf(proof("bitcoin-bolt11-preimage", PREIMAGE, BOLT11_METHOD)),
             proposedAt = "2026-11-14T12:00:00.123456789+00:00",
@@ -345,7 +346,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `a claim on a payment the wallet attributes to another contact is ignored`() {
+    fun `a claim on a payment the wallet attributes to another contact is ignored`() = runTest {
         val claim = proof("bitcoin-onchain-txid", TXID, ONCHAIN_METHOD)
         val payer = payeeRequest(proofs = listOf(claim))
         val claimant = payeeRequest(
@@ -378,7 +379,7 @@ class PaykitReceiptMatcherTest {
     )
 
     @Test
-    fun `usdt receipt names the proof's transaction and keys status by transfer`() {
+    fun `usdt receipt names the proof's transaction and keys status by transfer`() = runTest {
         val request = payeeRequest(proofs = listOf(usdtProof("usdt-event")))
         val usdt = usdtReceive(REQUEST_ID, "usdt-event", "transfer-1")
 
@@ -392,7 +393,7 @@ class PaykitReceiptMatcherTest {
     }
 
     @Test
-    fun `two usdt transfers in one transaction each get a receipt`() {
+    fun `two usdt transfers in one transaction each get a receipt`() = runTest {
         val second = "5f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c"
         val first = payeeRequest(proofs = listOf(usdtProof("event-a")))
         val other = payeeRequest(requestId = second, proofs = listOf(usdtProof("event-b")))

@@ -131,9 +131,33 @@ class SparkServiceTest {
 
     @Test
     fun `only spark's own route hint marks an invoice as carrying a spark address`() {
-        assertTrue(SparkService.hasSparkAddressHint(listOf(1uL, 17_592_187_092_992_000_001uL)))
-        assertFalse(SparkService.hasSparkAddressHint(listOf(1uL, 17_592_187_092_992_000_000uL)))
-        assertFalse(SparkService.hasSparkAddressHint(emptyList()))
+        val provider = hint(SPARK_PROVIDER_NODE, "1x1026x2")
+
+        assertTrue(SparkService.hasSparkAddressHint(invoice(provider, hint(SPARK_IDENTITY, "16000000x16000000x1"))))
+        assertFalse(SparkService.hasSparkAddressHint(invoice(provider, hint(SPARK_IDENTITY, "16000000x16000000x0"))))
+        assertFalse(SparkService.hasSparkAddressHint(invoice(provider)))
+        assertFalse(SparkService.hasSparkAddressHint(invoice()))
+    }
+
+    @Test
+    fun `a hop whose channel cannot be read makes the invoice unreadable`() {
+        for (channel in listOf("17592187092992000001", "16000000:16000000:1", "16000000x16000000", "x16000000x1", "")) {
+            assertFailsWith<SparkError.InvoiceUnreadable>(channel) {
+                SparkService.hasSparkAddressHint(
+                    invoice(hint(SPARK_PROVIDER_NODE, "1x1026x2"), hint(SPARK_IDENTITY, channel)),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a short channel id is read from block, transaction and output`() {
+        assertEquals(17_592_187_092_992_000_001uL, SparkService.shortChannelIdOf("16000000x16000000x1"))
+        assertEquals(1_099_578_867_714uL, SparkService.shortChannelIdOf("1x1026x2"))
+        assertEquals(ULong.MAX_VALUE, SparkService.shortChannelIdOf("16777215x16777215x65535"))
+        for (text in listOf("16777216x1x1", "1x16777216x1", "1x1x65536", "1x1x1x1", "+1x1x1", "1x1x1 ", "1X1X1")) {
+            assertNull(SparkService.shortChannelIdOf(text), text)
+        }
     }
 
     // What SDK 0.28.3 printed on the local regtest Spark stack (2026-11-27) for a wallet whose identity is

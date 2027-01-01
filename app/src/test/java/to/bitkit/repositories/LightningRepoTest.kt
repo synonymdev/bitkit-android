@@ -631,6 +631,38 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `of two sends of an invoice the one that starts while the first reads it goes out alone`() = test {
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        var recorded = 0L
+        whenever(sparkRepo.sendRecordMark()).thenAnswer { recorded }
+        whenever(sparkRepo.hasRecordedSendSince(any(), anyOrNull())).thenAnswer { recorded > it.getArgument<Long>(0) }
+        val isRead = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(coreService.decode(any())).doSuspendableAnswer {
+            if (reads++ == 0) isRead.await()
+            Scanner.Lightning(lightningInvoice("bolt11"))
+        }
+        var sends = 0
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
+            runSuspendCatching {
+                check(authorizeSend())
+                sends++
+                recorded++
+                invoiceHash
+            }
+        }
+
+        val first = async { sut.payInvoice("bolt11", 1_000uL) }
+        runCurrent()
+        assertEquals(invoiceHash, sut.payInvoice("bolt11", 1_000uL).getOrThrow())
+        isRead.complete(Unit)
+
+        assertIs<PaymentPendingException>(first.await().exceptionOrNull())
+        assertEquals(1, sends)
+    }
+
+    @Test
     fun `a spark send of an invoice spark recorded since its checks is refused at submission`() = test {
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         // An earlier Spark send of the invoice was recorded after this send's checks passed, and is still pending.

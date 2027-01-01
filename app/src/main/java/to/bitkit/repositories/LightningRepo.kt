@@ -35,7 +35,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.lightningdevkit.ldknode.Address
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
@@ -54,6 +53,7 @@ import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
+import to.bitkit.models.Bolt11
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ElectrumServer
@@ -63,6 +63,7 @@ import to.bitkit.models.PaymentEvent
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.models.addressTypeFromAddress
+import to.bitkit.models.bolt11AmountMsat
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoinSelectAlgorithm
@@ -246,8 +247,8 @@ class LightningRepo @Inject constructor(
         val cachedBolt11 = cachedReceive.bolt11
         if (cachedBolt11.isEmpty()) return null
 
-        val cachedPaymentHash = cachedReceive.bolt11PaymentHash.takeIf { it.isNotEmpty() } ?: runCatching {
-            Bolt11Invoice.fromStr(cachedBolt11).paymentHash()
+        val cachedPaymentHash = cachedReceive.bolt11PaymentHash.takeIf { it.isNotEmpty() } ?: runSuspendCatching {
+            Bolt11.parse(cachedBolt11).paymentHash
         }.onFailure {
             Logger.error("Failed to parse cached receive invoice", it, context = TAG)
         }.getOrNull()
@@ -830,6 +831,8 @@ class LightningRepo @Inject constructor(
     suspend fun needsSparkInvoice(bolt11: String, paymentHash: String): Boolean =
         sparkRepo.canReceive() && !sparkRepo.madeInvoice(bolt11, paymentHash)
 
+    suspend fun hasRouteHints(bolt11: String): Boolean = sparkRepo.hasRouteHints(bolt11)
+
     private suspend fun <T> executeLightning(
         operationName: String,
         operation: suspend () -> Result<T>,
@@ -839,8 +842,7 @@ class LightningRepo @Inject constructor(
     }
 
     private fun invoiceAmountSats(bolt11: String, sats: ULong?): ULong? =
-        sats ?: runCatching { Bolt11Invoice.fromStr(bolt11).amountMilliSatoshis() }.getOrNull()
-            ?.let { it / MSATS_PER_SAT }
+        sats ?: runCatching { bolt11AmountMsat(bolt11.lowercase()) }.getOrNull()?.let { it / MSATS_PER_SAT }
 
     suspend fun fetchLnurlInvoice(
         data: LnurlPayData,
