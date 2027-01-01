@@ -993,24 +993,17 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `balance publication preserves native limits and later channel refreshes`() = test {
-        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(node)
+    fun `balance publication keeps a maximum Spark told while the balance was saved`() = test {
+        val state = MutableStateFlow(SparkState(isSupported = true))
         keepCache()
-        val fresh = BalanceState(nodeSpendingSats = 0uL, totalLightningSats = 20_000uL, maxSendLightningSats = 5_000uL)
-        val published = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn 2_000_000uL
-        }
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).doSuspendableAnswer {
-            node.update { it.copy(channels = listOf(published).toImmutableList()) }
-            Result.success(fresh)
-        }
+        val fresh = BalanceState(
+            totalLightningSats = 20_000uL,
+            nodeSpendingSats = 0uL,
+            maxSendLightningSats = 5_000uL,
+        )
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(fresh))
+        sut = createSut(spark = sparkRepoWith(state))
         sut.syncBalances()
-        assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
-        sut.loadFromCache()
-        testScheduler.runCurrent()
         assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
 
         val held = CompletableDeferred<Unit>()
@@ -1021,21 +1014,14 @@ class WalletRepoTest : BaseUnitTest() {
         }
         val sync = launch { sut.syncBalances() }
         held.await()
-        val recovered = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn 7_000_000uL
-        }
-        node.update { it.copy(channels = listOf(recovered).toImmutableList()) }
+        state.value = newSpark(7_000uL)
         sut.refreshMaxSendLightning()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
+        assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
         release.complete(Unit)
         sync.join()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
+
+        assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
         assertEquals(20_000uL, sut.balanceState.value.totalLightningSats)
-        sut.loadFromCache()
-        testScheduler.runCurrent()
-        assertEquals(7_000uL, sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test
