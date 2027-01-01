@@ -221,7 +221,9 @@ fun SendConfirmScreen(
         if (uiState.isPreparedFeeReview) isLoading = false
     }
 
-    val isLocked = rememberConfirmLock(isLoading, isSwipeRunning, uiState, showBiometrics)
+    // Another visit of this review, or a reset of it, offers no swipe while the one before it still runs
+    val isBusy = isLoading || (isSwipeRunning && !uiState.isPreparedFeeReview)
+    val isLocked = rememberConfirmLock(isBusy, isSwipeRunning, uiState, showBiometrics)
 
     // A running swipe holds the sheet too, until it moves on or returns here
     DisposableEffect(isLocked) {
@@ -244,7 +246,7 @@ fun SendConfirmScreen(
     SendConfirmContent(
         uiState = uiState,
         isReady = isReady,
-        isLoading = isLoading,
+        isLoading = isBusy,
         showBiometrics = showBiometrics,
         canGoBack = canGoBack,
         isLocked = isLocked,
