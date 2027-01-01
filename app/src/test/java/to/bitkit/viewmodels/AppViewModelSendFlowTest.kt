@@ -14692,6 +14692,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
             stubEarlierSend(paymentHash, bolt11, 1_000u)
 
+            sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
             setSendState(state)
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
@@ -14724,6 +14725,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
             stubEarlierSend(paymentHash, bolt11, 1_000u)
 
+            sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
             setSendState(state.copy(amount = 2_000u))
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
@@ -14761,6 +14763,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
 
+            sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
             setSendState(state)
             sut.setSendEvent(SendEvent.PayConfirmed)
             advanceUntilIdle()
@@ -17280,6 +17283,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `an equal or lower prepared fee sends without a second approval`() = test {
         for (preparedFeeSats in listOf(203uL, 190uL)) {
+            sendSessionField().setLong(sut, sendSessionField().getLong(sut) + 1)
             var broadcasts = 0
             stubPreparedOnchainSend(preparedFeeSats) { broadcasts++ }
             openOnchainConfirm(reviewedFeeSats = 203)

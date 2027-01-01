@@ -11028,14 +11028,13 @@ class AppViewModel @Inject constructor(
     private fun onConfirmAmountWarning(warning: SanityWarning) {
         if (!_isAuthenticated.value || isSwipeOfEarlierSend()) return
         val session = swipedOnchainFee?.first ?: sendSession
-        viewModelScope.launch {
-            _sendUiState.update {
-                if (it.session != session) return@update it
-                it.copy(
-                    showSanityWarningDialog = null,
-                    confirmedWarnings = (it.confirmedWarnings + warning).toImmutableList()
-                )
-            }
+        // Saved before the swipe goes on, which reads it at once
+        _sendUiState.update {
+            if (it.session != session) return@update it
+            it.copy(
+                showSanityWarningDialog = null,
+                confirmedWarnings = (it.confirmedWarnings + warning).toImmutableList()
+            )
         }
         onSwipeToPay(session)
     }
