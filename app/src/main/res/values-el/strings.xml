@@ -1456,8 +1456,6 @@
     <string name="hardware__verify_address">Επαλήθευση στη συσκευή</string>
     <string name="hardware__verify_address_error">Η επαλήθευση της διεύθυνσης απέτυχε. Έλεγξε τη διεύθυνση στη συσκευή σου και δοκίμασε ξανά.</string>
     <string name="hardware__wallet_mismatch">Αυτή η συσκευή περιέχει διαφορετικό πορτοφόλι από αυτό που συζεύχθηκε. Σύνδεσε το συζευγμένο πορτοφόλι ή πρόσθεσε αυτό ως νέο πορτοφόλι υλικού.</string>
-    <string name="lightning__connection_closed__description">Τα κεφάλαια στο υπόλοιπο δαπανών σας έχουν μεταφερθεί στις αποταμιεύσεις σας.</string>
-    <string name="lightning__connection_closed__title">Η Σύνδεση Έκλεισε</string>
     <string name="lightning__savings_confirm__amount_too_low">Το ποσό είναι πολύ χαμηλό για μεταφορά στις αποταμιεύσεις.</string>
     <string name="lightning__savings_confirm__spark_fee">Τέλος Spark</string>
     <string name="lightning__savings_spark_failed">Το υπόλοιπό σας στο Spark δεν μεταφέρθηκε στις αποταμιεύσεις και παραμένει στο υπόλοιπο δαπανών.</string>

@@ -181,7 +181,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         }
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
-            lightningService = mock(),
             onchainBackend = backend,
             onchainReader = mock(),
             onchainReadiness = readiness,

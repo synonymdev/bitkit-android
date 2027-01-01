@@ -94,7 +94,6 @@
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__close_error">Transferencia fallida</string>
     <string name="lightning__conn_button_export_logs">Exportar registros</string>
-    <string name="lightning__connection_closed__title">Conexión Cerrada</string>
     <string name="lightning__error_logs">Error al exportar registros</string>
     <string name="lightning__error_logs_description">Bitkit no fue capaz de exportar los logs.</string>
     <string name="lightning__export_logs">Exportar registros Lightning</string>
@@ -1474,7 +1473,6 @@
     <string name="hardware__verify_address">Verificar en el dispositivo</string>
     <string name="hardware__verify_address_error">Error al verificar la dirección. Comprueba la dirección en tu dispositivo e inténtalo de nuevo.</string>
     <string name="hardware__wallet_mismatch">Este dispositivo contiene un monedero distinto del que vinculaste. Conecta el monedero vinculado o añade este como un nuevo monedero de hardware.</string>
-    <string name="lightning__connection_closed__description">Los fondos de tu saldo de gasto se han transferido a tus ahorros.</string>
     <string name="lightning__savings_confirm__amount_too_low">La cantidad es demasiado baja para transferirla a ahorros.</string>
     <string name="lightning__savings_confirm__spark_fee">Comisión de Spark</string>
     <string name="lightning__savings_spark_failed">Tu saldo con tecnología de Spark no se ha podido pasar a ahorros y se queda en tu saldo de gastos.</string>

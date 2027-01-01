@@ -44,7 +44,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -88,7 +87,6 @@ import to.bitkit.ui.screens.wallets.send.HwSendRequest
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import java.io.FileOutputStream
@@ -1380,9 +1378,6 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `uncertain lightning submission preserves proof until settlement`() = test {
         val errors = listOf(
-            NodeException.PersistenceFailed("io"),
-            LdkError(NodeException.PersistenceFailed("io")),
-            NodeException.DuplicatePayment("pending"),
             AppError("payment outcome unknown"),
             SdkException.Generic("spark send timed out"),
         )
@@ -1427,13 +1422,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `definite lightning submission failure clears proof`() = test {
         val errors = listOf(
-            ServiceError.NodeNotSetup(),
-            ServiceError.NodeNotStarted(),
             to.bitkit.utils.AppError(ServiceError.PaymentDeadlineExpired()),
-            NodeException.NotRunning("stopped"),
-            NodeException.InvalidInvoice("invalid"),
-            NodeException.InvalidAmount("invalid"),
-            LdkError(NodeException.PaymentSendingFailed("no route")),
             SparkError.SendRefused("Spark fee over the limit"),
             to.bitkit.utils.AppError(SparkError.SendRefused("Spark could not prepare the payment")),
             ServiceError.PaymentStoppedAtSubmission(),

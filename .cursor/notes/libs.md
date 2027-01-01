@@ -64,11 +64,6 @@ This document provides a comprehensive reference for all libraries used in the b
 
 ## Bitcoin & Lightning Network
 
-### LDK Node Android
-- **GitHub**: https://github.com/synonymdev/ldk-node (Fork)
-- **Upstream Docs**: https://lightningdevkit.org/
-- **API Reference**: https://docs.rs/ldk-node/latest/ldk_node/
-
 ### Bitkit Core
 - **GitHub**: https://github.com/synonymdev/bitkit-core
 - **Custom Android bindings for Bitcoin operations**

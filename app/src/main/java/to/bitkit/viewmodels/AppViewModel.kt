@@ -219,7 +219,7 @@ import to.bitkit.repositories.IncomingPaykitPaymentRequestFailureReason
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.NodeEventUpdate
+import to.bitkit.repositories.PaymentEventUpdate
 import to.bitkit.repositories.OnchainPaymentEvidence
 import to.bitkit.repositories.OnchainPaymentFollowers
 import to.bitkit.repositories.OnchainSendAttempt
@@ -768,7 +768,7 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        fun isSettledBy(update: NodeEventUpdate): Boolean = when (val event = update.event) {
+        fun isSettledBy(update: PaymentEventUpdate): Boolean = when (val event = update.event) {
             is PaymentEvent.Received ->
                 update.settledReceiveInvoice?.bolt11 in bolt11s || event.paymentHash in paymentHashes
 
@@ -1243,7 +1243,7 @@ class AppViewModel @Inject constructor(
         }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
-        observeLdkNodeEvents()
+        observePaymentEvents()
         observeOnchainWallet()
         observeSparkReady()
         observePublicPaykitEndpoints()
@@ -1265,9 +1265,9 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun observeLdkNodeEvents() {
+    private fun observePaymentEvents() {
         viewModelScope.launch {
-            lightningRepo.nodeEventUpdates.collect { handleLdkEvent(it) }
+            lightningRepo.paymentEventUpdates.collect { handlePaymentEvent(it) }
         }
     }
 
@@ -3030,7 +3030,7 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun handleLdkEvent(update: NodeEventUpdate) {
+    private fun handlePaymentEvent(update: PaymentEventUpdate) {
         val event = update.event
         if (!walletRepo.walletExists()) return
         val isStoredIdentityCurrent = pubkyRepo.storedIdentityGuard()
@@ -3059,7 +3059,7 @@ class AppViewModel @Inject constructor(
                 }
             }.onFailure { e ->
                 if (e is CancellationException) throw e
-                Logger.error("LDK event handler error", e, context = TAG)
+                Logger.error("Failed to handle payment event", e, context = TAG)
             }
         }
     }
@@ -3460,7 +3460,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun notifyPaymentSentOnLightning(event: PaymentEvent.Successful): Result<Activity> {
         val paymentHash = event.paymentHash
-        // TODO Temporary solution while LDK node doesn't return the sent value in the event
+        // The event does not carry the sent amount
         return activityRepo.findActivityByPaymentId(
             paymentHashOrTxId = paymentHash,
             type = ActivityFilter.LIGHTNING,

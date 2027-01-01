@@ -94,8 +94,6 @@
     <string name="lightning__balance">Zůstatek</string>
     <string name="lightning__close_error">Přenos se nezdařil</string>
     <string name="lightning__conn_button_export_logs">Exportovat protokoly</string>
-    <string name="lightning__connection_closed__description">Prostředky z vašeho disponibilního zůstatku byly převedeny do úspor.</string>
-    <string name="lightning__connection_closed__title">Připojení uzavřeno</string>
     <string name="lightning__error_logs">Export protokolu se nezdařil</string>
     <string name="lightning__error_logs_description">Bitkit se nepodařilo exportovat protokoly.</string>
     <string name="lightning__export_logs">Exportovat protokoly Lightning</string>

@@ -4,7 +4,7 @@ description: >
   This skill should be used when running a Bitkit dev build on Spark's regtest: building it for
   Spark, funding Savings or the Spark (Spending) balance, paying between dev builds,
   or Spark emergency exit tests. Triggers: "spark regtest", "local spark", "fund spark",
-  "spark faucet", "spark deposit address", "Transfer Unavailable", "ESPLORA_URL",
+  "spark faucet", "spark deposit address", "Transfer Unavailable",
   "SPARK_LOCAL_CONFIG_B64", "./spark", "Lightspark regtest".
 version: 0.1.0
 ---
@@ -30,19 +30,16 @@ siblings. Run `./spark` commands from bitkit-docker. Read the named docs and scr
 1. A dev build connects with no key. Savings stays on Blocktank's staging chain, so the app shows the Transfer
    Unavailable sheet instead of Transfer to Spending (`Env.sparkSharesNodeChain`). Transfers between Savings and Spark,
    and exit fees paid from Savings, need the local `./spark` stack below.
-2. Do not set `ESPLORA_URL` to get around that. Savings syncs over Electrum only, and Spark's hosted chain has no
-   Electrum server. `ESPLORA_URL` with `scripts/spark-regtest-esplora.py` moves only the Lightning node to Spark's
-   chain, so transfers stay unavailable with it.
-3. Fund:
+2. Fund:
    - Web faucet: https://app.lightspark.com/regtest-faucet, up to 50,000 sats per deposit. The user submits it in a
      browser.
    - Script: `SPARK_REGTEST_MNEMONIC=… uv run scripts/spark-regtest-fund.py <bcrt1… address> [sats]`. The mnemonic is a
      GitHub secret. Ask the developer to set it locally, or use the web faucet. Keep it out of chat.
    - Spark's deposit address is on Settings › Advanced › Spending Balance › Spark. Fund it to fill Spending
      directly. Never send these coins to a Savings address: Savings does not see this chain.
-4. Lightspark mines about once a minute. Spark claims a deposit after 3 confirmations unless an Instant transfer claims
+3. Lightspark mines about once a minute. Spark claims a deposit after 3 confirmations unless an Instant transfer claims
    it early.
-5. Two-device payment: fund the payer's Spark balance, copy the invoice from Receive › Spending on the other dev build,
+4. Two-device payment: fund the payer's Spark balance, copy the invoice from Receive › Spending on the other dev build,
    and pay it from the payer. It goes over Lightning through Lightspark's provider.
 
 ## Local `./spark` stack
@@ -54,7 +51,7 @@ it, the build silently stays on the hosted regtest.
 ```bash
 ../bitkit-docker/spark up && \
 CFG="$(../bitkit-docker/spark config --base64)" && \
-ESPLORA_URL= E2E=true E2E_BACKEND=local SPARK_LOCAL_CONFIG_B64="$CFG" \
+E2E=true E2E_BACKEND=local SPARK_LOCAL_CONFIG_B64="$CFG" \
 SPARK_LOCAL_CHAIN_URL=http://127.0.0.1:23090/api ./gradlew :app:assembleDevDebug && \
 for port in 23535 23536 23537 23049 23090 60001; do adb reverse tcp:$port tcp:$port; done
 ```
@@ -63,14 +60,12 @@ for port in 23535 23536 23537 23049 23090 60001; do adb reverse tcp:$port tcp:$p
   `spark config` fails when the stack is not up or the `bitkit-docker` path is wrong; inline, Gradle would still run with
   an empty config, and Spark refuses to start.
 - `E2E=true` also points Savings at Electrum on `E2E_LOCAL_HOST:60001` (default `10.0.2.2`), bitkit-docker's chain.
-  `ESPLORA_URL=` blanks a hosted proxy URL saved in another source, which would put the node on another chain and make
-  transfers unavailable.
 - An existing dev install keeps the Electrum server saved in its settings, which includes the old default. Uninstall
   first (backups are off, so nothing comes back), or use Settings › Advanced › Electrum Server › Reset To Default, then
   Connect To Host (Reset only fills the form).
 - Transfer to Spending and exit fees paid from Savings need Spark and Savings on one chain
-  (`Env.sparkSharesNodeChain`): the Spark URL is the fixture's `23090` on `E2E_LOCAL_HOST` or `127.0.0.1`, and the
-  node runs on Electrum `E2E_LOCAL_HOST:60001` with no `ESPLORA_URL`. Otherwise fund Spark with
+  (`Env.sparkSharesNodeChain`): the Spark URL is the fixture's `23090` on `E2E_LOCAL_HOST` or `127.0.0.1`, and
+  Savings runs on Electrum `E2E_LOCAL_HOST:60001`. Otherwise fund Spark with
   `./spark send <deposit address> <sats>` or `./spark pay <Spending invoice> [sats]`, and pay exit funding with `./spark send`.
 - A deposit is claimed after 1 block here.
 - Mine with `./spark mine`, not `./bitcoin-cli mine`: only `spark-bitcoind` relays Spark's v3 packages.

@@ -7,7 +7,6 @@ import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.services.SparkError
-import to.bitkit.utils.LdkError
 
 fun PaymentFailureReason?.toUserMessage(context: Context): String = when (this) {
     PaymentFailureReason.RECIPIENT_REJECTED ->
@@ -55,7 +54,7 @@ fun Throwable.toSendFailureMessage(context: Context): String {
     if (isUnsentWithoutServer) return context.getString(R.string.wallet__send_server_unreachable)
 
     // Spark and its SDK speak in English developer messages; they go to the log, the user gets the existing copy.
-    if (this is LdkError || this is SparkError || this is SdkException || rawMessage.isBlank() ||
+    if (this is SparkError || this is SdkException || rawMessage.isBlank() ||
         rawMessage.looksInternalPaymentError()
     ) {
         return fallbackMessage
@@ -65,8 +64,6 @@ fun Throwable.toSendFailureMessage(context: Context): String {
 }
 
 fun Throwable.toCompactFailureType(): String {
-    if (this is LdkError) return compactType ?: UNKNOWN_FAILURE_TYPE
-
     val rawValue = message?.trim()?.takeIf { it.isNotEmpty() }
         ?: this::class.simpleName
         ?: UNKNOWN_FAILURE_TYPE
@@ -97,11 +94,7 @@ private fun String.snakeToLowerCamel(): String {
 }
 
 private fun String.compactFailureType(): String {
-    val strippedPrefixes = this
-        .removePrefix("LDK Node error:")
-        .removePrefix("LDK Build error:")
-        .trim()
-    val type = strippedPrefixes
+    val type = this
         .substringBefore("(")
         .trim()
         .trimEnd('.')
@@ -127,8 +120,6 @@ private fun String.looksInternalPaymentError(): Boolean {
 private val INTERNAL_PAYMENT_ERROR_MARKERS = listOf(
     "DuplicatePayment",
     "PaymentFailureReason",
-    "ldknode",
-    "LDK",
 )
 
 private const val UNKNOWN_FAILURE_TYPE = "Unknown"

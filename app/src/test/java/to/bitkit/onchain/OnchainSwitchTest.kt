@@ -111,7 +111,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(core.storagePath(any())).thenReturn("/no_backup/onchain/regtest/wallet0")
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(MutableSharedFlow())
         whenever { lightningRepo.wipeStorage(any()) }.thenReturn(Result.success(Unit))
         whenever { coreService.wipeData() }.thenReturn(Result.success(Unit))
         whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))

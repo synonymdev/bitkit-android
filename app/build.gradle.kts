@@ -313,7 +313,7 @@ android {
             // (https://issuetracker.google.com/402800800), and a bundle is split by Play anyway.
             isEnable = !isBuildingBundle
             reset()
-            // Only architectures supported by native libs (ldk-node, bitkit-core)
+            // Only architectures supported by native libs (bitkit-core, vss-client, paykit)
             // x86 not supported; x86_64 only for debug/emulator
             include("armeabi-v7a", "arm64-v8a", "x86_64")
             isUniversalApk = true
@@ -646,7 +646,6 @@ dependencies {
     debugImplementation(testFixtures(project(":wearlink")))
     testImplementation(testFixtures(project(":wearlink")))
     testImplementation(libs.bouncycastle.pkix.jdk) // test certificates
-    implementation(libs.ldk.node.android) { exclude(group = "net.java.dev.jna", module = "jna") }
     val localBitkitCoreAar = providers.gradleProperty("bitkitCoreAar").orNull
     if (localBitkitCoreAar != null) {
         debugImplementation(files(localBitkitCoreAar))
@@ -659,7 +658,6 @@ dependencies {
     implementation(libs.breez.sdk.spark) { exclude(group = "net.java.dev.jna", module = "jna") }
     implementation(libs.vss.client)
     if (localBitkitCoreAar == null) nativeDebugSymbols(libs.bitkit.core.nativeDebugSymbolsArtifact())
-    nativeDebugSymbols(libs.ldk.node.android.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase

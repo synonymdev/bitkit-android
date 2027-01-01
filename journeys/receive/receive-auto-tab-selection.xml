@@ -46,12 +46,11 @@
       Close the sheet, force-stop and relaunch the app, and start `adb shell screenrecord
       --time-limit 20 /sdcard/receive-auto.mp4`. As soon as the home screen shows, tap the Receive
       button without touching the tabs and verify the Auto tab (testTag "Tab-auto") is absent; do not
-      wait for the node, the tab row must still be Savings-first when the sheet opens
+      wait for Spark, the tab row must still be Savings-first when the sheet opens
     </action>
     <action>
       Wait until the Auto tab (testTag "Tab-auto") appears, and check that it appeared while the
-      recording was still running. The node has to finish `lightningService.start` and load its
-      channels before the Auto tab exists, which on a cold process can outlast the 20 second window;
+      recording was still running. Spark has to connect before the Auto tab exists, which on a cold process can outlast the 20 second window;
       if the Auto tab is still absent when the recording ends, the jump happened off-tape and the run
       holds no evidence, so repeat the previous step with a longer `--time-limit` rather than reading
       the empty recording as a pass

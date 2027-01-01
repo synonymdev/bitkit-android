@@ -16,10 +16,10 @@ import to.bitkit.data.WatchOnlyAccountData
 import to.bitkit.data.WatchOnlyAccountReconciliationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
-import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.test.BaseUnitTest
@@ -108,7 +108,7 @@ class WatchOnlyAccountLifecycleCoordinatorTest : BaseUnitTest() {
     private fun repository(store: WatchOnlyAccountStore) = WatchOnlyAccountRepo(
         testDispatcher,
         store,
-        mock<LightningService>(),
+        mock<Keychain>(),
         WatchOnlyAccountLifecycleCoordinator(),
         mock<WatchOnlyAccountXpubSerializer>(),
         mock<WatchOnlyAccountXpubDeriver>(),

@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,9 +33,6 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
-import org.lightningdevkit.ldknode.Address
-import org.lightningdevkit.ldknode.PaymentId
-import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -58,7 +54,6 @@ import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NATIVE_WITNESS_TYPES
-import to.bitkit.models.NodeEvent
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
@@ -101,7 +96,6 @@ import to.bitkit.onchain.redacted
 import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
-import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.LnurlWithdrawResponse
 import to.bitkit.services.SparkError
@@ -125,7 +119,6 @@ import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 @Singleton
 class LightningRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
-    private val lightningService: LightningService,
     private val onchainBackend: OnchainBackend,
     private val onchainReader: OnchainReader,
     private val onchainReadiness: OnchainReadiness,
@@ -142,9 +135,9 @@ class LightningRepo @Inject constructor(
     private val onchainStarter: Provider<OnchainWalletStarter>,
     private val walletGate: WalletGate,
 ) {
-    private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
-    val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
-    val paymentEvents = nodeEventUpdates.mapNotNull { it.event as? PaymentEvent }
+    private val _paymentEventUpdates = MutableSharedFlow<PaymentEventUpdate>(extraBufferCapacity = 64)
+    val paymentEventUpdates = _paymentEventUpdates.asSharedFlow()
+    val paymentEvents = paymentEventUpdates.map { it.event }
 
     /** Whether Spark is connected and can send and receive Lightning payments. */
     val isSparkReady: Flow<Boolean> get() = sparkRepo.state.map { it.isReady }.distinctUntilChanged()
@@ -235,7 +228,7 @@ class LightningRepo @Inject constructor(
         val settledReceiveInvoice = (event as? PaymentEvent.Received)?.let {
             invalidateSettledReceiveInvoice(it.paymentHash)
         }
-        _nodeEventUpdates.emit(NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
+        _paymentEventUpdates.emit(PaymentEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
     }
 
     private suspend fun invalidateSettledReceiveInvoice(paymentHash: String): SettledReceiveInvoice? {
@@ -656,7 +649,7 @@ class LightningRepo @Inject constructor(
      * Whether a coin of the dropped payment [txid] was spent or is held by another one. False when that cannot be
      * told: a coin of an address type that is off is missing in the list too.
      */
-    suspend fun hasLostCoin(txid: Txid): Boolean = withContext(bgDispatcher) {
+    suspend fun hasLostCoin(txid: String): Boolean = withContext(bgDispatcher) {
         runSuspendCatching {
             val spendable = onchainBackend.spendableOutputs().map { it.outpoint }.toSet()
             val settings = settingsStore.data.first()
@@ -900,20 +893,20 @@ class LightningRepo @Inject constructor(
     suspend fun payInvoice(
         bolt11: String,
         sats: ULong? = null,
-    ): Result<PaymentId> = payInvoice(bolt11, sats, onBeforeSend = { true })
+    ): Result<String> = payInvoice(bolt11, sats, onBeforeSend = { true })
 
     suspend fun payInvoice(
         bolt11: String,
         sats: ULong? = null,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoice(bolt11, sats, null, onBeforeSend)
+    ): Result<String> = payInvoice(bolt11, sats, null, onBeforeSend)
 
     suspend fun payInvoice(
         bolt11: String,
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat = null, onBeforeSend)
+    ): Result<String> = payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat = null, onBeforeSend)
 
     /**
      * Like [payInvoice], with [isAuthorizedAtSubmission] checked again right before Spark sends. When it is false,
@@ -924,7 +917,7 @@ class LightningRepo @Inject constructor(
         sats: ULong?,
         isAuthorizedAtSubmission: () -> Boolean,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
+    ): Result<String> = payInvoiceChecked(
         bolt11 = bolt11,
         sats = sats,
         paymentDeadlineAt = null,
@@ -944,7 +937,7 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong? = null,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
+    ): Result<String> = payInvoiceChecked(
         bolt11 = bolt11,
         sats = sats,
         paymentDeadlineAt = paymentDeadlineAt,
@@ -960,7 +953,7 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> = payInvoiceChecked(
+    ): Result<String> = payInvoiceChecked(
         bolt11 = bolt11,
         sats = sats,
         paymentDeadlineAt = paymentDeadlineAt,
@@ -978,7 +971,7 @@ class LightningRepo @Inject constructor(
         isAuthorizedAtSubmission: (() -> Boolean)?,
         rechecksBeforeSend: Boolean = false,
         onBeforeSend: suspend () -> Boolean,
-    ): Result<PaymentId> {
+    ): Result<String> {
         runCatching { requireWalletRestoreComplete() }.onFailure { return Result.failure(it) }
         // Read before the checks, so a send recorded after them refuses this one at submission.
         val recordsBefore = sparkRepo.sendRecordMark()
@@ -1039,7 +1032,7 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun settledSendOutcome(paymentHash: String): Result<PaymentId>? {
+    private suspend fun settledSendOutcome(paymentHash: String): Result<String>? {
         // Read before the row too, so a send that ends while it is read still counts as live. The mark comes first,
         // so a send it counts as recorded is already admitted or in flight when liveness is read.
         val recordsBefore = sparkRepo.sendRecordMark()
@@ -1058,7 +1051,7 @@ class LightningRepo @Inject constructor(
     private fun isSendLive(paymentHash: String): Boolean =
         sparkRepo.isSendInFlight(paymentHash) || synchronized(admittedSends) { paymentHash in admittedSends }
 
-    private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
+    private fun EarlierSend.toResult(): Result<String> = when (this) {
         is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
         is EarlierSend.Paid -> Result.success(paymentHash)
     }
@@ -1093,7 +1086,7 @@ class LightningRepo @Inject constructor(
     }
 
     suspend fun sendOnChain(
-        address: Address,
+        address: String,
         sats: ULong,
         speed: TransactionSpeed? = null,
         utxosToSpend: List<OnchainUtxo>? = null,
@@ -1103,7 +1096,7 @@ class LightningRepo @Inject constructor(
         isMaxAmount: Boolean = false,
         tags: List<String> = emptyList(),
         beforeSendAttempt: suspend () -> Unit = {},
-        onBroadcast: suspend (Txid) -> Unit = {},
+        onBroadcast: suspend (String) -> Unit = {},
         requestId: PaykitPaymentRequestId? = null,
         orderId: String? = null,
         transferContext: OnchainTransferContext? = null,
@@ -1143,7 +1136,7 @@ class LightningRepo @Inject constructor(
 
     @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
     private suspend fun sendOnChainLive(
-        address: Address,
+        address: String,
         sats: ULong,
         speed: TransactionSpeed?,
         utxosToSpend: List<OnchainUtxo>?,
@@ -1152,7 +1145,7 @@ class LightningRepo @Inject constructor(
         channelId: String?,
         isMaxAmount: Boolean,
         tags: List<String>,
-        onBroadcast: suspend (Txid) -> Unit,
+        onBroadcast: suspend (String) -> Unit,
         beforeSendAttempt: suspend () -> Unit,
         requestId: PaykitPaymentRequestId?,
         orderId: String?,
@@ -1315,7 +1308,7 @@ class LightningRepo @Inject constructor(
                 outcomePersisted = false
                 OnchainSendOutcome.Accepted(requireNotNull(winner.txid))
             } else if (releasedWithoutDispatch &&
-                lightningService.currentWalletIndex == attempt.walletIndex
+                keychain.currentWalletIndex() == attempt.walletIndex
             ) {
                 // current() released the exact local preparation whose dispatch marker was never written.
                 return Result.failure(OnchainSendNotDispatchedError(error))
@@ -1368,7 +1361,7 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun prepareInitialSend(
-        address: Address,
+        address: String,
         sats: ULong,
         satsPerVByte: ULong,
         coins: List<OnchainOutpoint>?,
@@ -1390,7 +1383,7 @@ class LightningRepo @Inject constructor(
 
     /** What a send of everything delivers now. Null when it cannot be told: then the amount is sent as a fixed one. */
     private suspend fun maxSendOnchainAt(
-        address: Address,
+        address: String,
         satsPerVByte: ULong,
         coins: List<OnchainOutpoint>?,
     ): ULong? = runSuspendCatching {
@@ -1773,7 +1766,7 @@ class LightningRepo @Inject constructor(
     suspend fun currentOnchainSendAttempt(): OnchainSendAttempt? = onchainSendAttemptStore.current()
 
     /** The wallet whose send journal [currentOnchainSendAttempt] reads. */
-    val currentWalletIndex: Int get() = lightningService.currentWalletIndex
+    val currentWalletIndex: Int get() = keychain.currentWalletIndex()
 
     /** The wallet-restore check before and around a broadcast. A send it stops frees its coins at once. */
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =
@@ -1847,7 +1840,7 @@ class LightningRepo @Inject constructor(
     suspend fun determineUtxosToSpend(
         sats: ULong,
         satsPerVByte: ULong,
-        address: Address? = null,
+        address: String? = null,
         toReplace: List<OnchainOutpoint> = emptyList(),
     ): List<OnchainUtxo>? = withContext(bgDispatcher) {
         return@withContext runSuspendCatching {
@@ -1899,7 +1892,7 @@ class LightningRepo @Inject constructor(
         toReplace: Set<OnchainOutpoint>,
         sats: ULong,
         satsPerVByte: ULong,
-        address: Address?,
+        address: String?,
         usesAll: Boolean,
     ): List<OnchainUtxo>? {
         val payTo = address ?: cacheStore.data.first().onchainAddress
@@ -1934,7 +1927,7 @@ class LightningRepo @Inject constructor(
      * there is none to leave out, and when [address] is the one it pays: bitkit-core then takes only a payment that
      * spends one of its coins.
      */
-    private suspend fun coinsBesidesDropped(address: Address?): List<OnchainUtxo>? = runSuspendCatching {
+    private suspend fun coinsBesidesDropped(address: String?): List<OnchainUtxo>? = runSuspendCatching {
         val dropped = onchainBackend.pendingBroadcasts()
             .filter { it.state == OnchainPendingBroadcastEntry.State.DROPPED }
             .map { coreService.activity.storedOnchainTransaction(it.txid) ?: return@runSuspendCatching null }
@@ -1956,7 +1949,7 @@ class LightningRepo @Inject constructor(
     private suspend fun coinsToConsolidate(
         sats: ULong,
         satsPerVByte: ULong,
-        address: Address?,
+        address: String?,
         others: List<OnchainUtxo>?,
     ): List<OnchainUtxo>? {
         val payTo = address ?: cacheStore.data.first().onchainAddress
@@ -2017,7 +2010,7 @@ class LightningRepo @Inject constructor(
 
     suspend fun calculateTotalFee(
         amountSats: ULong,
-        address: Address? = null,
+        address: String? = null,
         speed: TransactionSpeed? = null,
         utxosToSpend: List<OnchainUtxo>? = null,
         feeRates: FeeRates? = null,
@@ -2051,7 +2044,7 @@ class LightningRepo @Inject constructor(
      * itself uses the same ones.
      */
     suspend fun quoteMaxSend(
-        address: Address? = null,
+        address: String? = null,
         speed: TransactionSpeed? = null,
         feeRates: FeeRates? = null,
         picked: List<OnchainUtxo>? = null,
@@ -2097,7 +2090,7 @@ class LightningRepo @Inject constructor(
      * does not know what the parent paid, no rate can be worked out for both, and the child pays the fast rate.
      */
     suspend fun calculateCpfpFeeRate(
-        parentTxId: Txid,
+        parentTxId: String,
     ): Result<ULong> = withOnchainWallet("calculateCpfpFeeRate") {
         val rate = try {
             try {
@@ -2236,7 +2229,7 @@ class LightningRepo @Inject constructor(
      * A transaction that brings [txid] into a block sooner, signed and not sent: a child that spends what it pays the
      * wallet when [isChild], else a replacement. The caller releases it or sends it with [sendBoost].
      */
-    suspend fun prepareBoost(txid: Txid, satsPerVByte: ULong, isChild: Boolean): Result<PreparedOnchainSend> =
+    suspend fun prepareBoost(txid: String, satsPerVByte: ULong, isChild: Boolean): Result<PreparedOnchainSend> =
         withOnchainWallet("prepareBoost") {
             requireWalletRestoreComplete()
             runSuspendCatching {
@@ -2258,9 +2251,9 @@ class LightningRepo @Inject constructor(
      * broadcast. A failure means that nothing was sent.
      */
     suspend fun sendBoost(
-        txid: Txid,
+        txid: String,
         prepared: PreparedOnchainSend,
-        handOn: suspend (Txid) -> OnchainHandedOn = { OnchainHandedOn.Nothing },
+        handOn: suspend (String) -> OnchainHandedOn = { OnchainHandedOn.Nothing },
     ): Result<OnchainSendOutcome> = withOnchainWallet("sendBoost") {
         requireWalletRestoreComplete()
         runSuspendCatching {
@@ -2274,7 +2267,7 @@ class LightningRepo @Inject constructor(
     }
 
     /** What the wallet's transaction [txid] pays in fees, null when the wallet cannot tell. */
-    suspend fun onchainFeePaidBy(txid: Txid): ULong? = withContext(bgDispatcher) {
+    suspend fun onchainFeePaidBy(txid: String): ULong? = withContext(bgDispatcher) {
         runSuspendCatching { onchainBackend.feePaidBy(txid) }.getOrNull()
     }
 
@@ -2284,7 +2277,7 @@ class LightningRepo @Inject constructor(
      * means that it was not handed over, or not known to be.
      */
     suspend fun rebroadcastOnchain(
-        txid: Txid,
+        txid: String,
         authorize: suspend () -> Unit,
     ): Result<OnchainRebroadcastOutcome> =
         withOnchainWallet("rebroadcastOnchain") {
@@ -2353,8 +2346,8 @@ class OnchainHistoryNotCompleteError : AppError("The wallet's history is not com
 class PaymentAbortedBeforeSend : AppError("Payment aborted before send")
 class LnurlPayInvoiceMismatchError : AppError("The invoice did not match the requested payment. Payment cancelled.")
 
-data class NodeEventUpdate(
-    val event: NodeEvent,
+data class PaymentEventUpdate(
+    val event: PaymentEvent,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
 )
 

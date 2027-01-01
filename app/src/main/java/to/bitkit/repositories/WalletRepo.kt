@@ -50,7 +50,6 @@ import to.bitkit.models.BalanceState
 import to.bitkit.models.Bolt11
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.FirstSparkReading
-import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeRecord
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.SavedSpending
@@ -187,7 +186,7 @@ class WalletRepo @Inject constructor(
             }
         }
         repoScope.launch {
-            lightningRepo.nodeEventUpdates.collect { update ->
+            lightningRepo.paymentEventUpdates.collect { update ->
                 if (!walletExists()) return@collect
                 runSuspendCatching {
                     refreshBip21ForEvent(
@@ -795,7 +794,7 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    suspend fun refreshBip21ForEvent(event: NodeEvent, settledReceiveInvoice: SettledReceiveInvoice? = null) {
+    suspend fun refreshBip21ForEvent(event: PaymentEvent, settledReceiveInvoice: SettledReceiveInvoice? = null) {
         synchronized(receiveUpdateStatusLock) {
             val cacheLoadPending = pendingReceiveCacheLoads > 0
             if (!shouldHandleReceiveEvent(event, settledReceiveInvoice, cacheLoadPending)) return
@@ -811,7 +810,7 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun refreshBip21ForEventLocked(
-        event: NodeEvent,
+        event: PaymentEvent,
         settledReceiveInvoice: SettledReceiveInvoice?,
     ) {
         if (event is PaymentEvent.Received && settledReceiveInvoice != null) {
@@ -823,7 +822,7 @@ class WalletRepo @Inject constructor(
     }
 
     private fun shouldHandleReceiveEvent(
-        event: NodeEvent,
+        event: PaymentEvent,
         settledReceiveInvoice: SettledReceiveInvoice?,
         cacheLoadPending: Boolean,
     ): Boolean {

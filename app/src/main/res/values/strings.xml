@@ -269,8 +269,6 @@
     <string name="lightning__conn_onboarding_button">Get Started</string>
     <string name="lightning__conn_onboarding_text">Set up your spending balance to enjoy instant and cheap transactions with friends, family, and merchants.</string>
     <string name="lightning__conn_onboarding_title">Enable\nLightning\n&lt;accent&gt;payments&lt;/accent&gt;</string>
-    <string name="lightning__connection_closed__description">The funds on your spending balance have been transferred to your savings.</string>
-    <string name="lightning__connection_closed__title">Connection Closed</string>
     <string name="lightning__error_logs">Log Export Failed</string>
     <string name="lightning__error_logs_description">Bitkit was not able to export the logs.</string>
     <string name="lightning__export_logs">Export Lightning Logs</string>

@@ -212,7 +212,6 @@ import to.bitkit.ui.sheets.BackgroundPaymentsIntroSheet
 import to.bitkit.ui.sheets.BackupRoute
 import to.bitkit.ui.sheets.BackupSheet
 import to.bitkit.ui.sheets.ChangePinSheet
-import to.bitkit.ui.sheets.ConnectionClosedSheet
 import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
@@ -636,9 +635,6 @@ fun ContentView(
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
                         is Sheet.Watch -> WatchSheet(appViewModel, pairNodeId = sheet.pairNodeId)
-                        Sheet.ConnectionClosed -> ConnectionClosedSheet(
-                            onDismiss = { appViewModel.hideSheet() },
-                        )
                         Sheet.TransferUnavailable -> TransferUnavailableSheet(
                             onContinue = { appViewModel.hideSheet() },
                         )

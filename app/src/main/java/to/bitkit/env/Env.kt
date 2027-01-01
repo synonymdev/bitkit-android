@@ -5,7 +5,6 @@ import com.synonym.bitkitcore.UsdtDestination
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
-import org.lightningdevkit.ldknode.LogLevel
 import to.bitkit.BuildConfig
 import to.bitkit.BuildConfig.VERSION_NAME
 import to.bitkit.ext.ensureDir
@@ -47,13 +46,6 @@ internal object Env {
 
     val breezApiKey: String? get() = BuildConfig.BREEZ_API_KEY.takeIf { it.isNotBlank() }
 
-    /**
-     * Esplora endpoint for the node's chain source on regtest builds, as `scripts/spark-regtest-esplora.py` serves for
-     * Spark's hosted chain; Electrum is used when unset. It moves only the node: Savings syncs over Electrum.
-     */
-    val regtestEsploraUrl: String?
-        get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
-
     val isDebug = BuildConfig.BUILD_TYPE == "debug"
 
     const val isE2eTest = BuildConfig.E2E
@@ -69,12 +61,8 @@ internal object Env {
         null
     }
     val locales = BuildConfig.LOCALES.split(",")
-    const val walletSyncIntervalSecs = 10_uL
-    const val walletSyncTimeoutSecs = 10_uL
     val platform = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
     const val version = "$VERSION_NAME (${BuildConfig.VERSION_CODE})"
-
-    val ldkLogLevel = LogLevel.TRACE
 
     /**
      * Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
@@ -109,18 +97,12 @@ internal object Env {
             }
         }
 
+    /** The value released versions had for it. Only kept in the settings and their backup, for a phone on 3.2.x. */
     val ldkRgsServerUrl
         get() = when (network) {
             Network.BITCOIN -> "https://rgs.blocktank.to/snapshot"
             Network.TESTNET -> "https://rapidsync.lightningdevkit.org/testnet/snapshot"
             Network.REGTEST -> "https://bitkit.stag0.blocktank.to/rgs/snapshot"
-            else -> null
-        }
-
-    val ldkScorerUrl
-        get() = when (network) {
-            Network.BITCOIN -> "https://api.blocktank.to/scorer-prod"
-            Network.REGTEST -> "https://api.stag0.blocktank.to/scorer"
             else -> null
         }
 
@@ -170,13 +152,12 @@ internal object Env {
      */
     fun sparkSharesNodeChain(
         network: Network,
-        regtestEsploraUrl: String?,
         localSpark: LocalSparkSettings?,
         nodeElectrumUrl: String?,
         localHost: String = e2eLocalHost,
     ): Boolean = when {
         network != Network.REGTEST -> true
-        localSpark == null || regtestEsploraUrl != null -> false
+        localSpark == null -> false
         else ->
             localSpark.isComplete &&
                 localSpark.chainUrl in setOf(localHost, "127.0.0.1").map { "http://$it:23090/api" } &&
@@ -189,7 +170,7 @@ internal object Env {
     val sparkSharesNodeChainFlow: Flow<Boolean> = activeElectrumServerUrl.map(::sparkSharesChainWith)
 
     private fun sparkSharesChainWith(nodeElectrumUrl: String?): Boolean =
-        sparkSharesNodeChain(network, regtestEsploraUrl, localSparkSettings, nodeElectrumUrl)
+        sparkSharesNodeChain(network, localSparkSettings, nodeElectrumUrl)
 
     /** REST endpoint for the Spark SDK. An unconfigured regtest uses the SDK's hosted default. */
     fun sparkChainServiceUrl(
@@ -327,12 +308,6 @@ internal object Env {
             require(::appStoragePath.isInitialized)
             return File(appStoragePath).resolve("logs").ensureDir()
         }
-
-    /** Where ldk-node of 3.2.x kept its files. It creates nothing: a file there says that ldk-node ran the wallet. */
-    fun ldkStoragePath(walletIndex: Int): String {
-        require(::appStoragePath.isInitialized) { "App storage path should be 'context.filesDir.absolutePath'." }
-        return Path(appStoragePath, network.name.lowercase(), "wallet$walletIndex", "ldk").toString()
-    }
 
     fun sparkStoragePath(walletIndex: Int) = storagePathOf(walletIndex, network.name.lowercase(), "spark")
 

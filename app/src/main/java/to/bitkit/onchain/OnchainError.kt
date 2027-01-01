@@ -2,9 +2,6 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainWalletException
-import org.lightningdevkit.ldknode.NodeException
-import to.bitkit.utils.LdkError
-import to.bitkit.utils.ServiceError
 
 /** The wallet refused to build the transaction, as one of the coins it was asked to spend is not there any more. */
 val Throwable.isCoinGone: Boolean
@@ -59,16 +56,13 @@ sealed interface OnchainError {
         fun of(error: Throwable?): OnchainError? = when (error) {
             null -> null
             is OnchainWalletException -> ofCore(error)
-            is NodeException -> ofNode(error)
-            is LdkError -> error.nodeException?.let(::ofNode)
             is OnchainSendRefusedByServer -> Refused(error.reason)
             is OnchainCancelCannotOutbid -> CoinsNotWorthFee
             is OnchainRetryAmountFixed -> AmountFixed
             is OnchainRetryStillChecking -> StillChecking
             is OnchainWalletNotOpen,
             is OnchainWalletScanOwed,
-            is OnchainReservedIndexesUnreadable,
-            is ServiceError.NodeNotSetup -> NotReady
+            is OnchainReservedIndexesUnreadable -> NotReady
 
             else -> of(error.cause.takeIf { it !== error })
         }
@@ -143,20 +137,6 @@ sealed interface OnchainError {
             is OnchainWalletException.StoreInUse,
             is OnchainWalletException.StoreUnsupportedVersion,
             is OnchainWalletException.TransactionFeeUnknown -> Other(error.message.orEmpty())
-        }
-
-        private fun ofNode(error: NodeException): OnchainError = when (error) {
-            is NodeException.InsufficientFunds -> InsufficientFunds
-
-            is NodeException.OnchainTxCreationFailed,
-            is NodeException.InvalidAmount,
-            is NodeException.WalletOperationFailed -> CannotBuild
-
-            is NodeException.TransactionNotFound,
-            is NodeException.TransactionAlreadyConfirmed -> Gone
-
-            is NodeException.NotRunning -> NotReady
-            else -> Other(error.message.orEmpty())
         }
 
         private fun replacementFeeTooLow(minSatPerKwu: ULong) =

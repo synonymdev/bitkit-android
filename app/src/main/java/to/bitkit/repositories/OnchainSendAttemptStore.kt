@@ -25,7 +25,6 @@ import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.PreparedOnchainSendRefused
-import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import java.util.UUID
@@ -367,7 +366,6 @@ class OnchainSendPendingError(cause: Throwable, val txid: String? = null) :
 class OnchainSendAttemptStore @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val keychain: Keychain,
-    private val lightningService: LightningService,
     private val clock: Clock,
 ) {
     companion object {
@@ -386,13 +384,13 @@ class OnchainSendAttemptStore @Inject constructor(
 
     suspend fun current(): OnchainSendAttempt? = withContext(ioDispatcher) {
         mutex.withLock {
-            releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(lightningService.currentWalletIndex))
+            releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(keychain.currentWalletIndex()))
         }
     }
 
     /** Read only restart-safe evidence, excluding a positive result retained after a failed write. */
     suspend fun currentDurable(): OnchainSendAttempt? = withContext(ioDispatcher) {
-        mutex.withLock { releaseInterruptedUnsubmittedPreparation(load(lightningService.currentWalletIndex)) }
+        mutex.withLock { releaseInterruptedUnsubmittedPreparation(load(keychain.currentWalletIndex())) }
     }
 
     suspend fun admit(
@@ -412,7 +410,7 @@ class OnchainSendAttemptStore @Inject constructor(
         contactPublicKey: String? = null,
     ): OnchainSendAttempt = withContext(ioDispatcher) {
         mutex.withLock {
-            val walletIndex = lightningService.currentWalletIndex
+            val walletIndex = keychain.currentWalletIndex()
             val previous = releaseInterruptedUnsubmittedPreparation(load(walletIndex))
             if (previous != null && (
                     previous.walletId != walletId ||
@@ -479,7 +477,7 @@ class OnchainSendAttemptStore @Inject constructor(
         removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
     ): Boolean = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {
-            val current = loadWithRetainedAccepted(lightningService.currentWalletIndex) ?: return@withLock false
+            val current = loadWithRetainedAccepted(keychain.currentWalletIndex()) ?: return@withLock false
             if (current.attemptId in inFlightPreparations) return@withLock false
             if (current.initialDispatchAttempted || current.restoredFromBackup || current.requestId == null) {
                 return@withLock false
@@ -569,7 +567,7 @@ class OnchainSendAttemptStore @Inject constructor(
     ): OnchainSendAttempt = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {
             val current = loadWithRetainedAccepted(walletIndex)
-            if (current?.attemptId != attemptId || walletIndex != lightningService.currentWalletIndex ||
+            if (current?.attemptId != attemptId || walletIndex != keychain.currentWalletIndex() ||
                 current.hasPositiveEvidence
             ) {
                 throw OnchainSendBlockedError(current)
@@ -703,7 +701,7 @@ class OnchainSendAttemptStore @Inject constructor(
     ): OnchainSendOutcome = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {
             val current = loadWithRetainedAccepted(walletIndex)
-            if (current?.attemptId != attemptId || walletIndex != lightningService.currentWalletIndex) {
+            if (current?.attemptId != attemptId || walletIndex != keychain.currentWalletIndex()) {
                 throw OnchainSendBlockedError(current)
             }
             if (current.hasPositiveEvidence) return@withLock OnchainSendOutcome.Accepted(requireNotNull(current.txid))
@@ -733,7 +731,7 @@ class OnchainSendAttemptStore @Inject constructor(
                     // Only the native handle can acknowledge refusal after the dispatch write-ahead.
                     // Earlier submissions, imported backups and changed journals remain guarded.
                     if (!firstSubmission || !localPreparation || !samePreparation ||
-                        walletIndex != lightningService.currentWalletIndex || current.restoredFromBackup ||
+                        walletIndex != keychain.currentWalletIndex() || current.restoredFromBackup ||
                         current.evidence != OnchainSendEvidence.Pending || current.candidateTxids.size != 1
                     ) {
                         throw error
@@ -809,7 +807,7 @@ class OnchainSendAttemptStore @Inject constructor(
             mutex.withLock {
                 val current = loadWithRetainedAccepted(walletIndex)
                 check(
-                    current?.attemptId == attemptId && walletIndex == lightningService.currentWalletIndex &&
+                    current?.attemptId == attemptId && walletIndex == keychain.currentWalletIndex() &&
                         current.hasPositiveEvidence && current.txid.equals(txid, true)
                 )
                 val followup = requireNotNull(current.backupFollowup)

@@ -81,7 +81,7 @@ On HTTP errors (4xx/5xx), the script prints the status code to stderr and the er
 
 Bulk-create and pay invoices to populate the app with payment activity.
 
-**Prerequisites:** Dev debug build installed, wallet set up, LDK node running, an existing channel with the Blocktank staging node that has inbound capacity (Blocktank opens no new ones), ADB connected.
+**Prerequisites:** Dev debug build installed, wallet set up, Spark connected, ADB connected.
 
 **Run with defaults** (21 invoices of 1..21 sats, mine 150 blocks in batches of 10):
 
@@ -98,7 +98,7 @@ INVOICE_COUNT=10 DESCRIPTION="test-ovi-{i}" MINE_TOTAL=60 MINE_BATCH=10 \
 
 - `DESCRIPTION` — invoice description; `{i}` is replaced with the invoice index (default: `dev-payment-{i}`)
 
-The script uses the `DevToolsProvider` ContentProvider (dev builds only) to create invoices on the app's LDK node via `adb shell content call`, then pays each via the LSP's `POST /regtest/channel/pay` endpoint.
+The script uses the `DevToolsProvider` ContentProvider (dev builds only) to create invoices in the app via `adb shell content call`, then pays each via the LSP's `POST /regtest/channel/pay` endpoint.
 
 **Create a single invoice manually:**
 

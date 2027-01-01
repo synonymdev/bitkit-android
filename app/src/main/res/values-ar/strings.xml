@@ -1454,8 +1454,6 @@
     <string name="hardware__verify_address">التحقق على الجهاز</string>
     <string name="hardware__verify_address_error">فشل التحقق من العنوان. تحقق من العنوان على جهازك وحاول مرة أخرى.</string>
     <string name="hardware__wallet_mismatch">يحتوي هذا الجهاز على محفظة مختلفة عن التي أقرنتها. وصّل المحفظة المقترنة، أو أضف هذه كمحفظة أجهزة جديدة.</string>
-    <string name="lightning__connection_closed__description">تم تحويل الأموال في رصيد إنفاقك إلى مدخراتك.</string>
-    <string name="lightning__connection_closed__title">تم إغلاق الاتصال</string>
     <string name="lightning__savings_confirm__amount_too_low">المبلغ منخفض جدًا للتحويل إلى المدخرات.</string>
     <string name="lightning__savings_confirm__spark_fee">رسوم Spark</string>
     <string name="lightning__savings_spark_failed">تعذّر نقل رصيدك المدعوم بـ Spark إلى المدخرات ويبقى في رصيد الإنفاق.</string>

@@ -41,7 +41,6 @@ import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendCoordinator
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
-import to.bitkit.services.LightningService
 import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.navigateTo
@@ -76,8 +75,7 @@ class SendPendingPinTest {
 
     private var savedAttempt: String? = null
     private val keychain = mock<Keychain>()
-    private val node = mock<LightningService> { on { currentWalletIndex } doReturn 0 }
-    private val store = OnchainSendAttemptStore(Dispatchers.Unconfined, keychain, node, Clock.System)
+    private val store = OnchainSendAttemptStore(Dispatchers.Unconfined, keychain, Clock.System)
     private val coordinator = OnchainSendCoordinator(store, Sender(), FakeOnchainSendWallet(), Dispatchers.Unconfined)
     private val lightningRepo = mock<LightningRepo> {
         on { onchainSendAttemptUpdates } doReturn MutableStateFlow(0L)

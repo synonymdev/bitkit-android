@@ -34,7 +34,6 @@ import to.bitkit.onchain.OnchainStoredTransaction
 import to.bitkit.onchain.corePrepared
 import to.bitkit.onchain.coreRow
 import to.bitkit.onchain.coreTx
-import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -125,7 +124,6 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
     private inner class Fixture(val kind: Kind, val state: State, cancelWorthFee: Boolean = true) {
         var saved: String? = null
         val keychain = mock<Keychain>()
-        val service = mock<LightningService>()
         val core = FakeCoreWallet()
         val details = mutableMapOf<String, OnchainStoredTransaction>()
         val wallet = CoreSendWallet(
@@ -140,14 +138,14 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val hasEnded = kind in setOf(Kind.REQUEST_ENDED, Kind.EXIT_NOT_NEEDED, Kind.BLOCKTANK)
 
         init {
-            whenever(service.currentWalletIndex).thenReturn(0)
+            whenever(keychain.currentWalletIndex()).thenReturn(0)
             whenever(keychain.loadString(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any())).thenAnswer { saved }
             whenever { keychain.upsertString(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any(), any()) }
                 .doSuspendableAnswer { saved = it.getArgument(1) }
             whenever { keychain.delete(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any()) }
                 .doSuspendableAnswer { saved = null }
             saved = Json.encodeToString(attempt)
-            store = OnchainSendAttemptStore(testDispatcher, keychain, service, Clock.System)
+            store = OnchainSendAttemptStore(testDispatcher, keychain, Clock.System)
             coordinator = OnchainSendCoordinator(store, OnchainPreparedSenderAdapter(wallet), wallet, testDispatcher)
 
             // The coin's own transaction is confirmed and listed; the coin is spent in the wallet's view only while
@@ -182,7 +180,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         /** The journal as a new process reads it from its stored bytes. Throws when they cannot be read. */
         suspend fun reread(): OnchainSendAttempt? =
-            OnchainSendAttemptStore(testDispatcher, keychain, service, Clock.System).current()
+            OnchainSendAttemptStore(testDispatcher, keychain, Clock.System).current()
 
         /** A confirmed transaction that is none of the attempt's spends its coin and pays its address [paid]. */
         fun spentByForeign(paid: ULong) {

@@ -4,7 +4,7 @@ import org.junit.Test
 import kotlin.test.assertContains
 import kotlin.test.assertFalse
 
-class NodeEventTest {
+class PaymentEventTest {
     @Test
     fun `payment events log their type and their fields`() {
         val sent = PaymentEvent.Successful("id", "hash", null, 5uL).toLogText()
