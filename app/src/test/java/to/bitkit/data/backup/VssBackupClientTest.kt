@@ -21,6 +21,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -125,6 +126,66 @@ class VssBackupClientTest : BaseUnitTest() {
             whenever(vssStore(any(), any())).thenReturn(item)
 
             assertEquals(item, sut.putObject("METADATA", byteArrayOf()).getOrNull())
+        }
+    }
+
+    @Test
+    fun `delete all deletes the named backups, keeps the Spark exit data and lists nothing`() = test {
+        setUpClient()
+        val calls = mutableListOf<Pair<String, Any?>>()
+        mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
+            when (val name = invocation.method.name) {
+                "vssDeriveStoreId" -> "captured-store"
+                "vssDelete", "vssListKeys", "vssLdkDelete" -> {
+                    calls += name to invocation.arguments.first()
+                    if (name == "vssListKeys") emptyList<Any>() else invocation.arguments.first() != "BLOCKTANK"
+                }
+                else -> null
+            }
+        }.use {
+            assertSetup()
+
+            assertEquals(5, sut.deleteAllKeys().getOrNull())
+        }
+        val names = listOf(
+            "ACTIVITY",
+            "WALLET",
+            "SETTINGS",
+            "WIDGETS",
+            "METADATA",
+            "BLOCKTANK",
+        )
+        assertEquals(names.map { Pair<String, Any?>("vssDelete", it) }, calls)
+    }
+
+    @Test
+    fun `a single delete takes only a named backup`() = test {
+        setUpClient()
+        val deleted = mutableListOf<Any?>()
+        mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
+            when (invocation.method.name) {
+                "vssDeriveStoreId" -> "captured-store"
+                "vssDelete" -> deleted.add(invocation.arguments.first())
+                else -> null
+            }
+        }.use {
+            assertSetup()
+            val spared = listOf(
+                "manager",
+                "monitors",
+                "LIGHTNING_CONNECTIONS",
+                "wallet",
+                "USDT_RECOVERY",
+                "USDT_RECOVERY_V1_a",
+                "SPARK_EXIT",
+                BackupRepo.rejectedExitKey(byteArrayOf(1)),
+                "",
+            )
+            spared.forEach { assertIs<VssKeyNotDeletable>(sut.deleteObject(it).exceptionOrNull(), it) }
+            assertEquals(emptyList(), deleted)
+
+            assertEquals(true, sut.deleteObject("WALLET").getOrNull())
+            assertEquals(listOf<Any?>("WALLET"), deleted)
         }
     }
 

@@ -76,7 +76,9 @@ class VssDebugViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true) }
             vssBackupClient.deleteAllKeys().onSuccess { deletedCount ->
                 Logger.info("Deleted $deletedCount VSS keys", context = TAG)
-                _uiState.update { it.copy(vssKeys = persistentListOf()) }
+                _uiState.update { state ->
+                    state.copy(vssKeys = state.vssKeys.filterNot { it.isDeletable }.toImmutableList())
+                }
                 ToastEventBus.send(
                     type = Toast.ToastType.INFO,
                     title = "Deleted $deletedCount VSS key(s)",
@@ -196,6 +198,8 @@ data class VssDebugUiState(
     val vssKeys: ImmutableList<KeyVersion> = persistentListOf(),
     val vssLdkKeys: ImmutableList<VssLdkKeyItem> = persistentListOf(),
 )
+
+val KeyVersion.isDeletable: Boolean get() = key in VssBackupClient.DELETABLE_KEYS
 
 data class VssLdkKeyItem(
     val keyVersion: KeyVersion,

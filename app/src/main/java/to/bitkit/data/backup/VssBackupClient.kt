@@ -32,6 +32,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.BackupCategory
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -53,6 +54,8 @@ internal suspend fun VssBackupClient.ensureSetupForUpload() {
     if (error is TimeoutCancellationException) throw BackupClientSetupTimeout(error)
     result.getOrThrow()
 }
+
+class VssKeyNotDeletable(key: String) : AppError("VSS '$key' is not one of the backup keys that can be deleted")
 
 class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
@@ -278,9 +281,11 @@ class VssBackupClient @Inject constructor(
         }
     }
 
+    /** Deletes [key], which has to be one of [DELETABLE_KEYS]. */
     suspend fun deleteObject(key: String): Result<Boolean> = withContext(ioDispatcher) {
         Logger.verbose("VSS 'deleteObject' call for '$key'", context = TAG)
         runSuspendCatching {
+            if (key !in DELETABLE_KEYS) throw VssKeyNotDeletable(key)
             coordinator.withClient(VssClientCoordinator.Domain.APP) {
                 vssDelete(key = key)
             }
@@ -295,17 +300,12 @@ class VssBackupClient @Inject constructor(
         }
     }
 
+    /** Deletes [DELETABLE_KEYS] by name. It never lists the store, which holds more than Bitkit's own backups. */
     suspend fun deleteAllKeys(): Result<Int> = withContext(ioDispatcher) {
         Logger.verbose("VSS 'deleteAllKeys' call", context = TAG)
         runSuspendCatching {
             coordinator.withClient(VssClientCoordinator.Domain.APP) {
-                val keys = vssListKeys(prefix = null)
-                var deletedCount = 0
-                for (keyVersion in keys) {
-                    val wasDeleted = vssDelete(key = keyVersion.key)
-                    if (wasDeleted) deletedCount++
-                }
-                deletedCount
+                DELETABLE_KEYS.count { vssDelete(key = it) }
             }
         }.onSuccess {
             Logger.verbose("VSS 'deleteAllKeys' success - deleted $it key(s)", context = TAG)
@@ -316,6 +316,20 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
+
+        /**
+         * The backups a debug delete may take away. The Lightning node's data is in the same store and can be the only
+         * way back to money of a closed channel. USDT recovery operations and Spark exit data, the current one and the
+         * set-aside ones, can be needed to get money back as well. While an exit runs its data is not uploaded again.
+         */
+        val DELETABLE_KEYS: Set<String> = setOf(
+            BackupCategory.ACTIVITY,
+            BackupCategory.WALLET,
+            BackupCategory.SETTINGS,
+            BackupCategory.WIDGETS,
+            BackupCategory.METADATA,
+            BackupCategory.BLOCKTANK,
+        ).map { it.name }.toSet()
     }
 
     private class MergeHandler(
