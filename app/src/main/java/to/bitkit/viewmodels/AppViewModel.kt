@@ -85,6 +85,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
@@ -6249,7 +6250,9 @@ class AppViewModel @Inject constructor(
         val paymentsOn = arePaykitPaymentsOn()
         val admitted = withContext(Dispatchers.Main.immediate) {
             if (awaitedContacts != null && source.visit == sheetVisit) sheetTransitionJob?.join()
-            if (!canPresentContactScan(source, walletGeneration)) return@withContext false
+            if (!canPresentContactScan(source, walletGeneration, isAwaitedLink = awaitedContacts != null)) {
+                return@withContext false
+            }
             val current = pubkyRepo.currentSignIn()
             if ((awaitedContacts != null || signIn != null) && current != signIn) return@withContext false
             signIn = current
@@ -6265,16 +6268,22 @@ class AppViewModel @Inject constructor(
         if (!admitted) return@coroutineScope true
         if (!paymentsOn) return@coroutineScope false
         if (awaitedContacts != null) {
-            return@coroutineScope openScannedContact(input, walletGeneration, source, signIn, contactsLoaded = true)
+            return@coroutineScope openScannedContact(input, walletGeneration, source, signIn, isAwaitedLink = true)
         }
         val lookup = async(start = CoroutineStart.UNDISPATCHED) {
-            openScannedContact(input, walletGeneration, source, signIn, contactsLoaded = false)
-        }
-        if (!lookup.isCompleted) {
-            _contactScan.update { ContactScan(lookup) }
-            if (scanCrossedLock() || source.visit != sheetVisit) lookup.cancel()
+            openScannedContact(input, walletGeneration, source, signIn, isAwaitedLink = false)
         }
         try {
+            if (!lookup.isCompleted) {
+                // Publish on Main with the receipt so a late dialog cannot cover it.
+                withContext(Dispatchers.Main.immediate) {
+                    if (scanCrossedLock() || source.visit != sheetVisit || isReceiptVisible) {
+                        lookup.cancel()
+                    } else if (!lookup.isCompleted) {
+                        _contactScan.value = ContactScan(lookup)
+                    }
+                }
+            }
             lookup.join()
             lookup.isCancelled || lookup.await()
         } finally {
@@ -6287,10 +6296,10 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long?,
         source: ContactScanSource,
         initialSignIn: PubkySignIn?,
-        contactsLoaded: Boolean,
+        isAwaitedLink: Boolean,
     ): Boolean {
         var signIn = initialSignIn
-        val ready = contactsLoaded || withTimeoutOrNull(PubkyService.AUTHORIZATION_TIMEOUT) {
+        val ready = isAwaitedLink || withTimeoutOrNull(PubkyService.AUTHORIZATION_TIMEOUT) {
             pubkyRepo.awaitInitialization()
             val restored = pubkyRepo.currentSignIn()
             if (signIn != null && signIn != restored) return@withTimeoutOrNull false
@@ -6302,7 +6311,9 @@ class AppViewModel @Inject constructor(
         }
         val route = if (ready) pubkyKeyRoute(input, walletGeneration) else null
         return withContext(Dispatchers.Main.immediate) {
-            if (!canPresentContactScan(source, walletGeneration) || pubkyRepo.currentSignIn() != signIn) {
+            if (!canPresentContactScan(source, walletGeneration, isAwaitedLink) ||
+                pubkyRepo.currentSignIn() != signIn
+            ) {
                 return@withContext true
             }
             when (route) {
@@ -6326,11 +6337,14 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    private val isReceiptVisible get() = transactionSheet.value != NewTransactionSheetDetails.EMPTY
+
     private suspend fun canPresentContactScan(
         source: ContactScanSource,
         walletGeneration: Long?,
+        isAwaitedLink: Boolean,
     ) = isWalletReadyForSend(walletGeneration) && !scanCrossedLock() && source.visit == sheetVisit &&
-        sheetTransitionJob?.isActive != true
+        sheetTransitionJob?.isActive != true && (isAwaitedLink || !isReceiptVisible)
 
     private fun normalizedScanInput(result: String, routePubkyKeys: Boolean): String? {
         return if (routePubkyKeys && PubkyContactLink.matches(result.toUri())) {
@@ -9292,6 +9306,7 @@ class AppViewModel @Inject constructor(
     private fun updateTransactionSheet(details: NewTransactionSheetDetails) {
         timedSheetManager.cancelPendingCheck()
         _transactionSheet.update { details }
+        if (details != NewTransactionSheetDetails.EMPTY) _contactScan.getAndUpdate { null }?.cancel()
     }
 
     fun hideNewTransactionSheet() {
