@@ -965,6 +965,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
         receiveHandler: NotifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
         pendingPaymentRepo: PendingPaymentRepo = this.pendingPaymentRepo,
+        paykitNotifications: PaykitRequestNotifications = PaykitRequestNotifications(context, isEnabled = false),
     ) = AppViewModel(
         connectivityRepo = connectivityRepo,
         healthRepo = healthRepo,
@@ -1023,7 +1024,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitAppsRepo = paykitAppsRepo,
         walletAllowances = walletAllowances,
         automaticPayments = automaticPayments,
-        paykitNotifications = PaykitRequestNotifications(context, isEnabled = false),
+        paykitNotifications = paykitNotifications,
         clock = object : Clock {
             override fun now() = readClock()
         },
@@ -12062,23 +12063,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment request sheet visible under the lock is marked shown only once unlocked`() = test {
+    fun `unlocking the visible request marks it shown and removes only its alert`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val alerts = PaykitRequestNotifications(app, isEnabled = true)
+        sut.viewModelScope.cancel()
+        sut = createViewModel(paykitNotifications = alerts)
         val request = paymentRequest(1)
+        val other = paymentRequest(2)
+        val reminder = "${request.key}@1"
         sut.setIsAuthenticated(true)
         sut.showSheet(Sheet.Send(SendRoute.Confirm, request = request))
         advanceUntilIdle()
         val sheet = sut.currentSheet.value
         assertIs<Sheet.Send>(sheet)
 
+        alerts.post(request, "Alice")
+        alerts.post(other, "Bob")
+        alerts.postReminder(reminder)
         sut.setIsAuthenticated(false)
         sut.onSheetVisible(sheet)
         advanceUntilIdle()
         verifyBlocking(paymentRequestPresenter, never()) { markShown(any()) }
+        assertEquals(setOf(request.key, other.key, reminder), alerts.posted())
 
         sut.setIsAuthenticated(true)
         sut.onSheetVisible(sheet)
         advanceUntilIdle()
         verifyBlocking(paymentRequestPresenter) { markShown(request) }
+        assertEquals(setOf(other.key, reminder), alerts.posted())
     }
 
     @Test
