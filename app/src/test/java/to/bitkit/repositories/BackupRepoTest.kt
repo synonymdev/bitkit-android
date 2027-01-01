@@ -6220,6 +6220,101 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(floors, floorStore.load(0))
     }
 
+    @Test
+    fun `wallet backup names the highest paid receive index to released versions`() = test {
+        // In the device run 3.2.1 knew the addresses up to 7, a transfer from Spark was paid to 8 and 9 was only shown
+        val segwit = OnchainAccount(AddressType.P2WPKH)
+        floorStore.update(0) {
+            OnchainWalletFloors().paid(segwit, 5u).paid(segwit, 8u).paid(segwit, 2u).raise(segwit, 9u)
+        }
+
+        val stored = uploadedWallet()
+
+        assertEquals(mapOf("nativeSegwit" to 8), stored.privatePaykitHighestReservedReceiveIndexByAddressType)
+        assertEquals(mapOf("nativeSegwit" to JsonPrimitive(9)), stored.onchainReceiveIndexes?.jsonObject?.toMap())
+    }
+
+    @Test
+    fun `wallet backup keeps an index reserved for a contact above the paid one`() = test {
+        val taproot = OnchainAccount(AddressType.P2TR)
+        floorStore.update(0) { OnchainWalletFloors().paid(OnchainAccount(AddressType.P2WPKH), 8u).paid(taproot, 4u) }
+        stubReservations(mapOf("nativeSegwit" to 12, "taproot" to 3))
+
+        val reserved = uploadedWallet().privatePaykitHighestReservedReceiveIndexByAddressType
+
+        assertEquals(mapOf("nativeSegwit" to 12, "taproot" to 4), reserved)
+    }
+
+    @Test
+    fun `wallet backup holds the contact indexes alone while the paid ones are not known`() = test {
+        stubReservations(mapOf("nativeSegwit" to 5))
+        listOf(null, IOException("disk")).forEach {
+            floorsError = it
+            clearInvocations(vssBackupClient)
+            val reserved = uploadedWallet().privatePaykitHighestReservedReceiveIndexByAddressType
+            assertEquals(mapOf("nativeSegwit" to 5), reserved)
+        }
+    }
+
+    @Test
+    fun `a paid receive index marks the wallet backup`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        floorStore.update(0) { OnchainWalletFloors() }
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            floorStore.update(0) { it?.paid(OnchainAccount(AddressType.P2WPKH), 0u) }
+            runCurrent()
+            assertTrue(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a released version and this one on one seed do not replace each other's receive address in turn`() = test {
+        val segwit = OnchainAccount(AddressType.P2WPKH)
+        var shown = 9u
+        // This phone's ceilings, which a merge raises as the reservation store does
+        var ceilings = emptyMap<String, Int>()
+        whenever { privatePaykitAddressReservationRepo.restoredCeilings() }.thenAnswer { ceilings }
+        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }.thenAnswer { Result.success(ceilings) }
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenAnswer {
+            ceilings = it.getArgument(0)
+            Result.success(true)
+        }
+        whenever { walletRepo.replaceReusableReceiveAddress() }.thenAnswer {
+            shown++
+            Result.success(Unit)
+        }
+        // The client's rule takes the higher index of both copies, which is always the stored one here
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenAnswer { it.getArgument<ByteArray>(2) }
+        floorStore.update(0) { OnchainWalletFloors().paid(segwit, 8u).raise(segwit, shown) }
+
+        // The released version merges this index, and writes its own copy, which knows no newer field
+        val released = """{"createdAt": 1, "transfers": [],
+            "privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 8}}""".toByteArray()
+        assertEquals(mapOf("nativeSegwit" to 8), uploadedWallet().privatePaykitHighestReservedReceiveIndexByAddressType)
+        storeWalletCopy(released)
+        repeat(4) {
+            clearInvocations(vssBackupClient)
+            val upload = uploadedWallet()
+            runCurrent()
+            assertEquals(mapOf("nativeSegwit" to 8), upload.privatePaykitHighestReservedReceiveIndexByAddressType)
+            floorStore.update(0) { it?.raise(segwit, shown) }
+        }
+
+        // Once, for the address that was paid, and not again although a higher one is shown since
+        assertEquals(10u, shown)
+        verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+    }
+
+    private fun stubReservations(reserved: Map<String, Int>) =
+        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }.thenReturn(Result.success(reserved))
+
     private suspend fun uploadedWallet(): WalletBackupV1 {
         sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
         val bytes = argumentCaptor<ByteArray>()

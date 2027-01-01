@@ -301,6 +301,9 @@ class OnchainWalletService @Inject constructor(
          */
         private const val BACKUP_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
 
+        /** How many unpaid receive addresses in a row the look for the highest paid one passes over. */
+        private const val PAID_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
+
         /** How many syncs after the scan may leave the receive index of a restored backup undecided. */
         private const val BACKUP_INDEX_SYNCS = 3
 
@@ -1065,6 +1068,68 @@ class OnchainWalletService @Inject constructor(
             open.paidAddresses += details.outputs.mapNotNull { it.address }
         }
         open.paidAddresses.toSet()
+    }
+
+    // Records the highest paid receive index of each main account, for the wallet backup. Looks again only after
+    // another payment or account came in. A failure leaves it to the next sync. Takes storeTurn.
+    private suspend fun recordPaidIndexes(open: OpenedWallet) = runSuspendCatching {
+        open.paidLookTurn.withLock {
+            val paid = paidAddresses(open)
+            val accounts = open.wallet.loadedAccounts().filter { it.accountIndex == 0u }
+            val look = paid.size to accounts
+            if (paid.isEmpty() || look == open.paidLook) return@withLock
+            val known = record(open)
+            val found = accounts.mapNotNull { account ->
+                highestPaidReceiveIndex(open, account, known, paid)?.let { account to it }
+            }
+            storeTurn.withLock {
+                if (opened === open && found.isNotEmpty()) {
+                    updateRecord(open) { found.fold(it) { all, (account, index) -> all.paid(account, index) } }
+                }
+            }
+            open.paidLook = look
+        }
+    }.onFailure { Logger.warn("Failed to record the paid receive indexes: ${redacted(it)}", context = TAG) }
+
+    // The highest one above the index that is known, or null. Looks PAID_INDEX_REACH past the floor and past each
+    // payment it finds.
+    private suspend fun highestPaidReceiveIndex(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        known: OnchainWalletFloors,
+        paid: Set<String>,
+    ): UInt? {
+        val start = known.paidIndexOf(account)?.plus(1u) ?: 0u
+        val addresses = open.receiveAddresses.getOrPut(account) { mutableListOf() }
+        var end = maxOf(start, minOf(known.floorOf(account) ?: 0u, MAX_REVEAL_INDEX)) + PAID_INDEX_REACH
+        while (true) {
+            deriveReceiveAddresses(open, account, addresses, start..end)
+            val highest = addresses.filter { it.address in paid }.maxOfOrNull { it.index }
+            if (highest == null || highest < start) return null
+            if (highest + PAID_INDEX_REACH <= end) return highest
+            end = highest + PAID_INDEX_REACH
+        }
+    }
+
+    // Continues the [addresses] of an earlier look, so that a payment costs the few that are new
+    private suspend fun deriveReceiveAddresses(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        addresses: MutableList<OnchainAddressInfo>,
+        range: UIntRange,
+    ) {
+        var next = addresses.lastOrNull()?.index?.plus(1u) ?: range.first
+        while (next <= range.last) {
+            val count = minOf(PAID_INDEX_REACH, range.last - next + 1u)
+            addresses += open.wallet.addressInfosForAccount(
+                addressType = account.addressType.toOnchainAddressType(),
+                accountIndex = account.accountIndex,
+                keychain = OnchainKeychainKind.EXTERNAL,
+                startIndex = next,
+                count = count,
+            )
+            next += count
+        }
     }
 
     private suspend fun isEveryPaymentRead(open: OpenedWallet): Boolean = open.lookAheadTurn.withLock {
@@ -2109,6 +2174,7 @@ class OnchainWalletService @Inject constructor(
                 // Before a look can end: an account it turns off again is decided with it
                 decideBackupIndexes(open, scansBefore)
                 open.appliedUpTo(listingsBefore)
+                recordPaidIndexes(open)
                 repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
@@ -2270,6 +2336,15 @@ private class OpenedWallet(
     val lookAheadTurn = Mutex()
     val readForLookAhead = mutableSetOf<String>()
     val paidAddresses = mutableSetOf<String>()
+
+    /** Guards the two below. Taken before the other turns. */
+    val paidLookTurn = Mutex()
+
+    /** How many paid addresses and which accounts the last look for paid indexes had. */
+    var paidLook: Pair<Int, List<OnchainAccount>>? = null
+
+    /** The receive addresses that look derived, one after the other. */
+    val receiveAddresses = mutableMapOf<OnchainAccount, MutableList<OnchainAddressInfo>>()
 
     /** Set when an import failed: the syncs before this time do not try again. `importLdkIndexes` does. */
     @Volatile

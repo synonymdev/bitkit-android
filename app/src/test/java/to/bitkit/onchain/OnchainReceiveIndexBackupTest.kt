@@ -2,6 +2,7 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainAddressType
+import com.synonym.bitkitcore.OnchainKeychainKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -11,7 +12,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -263,6 +267,48 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         assertEquals(emptyMap(), record().backupIndexes)
         assertNull(floor(TAPROOT))
         assertEquals(listOf(AddressType.P2WPKH), sut.monitoredAddressTypes())
+    }
+
+    @Test
+    fun `the record keeps the highest paid receive index and no shown or change one`() = test {
+        restore(AddressType.P2WPKH to 9u)
+        wallet.paid = 8u
+        syncAndScan()
+        assertEquals(9u, floor())
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        verifyBlocking(wallet.mock, never()) {
+            addressInfosForAccount(any(), any(), eq(OnchainKeychainKind.INTERNAL), any(), any())
+        }
+    }
+
+    @Test
+    fun `a paid index is found past unpaid ones, and once the payment has details`() = test {
+        hasDetails = false
+        restore()
+        wallet.paid = 999u
+        syncAndScan()
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+
+        hasDetails = true
+        sut.sync()
+        assertEquals(mapOf(AddressType.P2WPKH to 999u), record().paidReceiveIndexes())
+
+        // Above the floor, and then above the payment before it
+        wallet.syncGap = 1_000u
+        wallet.paid = 1_500u
+        sut.sync()
+        assertEquals(mapOf(AddressType.P2WPKH to 1_500u), record().paidReceiveIndexes())
+    }
+
+    @Test
+    fun `a paid index far above unpaid ones is found below the floor`() = test {
+        restore(AddressType.P2WPKH to 2_650u)
+        wallet.paid = 2_000u
+        syncAndScan()
+        assertEquals(2_650u, floor())
+        // The raise comes with the scan, and the look after it has the floor
+        assertEquals(mapOf(AddressType.P2WPKH to 2_000u), record().paidReceiveIndexes())
     }
 
     @Test

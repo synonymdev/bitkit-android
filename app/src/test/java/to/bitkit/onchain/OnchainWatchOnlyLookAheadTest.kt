@@ -71,7 +71,7 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         }
         whenever { pump.storedTransaction(any()) }.thenAnswer {
             wallet.payments[it.getArgument(0)]?.let { index ->
-                val output = OnchainSpender.Output(FakeWallet.watchedAddress(index), 1_000uL)
+                val output = OnchainSpender.Output(FakeWallet.watchedAddress(index, 1u), 1_000uL)
                 OnchainStoredTransaction(emptyList(), listOf(output))
             }
         }
@@ -107,7 +107,7 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
     }
 
     private fun derivations() = mockingDetails(wallet.mock).invocations
-        .count { it.method.name.startsWith("addressInfosForAccount") }
+        .count { it.method.name.startsWith("addressInfosForAccount") && it.arguments[1].toString() == "1" }
 
     private suspend fun pay(index: UInt) {
         wallet.payments["tx$index"] = index
@@ -123,6 +123,8 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         pay(499u)
         assertEquals(999u, floor())
         assertEquals(0, syncsAsked)
+        // The backup names paid addresses of the main accounts alone
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
 
         pay(500u)
         assertEquals(1499u, floor())

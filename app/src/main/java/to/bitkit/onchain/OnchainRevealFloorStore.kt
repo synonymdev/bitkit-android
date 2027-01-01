@@ -74,9 +74,9 @@ class OnchainRevealFloorStore internal constructor(
      */
     suspend fun load(walletIndex: Int): OnchainWalletFloors? = store.data.first().recordOf(walletIndex.toString())
 
-    /** The [OnchainWalletFloors.receiveIndexes] of every wallet, each time one of them changed. */
-    val receiveIndexes: Flow<Map<String, Map<AddressType, UInt>>> = store.data
-        .map { data -> data.wallets.mapValues { it.value.receiveIndexes() } }
+    /** What the wallet backup holds of every record, each time some of it changed. */
+    val backupChanges: Flow<*> = store.data
+        .map { data -> data.wallets.mapValues { it.value.receiveIndexes() to it.value.paidReceiveIndexes() } }
         .distinctUntilChanged()
 
     /** Replaces the record of [walletIndex] in one write and returns the new one. Null removes the record. */
@@ -180,6 +180,7 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * became a floor or was dropped. An account in it hands out no address.
  * @property backupIndexSyncs How many syncs since its scan left the index of an account in [backupIndexes] undecided.
  * A lost store ends it.
+ * @property paidIndexes The highest receive index per main account that a transaction of this wallet pays.
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -215,6 +216,8 @@ data class OnchainWalletFloors(
     val backupIndexes: Map<String, UInt> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val backupIndexSyncs: Map<String, Int> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val paidIndexes: Map<String, UInt> = emptyMap(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -340,6 +343,17 @@ data class OnchainWalletFloors(
     fun receiveIndexes(): Map<AddressType, UInt> = ALL_ADDRESS_TYPES.mapNotNull { type ->
         val key = OnchainAccount(type).floorKey()
         listOfNotNull(floors[key], backupIndexes[key]).maxOrNull()?.let { type to it }
+    }.toMap()
+
+    fun paidIndexOf(account: OnchainAccount): UInt? = paidIndexes[account.floorKey()]
+
+    /** The receive address of [account] at [index] was paid. Never goes down. */
+    fun paid(account: OnchainAccount, index: UInt): OnchainWalletFloors =
+        copy(paidIndexes = paidIndexes + (account.floorKey() to maxOf(index, paidIndexOf(account) ?: 0u)))
+
+    /** The highest receive index of each main account that received coins. */
+    fun paidReceiveIndexes(): Map<AddressType, UInt> = ALL_ADDRESS_TYPES.mapNotNull { type ->
+        paidIndexOf(OnchainAccount(type))?.let { type to it }
     }.toMap()
 
     /** True until a full scan with [requiredGap] has covered [account]. */
