@@ -39,7 +39,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -566,21 +565,19 @@ class PubkyRepo @Inject constructor(
             .getOrDefault(true)
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    // A confirmed absence ends this sign-in's preview, also across restarts while offline. A failed lookup without a
-    // confirmed absence leaves it available while offline.
+    // A confirmed absence hides this sign-in's preview immediately while the store clear lands; a failed lookup without
+    // a confirmed absence leaves the cached preview available while offline.
     private val missingProfile = MutableStateFlow<PubkySignIn?>(null)
-    private val isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.catch { emit(false) }
     private val visibleProfileCache = combine(
         pubkyStore.data,
         signIn,
         missingProfile,
-        isProfileSetupPending,
-    ) { data, current, missing, setupPending ->
+    ) { data, current, missing ->
         val cacheOwner = data.cachedProfileOwner ?: data.ownerPublicKey
-        fun matchesOwner(key: String) = cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, key)
-        val confirmedMissing = missing != null && missing == current && matchesOwner(missing.publicKey)
-        val pendingMissing = setupPending && (current == null || matchesOwner(current.publicKey))
-        data.takeUnless { confirmedMissing || pendingMissing }
+        val confirmedMissing = missing != null &&
+            missing == current &&
+            (cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, missing.publicKey))
+        data.takeUnless { confirmedMissing }
     }
 
     private val currentOwnerProfileCache = combine(visibleProfileCache, signIn) { data, current ->
@@ -1824,9 +1821,13 @@ class PubkyRepo @Inject constructor(
                         true
                     }
                     if (cleared) {
-                        settingsStore.setPubkyProfileSetupPending(true)
-                        // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
-                        if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        if (isCurrentLoad()) invalidateReadOnlyProfile()
+                        clearCachedProfileMetadata(signIn.publicKey, isCurrentLoad)
+                        if (isCurrentLoad()) {
+                            settingsStore.setPubkyProfileSetupPending(true)
+                            // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
+                            if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        }
                     }
                 }
             }
@@ -4805,6 +4806,21 @@ class PubkyRepo @Inject constructor(
                 cachedImageUri = profile.imageUrl,
             )
         }
+    }
+
+    private suspend fun clearCachedProfileMetadata(publicKey: String, isCurrent: () -> Boolean) {
+        runSuspendCatching {
+            pubkyStore.update {
+                if (!isCurrent()) return@update it
+                val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+                if (cacheOwner != null && !PubkyPublicKeyFormat.matches(cacheOwner, publicKey)) return@update it
+                it.copy(
+                    cachedProfileOwner = null,
+                    cachedName = null,
+                    cachedImageUri = null,
+                )
+            }
+        }.onFailure { Logger.warn("Failed to clear cached profile metadata", it, context = TAG) }
     }
 
     private suspend fun managedSecretKeyFor(publicKey: String): String? = withContext(ioDispatcher) {
