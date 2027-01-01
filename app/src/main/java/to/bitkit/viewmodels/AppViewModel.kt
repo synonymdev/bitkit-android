@@ -219,7 +219,6 @@ import to.bitkit.repositories.IncomingPaykitPaymentRequestFailureReason
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PaymentEventUpdate
 import to.bitkit.repositories.OnchainPaymentEvidence
 import to.bitkit.repositories.OnchainPaymentFollowers
 import to.bitkit.repositories.OnchainSendAttempt
@@ -254,6 +253,7 @@ import to.bitkit.repositories.PaykitSubscriptionDraft
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PaymentAbortedBeforeSend
+import to.bitkit.repositories.PaymentEventUpdate
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentNotification
 import to.bitkit.repositories.PendingPaymentRepo
