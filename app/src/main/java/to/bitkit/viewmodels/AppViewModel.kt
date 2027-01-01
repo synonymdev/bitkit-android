@@ -1485,9 +1485,14 @@ class AppViewModel @Inject constructor(
     fun onSheetVisible(sheet: Sheet?) {
         // Marked only once its sheet is visible, opened by itself or from the list, so it never opens by itself again.
         // The subscription's own review covers its first payment until that has its review.
-        val request = (sheet as? Sheet.Send)?.takeUnless { it.isFirstPayment && it.isPreparing }?.request
-        if (request != null && sheet === currentSheet.value && _isAuthenticated.value) {
-            viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markShown(request) }
+        val send = (sheet as? Sheet.Send)?.takeUnless { it.isFirstPayment && it.isPreparing }
+        if (send?.request != null && send === currentSheet.value && _isAuthenticated.value) {
+            val request = send.request
+            val session = paykitNotifications.generation
+            viewModelScope.launch(bgDispatcher) {
+                paymentRequestPresenter.markShown(request)
+                if (!send.isPreparing) paykitNotifications.dismissShownRequest(request, session)
+            }
         }
         if (sheet is Sheet.Subscription && sheet === currentSheet.value && _isAuthenticated.value) {
             val route = sheet.route as? SubscriptionRoute.Review ?: return

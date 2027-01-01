@@ -125,6 +125,14 @@ class PaykitRequestNotifications internal constructor(
     private fun remove(tag: String, keys: Set<String>) =
         keys.forEach { context.notificationManager.cancel(tag + it, requestNotificationId(it)) }
 
+    /** The user opened this request in the app instead of tapping its notification. */
+    @Synchronized
+    internal fun dismissShownRequest(request: PaykitIncomingRequest, session: Int) {
+        if (!isEnabled || session != generation) return
+        if (request.isRecurring || request.isDuePeriod || request.awaitsAutomaticPayment) return
+        remove(REQUEST_TAG, setOf(request.key))
+    }
+
     /** Removes them all, also those of [IDENTITY_TAG], as once the identity they are for left. */
     @Synchronized
     fun clear() {
