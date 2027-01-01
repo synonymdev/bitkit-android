@@ -203,7 +203,8 @@ internal suspend fun SparkState.toUi(
     val showsExit = isExiting || showsExitResult
     // A Spark that read its state stays listed while it cannot connect, with its last known balance and payments, and
     // so does an emergency exit, so its progress stays reachable, and an earlier exit's addresses, once Spark is empty.
-    val hasEarlier = earlierAddresses.isNotEmpty()
+    val shownEarlier = earlierAddresses.filter { it.isShown }
+    val hasEarlier = shownEarlier.isNotEmpty()
     if (!isReady && !hasReadState && !showsExit && !hasEarlier) return null
     // On regtest Spark always shows, so testers reach its deposit address to fund it from the faucet.
     val hasExit = showsExit || recoverableFundsSats > 0uL
@@ -219,7 +220,7 @@ internal suspend fun SparkState.toUi(
         recoverableFundsSats = recoverableFundsSats,
         isExiting = isExiting,
         showsExitResult = showsExit,
-        earlierAddresses = earlierAddresses.toImmutableList(),
+        earlierAddresses = shownEarlier.toImmutableList(),
         isReceiving = isReceiving(isOnline),
         isUsable = isOnline && isUsable,
     )

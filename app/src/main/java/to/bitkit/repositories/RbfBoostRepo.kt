@@ -19,6 +19,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainWalletStarter
@@ -38,6 +39,7 @@ class RbfBoostRepo @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val timeSource: TimeSource,
     private val onchainStarter: OnchainWalletStarter,
+    private val followers: OnchainPaymentFollowers,
 ) {
     private val scope = appScope(dispatcher, TAG)
     private val lock = Any()
@@ -161,7 +163,17 @@ class RbfBoostRepo @Inject constructor(
         val outcome = lightningRepo.bumpFeeByRbf(
             originalTxId = original.txId,
             satsPerVByte = attempt.quote.feeRate,
-        ).getOrThrow()
+        ) { replacementTxId ->
+            followers.handOn(
+                OnchainReplacement(
+                    txid = replacementTxId.lowercase(),
+                    earlierTxids = listOf(original.txId),
+                    address = original.address,
+                    walletIndex = lightningRepo.currentWalletIndex,
+                    mayFundSpending = true,
+                )
+            )
+        }.getOrThrow()
         // Refused while the original stays as it was: the boost failed.
         check(outcome !is OnchainSendOutcome.Rejected) { "The replacement was refused" }
         return outcome

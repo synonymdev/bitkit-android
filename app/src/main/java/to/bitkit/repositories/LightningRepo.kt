@@ -113,6 +113,7 @@ import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainError
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainListing
 import to.bitkit.onchain.OnchainOutpoint
@@ -127,6 +128,7 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.onchain.OnchainTypeUse
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWalletNotOpen
@@ -3485,6 +3487,7 @@ class LightningRepo @Inject constructor(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
+        follower: OnchainTxidFollower,
         paymentDeadlineAt: Instant? = null,
         mayPayLess: Boolean = false,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
@@ -3498,6 +3501,7 @@ class LightningRepo @Inject constructor(
             paymentDeadlineAt,
             mayPayLess,
             approvePrepared,
+            follower,
             authorizeOriginal,
         )
         tellWalletOfSend(result)
@@ -3700,7 +3704,9 @@ class LightningRepo @Inject constructor(
     suspend fun followRecoveredSparkFunding(attempt: OnchainSendAttempt) {
         if (!attempt.isSparkFunding || !attempt.hasPositiveEvidence) return
         val txid = attempt.txid ?: return
-        runSuspendCatching { sparkRepo.handOverDeposit(txid, attempt.paidSats) }
+        // An older version can still confirm in place of the accepted one
+        val versions = attempt.candidateTxids.takeIf { it.size > 1 }.orEmpty()
+        runSuspendCatching { sparkRepo.handOverDeposit(txid, attempt.paidSats, versions) }
             .onFailure { Logger.warn("Failed to hand a funding to Spark", it, context = TAG) }
     }
 
@@ -4349,9 +4355,11 @@ class LightningRepo @Inject constructor(
         if (isCandidate) throw OnchainSendBlockedError(attempt)
     }
 
+    /** Replaces [originalTxId] at a higher fee. [handOn] gets the new transaction id right before the broadcast. */
     suspend fun bumpFeeByRbf(
         originalTxId: Txid,
         satsPerVByte: ULong,
+        handOn: suspend (Txid) -> OnchainHandedOn,
     ): Result<OnchainSendOutcome> = withOnchainWallet("bumpFeeByRbf") {
         requireWalletRestoreComplete()
         runCatching {
@@ -4362,6 +4370,7 @@ class LightningRepo @Inject constructor(
             val outcome = onchainBackend.bumpFeeByRbf(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
+                handOn = handOn,
             )
             Logger.debug(
                 "bumpFeeByRbf ${outcome::class.simpleName}, " +

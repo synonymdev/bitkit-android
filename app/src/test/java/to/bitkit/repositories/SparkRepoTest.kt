@@ -102,10 +102,13 @@ import to.bitkit.onchain.CoreOnchainEventActivities
 import to.bitkit.onchain.FakeEventActivities
 import to.bitkit.onchain.FakeEventStore
 import to.bitkit.onchain.FakeShownAddresses
+import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainEventEffects
 import to.bitkit.onchain.OnchainEventFailureStore
 import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainEventPump
+import to.bitkit.onchain.OnchainPendingBroadcastEntry
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
@@ -158,6 +161,7 @@ class SparkRepoTest : BaseUnitTest() {
     private val pendingPaymentRepo = PendingPaymentRepo()
     private val onchainService = mock<OnchainService>()
     private val coreService = mock<CoreService> { on { onchain } doReturn onchainService }
+    private val onchainBackend = mock<OnchainBackend>()
     private val payoutChain = mock<SparkPayoutChain>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val watchGuards = FakeWatchGuardState()
@@ -181,6 +185,7 @@ class SparkRepoTest : BaseUnitTest() {
         pendingPaymentRepo = pendingPaymentRepo,
         clock = clock,
         coreService = { coreService },
+        onchainBackend = { onchainBackend },
         settingsStore = settingsStore,
         payoutChain = payoutChain,
         watchGuards = watchGuards,
@@ -196,6 +201,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.getInfo() }.thenReturn(info(0uL))
         whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
         whenever(sparkService.events).thenReturn(sparkEvents)
         whenever { sparkService.connect(any(), any()) }.thenReturn(true)
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
@@ -6818,4 +6824,284 @@ class SparkRepoTest : BaseUnitTest() {
         ),
         conversionDetails = null,
     )
+
+    private fun replacementOf(earlier: String) =
+        OnchainReplacement("new", listOf(earlier), ADDRESS, walletIndex = 0, mayFundSpending = true)
+
+    private fun entry(txid: String, state: OnchainPendingBroadcastEntry.State) =
+        OnchainPendingBroadcastEntry(txid, state, OnchainPendingBroadcastEntry.Kind.SEND, 100uL, null, now)
+
+    private val dropped = OnchainPendingBroadcastEntry.State.DROPPED
+    private val accepted = OnchainPendingBroadcastEntry.State.ACCEPTED
+
+    /** Spark lists a deposit in [txid], and offers its early claim for 300 sats. */
+    private suspend fun offerDeposit(txid: String) {
+        whenever(sparkService.listUnclaimedDeposits()).thenReturn(
+            listOf(DepositInfo(txid, 0u, 50_000uL, false, null, null, null, null, null, null))
+        )
+        whenever(sparkService.fetchClaimQuote(txid, 0u)).thenReturn(quote(earlyFee = 300uL))
+        whenever(sparkService.claimDeposit(txid, 0u, 500uL)).thenReturn(ClaimDepositOutcome.Submitted)
+    }
+
+    private val replacedDeposit = savedDeposit.copy(versions = listOf("old", "new"))
+
+    @Test
+    fun `a replaced deposit is saved with both transactions and its approved claim before it goes out`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        val sut = createSut()
+
+        val handedOn = assertNotNull(sut.handOnDeposit(replacementOf("old")))
+
+        assertEquals(mapOf("old" to replacedDeposit), cacheData.value.sparkSentDeposits)
+        assertEquals(setOf("old", "new"), sut.sentDepositTxids())
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats, "the payment counts once")
+        handedOn.onNotSent()
+        assertEquals(mapOf("old" to savedDeposit), cacheData.value.sparkSentDeposits)
+    }
+
+    @Test
+    fun `a payment that is no deposit is no error, and an unreadable or unsaved one is`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        assertNull(createSut().handOnDeposit(replacementOf("other")))
+
+        val unwritable = mock<CacheStore> {
+            on { data } doReturn cacheData
+            on { update(any()) } doSuspendableAnswer { throw IOException("full") }
+        }
+        val sut = createSut(cacheStore = unwritable)
+        assertTrue(runCatching { sut.handOnDeposit(replacementOf("old")) }.isFailure)
+        assertEquals(setOf("old"), sut.sentDepositTxids())
+
+        val unreadable = mock<CacheStore> { on { data } doReturn flow { throw IOException("unreadable") } }
+        assertTrue(runCatching { createSut(unreadable).handOnDeposit(replacementOf("old")) }.isFailure)
+    }
+
+    @Test
+    fun `whichever transaction spark lists keeps the instant claim within the approved fee`() = test {
+        for (listed in listOf("old", "new")) {
+            for (followed in listOf("old", "new")) {
+                cacheData.value = AppCacheData(sparkSentDeposits = mapOf(followed to replacedDeposit))
+                clearInvocations(sparkService)
+                offerDeposit(listed)
+                val sut = createSut()
+
+                sut.start(0).getOrThrow()
+                advanceUntilIdle()
+
+                verify(sparkService, times(1)).claimDeposit(any(), any(), any())
+                verify(sparkService).claimDeposit(listed, 0u, 500uL)
+                assertEquals(setOf(listed), cacheData.value.sparkSentDeposits.keys)
+                assertEquals(50_000uL, sut.state.value.pendingDepositSats, "the payment counts once")
+            }
+        }
+    }
+
+    @Test
+    fun `a replaced deposit left to three confirmations stays so`() = test {
+        val later = replacedDeposit.copy(step = SparkSentDeposit.Step.Later)
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("new" to later))
+        offerDeposit("old")
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        verify(sparkService, never()).claimDeposit(any(), any(), any())
+        assertEquals(SparkDepositClaim.Later, sut.depositClaims.value["old"])
+    }
+
+    @Test
+    fun `one claimed transaction ends the deposit with all its transactions`() = test {
+        val replaced = replacedDeposit.copy(versions = listOf("txid", "new"))
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("new" to replaced))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(depositPayment()))
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+        assertEquals(0uL, sut.state.value.pendingDepositSats)
+        assertEquals(SparkDepositClaim.Claimed, sut.depositClaims.value["new"])
+    }
+
+    @Test
+    fun `a deposit follows the newest transaction the wallet knows, and one never sent is ignored`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to replacedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("old", accepted)))
+        createSut().start(0).getOrThrow()
+        advanceUntilIdle()
+        assertEquals(setOf("old"), cacheData.value.sparkSentDeposits.keys)
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("new", accepted)))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertEquals(setOf("new"), cacheData.value.sparkSentDeposits.keys)
+        assertEquals("new", sut.state.value.inProgressDepositTxid)
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+    }
+
+    @Test
+    fun `a dropped deposit leaves the pending amount and comes back with its instant claim`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to savedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("txid", dropped)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(0uL, sut.state.value.pendingDepositSats)
+        assertNull(sut.state.value.inProgressDepositTxid)
+        assertEquals(mapOf("txid" to savedDeposit), cacheData.value.sparkSentDeposits)
+        verify(sparkService, never()).claimDeposit(any(), any(), any())
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("txid", accepted)))
+        offerDeposit("txid")
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+        verify(sparkService).claimDeposit("txid", 0u, 500uL)
+    }
+
+    @Test
+    fun `entries that cannot be read take no deposit away`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to savedDeposit))
+        whenever { activityRepo.getOnchainActivityByTxId(eq("txid"), any()) }.thenReturn(goneActivity("txid"))
+        var entries: () -> List<OnchainPendingBroadcastEntry> = { throw IllegalStateException("no wallet") }
+        whenever { onchainBackend.pendingBroadcasts() }.thenAnswer { entries() }
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertEquals(setOf("txid"), cacheData.value.sparkSentDeposits.keys)
+
+        entries = { emptyList() }
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    private fun goneActivity(txid: String) = OnchainActivity.create(
+        id = txid,
+        txType = ActivityPaymentType.SENT,
+        txId = txid,
+        value = 50_000uL,
+        fee = 200uL,
+        address = "bcrt1q",
+        timestamp = 1uL,
+        doesExist = false,
+    )
+
+    @Test
+    fun `a deposit stays while the wallet let its transaction go and does not list the new one yet`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("old", accepted)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(sut.handOnDeposit(replacementOf("old")))
+
+        // Read before the wallet wrote the new transaction, and the earlier activity after it
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
+        assertEquals(50_000uL, sut.state.value.pendingDepositSats)
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("new", accepted)))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        assertEquals(setOf("new"), cacheData.value.sparkSentDeposits.keys)
+
+        // Listed once, so it is waited for no longer
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("new"), any()) }.thenReturn(goneActivity("new"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
+    fun `a deposit goes with its transaction when the replacement was refused`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("old", accepted)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(sut.handOnDeposit(replacementOf("old"))).onRefused()
+        // Spark was asked for as long as an Instant deposit is looked for
+        val kept = replacedDeposit.copy(step = SparkSentDeposit.Step.NotSeen)
+        assertEquals(mapOf("old" to kept), cacheData.value.sparkSentDeposits)
+
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
+        whenever { activityRepo.getOnchainActivityByTxId(eq("old"), any()) }.thenReturn(goneActivity("old"))
+        sut.refreshState().getOrThrow()
+        advanceUntilIdle()
+
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
+    fun `a deposit older than two weeks stays while the wallet lists an entry for it`() = test {
+        val old = savedDeposit.copy(sentAt = now.epochSeconds - 15.days.inWholeSeconds)
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to old))
+        whenever { onchainBackend.pendingBroadcasts() }.thenReturn(listOf(entry("txid", dropped)))
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(setOf("txid"), cacheData.value.sparkSentDeposits.keys)
+    }
+
+    @Test
+    fun `an accepted funding with several transactions is kept with all of them`() = test {
+        val sut = createSut()
+
+        sut.handOverDeposit("new", 50_000uL, listOf("old", "new"))
+
+        assertEquals(listOf("old", "new"), cacheData.value.sparkSentDeposits["new"]?.versions)
+        assertEquals(setOf("old", "new"), sut.sentDepositTxids())
+    }
+
+    @Test
+    fun `a replacement that was not sent is not waited for longer than the limit`() = test {
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("old" to savedDeposit))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        val handedOn = assertNotNull(sut.handOnDeposit(replacementOf("old")))
+        // A refresh holds the deposits while the wallet does not answer
+        val wallet = CompletableDeferred<List<OnchainPendingBroadcastEntry>>()
+        whenever { onchainBackend.pendingBroadcasts() }.doSuspendableAnswer { wallet.await() }
+        whenever(sparkService.isConnected).thenReturn(true)
+        val refresh = async { sut.refreshState() }
+        runCurrent()
+        val start = currentTime
+
+        handedOn.onNotSent()
+
+        assertEquals(20_000L, currentTime - start)
+        val versions = cacheData.value.sparkSentDeposits["old"]?.versions
+        assertEquals(listOf("old", "new"), versions, "one more to look for")
+        wallet.complete(emptyList())
+        refresh.await()
+    }
+
+    @Test
+    fun `saved deposits that never come end the hand-on after its limit`() = test {
+        val silent = mock<CacheStore> { on { data } doReturn flow { awaitCancellation() } }
+
+        assertTrue(runCatching { createSut(silent).handOnDeposit(replacementOf("old")) }.isFailure)
+
+        assertEquals(20_000L, currentTime)
+    }
 }

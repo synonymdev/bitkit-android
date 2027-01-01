@@ -121,6 +121,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             connectionRecovery = connectionRecovery,
             timeSource = TimeSource.Monotonic,
             onchainStarter = onchainStarter,
+            followers = mock(),
         )
         sut = createViewModel()
     }
@@ -314,7 +315,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
             assertFalse(sut.uiState.value.boosting)
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(mockTxId, feeRate.coerceAtLeast(12u))
+        verify(lightningRepo, times(1)).bumpFeeByRbf(eq(mockTxId), eq(feeRate.coerceAtLeast(12u)), any())
         verify(activityRepo, never()).updateActivity(any(), any(), any())
     }
 
@@ -328,7 +329,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertEquals(BoostTransactionEffects.OnBoostPending, awaitItem())
             expectNoEvents()
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
         verify(onchainStarter).requestSync(OnchainSyncReason.SENT)
         assertFalse(sut.uiState.value.boosting)
     }
@@ -346,21 +347,21 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             sut.onConfirmBoost()
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
         verify(onchainStarter, times(4)).afterOwnTransaction()
     }
 
     @Test
     fun `RBF whose outcome is not known is pending and is not published as boosted`() = runTest {
         prepareRbf()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any()))
             .thenReturn(Result.success(OnchainSendOutcome.Unknown(newTxId)))
         sut.boostTransactionEffect.map { it.effect }.test {
             sut.onConfirmBoost()
             assertEquals(BoostTransactionEffects.OnBoostPending, awaitItem())
             expectNoEvents()
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
         verify(activityRepo, never()).publishRbfBoost(any(), any())
         assertFalse(sut.uiState.value.boosting)
     }
@@ -372,7 +373,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             val wallet = FakeOnchainSendWallet()
             whenever(lightningRepo.onchainSendWallet).thenReturn(wallet)
             whenever(activityRepo.publishRbfBoost(mockTxId, newTxId)).thenReturn(Result.success(Unit))
-            whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+            whenever(lightningRepo.bumpFeeByRbf(any(), any(), any()))
                 .thenReturn(Result.success(OnchainSendOutcome.Unknown(newTxId)))
             sut.boostTransactionEffect.map { it.effect }.test {
                 sut.onConfirmBoost()
@@ -388,14 +389,14 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
                 sut.onConfirmBoost()
                 assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
             }
-            verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+            verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
             verify(activityRepo).publishRbfBoost(mockTxId, newTxId)
         }
 
     @Test
     fun `refused RBF fails and publishes nothing`() = runTest {
         prepareRbf()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any()))
             .thenReturn(Result.success(OnchainSendOutcome.Rejected(newTxId, "refused")))
         sut.boostTransactionEffect.map { it.effect }.test {
             sut.onConfirmBoost()
@@ -460,7 +461,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     fun `reopening the original while broadcast is pending shares the same broadcast`() = runTest {
         prepareRbf()
         val broadcast = CompletableDeferred<Unit>()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any())).doSuspendableAnswer {
             broadcast.await()
             Result.success(OnchainSendOutcome.Accepted(newTxId))
         }
@@ -473,14 +474,14 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
             expectNoEvents()
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
     }
 
     @Test
     fun `cancelled broadcast can be explicitly retried after reopening`() = runTest {
         prepareRbf()
         var attempts = 0
-        whenever(lightningRepo.bumpFeeByRbf(any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any())).doSuspendableAnswer {
             if (attempts++ == 0) throw CancellationException("node stopped before broadcast")
             Result.success(OnchainSendOutcome.Accepted(newTxId))
         }
@@ -508,7 +509,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             sut.onConfirmBoost()
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
         verify(activityRepo, times(2)).publishRbfBoost(mockTxId, newTxId)
     }
 
@@ -560,7 +561,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             }
             expectNoEvents()
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(mockTxId, approvedRate)
+        verify(lightningRepo, times(1)).bumpFeeByRbf(eq(mockTxId), eq(approvedRate), any())
         verify(activityRepo, times(2)).publishRbfBoost(mockTxId, newTxId)
     }
 
@@ -568,7 +569,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     fun `wallet change drains suspended RBF and discards the old attempt`() = runTest {
         prepareRbf()
         val broadcast = CompletableDeferred<String>()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any())).doSuspendableAnswer {
             Result.success(OnchainSendOutcome.Accepted(broadcast.await()))
         }
 
@@ -580,7 +581,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             runCurrent()
             expectNoEvents()
             sut.onConfirmBoost()
-            verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+            verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
             verify(activityRepo, never()).publishRbfBoost(any(), any())
         }
         val reopened = createViewModel()
@@ -644,7 +645,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
                 assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
             }
         }
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
         verify(activityRepo, times(2)).publishRbfBoost(mockTxId, newTxId)
     }
 
@@ -687,7 +688,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     @Test
     fun `failed RBF broadcast publishes nothing`() = runTest {
         prepareRbf()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any()))
             .thenReturn(Result.failure(AppError(message = "broadcast rejected")))
         sut.boostTransactionEffect.map { it.effect }.test {
             sut.onConfirmBoost()
@@ -705,7 +706,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             sut.onConfirmBoost()
             assertEquals(BoostTransactionEffects.OnBoostFailed, awaitItem())
         }
-        verify(lightningRepo, never()).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, never()).bumpFeeByRbf(any(), any(), any())
     }
 
     @Test
@@ -727,13 +728,13 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertTrue(sut.uiState.value.feeLocked)
             expectNoEvents()
         }
-        verify(lightningRepo).bumpFeeByRbf(mockTxId, approved.feeRate)
+        verify(lightningRepo).bumpFeeByRbf(eq(mockTxId), eq(approved.feeRate), any())
     }
 
     @Test
     fun `definite broadcast failure unlocks fee changes for a new attempt`() = runTest {
         prepareRbf()
-        whenever(lightningRepo.bumpFeeByRbf(any(), any())).thenReturn(
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any())).thenReturn(
             Result.failure(IllegalStateException("broadcast rejected")),
             Result.success(OnchainSendOutcome.Accepted(newTxId)),
         )
@@ -749,8 +750,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             sut.onConfirmBoost()
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
         }
-        verify(lightningRepo).bumpFeeByRbf(mockTxId, firstRate)
-        verify(lightningRepo).bumpFeeByRbf(mockTxId, firstRate + 1uL)
+        verify(lightningRepo).bumpFeeByRbf(eq(mockTxId), eq(firstRate), any())
+        verify(lightningRepo).bumpFeeByRbf(eq(mockTxId), eq(firstRate + 1uL), any())
     }
 
     @Test
@@ -758,7 +759,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         for (cancelled in listOf(false, true)) {
             prepareRbf()
             val broadcast = CompletableDeferred<Result<OnchainSendOutcome>>()
-            whenever(lightningRepo.bumpFeeByRbf(any(), any())).doSuspendableAnswer { broadcast.await() }
+            whenever(lightningRepo.bumpFeeByRbf(any(), any(), any())).doSuspendableAnswer { broadcast.await() }
             sut.boostTransactionEffect.map { it.effect }.test {
                 sut.onConfirmBoost()
                 sut.setupActivity(activitySent)
@@ -791,7 +792,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         }
         sut.setupActivity(activitySent.copy(v1 = onchainActivity.copy(txId = "next")))
         assertFalse(sut.uiState.value.boosting)
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
     }
 
     @Test
@@ -810,7 +811,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             expectNoEvents()
         }
         verify(activityRepo).publishRbfBoost(mockTxId, newTxId)
-        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any(), any())
     }
 
     private suspend fun prepareRbf() {
@@ -819,7 +820,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(lightningRepo.bumpFeeByRbf(any(), any()))
+        whenever(lightningRepo.bumpFeeByRbf(any(), any(), any()))
             .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
         sut.setupActivity(activitySent)
     }

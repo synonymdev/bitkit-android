@@ -85,6 +85,11 @@ data class SparkExitRecord(
     /** The payment from savings that funded the exit, kept so progress never asks for it again while it confirms. */
     val fundingPaymentTxid: String? = null,
     /**
+     * Every transaction of that payment, oldest first, once one replaced another: each can still confirm in place of
+     * the others. A payment a node refused last keeps them here while [fundingPaymentTxid] is null.
+     */
+    val fundingPaymentTxids: List<String> = emptyList(),
+    /**
      * The start's savings payment of the fee funding, refused before it went out because its fee rose above the one
      * confirmed: progress offers to pay it from savings at the new fee.
      */
@@ -185,6 +190,12 @@ data class SparkExitRecord(
     val fundingPaymentMissingSince: UInt? = null,
     /** The user cancelled the exit after funding had reached its address; the leftover sweep sends it back. */
     val isCancelled: Boolean = false,
+    /**
+     * Until when an ended exit's funding address is read for coins that arrive late, in epoch milliseconds. The first
+     * read that works at or after it is the last one and sets [isAddressWatchOver].
+     */
+    val addressWatchedUntil: Long? = null,
+    val isAddressWatchOver: Boolean = false,
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -299,8 +310,42 @@ data class SparkExitRecord(
     /** Savings paid funding the exit has not taken yet, such as a higher fee: nothing is asked while it confirms. */
     val isAwaitingOwnPayment: Boolean
         get() = fundingShortfallSats != null && (
-            isSavingsSendUnsaved || (fundingPaymentTxid != null && funding.none { it.txid == fundingPaymentTxid })
+            isSavingsSendUnsaved || (fundingPaymentTxid != null && funding.none { isFundingPayment(it.txid) })
             )
+
+    /** Every transaction of the payment from savings, oldest first. */
+    val fundingPaymentVersions: List<String>
+        get() = (fundingPaymentTxids + listOfNotNull(fundingPaymentTxid)).distinct()
+
+    fun isFundingPayment(txid: String?): Boolean =
+        txid != null && fundingPaymentVersions.any { it.equals(txid, ignoreCase = true) }
+
+    /** [txid] as the payment from savings. Its other transactions are kept when it is one of them. */
+    fun withFundingPayment(txid: String): SparkExitRecord = copy(
+        fundingPaymentTxid = txid,
+        fundingPaymentTxids = if (isFundingPayment(txid)) fundingPaymentTxids else emptyList(),
+    )
+
+    /** The payment from savings with a replacement, [txid], beside its [earlier] transactions. */
+    fun withFundingReplacement(earlier: List<String>, txid: String): SparkExitRecord {
+        // Those of another payment, such as one the exit took before, are not versions of this one
+        val kept = if (earlier.any(::isFundingPayment)) fundingPaymentVersions else emptyList()
+        return copy(
+            fundingPaymentTxid = txid,
+            fundingPaymentTxids = (kept + earlier + txid).distinctBy { it.lowercase() },
+            fundingPaymentSeenAtHeight = null,
+            fundingPaymentMissingSince = null,
+        )
+    }
+
+    fun withoutFundingPayment(): SparkExitRecord = copy(
+        fundingPaymentTxid = null,
+        fundingPaymentTxids = emptyList(),
+        fundingPaymentSeenAtHeight = null,
+        fundingPaymentMissingSince = null,
+        // Left from a retry that was handed on before its outcome was known
+        savingsSendStarted = null,
+    )
 
     /** A savings payment started before the exit was funded, whose txid was never kept: it may still land. */
     val isSavingsSendUnsaved: Boolean
@@ -319,8 +364,8 @@ data class SparkExitRecord(
 
     /** The exit ended while a payment from savings to its address was unresolved: it is watched until it is. */
     val isEndedPaymentPending: Boolean
-        get() = !isActive && fundingPaymentTxid != null && funding.none { it.txid == fundingPaymentTxid } &&
-            leftover.none { it.txid == fundingPaymentTxid }
+        get() = !isActive && fundingPaymentTxid != null && funding.none { isFundingPayment(it.txid) } &&
+            leftover.none { isFundingPayment(it.txid) }
 
     /** Steps still go out: the exit runs, or drives its generation while a higher fee's payment confirms. */
     val isSendingSteps: Boolean get() = phase == Phase.Running || isDrivingWhileFunding
@@ -335,20 +380,29 @@ data class SparkExitRecord(
             recovery?.transactions?.all { it.status is ExitTransactionStatus.Confirmed } == true
 
     /**
-     * [fundingPaymentTxid] at [tip], when [isKnown] says whether a host knows it: forgotten once missing for
-     * [OWN_PAYMENT_MISSING_BLOCKS] blocks, or 144 blocks after the first look without being adopted, so the ask and
-     * its reminder come back.
+     * The payment from savings at [tip], when a host knows the transactions [known] of it: forgotten once all are
+     * missing for [OWN_PAYMENT_MISSING_BLOCKS] blocks, or 144 blocks after the first look without being adopted, so
+     * the ask and its reminder come back. It is shown as the newest one known, as the last can have died unsent.
      */
-    fun withOwnPaymentLooked(tip: UInt, isKnown: Boolean): SparkExitRecord {
+    fun withOwnPaymentLooked(tip: UInt, known: List<String>): SparkExitRecord {
         if (fundingPaymentTxid == null || (!isAwaitingOwnPayment && !isEndedPaymentPending)) return this
         val seenAt = fundingPaymentSeenAtHeight ?: tip
-        val missingSince = if (isKnown) null else fundingPaymentMissingSince ?: tip
+        val shown = fundingPaymentTxid.takeIf { it in known } ?: known.lastOrNull() ?: fundingPaymentTxid
+        val missingSince = if (known.isNotEmpty()) null else fundingPaymentMissingSince ?: tip
         val isMissing = missingSince != null && tip >= missingSince + OWN_PAYMENT_MISSING_BLOCKS
         val isTimedOut = tip >= seenAt + OWN_PAYMENT_TIMEOUT_BLOCKS
-        if (isMissing || isTimedOut) {
-            return copy(fundingPaymentTxid = null, fundingPaymentSeenAtHeight = null, fundingPaymentMissingSince = null)
-        }
-        return copy(fundingPaymentSeenAtHeight = seenAt, fundingPaymentMissingSince = missingSince)
+        if (isMissing || isTimedOut) return withoutFundingPayment()
+        return copy(
+            fundingPaymentTxid = shown,
+            fundingPaymentSeenAtHeight = seenAt,
+            fundingPaymentMissingSince = missingSince,
+        )
+    }
+
+    /** An ended exit's address is read for [SparkExitEarlierAddress.WATCH_PERIOD] from [nowMillis]. */
+    fun withAddressWatch(nowMillis: Long): SparkExitRecord {
+        if (isActive || addressWatchedUntil != null) return this
+        return copy(addressWatchedUntil = nowMillis + SparkExitEarlierAddress.WATCH_PERIOD.inWholeMilliseconds)
     }
 
     /** A built sweep of the leftover, saved before it is sent; a null [txid] means it was dust and nothing went. */
@@ -545,6 +599,7 @@ data class SparkExitRecord(
         return bumped.copy(
             phase = Phase.NeedsFunding(fundedSats.safe() + extraSats.safe()),
             fundingPaymentTxid = paymentTxid,
+            fundingPaymentTxids = emptyList(),
             fundingPaymentSeenAtHeight = null,
             fundingPaymentMissingSince = null,
         )
@@ -935,7 +990,7 @@ object SparkExitJson {
             put("earlierCpfpTxids", buildJsonArray { r.earlierCpfpTxids.forEach { add(JsonPrimitive(it)) } })
         }
         r.leftoverSweep?.let { put("leftoverSweep", sweepToJson(it)) }
-        r.fundingPaymentTxid?.let { put("fundingPaymentTxid", it) }
+        putFundingPayment(r)
         r.savingsRefusal?.let {
             put(
                 "savingsRefusal",
@@ -1030,6 +1085,15 @@ object SparkExitJson {
     private fun JsonObjectBuilder.putAskState(r: SparkExitRecord) {
         if (r.isUnverifiedAsk) put("isUnverifiedAsk", true)
         if (r.isRedoAsk) put("isRedoAsk", true)
+    }
+
+    private fun JsonObjectBuilder.putFundingPayment(r: SparkExitRecord) {
+        r.fundingPaymentTxid?.let { put("fundingPaymentTxid", it) }
+        if (r.fundingPaymentTxids.isNotEmpty()) {
+            put("fundingPaymentTxids", buildJsonArray { r.fundingPaymentTxids.forEach { add(JsonPrimitive(it)) } })
+        }
+        r.addressWatchedUntil?.let { put("addressWatchedUntil", it) }
+        if (r.isAddressWatchOver) put("isAddressWatchOver", true)
     }
 
     /** What the exit keeps to pace and bound its rebuilds and waits, each left out at its default. */
@@ -1165,6 +1229,9 @@ object SparkExitJson {
         earlierCpfpTxids = o.arrayOrEmpty("earlierCpfpTxids").map { it.jsonPrimitive.content },
         leftoverSweep = o.objectOrNull("leftoverSweep")?.let(::sweepFromJson),
         fundingPaymentTxid = o.stringOrNull("fundingPaymentTxid"),
+        fundingPaymentTxids = o.arrayOrEmpty("fundingPaymentTxids").map { it.jsonPrimitive.content },
+        addressWatchedUntil = o.millisOrNull("addressWatchedUntil"),
+        isAddressWatchOver = o.booleanOrNull("isAddressWatchOver") ?: false,
         savingsRefusal = o.objectOrNull("savingsRefusal")?.let {
             SparkExitRecord.SavingsRefusal(it.ulong("sats"), it.ulong("feeSats"))
         },

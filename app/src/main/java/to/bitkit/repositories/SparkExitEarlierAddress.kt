@@ -25,6 +25,13 @@ data class SparkExitEarlierAddress(
     /** What the address holds, when known. */
     val sats: ULong? = null,
     val atMillis: Long,
+    /** A read worked at or after the end of [WATCH_PERIOD]; until then the address is read. */
+    val isReadAfterPeriod: Boolean = false,
+    /**
+     * The address of an ended exit a new one replaced, kept for a late payment that nothing announces: shown only
+     * while it holds coins.
+     */
+    val isHiddenWhileEmpty: Boolean = false,
 ) {
     /** [backupName] is how both apps' metadata backups name the kind. */
     enum class Kind(val backupName: String) {
@@ -39,10 +46,18 @@ data class SparkExitEarlierAddress(
 
     /**
      * Read in the foreground for what it holds: kept change always, so change spent by hand shows as spent, and a
-     * cancelled exit's address for about four weeks, for a late payment.
+     * cancelled or replaced exit's address for about four weeks, for a late payment, and once more after them.
      */
-    fun isWatched(nowMillis: Long): Boolean =
-        kind == Kind.KEPT_CHANGE || nowMillis - atMillis < WATCH_PERIOD.inWholeMilliseconds
+    val isWatched: Boolean get() = kind == Kind.KEPT_CHANGE || !isReadAfterPeriod
+
+    val isShown: Boolean get() = !isHiddenWhileEmpty || (sats ?: 0uL) > 0uL
+
+    /** The entry once its address was read at [nowMillis] and held [sats]. */
+    fun withRead(sats: ULong, nowMillis: Long) = copy(
+        sats = sats,
+        isReadAfterPeriod = isReadAfterPeriod ||
+            (kind != Kind.KEPT_CHANGE && nowMillis - atMillis >= WATCH_PERIOD.inWholeMilliseconds),
+    )
 
     companion object {
         val WATCH_PERIOD = 28.days
@@ -77,16 +92,21 @@ data class SparkExitEarlierAddress(
             )
         }
 
-        /** The funding address of an ended exit a new exit replaces, while a savings send to it is unresolved. */
+        /**
+         * The funding address of an ended exit a new exit replaces, while a late payment to it is still looked for or
+         * a savings send to it is unresolved. With such a send it is shown also when it is empty.
+         */
         fun endedExit(
             record: SparkExitRecord?,
             unresolvedSendAddress: String?,
             network: Network,
             atMillis: Long,
         ): SparkExitEarlierAddress? {
-            if (record == null || record.isActive || unresolvedSendAddress == null) return null
-            if (record.funding.firstOrNull()?.address != unresolvedSendAddress) return null
-            return cancelledFunding(record, network, atMillis)
+            if (record == null || record.isActive) return null
+            val isSendOpen = unresolvedSendAddress != null &&
+                record.funding.firstOrNull()?.address == unresolvedSendAddress
+            if (record.isAddressWatchOver && !isSendOpen) return null
+            return cancelledFunding(record, network, atMillis)?.copy(isHiddenWhileEmpty = !isSendOpen)
         }
     }
 }
@@ -129,12 +149,12 @@ class SparkExitEarlierAddressStore(private val file: File) {
         }
     }
 
-    /** Sets what [address] holds, writing only when it changed. */
-    fun updateSats(address: String, sats: ULong): List<SparkExitEarlierAddress> {
+    /** Keeps what [address] held when it was read at [nowMillis], writing only when that changes its entry. */
+    fun updateRead(address: String, sats: ULong, nowMillis: Long): List<SparkExitEarlierAddress> {
         synchronized(lock) {
             val known = runCatching { load() }.getOrDefault(emptyList())
-            if (known.none { it.address == address && it.sats != sats }) return known
-            val updated = known.map { if (it.address == address) it.copy(sats = sats) else it }
+            val updated = known.map { if (it.address == address) it.withRead(sats, nowMillis) else it }
+            if (updated == known) return known
             save(updated)
             return updated
         }

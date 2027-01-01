@@ -1223,21 +1223,23 @@ class SparkExitDriverTest : BaseUnitTest() {
     fun `a payment from savings one host misses for a block or a single read is not forgotten`() {
         val waiting = SparkExitFixtures.record(Phase.NeedsFunding(30_000uL)).copy(fundingPaymentTxid = "bump")
         // Missed just before a block and just after it, seconds apart: the host may still be indexing it.
-        val missed = waiting.withOwnPaymentLooked(1_000u, isKnown = false).withOwnPaymentLooked(1_001u, isKnown = false)
+        val missed = waiting.withOwnPaymentLooked(1_000u, known = emptyList())
+            .withOwnPaymentLooked(1_001u, known = emptyList())
         assertTrue(missed.isAwaitingOwnPayment, "a one-block miss asked for the funding again")
 
         // A read that finds it starts the count over; only a miss that lasts three blocks forgets it.
-        val found = missed.withOwnPaymentLooked(1_002u, isKnown = true).withOwnPaymentLooked(1_003u, isKnown = false)
-        assertTrue(found.withOwnPaymentLooked(1_005u, isKnown = false).isAwaitingOwnPayment)
-        assertFalse(found.withOwnPaymentLooked(1_006u, isKnown = false).isAwaitingOwnPayment)
+        val found = missed.withOwnPaymentLooked(1_002u, known = listOf("bump"))
+            .withOwnPaymentLooked(1_003u, known = emptyList())
+        assertTrue(found.withOwnPaymentLooked(1_005u, known = emptyList()).isAwaitingOwnPayment)
+        assertFalse(found.withOwnPaymentLooked(1_006u, known = emptyList()).isAwaitingOwnPayment)
     }
 
     @Test
     fun `a payment from savings never adopted is forgotten 144 blocks after the first look`() {
         val waiting = SparkExitFixtures.record(Phase.NeedsFunding(30_000uL)).copy(fundingPaymentTxid = "bump")
-        val looked = waiting.withOwnPaymentLooked(1_000u, isKnown = true)
-        assertTrue(looked.withOwnPaymentLooked(1_143u, isKnown = true).isAwaitingOwnPayment)
-        assertFalse(looked.withOwnPaymentLooked(1_144u, isKnown = true).isAwaitingOwnPayment)
+        val looked = waiting.withOwnPaymentLooked(1_000u, known = listOf("bump"))
+        assertTrue(looked.withOwnPaymentLooked(1_143u, known = listOf("bump")).isAwaitingOwnPayment)
+        assertFalse(looked.withOwnPaymentLooked(1_144u, known = listOf("bump")).isAwaitingOwnPayment)
     }
 
     @Test
@@ -2415,6 +2417,115 @@ class SparkExitDriverTest : BaseUnitTest() {
         forgotten = driver(tip = 1_003u).tick(forgotten)
         assertNull(forgotten.fundingPaymentTxid)
         assertFalse(forgotten.needsDriving)
+    }
+
+    private val endedExit = SparkExitFixtures.record(Phase.Done).copy(
+        destination = SWEEP_DESTINATION,
+        funding = listOf(SparkExitRecord.Funding(0u, SWEEP_FUNDING, "02ab")),
+    )
+
+    @Test
+    fun `an ended exit's replaced payment is missing only when no host knows any of its transactions`() = test {
+        chain.utxosByAddress[SWEEP_FUNDING] = emptyList()
+        val replaced = endedExit.copy(fundingPaymentTxid = "new", fundingPaymentTxids = listOf("old", "new"))
+        // The app died after it saved the new one and before it was sent
+        chain.unknownTxids = setOf("new")
+
+        var record = driver(tip = 1_000u).tick(replaced)
+        record = driver(tip = 1_010u).tick(record)
+
+        assertEquals("old", record.fundingPaymentTxid)
+        assertEquals(listOf("old", "new"), record.fundingPaymentVersions)
+        assertTrue(record.isEndedPaymentPending)
+
+        chain.unknownTxids = setOf("old", "new")
+        record = driver(tip = 1_011u).tick(record)
+        assertEquals(listOf("old", "new"), record.fundingPaymentVersions, "one look forgot a transaction")
+        record = driver(tip = 1_014u).tick(record)
+        assertNull(record.fundingPaymentTxid)
+        assertTrue(record.fundingPaymentVersions.isEmpty())
+    }
+
+    @Test
+    fun `an ended exit sweeps whichever transaction of its payment lands`() = test {
+        for (landed in listOf("aa".repeat(32), "bb".repeat(32))) {
+            chain.utxosByAddress[SWEEP_FUNDING] = listOf(SparkExitFixtures.utxo(landed, 0u, 6_000uL))
+            val versions = listOf("aa".repeat(32), "bb".repeat(32))
+
+            val record = driver(tip = 1_000u)
+                .tick(endedExit.copy(fundingPaymentTxid = versions.last(), fundingPaymentTxids = versions))
+
+            assertEquals(listOf(SparkExitRecord.Leftover(landed, 0u, 6_000uL)), record.leftover)
+            assertNull(record.fundingPaymentTxid)
+            assertNotNull(assertNotNull(record.leftoverSweep).txHex)
+        }
+    }
+
+    @Test
+    fun `a payment confirmed short by its older transaction asks for the rest`() {
+        val replaced = SparkExitFixtures.record().copy(
+            fundingPaymentTxid = "new",
+            fundingPaymentTxids = listOf("old", "new"),
+        )
+        val short = listOf(SparkExitFixtures.utxo("old", 0u, 8_000uL))
+
+        assertEquals(SparkExitFundingState.Paid, SparkExitMath.fundingState(replaced, emptyList()))
+        val ask = assertIs<SparkExitFundingState.Ask>(SparkExitMath.fundingState(replaced, short))
+        assertEquals(8_000uL, ask.receivedSats)
+    }
+
+    @Test
+    fun `kept dust starts no sweep again, and a new coin at the address starts one of all`() = test {
+        val dust = SparkExitFixtures.utxo("c1".repeat(32), 0u, 200uL)
+        val kept = endedExit.copy(
+            leftover = listOf(SparkExitRecord.Leftover(dust.txid, 0u, 200uL)),
+            leftoverSweep = SparkExitRecord.LeftoverSweep(null, null, 200uL, isDustKept = true),
+        )
+        assertEquals(kept, SparkExitMath.withArrivedAfterEnd(kept, listOf(dust)))
+
+        // Another output of the very transaction that paid the dust
+        val coin = SparkExitFixtures.utxo(dust.txid, 1u, 9_000uL)
+        chain.utxosByAddress[SWEEP_FUNDING] = listOf(dust, coin)
+        val arrived = SparkExitMath.withArrivedAfterEnd(kept, listOf(dust, coin))
+        assertEquals(listOf(200uL, 9_000uL), arrived.leftover.map { it.valueSats })
+        assertTrue(arrived.isLeftoverSweepPending)
+        assertNotNull(assertNotNull(driver(tip = 1_000u).tick(arrived).leftoverSweep).txHex)
+
+        // Nothing that can be sent: kept as dust in the same tick, and not new at the next look
+        val more = SparkExitFixtures.utxo("d1".repeat(32), 0u, 100uL)
+        chain.utxosByAddress[SWEEP_FUNDING] = listOf(dust, more)
+        val still = driver(tip = 1_000u).tick(SparkExitMath.withArrivedAfterEnd(kept, listOf(dust, more)))
+        assertTrue(still.isChangeKept)
+        assertFalse(still.needsDriving)
+        assertEquals(still, SparkExitMath.withArrivedAfterEnd(still, listOf(dust, more)))
+    }
+
+    @Test
+    fun `a coin that arrives while a sweep is out waits for it, and each coin is swept and counted once`() = test {
+        val first = SparkExitFixtures.utxo("c1".repeat(32), 0u, 25_000uL)
+        val second = SparkExitFixtures.utxo("d1".repeat(32), 0u, 10_000uL)
+        chain.utxosByAddress[SWEEP_FUNDING] = listOf(first)
+        var record = driver(tip = 1_000u).tick(SparkExitMath.withArrivedAfterEnd(endedExit, listOf(first)))
+        val sweep = assertNotNull(record.leftoverSweep)
+
+        assertEquals(record, SparkExitMath.withArrivedAfterEnd(record, listOf(second)), "a sweep that is out")
+
+        // It confirms, and a host behind its block still lists the coin it spent
+        chain.confirmedTxids = setOf(assertNotNull(sweep.txid))
+        chain.utxosByAddress[SWEEP_FUNDING] = emptyList()
+        record = driver(tip = 1_001u).tick(record)
+        assertTrue(assertNotNull(record.leftoverSweep).isConfirmed)
+        assertEquals(record, SparkExitMath.withArrivedAfterEnd(record, listOf(first)), "a coin already swept")
+
+        chain.utxosByAddress[SWEEP_FUNDING] = listOf(second)
+        record = SparkExitMath.withArrivedAfterEnd(record, listOf(first, second))
+        val swept = SparkExitRecord.SweptLeftover(assertNotNull(sweep.txid), sweep.valueSats)
+        assertEquals(listOf(swept), record.sweptLeftover)
+        assertEquals(listOf(second.txid), record.leftover.map { it.txid })
+        record = driver(tip = 1_002u).tick(record)
+        val next = assertNotNull(record.leftoverSweep)
+        assertEquals(listOf(second.txid), SparkExitTxInputs.decode(assertNotNull(next.txHex))?.map { it.prevTxid })
+        assertEquals(1, record.sweptLeftover.size)
     }
 
     @Test

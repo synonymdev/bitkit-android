@@ -480,6 +480,29 @@ internal class OnchainCoreSend(
             throw it.cause ?: it
         }
 
+    /**
+     * [broadcastNow] for a transaction whose id is handed on first. If that fails, nothing is sent. Not cancelled in
+     * between, so that what follows the payment is told how it ended. Both parts end by a time limit of their own.
+     */
+    suspend fun broadcastReplacement(
+        prepared: PreparedOnchainSend,
+        handOn: suspend (txid: String) -> OnchainHandedOn,
+    ): OnchainSendOutcome = withContext(NonCancellable) {
+        var isBroadcastEntered = false
+        try {
+            val handedOn = handOn(prepared.receipt.txid)
+            isBroadcastEntered = true
+            val outcome = runSuspendCatching { broadcastNow(prepared) }.getOrElse {
+                handedOn.onNotSent()
+                throw it
+            }
+            if (outcome is OnchainSendOutcome.Rejected) handedOn.onRefused()
+            outcome
+        } finally {
+            if (!isBroadcastEntered) prepared.release()
+        }
+    }
+
     /** What became of the transactions of an attempt, [txids]. It never says that nothing was sent. */
     suspend fun broadcastStatus(wallet: OnchainWalletInterface, txids: List<String>): OnchainBroadcastStatus {
         val view = WalletView.read(wallet)

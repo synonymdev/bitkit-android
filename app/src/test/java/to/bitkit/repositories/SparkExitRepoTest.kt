@@ -33,7 +33,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Rule
@@ -64,8 +67,10 @@ import to.bitkit.ext.create
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransferType
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.repositories.SparkExitRecord.Phase
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
@@ -1293,14 +1298,16 @@ class SparkExitRepoTest : BaseUnitTest() {
         val listed = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0))).load().single()
         assertEquals(endedAddress, listed.address)
         assertEquals(SparkExitEarlierAddress.Kind.CANCELLED_FUNDING, listed.kind)
+        assertTrue(listed.isShown, "an empty address a send may still reach is hidden")
         assertEquals(listOf(listed), sut.state.value.earlierAddresses)
     }
 
     @Test
-    fun `a start over an ended exit whose savings send went out lists nothing`() = test {
+    fun `a start over an ended exit whose address is no longer read lists nothing`() = test {
         val endedAddress = "bcrt1qendedexit"
         val ended = SparkExitFixtures.record(Phase.Done).copy(
             funding = listOf(SparkExitRecord.Funding(index = 5u, address = endedAddress, pubkey = "02ab")),
+            isAddressWatchOver = true,
         )
         SparkExitStore(File(Env.sparkExitRecordPath(0))).save(ended)
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(
@@ -1393,7 +1400,8 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertEquals(SparkExitEarlierAddress.Kind.KEPT_CHANGE, listed.kind, "the kept change stays a cancel's entry")
         assertEquals(keptAt, listed.atMillis)
         assertEquals(600uL, listed.sats)
-        assertTrue(listed.isWatched(cancelledAt + 60.days.inWholeMilliseconds), "the kept change is no longer read")
+        val read = listed.withRead(1uL, cancelledAt + 60.days.inWholeMilliseconds)
+        assertTrue(read.isWatched, "the kept change is no longer read")
     }
 
     @Test
@@ -2306,7 +2314,8 @@ class SparkExitRepoTest : BaseUnitTest() {
         sut.onAppBackgrounded()
 
         assertEquals(20_000uL, sut.state.value.fundingSeenSats)
-        verify(lightning, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+        verify(lightning, never())
+            .retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -2335,7 +2344,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val refused = refusedSavingsPayment()
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             whenever(lightning.currentOnchainSendAttempt())
                 .thenReturn(refused.copy(evidence = OnchainSendEvidence.Accepted, txid = "again"))
@@ -2353,7 +2362,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         // The same attempt at the rate the user approved: it spends the refused payment's inputs, so at most one of
         // the two can ever confirm. No new payment picks other coins.
         verify(lightning)
-            .retryOriginalOnchainSend(eq("attempt"), eq("wallet"), eq(9uL), anyOrNull(), any(), any(), any())
+            .retryOriginalOnchainSend(eq("attempt"), eq("wallet"), eq(9uL), any(), anyOrNull(), any(), any(), any())
         verify(lightning, never()).sendOnChain(
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
             any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
@@ -2375,7 +2384,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         val refused = refusedSavingsPayment()
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // The error carries no txid: the send journal holds it, unresolved, for the funding address.
             whenever(lightning.currentOnchainSendAttempt())
@@ -2403,7 +2412,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refusedSavingsPayment())
         // It failed before it went out: the journal stays refused, though the error names the unsent candidate.
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
         ).thenReturn(Result.failure(OnchainSendPendingError(IOException("not sent"), "candidate")))
         val sut = quotedSut(FakeSparkExitRecovering())
         sut.load().getOrThrow()
@@ -2512,11 +2521,11 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         var utxos = "[]"
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // Another wallet funded the address while the payment was prepared.
             utxos = """[{"txid":"${"f0".repeat(32)}","vout":0,"value":21000,"status":{"confirmed":false}}]"""
-            val authorize = it.getArgument<suspend (OnchainSendAttempt) -> Unit>(6)
+            val authorize = it.getArgument<suspend (OnchainSendAttempt) -> Unit>(7)
             runCatching { authorize(refused) }.map { OnchainSendOutcome.Accepted("again") }
         }
         val sut = quotedSut(FakeSparkExitRecovering(), fundingChain { utxos })
@@ -2537,7 +2546,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
         val gate = CompletableDeferred<Unit>()
         whenever(
-            lightning.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), any())
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
         ).doSuspendableAnswer {
             // Savings accepted it: the attempt is no longer unresolved, but the exit has not recorded it yet.
             whenever(lightning.currentOnchainSendAttempt())
@@ -2885,5 +2894,271 @@ class SparkExitRepoTest : BaseUnitTest() {
         repeat(2) { sdk.prepareErrors += SdkException.SparkException(refusal) }
         assertIs<SparkExitFeeBumpLeavesBehind>(sut.feeBumpOptions().exceptionOrNull())
         assertTrue(sdk.recoverRequests.isEmpty())
+    }
+
+    private fun replacementOf(vararg earlier: String, txid: String = "new", address: String = funding) =
+        OnchainReplacement(txid, earlier.toList(), address, walletIndex = 0, mayFundSpending = false)
+
+    private fun utxoJson(txid: String, sats: Int = 8_000) =
+        """[{"txid":"$txid","vout":0,"value":$sats,"status":{"confirmed":true}}]"""
+
+    private fun endedRecord() = awaitingRecord().copy(phase = Phase.Done)
+
+    @Test
+    fun `a replaced savings payment is saved beside the earlier one in one write`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord(paidTxid = "old"))
+        val sut = quotedSut(FakeSparkExitRecovering())
+
+        val handedOn = assertNotNull(sut.handOnFunding(replacementOf("old", address = "")))
+
+        val saved = assertNotNull(store.load())
+        assertEquals("new", saved.fundingPaymentTxid)
+        assertEquals(listOf("old", "new"), saved.fundingPaymentVersions)
+        // A server that refused it proves nothing: it is still looked for, and the earlier one is shown
+        handedOn.onRefused()
+        assertEquals("old", assertNotNull(store.load()).fundingPaymentTxid)
+        assertEquals(listOf("old", "new"), assertNotNull(store.load()).fundingPaymentVersions)
+    }
+
+    @Test
+    fun `a replacement that was not sent leaves the exit's record as it was`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val record = awaitingRecord(paidTxid = "old")
+        store.save(record)
+        val sut = quotedSut(FakeSparkExitRecovering())
+
+        assertNotNull(sut.handOnFunding(replacementOf("old"))).onNotSent()
+
+        assertEquals(record, store.load())
+        assertEquals(record, sut.state.value.record)
+    }
+
+    @Test
+    fun `a payment to the funding address is the exit's also when its txid was forgotten or the exit ended`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        for (record in listOf(awaitingRecord(), endedRecord())) {
+            store.save(record)
+
+            assertNotNull(quotedSut(FakeSparkExitRecovering()).handOnFunding(replacementOf("old")))
+
+            assertEquals(listOf("old", "new"), assertNotNull(store.load()).fundingPaymentVersions)
+        }
+    }
+
+    @Test
+    fun `another payment writes nothing, and one with an unreadable exit or a failed save is not handed on`() = test {
+        val file = File(Env.sparkExitRecordPath(0))
+        assertNull(quotedSut(FakeSparkExitRecovering()).handOnFunding(replacementOf("old")), "no exit is an answer")
+        val record = awaitingRecord(paidTxid = "own")
+        SparkExitStore(file).save(record)
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        assertNull(sut.handOnFunding(replacementOf("old", address = "bcrt1qother")))
+        assertEquals(record, SparkExitStore(file).load())
+
+        // The record's temporary file cannot be written
+        assertTrue(file.parentFile!!.setWritable(false))
+        try {
+            assertTrue(runCatching { sut.handOnFunding(replacementOf("own")) }.isFailure)
+        } finally {
+            file.parentFile!!.setWritable(true)
+        }
+        assertEquals("own", sut.state.value.record?.fundingPaymentTxid)
+        file.writeText("{")
+        val unreadable = quotedSut(FakeSparkExitRecovering())
+        assertTrue(runCatching { unreadable.handOnFunding(replacementOf("own")) }.isFailure)
+    }
+
+    /** Payment Pending holds the send journal's lock while the user approves; the exit's own retry wants it too. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `two retries of the exit's payment at once do not lock each other up`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord())
+        val refused = refusedSavingsPayment()
+        whenever(lightning.currentOnchainSendAttempt()).thenReturn(refused)
+        val journal = Mutex()
+        var savedBeforeBroadcast: SparkExitRecord? = null
+        whenever(
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
+        ).doSuspendableAnswer {
+            val follower = it.getArgument<OnchainTxidFollower>(3)
+            journal.withLock { follower.handOn(replacementOf("refused", txid = "own")) }
+            savedBeforeBroadcast = store.load()
+            Result.success(OnchainSendOutcome.Accepted("own"))
+        }
+        whenever(lightning.completeAcceptedOrdinaryFollowup(any())).thenReturn(Unit)
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.tick().getOrThrow()
+        val approval = CompletableDeferred<Unit>()
+
+        val pending = async {
+            journal.withLock {
+                approval.await()
+                runCatching { sut.handOnFunding(replacementOf("refused", txid = "other")) }
+            }
+        }
+        runCurrent()
+        val own = async { sut.retrySavingsPayment() }
+        runCurrent()
+        approval.complete(Unit)
+
+        assertTrue(pending.await().isFailure, "the payment that could not be saved must not go out")
+        own.await().getOrThrow()
+        sut.onAppBackgrounded()
+
+        assertEquals(listOf("refused", "own"), assertNotNull(savedBeforeBroadcast).fundingPaymentVersions)
+        val saved = assertNotNull(store.load())
+        assertEquals("own", saved.fundingPaymentTxid)
+        assertEquals(listOf("refused", "own"), saved.fundingPaymentVersions)
+    }
+
+    /** The first load of an exit reads the send journal under the tick lock, and Payment Pending holds the journal. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an exit that is not loaded in time refuses the payment and frees the send journal`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val started = SparkExitRecord.SavingsSendStarted(funding, atHeight = 1u, earlierAttemptId = null)
+        store.save(awaitingRecord().copy(savingsSendStarted = started))
+        val refused = refusedSavingsPayment()
+        val journal = Mutex()
+        var journalReads = 0
+        whenever(lightning.currentOnchainSendAttempt()).doSuspendableAnswer {
+            journalReads++
+            journal.withLock { refused }
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+
+        val handedOn = journal.withLock { runCatching { sut.handOnFunding(replacementOf("old")) } }
+
+        assertTrue(handedOn.isFailure, "the payment that could not be saved must not go out")
+        assertEquals(20_000L, currentTime)
+        assertEquals(1, journalReads)
+        assertTrue(assertNotNull(store.load()).fundingPaymentVersions.isEmpty())
+        // The load ends once the journal is free, and the next try is saved
+        runCurrent()
+        assertNotNull(sut.handOnFunding(replacementOf("old")))
+        assertEquals(20_000L, currentTime)
+        assertEquals(listOf("old", "new"), assertNotNull(store.load()).fundingPaymentVersions)
+        sut.onAppBackgrounded()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an ordinary payment never waits for a tick`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord())
+        whenever(lightning.currentOnchainSendAttempt()).thenReturn(refusedSavingsPayment())
+        val gate = CompletableDeferred<Unit>()
+        whenever(
+            lightning.retryOriginalOnchainSend(any(), any(), any(), any(), anyOrNull(), any(), any(), any())
+        ).doSuspendableAnswer {
+            gate.await()
+            Result.failure(IOException("stopped"))
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.tick().getOrThrow()
+        val own = async { sut.retrySavingsPayment() }
+        runCurrent()
+
+        val ordinary = async { sut.handOnFunding(replacementOf("old", address = "bcrt1qother")) }
+        runCurrent()
+
+        assertTrue(ordinary.isCompleted)
+        gate.complete(Unit)
+        own.await()
+        sut.onAppBackgrounded()
+    }
+
+    @Test
+    fun `an ended exit takes a coin of any transaction at its address, past its 28 days too`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        for (until in listOf(null, 1L)) {
+            store.save(endedRecord().copy(addressWatchedUntil = until, isResultSeen = true))
+            val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(utxos = utxoJson("e1".repeat(32))))
+            sut.load().getOrThrow()
+            assertFalse(assertNotNull(sut.state.value.record).needsDriving)
+
+            sut.lookAtEndedAddress()
+
+            val record = assertNotNull(store.load())
+            assertEquals(listOf(SparkExitRecord.Leftover("e1".repeat(32), 0u, 8_000uL)), record.leftover)
+            assertTrue(record.needsDriving)
+            assertFalse(record.isAddressWatchOver, "the look ended while its coin waits for the sweep")
+        }
+    }
+
+    @Test
+    fun `the first look that works after 28 days is the last one, and a look shows no running exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val now = 1_800_000_000_000L
+        store.save(endedRecord())
+        var held: String? = "[]"
+        suspend fun look(): SparkExitRecord {
+            val sut = quotedSut(FakeSparkExitRecovering(), fundingChain { held })
+            sut.load().getOrThrow()
+            sut.lookAtEndedAddress()
+            return assertNotNull(store.load())
+        }
+
+        val first = look()
+        assertEquals(now + 28.days.inWholeMilliseconds, first.addressWatchedUntil)
+        assertFalse(first.isAddressWatchOver)
+        assertFalse(first.needsDriving)
+        assertFalse(first.showsResult)
+        assertFalse(first.isEndedPaymentPending)
+
+        store.save(first.copy(addressWatchedUntil = now))
+        held = null
+        assertFalse(look().isAddressWatchOver, "a read that failed ended the look")
+        held = "[]"
+        assertTrue(look().isAddressWatchOver)
+        held = utxoJson("e1".repeat(32))
+        assertTrue(look().leftover.isEmpty(), "read again after the look ended")
+    }
+
+    @Test
+    fun `a new exit keeps reading the address of the one it replaces, shown only while it holds coins`() = test {
+        val ended = SparkExitFixtures.record(Phase.Done).copy(
+            funding = listOf(SparkExitRecord.Funding(index = 5u, address = "bcrt1qendedexit", pubkey = "02ab")),
+        )
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(ended)
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+
+        val store = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0)))
+        val listed = store.load().single()
+        assertEquals("bcrt1qendedexit", listed.address)
+        assertTrue(listed.isWatched)
+        assertFalse(listed.isShown)
+        assertTrue(store.updateRead(listed.address, 7_000uL, listed.atMillis).single().isShown)
+    }
+
+    @Test
+    fun `an earlier address is read once more after its four weeks, also one kept by an older version`() = test {
+        val now = 1_800_000_000_000L
+        val store = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0)))
+        val old = now - 40.days.inWholeMilliseconds
+        val kind = SparkExitEarlierAddress.Kind.CANCELLED_FUNDING
+        store.add(SparkExitEarlierAddress(funding, "m/84'/1'/7797'/0/0", kind, atMillis = old))
+        var held = utxoJson("e1".repeat(32))
+        val sut = quotedSut(FakeSparkExitRecovering(), fundingChain { held })
+        sut.load().getOrThrow()
+
+        sut.refreshEarlierAddresses()
+        held = "[]"
+        sut.refreshEarlierAddresses()
+
+        val listed = store.load().single()
+        assertEquals(8_000uL, listed.sats)
+        assertTrue(listed.isShown)
+        assertFalse(listed.isWatched)
     }
 }

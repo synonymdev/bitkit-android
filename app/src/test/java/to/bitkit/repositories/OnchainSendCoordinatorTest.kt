@@ -2,7 +2,10 @@ package to.bitkit.repositories
 
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -13,9 +16,12 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.LightningService
@@ -931,4 +937,138 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     }
 
     // endregion
+
+    private inner class Follower(private val isSaved: Boolean = true) : OnchainTxidFollower {
+        val steps = mutableListOf<String>()
+        var replacement: OnchainReplacement? = null
+
+        override suspend fun handOn(replacement: OnchainReplacement): OnchainHandedOn {
+            this.replacement = replacement
+            steps += "save"
+            if (!isSaved) error("not saved")
+            return object : OnchainHandedOn {
+                override suspend fun onNotSent() {
+                    steps += "not sent"
+                }
+
+                override suspend fun onRefused() {
+                    steps += "refused"
+                }
+            }
+        }
+    }
+
+    private fun Fixture.coordinatorOf(
+        txid: String,
+        broadcast: suspend () -> OnchainSendOutcome,
+    ): OnchainSendCoordinator {
+        val sender = object : OnchainPreparedSender {
+            override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend = error("unused")
+            override suspend fun prepareRecovery(
+                attempt: OnchainSendAttempt,
+                feeRateSatsPerVByte: ULong,
+                paymentDeadlineAt: Instant?,
+            ) = PreparedOnchainSend(receipt(txid)) {
+                it()
+                broadcast()
+            }
+        }
+        return OnchainSendCoordinator(store, sender, wallet, testDispatcher)
+    }
+
+    @Test
+    fun `a replacement is handed on after its checks and before its broadcast`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        val follower = Follower()
+        val coordinator = f.coordinatorOf(nextTxid) {
+            follower.steps += "broadcast"
+            OnchainSendOutcome.Unknown(nextTxid)
+        }
+
+        coordinator.retryOriginal(open.attemptId, open.walletId, 2uL, follower = follower) {
+            follower.steps += "checks"
+        }.getOrThrow()
+
+        assertEquals(listOf("checks", "save", "broadcast"), follower.steps)
+        val replacement = requireNotNull(follower.replacement)
+        assertEquals(nextTxid, replacement.txid)
+        assertEquals(listOf(firstTxid), replacement.earlierTxids)
+        assertEquals("bcrt1qrecipient", replacement.address)
+    }
+
+    @Test
+    fun `a replacement that could not be handed on is not sent and leaves the attempt as it was`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        val follower = Follower(isSaved = false)
+        val coordinator = f.coordinatorOf(nextTxid) { error("must not be sent") }
+
+        assertTrue(coordinator.retryOriginal(open.attemptId, open.walletId, 2uL, follower = follower) {}.isFailure)
+
+        assertEquals(listOf("save"), follower.steps)
+        assertEquals(open.candidateTxids, f.store.current()?.candidateTxids)
+        assertEquals(open.txid, f.store.current()?.txid)
+    }
+
+    @Test
+    fun `only a replacement that was not handed over is taken back`() = test {
+        val refusal = OnchainWalletException.Connection("offline")
+        val ends = listOf<Pair<suspend () -> OnchainSendOutcome, List<String>>>(
+            suspend { throw PreparedOnchainSendRefused(refusal) } to listOf("save", "not sent"),
+            suspend { OnchainSendOutcome.Rejected(nextTxid, "fee") } to listOf("save", "refused"),
+            suspend { OnchainSendOutcome.Unknown(nextTxid) } to listOf("save"),
+            suspend { error("connection lost") } to listOf("save"),
+        )
+        for ((broadcast, steps) in ends) {
+            val f = Fixture()
+            val open = f.unresolved()
+            val follower = Follower()
+
+            f.coordinatorOf(nextTxid, broadcast)
+                .retryOriginal(open.attemptId, open.walletId, 2uL, follower = follower) {}
+
+            assertEquals(steps, follower.steps)
+            val isKept = nextTxid in requireNotNull(f.store.current()).candidateTxids
+            assertEquals("not sent" !in steps, isKept)
+        }
+    }
+
+    @Test
+    fun `the same transaction sent again is not handed on`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        val follower = Follower()
+
+        f.coordinatorOf(firstTxid) { OnchainSendOutcome.Unknown(firstTxid) }
+            .retryOriginal(open.attemptId, open.walletId, 1uL, follower = follower) {}.getOrThrow()
+
+        assertTrue(follower.steps.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a retry the user leaves during its broadcast records the outcome and tells what follows it`() = test {
+        val f = Fixture()
+        val open = f.unresolved()
+        val follower = Follower()
+        val answer = CompletableDeferred<Unit>()
+        val coordinator = f.coordinatorOf(nextTxid) {
+            answer.await()
+            OnchainSendOutcome.Rejected(nextTxid, "fee")
+        }
+        val retry = launch {
+            coordinator.retryOriginal(open.attemptId, open.walletId, 2uL, follower = follower) {}
+        }
+        runCurrent()
+
+        retry.cancel()
+        answer.complete(Unit)
+        retry.join()
+
+        assertEquals(listOf("save", "refused"), follower.steps)
+        val kept = requireNotNull(f.store.current())
+        assertEquals(OnchainSendEvidence.Rejected, kept.evidence)
+        assertTrue(nextTxid in kept.candidateTxids)
+    }
 }

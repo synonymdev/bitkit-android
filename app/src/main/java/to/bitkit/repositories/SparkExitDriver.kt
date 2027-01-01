@@ -505,25 +505,24 @@ class SparkExitDriver(
      * counts as funding seen there, and the rest is asked for and reminded about at once.
      */
     private suspend fun countShortOwnPayment(record: SparkExitRecord): SparkExitRecord {
-        val txid = record.fundingPaymentTxid?.takeIf { record.isAwaitingOwnPayment } ?: return record
+        if (record.fundingPaymentTxid == null || !record.isAwaitingOwnPayment) return record
         val address = record.funding.firstOrNull()?.address ?: return record
         val utxos = runSuspendCatching { chain.utxos(address) }.getOrNull() ?: return record
-        if (utxos.none { it.txid == txid && it.status.confirmed }) return record
+        if (utxos.none { record.isFundingPayment(it.txid) && it.status.confirmed }) return record
         Logger.info("Spark exit savings payment confirmed short, asking for the rest", context = TAG)
-        return record.copy(
-            fundingPaymentTxid = null,
-            fundingPaymentSeenAtHeight = null,
-            fundingPaymentMissingSince = null,
-        )
+        return record.withoutFundingPayment()
     }
 
     private suspend fun lookForOwnPayment(record: SparkExitRecord): SparkExitRecord {
         val height = tip ?: return record
         val looked = record.withSavingsSendLooked(height)
-        val txid = looked.fundingPaymentTxid?.takeIf { looked.isAwaitingOwnPayment } ?: return looked
-        val isKnown = runSuspendCatching { chain.isTxKnown(txid) }.getOrDefault(true)
-        return looked.withOwnPaymentLooked(height, isKnown)
+        if (looked.fundingPaymentTxid == null || !looked.isAwaitingOwnPayment) return looked
+        return looked.withOwnPaymentLooked(height, knownFundingPayments(looked))
     }
+
+    /** The transactions of the savings payment a host knows. One that could not be asked about counts as known. */
+    private suspend fun knownFundingPayments(record: SparkExitRecord): List<String> =
+        record.fundingPaymentVersions.filter { runSuspendCatching { chain.isTxKnown(it) }.getOrDefault(true) }
 
     /** Checks and sends the generation out there while its top-up confirms; null when no check ran this tick. */
     private suspend fun driveWhileFunding(record: SparkExitRecord): SparkExitRecord? {
@@ -1323,45 +1322,25 @@ class SparkExitDriver(
 
     /**
      * A payment from savings still unresolved when the exit ended, such as a higher fee sent with an unknown result:
-     * its outputs join the leftover once they reach the address, and the own-payment wait forgets one no host sees.
+     * its outputs join the leftover once they reach the address, whichever of its transactions confirms, and the
+     * own-payment wait forgets one no host sees. The address is read longer than that by the look at an ended exit.
      */
     private suspend fun watchEndedPayment(record: SparkExitRecord): SparkExitRecord {
-        val txid = record.fundingPaymentTxid ?: return record
+        if (record.isActive || record.fundingPaymentTxid == null) return record
         // Already in the leftover: the sweep takes it, and nothing more is watched.
-        if (!record.isActive && record.leftover.any { it.txid == txid }) {
-            return record.copy(
-                fundingPaymentTxid = null,
-                fundingPaymentSeenAtHeight = null,
-                fundingPaymentMissingSince = null,
-            )
-        }
+        if (record.leftover.any { record.isFundingPayment(it.txid) }) return record.withoutFundingPayment()
         if (!record.isEndedPaymentPending) return record
         val height = tip ?: return record
         val address = record.funding.firstOrNull()?.address ?: return record
-        val arrived = runSuspendCatching { chain.utxos(address) }.getOrNull()?.filter { it.txid == txid }
-            ?: return record
-        if (arrived.isEmpty()) {
-            val isKnown = runSuspendCatching { chain.isTxKnown(txid) }.getOrDefault(true)
-            return record.withOwnPaymentLooked(height, isKnown)
+        val utxos = runSuspendCatching { chain.utxos(address) }.getOrNull() ?: return record
+        if (utxos.none { record.isFundingPayment(it.txid) }) {
+            return record.withOwnPaymentLooked(height, knownFundingPayments(record))
         }
-        val sweep = record.leftoverSweep
-        // A sweep still out there settles first; then the payment goes in a sweep of its own.
-        if (sweep?.txHex != null && !sweep.isConfirmed && sweep.rejection == null) return record
-        Logger.info(
-            "Adding a Spark exit payment that arrived after the exit ended to its leftover",
-            context = TAG
-        )
-        val swept = sweep?.takeIf { it.isConfirmed && it.txid != null }
-            ?.let { record.sweptLeftover + SparkExitRecord.SweptLeftover(requireNotNull(it.txid), it.valueSats) }
-        val payment = arrived.map { SparkExitRecord.Leftover(it.txid, it.vout, it.value) }
-        return record.copy(
-            leftover = if (swept != null) payment else (record.leftover + payment).distinct(),
-            sweptLeftover = swept ?: record.sweptLeftover,
-            leftoverSweep = null,
-            fundingPaymentTxid = null,
-            fundingPaymentSeenAtHeight = null,
-            fundingPaymentMissingSince = null,
-        )
+        val updated = SparkExitMath.withArrivedAfterEnd(record, utxos)
+        // Its sweep reads the whole address, and a wait without one ends as it does for a payment not seen
+        if (updated == record) return record.withOwnPaymentLooked(height, knownFundingPayments(record))
+        Logger.info("Adding a Spark exit payment that arrived after the exit ended to its leftover", context = TAG)
+        return updated.withoutFundingPayment()
     }
 
     private fun withReorgUndone(

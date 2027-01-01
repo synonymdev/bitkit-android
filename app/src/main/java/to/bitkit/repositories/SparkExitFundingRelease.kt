@@ -34,8 +34,10 @@ object SparkExitFundingRelease {
         val record = exit.record?.takeIf { it.funding.firstOrNull()?.address == attempt.address }
             ?: return exit.earlier.any { it.address == attempt.address }
         // A payment the exit still waits for; once other funding filled it, the txid stays behind unwatched.
-        val awaited = record.fundingPaymentTxid?.takeIf { record.isAwaitingOwnPayment || record.isEndedPaymentPending }
-        val landed = record.funding.mapNotNull { it.txid } + record.leftover.map { it.txid } + listOfNotNull(awaited)
+        val isAwaited = record.fundingPaymentTxid != null &&
+            (record.isAwaitingOwnPayment || record.isEndedPaymentPending)
+        val awaited = if (isAwaited) record.fundingPaymentVersions else emptyList()
+        val landed = record.funding.mapNotNull { it.txid } + record.leftover.map { it.txid } + awaited
         if (landed.any { attempt.hasCandidate(it) }) return false
         return !record.isActive || record.fundingShortfallSats == null
     }
@@ -61,7 +63,8 @@ object SparkExitFundingRelease {
         val record = exit.record?.takeIf { it.isActive && it.funding.firstOrNull()?.address == attempt.address }
         if (record == null || utxos == null) return false
         // Other wallets' coins alone cover the funding: nothing is left to ask, and its release takes care of it.
-        val isOwnPaid = attempt.hasCandidate(record.fundingPaymentTxid)
+        val isOwnPaid = record.fundingPaymentTxid != null &&
+            record.fundingPaymentVersions.any { attempt.hasCandidate(it) }
         val unpaid = if (isOwnPaid) record.copy(fundingPaymentTxid = null) else record
         val others = utxos.filterNot { attempt.hasCandidate(it.txid) }
         if (SparkExitMath.fundingState(unpaid, others) == SparkExitFundingState.Seen) return false
