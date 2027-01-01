@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
@@ -54,6 +55,8 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
+import to.bitkit.data.backup.RestoreCallTimedOut
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
@@ -98,6 +101,7 @@ import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.math.min
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -351,6 +355,14 @@ class PubkyRepo @Inject constructor(
 
     @Volatile
     private var settledIdentityRevision: Long? = null
+
+    /** The identity a restore wrote the credentials of, before it is signed in. */
+    @Volatile
+    private var restoredPublicKey: String? = null
+
+    /** Set by a restore, see [forgetAccessOfInterruptedRestore]. */
+    @Volatile
+    private var forgetsAccessBeforeSignIn = false
 
     private val _restorationNeedsUpdate = MutableStateFlow(false)
 
@@ -869,10 +881,12 @@ class PubkyRepo @Inject constructor(
                 Logger.warn("Skipped re-sign-in recovery, keeping saved session", context = TAG)
                 InitResult.RestorationFailed
             } else {
+                forgetAccessOfInterruptedRestore()
                 InitResult.NoSession
             }
         } else {
             runSuspendCatching {
+                forgetAccessOfInterruptedRestore()
                 pubkyService.signIn(storedSecretKeyHex)
                 notifyBackupStateChanged()
                 val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
@@ -883,6 +897,14 @@ class PubkyRepo @Inject constructor(
                 it.toFailedInitResult()
             }
         }
+    }
+
+    /** A session left in memory by an earlier try of the same restore ends before its credentials sign in again. */
+    private suspend fun forgetAccessOfInterruptedRestore() {
+        if (!forgetsAccessBeforeSignIn) return
+        runSuspendCatching { pubkyService.forgetSessionAccess() }
+            .onSuccess { forgetsAccessBeforeSignIn = false }
+            .onFailure { Logger.warn("Failed to forget the Pubky session from before a restore", it, context = TAG) }
     }
 
     private fun Throwable.toFailedInitResult(): InitResult = when {
@@ -2717,6 +2739,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /**
+     * Writes the credentials of a backup and does not sign in: a homeserver that never answers must not hold the
+     * restore. [scheduleInitializationAfterRestore] signs in with them, and so does each later start of the app.
+     */
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> =
         identityTransition { restoreSessionBackupStateAdmitted(backup) }
 
@@ -2724,17 +2750,9 @@ class PubkyRepo @Inject constructor(
         backup: PubkySessionBackupV1?,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            ensureServiceInitialized()
-
-            initializeMutex.withLock {
-                runSuspendCatching { pubkyService.forgetSessionAccess() }
-                    .onFailure {
-                        Logger.warn(
-                            "Failed to forget existing Pubky session before restore",
-                            it,
-                            context = TAG,
-                        )
-                    }
+            withInitializeLock(RESTORE_CALL_LIMIT) {
+                restoredPublicKey = null
+                forgetsAccessBeforeSignIn = true
                 clearAuthenticatedState()
                 runCatching { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }
                 runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
@@ -2746,8 +2764,7 @@ class PubkyRepo @Inject constructor(
                     PubkySessionBackupKind.LocalSeed -> {
                         val secretKeyHex = deriveLocalSecretKeyFromWalletSeed()
                         keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, secretKeyHex)
-                        pubkyService.signIn(secretKeyHex)
-                        startSignIn(pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix())
+                        restoredPublicKey = pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix()
                     }
 
                     PubkySessionBackupKind.ExternalSession -> Unit
@@ -2758,11 +2775,27 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** An initialization that hangs holds the lock for as long, so the wait for it ends after [limit]. */
+    private suspend fun <T> withInitializeLock(limit: Duration, block: suspend () -> T): T {
+        var hasLock = false
+        try {
+            withTimeoutOrNull(limit) {
+                initializeMutex.lock()
+                hasLock = true
+            }
+            currentCoroutineContext().ensureActive()
+            if (!hasLock) throw RestoreCallTimedOut(limit)
+            return block()
+        } finally {
+            if (hasLock) initializeMutex.unlock()
+        }
+    }
+
     suspend fun restoreContactProfileOverrides(
         overrides: Map<String, PubkyProfileData>?,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val ownerPublicKey = _publicKey.value
+            val ownerPublicKey = _publicKey.value ?: restoredPublicKey
             pubkyStore.update {
                 it.copy(
                     ownerPublicKey = ownerPublicKey,

@@ -72,7 +72,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -376,9 +375,6 @@ class OnchainWalletService @Inject constructor(
     @Volatile
     private var onFactsChanged: () -> Unit = {}
 
-    // The wallets whose node started in this run of the app. The record says it too, and a write of it can fail
-    private val nodesStarted = ConcurrentHashMap.newKeySet<Int>()
-
     private val _drains = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -458,23 +454,6 @@ class OnchainWalletService @Inject constructor(
         limit = TURN_LIMIT.takeIf { isRestored },
     )
 
-    /**
-     * To be called before ldk-node starts: from then on it stores indexes of its own, which say nothing about what a
-     * restored wallet handed out before. An import that is owed gets a short time to end first, and what was imported
-     * until then stands. When the record cannot be written this throws, the node counts as started in this run all the
-     * same, and the next write of the record says so.
-     */
-    suspend fun nodeStarts(walletIndex: Int) {
-        val isWaiting = runSuspendCatching { floorStore.load(walletIndex)?.run { restored && !nodeStarted } }
-            .getOrNull() ?: false
-        if (isWaiting) opened?.takeIf { it.walletIndex == walletIndex }?.let { importDuringSync(it) }
-        nodesStarted += walletIndex
-        withContext(NonCancellable) { floorStore.update(walletIndex) { it?.withNodeStarted() } }
-    }
-
-    private fun OnchainWalletFloors.withNodeOf(open: OpenedWallet): OnchainWalletFloors =
-        if (open.walletIndex in nodesStarted) withNodeStarted() else this
-
     private suspend fun wipe(walletIndex: Int, recordAfter: OnchainWalletFloors?, limit: Duration?) {
         storeTurn.withTurn(limit) {
             // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
@@ -490,7 +469,6 @@ class OnchainWalletService @Inject constructor(
             core.deleteStore(core.storagePath(walletIndex))
             // It has the public keys and the history of another wallet the user had here
             withContext(ioDispatcher) { core.deleteMovedStore(core.storagePath(walletIndex)) }
-            nodesStarted -= walletIndex
             floorStore.update(walletIndex) { recordAfter }
         }
         Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
@@ -999,15 +977,11 @@ class OnchainWalletService @Inject constructor(
      *   that case, because released versions revealed it that far in advance. The other accounts get their floors.
      * - Only a failure that can pass keeps the import pending: no connection, no answer in time, a rejected login,
      *   a server error.
-     *
-     * @param reread Reads the accounts that were imported before as well. It is for an app that still runs ldk-node
-     * beside this wallet: the node reveals addresses on its own, and each start has to pick up the ones since the last
-     * read. An account whose index went up owes a sync, and a watch-only one a scan again.
      */
-    suspend fun importLdkIndexes(reread: Boolean = false) {
+    suspend fun importLdkIndexes() {
         val open = requireOpen()
-        if (!reread && !record(open).importOwed) return
-        open.importTurn.withLock { importPending(open, reread) }
+        if (!record(open).importOwed) return
+        open.importTurn.withLock { importPending(open) }
     }
 
     /** Waits for the import that runs, if one does, and answers whether one did. No scan starts beside it. */
@@ -1675,11 +1649,11 @@ class OnchainWalletService @Inject constructor(
     // An open wallet has a record. One that is gone was lost with what was scanned, and it is not written back as if
     // nothing had been in it. It gets back the floors this session knows.
     private suspend fun record(open: OpenedWallet): OnchainWalletFloors =
-        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors()).withNodeOf(open)
+        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors())
 
     private suspend fun updateRecord(open: OpenedWallet, transform: (OnchainWalletFloors) -> OnchainWalletFloors) {
         floorStore.update(open.walletIndex) {
-            open.known(transform(open.known(it ?: lostOnchainWalletFloors()).withNodeOf(open)))
+            open.known(transform(open.known(it ?: lostOnchainWalletFloors())))
         }
     }
 
@@ -1870,13 +1844,13 @@ class OnchainWalletService @Inject constructor(
     // the sync that started it has stopped waiting. A cancelled caller stops waiting at once. Both end at the
     // import's deadline.
     private suspend fun importDuringSync(open: OpenedWallet) {
-        val pending = runSuspendCatching { accountsToImport(open, reread = false) }.getOrDefault(emptyList())
+        val pending = runSuspendCatching { accountsToImport(open) }.getOrDefault(emptyList())
         if (pending.isEmpty()) return
         val importing = scope.launch {
             runSuspendCatching {
                 open.importTurn.withLock {
                     // Read in the turn: a sync that waited for a failed import does not try again right after it
-                    if (!isImportPutOff(open)) importPending(open, reread = false)
+                    if (!isImportPutOff(open)) importPending(open)
                 }
             }.onFailure {
                 // Stopped or wiped meanwhile: there is nothing left to import for
@@ -1894,25 +1868,20 @@ class OnchainWalletService @Inject constructor(
     }
 
     // Guarded by the wallet's import turn
-    private suspend fun importPending(open: OpenedWallet, reread: Boolean) {
-        runSuspendCatching { readAndApplyImport(open, reread) }.onFailure {
+    private suspend fun importPending(open: OpenedWallet) {
+        runSuspendCatching { readAndApplyImport(open) }.onFailure {
             open.importRetryAtMs = clock.nowMs() + IMPORT_RETRY_INTERVAL.inWholeMilliseconds
         }.getOrThrow()
     }
 
-    private suspend fun readAndApplyImport(open: OpenedWallet, reread: Boolean) {
-        val pending = accountsToImport(open, reread)
+    private suspend fun readAndApplyImport(open: OpenedWallet) {
+        val pending = accountsToImport(open)
         if (pending.isEmpty()) return
         val suffixes = OnchainLdkIndexImport.storageSuffixes(pending)
         // Null when the store has no answer and never will
         val indexes = runSuspendCatching { readLdkIndexes(open, suffixes) }.getOrElse {
             if (it !is OnchainLdkImportError || !it.isFinal) throw it
-            // Whether the recovery scan stands in is decided for each account: one that owes no import owes none
-            val message = "Found no index of ldk-node to import '${it::class.simpleName}'"
-            // Normal for a wallet that ldk-node cannot have run before and whose store never held an index
-            val isNormal = it is OnchainLdkImportError.EmptyStore &&
-                storeTurn.withLock { record(open) }.run { !importOwed && imported.isEmpty() }
-            if (isNormal) Logger.info(message, context = TAG) else Logger.error(message, context = TAG)
+            Logger.error("Found no index of ldk-node to import '${it::class.simpleName}'", context = TAG)
             null
         }
         storeTurn.withLock {
@@ -1955,16 +1924,16 @@ class OnchainWalletService @Inject constructor(
     }
 
     // Account 0 of every address type, loaded or not, the loaded accounts and the watch-only accounts on record, as
-    // far as they were not imported, or all of them for a reread. Empty for a wallet that owes no import.
-    private suspend fun accountsToImport(open: OpenedWallet, reread: Boolean): List<OnchainAccount> =
+    // far as they were not imported. Empty for a wallet that owes no import.
+    private suspend fun accountsToImport(open: OpenedWallet): List<OnchainAccount> =
         storeTurn.withLock {
             if (opened !== open) throw OnchainWalletNotOpen()
             val floors = record(open)
-            if (!reread && !floors.importOwed) return@withLock emptyList()
+            if (!floors.importOwed) return@withLock emptyList()
             // Also the watch-only accounts that did not load: their floor is there when they do
             val accounts = OnchainLdkIndexImport.mainAccounts + open.wallet.loadedAccounts() +
                 watchOnlyAccountsOnRecord(open.walletIndex)
-            accounts.distinct().filter { reread || floors.isImportOwed(it) }
+            accounts.distinct().filter { floors.isImportOwed(it) }
         }
 
     // The accounts ldk-node loaded: the tracked native segwit ones

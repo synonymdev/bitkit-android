@@ -39,7 +39,6 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.json
 import to.bitkit.models.ConvertedAmount
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.QuickPayLedgerRecord
@@ -129,7 +128,6 @@ class QuickPayRepoTest : BaseUnitTest() {
     private val settingsData = MutableStateFlow(
         SettingsData(isQuickPayEnabled = true, quickPayAmount = 5, quickPayDailyLimitMultiplier = 5),
     )
-    private val lightningState = MutableStateFlow(LightningState())
     private val sparkSynced = MutableStateFlow(false)
     private var paymentRows: List<QuickPayReconcileRow>? = null
 
@@ -139,7 +137,6 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun setUp() {
         paymentRows = null
         whenever(settingsStore.data).thenReturn(settingsData)
-        whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.isSparkSynced).thenReturn(sparkSynced)
         whenever(currencyRepo.convertFiatToSats(5.0, USD)).thenAnswer { 1000uL }
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenAnswer { invocation ->
@@ -769,9 +766,6 @@ class QuickPayRepoTest : BaseUnitTest() {
             )
         }
         sut = repo()
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        runCurrent()
-        lightningState.value = lightningState.value.copy(lastSuccessfulSyncAt = 1L)
         runCurrent()
         assertEquals(250L, spentCents())
 

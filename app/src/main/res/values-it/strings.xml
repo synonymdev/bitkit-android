@@ -91,8 +91,6 @@
     <string name="fee__slow__shortDescription">±1h</string>
     <string name="fee__slow__title">Lenta</string>
     <string name="lightning__balance">Saldo</string>
-    <string name="lightning__channel_opened_msg">Ora puoi pagare chiunque, ovunque, istantaneamente.</string>
-    <string name="lightning__channel_opened_title">Conto di spesa Pronto</string>
     <string name="lightning__close_error">Trasferimento non riuscito</string>
     <string name="lightning__conn_button_export_logs">Esporta Log</string>
     <string name="lightning__connection_closed__title">Connessione chiusa</string>
@@ -577,7 +575,6 @@
     <string name="security__reset_dialog_channel_migration">I tuoi canali Lightning della precedente app Bitkit non sono ancora stati trasferiti completamente su questo wallet. I loro dati restano su questo dispositivo, ma un reset adesso potrebbe rendere più difficile recuperare quei fondi.</string>
     <string name="security__reset_dialog_desc">Sei sicuro di voler resettare il tuo Wallet Bitkit? Hai un backup della recovery phrase e dei dati del wallet?</string>
     <string name="security__reset_dialog_title">Resettare Bitkit?</string>
-    <string name="security__reset_graph_confirm">Sì, resetta</string>
     <string name="security__reset_pending_text">Il ripristino precedente del portafoglio non è terminato. Completalo prima di creare o recuperare un portafoglio. Conserva al sicuro la frase di recupero e il backup del portafoglio.</string>
     <string name="security__reset_read_error">Impossibile leggere lo stato di recupero del portafoglio. Riprova prima di continuare.</string>
     <string name="security__reset_text">Esegui prima un backup del wallet per evitare la perdita dei fondi e dei dati del wallet. Il reset sovrascriverà l\'attuale configurazione di Bitkit.</string>
@@ -744,7 +741,6 @@
     <string name="settings__quickpay__settings__text">Se abilitato, le fatture scansionate inferiori a ${amount} verranno pagate automaticamente senza richiedere conferma o PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Abilita QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay rende il checkout più veloce pagando automaticamente i codici QR scansionati.</string>
-    <string name="settings__rgs__server_url">URL del server Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Leggi gli appunti per facilitare l\'uso</string>
     <string name="settings__security__hide_balance_on_open">Nascondi il saldo all\'apertura</string>
     <string name="settings__security__pin">Codice PIN</string>
@@ -1629,12 +1625,6 @@
     <string name="pubky_auth__signup_description">Crea una nuova identità Pubky su questo homeserver. Continua solo se ti fidi.</string>
     <string name="pubky_auth__use_ring">Usa Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit non può leggere la chiave di questo pubky da Pubky Ring. Apri Pubky Ring per approvare questa richiesta.</string>
-    <string name="security__reset_graph_button">Reimposta Grafo di Rete</string>
-    <string name="security__reset_graph_dialog_desc">Questo cancella il grafo della rete Lightning in cache, che verrà scaricato di nuovo da zero. Può risolvere gli errori “route not found”. Bitkit si riavvierà automaticamente.</string>
-    <string name="security__reset_graph_dialog_title">Reimpostare il Grafo di Rete?</string>
-    <string name="security__reset_graph_error">Impossibile reimpostare il grafo di rete. Riprova.</string>
-    <string name="security__reset_graph_success_description">Bitkit si riavvierà tra pochi secondi per scaricare un nuovo grafo di rete.</string>
-    <string name="security__reset_graph_success_title">Grafo di Rete Reimpostato</string>
     <string name="settings__addr__load_error">Il wallet si sta ancora avviando. Riprova tra un momento.</string>
     <string name="settings__addr_type__applying">Applicazione delle modifiche…</string>
     <string name="settings__addr_type__changed">Tipo di Indirizzo Cambiato</string>
@@ -1652,7 +1642,6 @@
     <string name="settings__addr_type__settings_updated">Impostazioni aggiornate</string>
     <string name="settings__addr_type__title">Tipo di Indirizzo</string>
     <string name="settings__adv__addr_type_currently_selected">Attualmente selezionato</string>
-    <string name="settings__adv__addr_type_node_starting">Il nodo Lightning si sta avviando. Riprova tra un momento.</string>
     <string name="settings__bg__intro_button">Abilita</string>
     <string name="settings__bg__keep_active_desc">Mantenere Bitkit attivo rende i pagamenti più affidabili. Android potrebbe mostrare una notifica persistente mentre questa opzione è attiva.</string>
     <string name="settings__bg__keep_active_title">Mantieni Bitkit attivo in background</string>

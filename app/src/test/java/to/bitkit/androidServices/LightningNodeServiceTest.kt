@@ -1,9 +1,7 @@
 package to.bitkit.androidServices
 
 import android.Manifest
-import android.app.Activity
 import android.app.Application
-import android.app.Notification
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -16,63 +14,33 @@ import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.HiltTestApplication
 import dagger.hilt.android.testing.UninstallModules
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.TransactionDetails
-import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.doAnswer
-import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
-import org.mockito.kotlin.stub
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import to.bitkit.App
 import to.bitkit.CurrentActivity
-import to.bitkit.R
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
-import to.bitkit.data.AppCacheData
-import to.bitkit.data.CacheStore
 import to.bitkit.di.DbModule
 import to.bitkit.di.DispatchersModule
 import to.bitkit.di.ViewModelModule
-import to.bitkit.domain.commands.NotifyPaymentReceived
-import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
-import to.bitkit.domain.commands.NotifyPendingPaymentResolved
-import to.bitkit.domain.commands.NotifyPendingPaymentResolvedHandler
-import to.bitkit.ext.notificationManager
-import to.bitkit.models.LdkNodeEvent
-import to.bitkit.models.NewTransactionSheetDetails
-import to.bitkit.models.NewTransactionSheetDirection
-import to.bitkit.models.NewTransactionSheetType
-import to.bitkit.models.NotificationDetails
-import to.bitkit.models.PaymentEvent
-import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.NodeEventHandler
-import to.bitkit.repositories.NodeStartYieldedToStopError
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @HiltAndroidTest
@@ -102,75 +70,13 @@ class LightningNodeServiceTest : BaseUnitTest() {
     val toastManagerProvider = mock<(CoroutineScope) -> ToastQueueManager>()
 
     @BindValue
-    val lightningRepo = mock<LightningRepo>()
-
-    @BindValue
-    val walletRepo = mock<WalletRepo>()
-
-    @BindValue
-    val notifyPaymentReceivedHandler = mock<NotifyPaymentReceivedHandler>()
-
-    @BindValue
-    val notifyPendingPaymentResolvedHandler = mock<NotifyPendingPaymentResolvedHandler>()
-
-    @BindValue
-    val cacheStore = mock<CacheStore>()
-
-    @BindValue
     val appWidgetRefreshScheduler = mock<AppWidgetRefreshScheduler>()
 
-    private var capturedHandler: NodeEventHandler? = null
-    private val cacheData = MutableSharedFlow<AppCacheData>(replay = 1)
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Before
     fun setUp() = runBlocking {
         hiltRule.inject()
-        lightningRepo.stub {
-            on {
-                start(
-                    any(),
-                    anyOrNull(),
-                    any(),
-                    anyOrNull(),
-                    anyOrNull(),
-                    any(),
-                    any(),
-                    anyOrNull(),
-                )
-            } doAnswer {
-                capturedHandler = it.getArgument(4) as? NodeEventHandler
-                Result.success(Unit)
-            }
-        }
-        whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
-
-        // Set up CacheStore mock
-        whenever(cacheStore.data).thenReturn(cacheData)
-
-        // Mock NotifyPaymentReceivedHandler to return ShowNotification result
-        val sheet = NewTransactionSheetDetails(
-            type = NewTransactionSheetType.LIGHTNING,
-            direction = NewTransactionSheetDirection.RECEIVED,
-            paymentHashOrTxId = "test_hash",
-            sats = 100L,
-        )
-        val notification = NotificationDetails(
-            title = context.getString(R.string.notification__received__title),
-            body = "Received ₿ 100 ($0.10)",
-        )
-        whenever(notifyPaymentReceivedHandler.invoke(any()))
-            .thenReturn(Result.success(NotifyPaymentReceived.Result.ShowNotification(sheet, notification)))
-        whenever { notifyPaymentReceivedHandler.present(any(), any(), any()) }.thenAnswer {
-            val canPresent = it.getArgument<() -> Boolean>(1)
-            if (!canPresent()) {
-                false
-            } else {
-                it.getArgument<() -> Unit>(2).invoke()
-                true
-            }
-        }
-
         // Grant permissions for notifications
         val app = context as Application
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -185,7 +91,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `start action promotes data sync foreground service and starts node`() = test {
+    fun `start action promotes data sync foreground service`() = test {
         val service = createService()
         val result = service.onStartCommand(serviceIntent(), 0, START_ID)
         testScheduler.advanceUntilIdle()
@@ -193,95 +99,30 @@ class LightningNodeServiceTest : BaseUnitTest() {
         assertEquals(Service.START_NOT_STICKY, result)
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, service.foregroundServiceType)
         assertNotNull(Shadows.shadowOf(service).lastForegroundNotification)
-        assertNotNull(capturedHandler, "Event handler should be captured")
     }
 
     @Test
-    fun `start action only starts node once`() = test {
-        val service = createService()
-        service.onStartCommand(serviceIntent(), 0, START_ID)
-        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
-        testScheduler.advanceUntilIdle()
-
-        verifyLightningStart(count = 1)
-    }
-
-    @Test
-    fun `start action starts the node again after the stop action`() = test {
-        val service = createService()
-        service.onStartCommand(serviceIntent(), 0, START_ID)
-        testScheduler.advanceUntilIdle()
-        service.onStartCommand(serviceIntent(LightningNodeService.ACTION_STOP_SERVICE_AND_APP), 0, STOP_START_ID)
-        testScheduler.advanceUntilIdle()
-        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
-        testScheduler.advanceUntilIdle()
-
-        verifyLightningStart(count = 2)
-    }
-
-    @Test
-    @Config(sdk = [35])
-    fun `start action starts the node again after the foreground service timeout`() = test {
-        val service = createService()
-        service.onStartCommand(serviceIntent(), 0, START_ID)
-        testScheduler.advanceUntilIdle()
-        service.onTimeout(TIMEOUT_START_ID, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        testScheduler.advanceUntilIdle()
-        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
-        testScheduler.advanceUntilIdle()
-
-        verifyLightningStart(count = 2)
-    }
-
-    @Test
-    fun `start action starts the node again after its start yielded to a stop`() = test {
-        lightningRepo.stub {
-            on {
-                start(
-                    any(),
-                    anyOrNull(),
-                    any(),
-                    anyOrNull(),
-                    anyOrNull(),
-                    any(),
-                    any(),
-                    anyOrNull(),
-                )
-            } doAnswer { Result.failure(NodeStartYieldedToStopError(null)) }
-        }
-        val service = createService()
-        service.onStartCommand(serviceIntent(), 0, START_ID)
-        testScheduler.advanceUntilIdle()
-        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
-        testScheduler.advanceUntilIdle()
-
-        verifyLightningStart(count = 2)
-    }
-
-    @Test
-    fun `null intent stops service without starting node`() = test {
+    fun `null intent stops service`() = test {
         val service = createService()
         val result = service.onStartCommand(null, 0, START_ID)
 
         assertEquals(Service.START_NOT_STICKY, result)
         assertEquals(START_ID, Shadows.shadowOf(service).stopSelfId)
-        assertNull(capturedHandler)
-        verifyLightningNeverStarted()
+        assertFalse(nodeServiceFgState.isForegroundServiceRunning)
     }
 
     @Test
-    fun `unsupported action stops service without starting node`() = test {
+    fun `unsupported action stops service`() = test {
         val service = createService()
         val result = service.onStartCommand(serviceIntent("unsupported"), 0, START_ID)
 
         assertEquals(Service.START_NOT_STICKY, result)
         assertEquals(START_ID, Shadows.shadowOf(service).stopSelfId)
-        assertNull(capturedHandler)
-        verifyLightningNeverStarted()
+        assertFalse(nodeServiceFgState.isForegroundServiceRunning)
     }
 
     @Test
-    fun `foreground promotion failure stops service without starting node`() = test {
+    fun `foreground promotion failure stops service`() = test {
         val service = createService()
         val shadowService = Shadows.shadowOf(service)
         shadowService.setThrowInStartForeground(RuntimeException("blocked"))
@@ -290,22 +131,15 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         assertEquals(Service.START_NOT_STICKY, result)
         assertEquals(START_ID, shadowService.stopSelfId)
-        assertNull(capturedHandler)
-        verifyLightningNeverStarted()
+        assertFalse(nodeServiceFgState.isForegroundServiceRunning)
     }
 
     @Test
-    fun `stop action stops service before node stop completes`() = test {
-        val stopResult = CompletableDeferred<Result<Unit>>()
-        var wasRunningAtStop: Boolean? = null
-        whenever { lightningRepo.stop() }.doSuspendableAnswer {
-            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
-            stopResult.await()
-        }
-
+    fun `stop action stops the service and clears its flag`() = test {
         val service = startService()
         testScheduler.advanceUntilIdle()
         val shadowService = Shadows.shadowOf(service)
+        assertTrue(nodeServiceFgState.isForegroundServiceRunning)
 
         val result = service.onStartCommand(
             serviceIntent(LightningNodeService.ACTION_STOP_SERVICE_AND_APP),
@@ -317,24 +151,12 @@ class LightningNodeServiceTest : BaseUnitTest() {
         assertTrue(shadowService.isStoppedBySelf)
         assertTrue(shadowService.isForegroundStopped)
         assertEquals(STOP_START_ID, shadowService.stopSelfId)
-
-        stopResult.complete(Result.success(Unit))
-        testScheduler.advanceUntilIdle()
-
-        // A wallet start that still saw the service running must see this stop counted after its own reading.
-        assertEquals(false, wasRunningAtStop)
+        assertFalse(nodeServiceFgState.isForegroundServiceRunning)
     }
 
     @Test
     @Config(sdk = [35])
-    fun `foreground service timeout stops service before node stop completes`() = test {
-        val stopResult = CompletableDeferred<Result<Unit>>()
-        var wasRunningAtStop: Boolean? = null
-        whenever { lightningRepo.stop() }.doSuspendableAnswer {
-            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
-            stopResult.await()
-        }
-
+    fun `foreground service timeout stops the service and clears its flag`() = test {
         val service = startService()
         testScheduler.advanceUntilIdle()
         val shadowService = Shadows.shadowOf(service)
@@ -344,336 +166,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
         assertTrue(shadowService.isStoppedBySelf)
         assertTrue(shadowService.isForegroundStopped)
         assertEquals(TIMEOUT_START_ID, shadowService.stopSelfId)
-
-        stopResult.complete(Result.success(Unit))
-        testScheduler.advanceUntilIdle()
-
-        // A wallet start that still saw the service running must see this stop counted after its own reading.
-        assertEquals(false, wasRunningAtStop)
-    }
-
-    @Test
-    fun `payment received in background shows notification`() = test {
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        assertNotNull(capturedHandler, "Event handler should be captured")
-
-        val event = PaymentEvent.Received(
-            paymentId = "payment_id",
-            paymentHash = "test_hash",
-            amountMsat = 100000u,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val paymentNotification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == context.getString(R.string.notification__received__title)
-        }
-        assertNotNull(paymentNotification, "Payment notification should be present")
-
-        val expected = NewTransactionSheetDetails(
-            type = NewTransactionSheetType.LIGHTNING,
-            direction = NewTransactionSheetDirection.RECEIVED,
-            paymentHashOrTxId = "test_hash",
-            sats = 100L,
-        )
-        verify(cacheStore).setBackgroundReceive(expected)
-        verify(notifyPaymentReceivedHandler).present(any(), any(), any())
-    }
-
-    @Test
-    fun `payment received in foreground is left for the UI`() = test {
-        // Simulate foreground by setting App.currentActivity.value via lifecycle callback
-        val mockActivity: Activity = mock()
-        App.currentActivity?.onActivityStarted(mockActivity)
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Received(
-            paymentId = "payment_id_fg",
-            paymentHash = "test_hash_fg",
-            amountMsat = 200000u,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val paymentNotification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == context.getString(R.string.notification__received__title)
-        }
-
-        assertNull(paymentNotification, "Payment notification should NOT be present in foreground")
-
-        verify(cacheStore, never()).setBackgroundReceive(any())
-        verify(notifyPaymentReceivedHandler).invoke(any())
-        verify(notifyPaymentReceivedHandler).present(any(), any(), any())
-    }
-
-    @Test
-    fun `payment received while app foregrounds is left for the UI`() = test {
-        val mockActivity: Activity = mock()
-        whenever(notifyPaymentReceivedHandler.invoke(any())).doSuspendableAnswer {
-            App.currentActivity?.onActivityStarted(mockActivity)
-            val sheet = NewTransactionSheetDetails(
-                type = NewTransactionSheetType.LIGHTNING,
-                direction = NewTransactionSheetDirection.RECEIVED,
-                paymentHashOrTxId = "test_hash",
-                sats = 100L,
-            )
-            val notification = NotificationDetails(
-                title = context.getString(R.string.notification__received__title),
-                body = "Received ₿ 100 ($0.10)",
-            )
-            Result.success(NotifyPaymentReceived.Result.ShowNotification(sheet, notification))
-        }
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        capturedHandler?.invoke(
-            PaymentEvent.Received(
-                paymentId = "payment_id",
-                paymentHash = "test_hash",
-                amountMsat = 100000u,
-            ),
-        )
-        testScheduler.advanceUntilIdle()
-
-        val notification = Shadows.shadowOf(context.notificationManager).allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == context.getString(R.string.notification__received__title)
-        }
-        assertNull(notification)
-        verify(notifyPaymentReceivedHandler).present(any(), any(), any())
-        verify(cacheStore, never()).setBackgroundReceive(any())
-    }
-
-    @Test
-    fun `payment received while app backgrounds is presented by the service`() = test {
-        val mockActivity: Activity = mock()
-        App.currentActivity?.onActivityStarted(mockActivity)
-        whenever(notifyPaymentReceivedHandler.invoke(any())).doSuspendableAnswer {
-            App.currentActivity?.onActivityStopped(mockActivity)
-            val sheet = NewTransactionSheetDetails(
-                type = NewTransactionSheetType.LIGHTNING,
-                direction = NewTransactionSheetDirection.RECEIVED,
-                paymentHashOrTxId = "test_hash",
-                sats = 100L,
-            )
-            val notification = NotificationDetails(
-                title = context.getString(R.string.notification__received__title),
-                body = "Received ₿ 100 ($0.10)",
-            )
-            Result.success(NotifyPaymentReceived.Result.ShowNotification(sheet, notification))
-        }
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        capturedHandler?.invoke(
-            PaymentEvent.Received(
-                paymentId = "payment_id",
-                paymentHash = "test_hash",
-                amountMsat = 100000u,
-            ),
-        )
-        testScheduler.advanceUntilIdle()
-
-        val notification = Shadows.shadowOf(context.notificationManager).allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == context.getString(R.string.notification__received__title)
-        }
-        assertNotNull(notification)
-        verify(notifyPaymentReceivedHandler).present(any(), any(), any())
-        verify(cacheStore).setBackgroundReceive(any())
-    }
-
-    @Test
-    fun `notification uses content from use case result`() = test {
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Received(
-            paymentId = "payment_id",
-            paymentHash = "test_hash",
-            amountMsat = 100000u,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val paymentNotification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == context.getString(R.string.notification__received__title)
-        }
-        assertNotNull(paymentNotification, "Payment notification should be present")
-
-        val body = paymentNotification.extras?.getString(Notification.EXTRA_TEXT)
-        assertEquals($$"Received ₿ 100 ($0.10)", body)
-    }
-
-    @Test
-    fun `an onchain event of the node is left to the onchain wallet`() = test {
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        capturedHandler?.invoke(
-            LdkNodeEvent(
-                Event.OnchainTransactionConfirmed(
-                    txid = "confirmed_txid",
-                    blockHash = "block_hash",
-                    blockHeight = 100u,
-                    confirmationTime = 0uL,
-                    details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList()),
-                ),
-            ),
-        )
-        testScheduler.advanceUntilIdle()
-
-        verify(notifyPaymentReceivedHandler, never()).invoke(any())
-        verify(notifyPaymentReceivedHandler, never()).present(any(), any(), any())
-        verify(cacheStore, never()).setBackgroundReceive(any())
-    }
-
-    @Test
-    fun `pending payment success in background shows notification`() = test {
-        val sentTitle = context.getString(R.string.wallet__toast_payment_sent_title)
-        val sentBody = context.getString(R.string.wallet__toast_payment_sent_description)
-        whenever(notifyPendingPaymentResolvedHandler.invoke(any())).thenReturn(
-            Result.success(
-                NotifyPendingPaymentResolved.Result.ShowNotification(
-                    NotificationDetails(title = sentTitle, body = sentBody)
-                )
-            )
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Successful(
-            paymentId = "payment_id",
-            paymentHash = "test_hash",
-            paymentPreimage = "preimage",
-            feePaidMsat = 10uL,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == sentTitle
-        }
-        assertNotNull(notification, "Pending payment success notification should be present")
-        assertEquals(sentBody, notification.extras?.getString(Notification.EXTRA_TEXT))
-    }
-
-    @Test
-    fun `pending payment failure in background shows notification`() = test {
-        val failedTitle = context.getString(R.string.wallet__toast_payment_failed_title)
-        val failedBody = context.getString(R.string.wallet__toast_payment_failed_description)
-        whenever(notifyPendingPaymentResolvedHandler.invoke(any())).thenReturn(
-            Result.success(
-                NotifyPendingPaymentResolved.Result.ShowNotification(
-                    NotificationDetails(title = failedTitle, body = failedBody)
-                )
-            )
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Failed(
-            paymentId = "payment_id",
-            paymentHash = "test_hash",
-            reason = null,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == failedTitle
-        }
-        assertNotNull(notification, "Pending payment failure notification should be present")
-        assertEquals(failedBody, notification.extras?.getString(Notification.EXTRA_TEXT))
-    }
-
-    @Test
-    fun `pending payment success in foreground skips notification`() = test {
-        val mockActivity: Activity = mock()
-        App.currentActivity?.onActivityStarted(mockActivity)
-
-        val sentTitle = context.getString(R.string.wallet__toast_payment_sent_title)
-        whenever(notifyPendingPaymentResolvedHandler.invoke(any())).thenReturn(
-            Result.success(
-                NotifyPendingPaymentResolved.Result.ShowNotification(
-                    NotificationDetails(title = sentTitle, body = "body")
-                )
-            )
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Successful(
-            paymentId = "payment_id",
-            paymentHash = "test_hash",
-            paymentPreimage = "preimage",
-            feePaidMsat = 10uL,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == sentTitle
-        }
-        assertNull(notification, "Pending payment notification should NOT be present in foreground")
-    }
-
-    @Test
-    fun `non-pending payment skips notification`() = test {
-        whenever(notifyPendingPaymentResolvedHandler.invoke(any())).thenReturn(
-            Result.success(NotifyPendingPaymentResolved.Result.Skip)
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = PaymentEvent.Successful(
-            paymentId = "payment_id",
-            paymentHash = "non_pending_hash",
-            paymentPreimage = "preimage",
-            feePaidMsat = 10uL,
-        )
-
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-
-        val sentTitle = context.getString(R.string.wallet__toast_payment_sent_title)
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == sentTitle
-        }
-        assertNull(notification, "Non-pending payment should NOT trigger notification")
+        assertFalse(nodeServiceFgState.isForegroundServiceRunning)
     }
 
     @Test
@@ -687,10 +180,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
         )
         testScheduler.advanceUntilIdle()
 
-        inOrder(appWidgetRefreshScheduler, lightningRepo) {
+        inOrder(appWidgetRefreshScheduler) {
             verify(appWidgetRefreshScheduler).ensureScheduled(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
             verify(appWidgetRefreshScheduler).requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
-            verify(lightningRepo).stop()
         }
     }
 
@@ -710,31 +202,5 @@ class LightningNodeServiceTest : BaseUnitTest() {
         return Intent(context, LightningNodeService::class.java).apply {
             this.action = action
         }
-    }
-
-    private suspend fun verifyLightningStart(count: Int) {
-        verify(lightningRepo, times(count)).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
-    }
-
-    private suspend fun verifyLightningNeverStarted() {
-        verify(lightningRepo, never()).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
     }
 }

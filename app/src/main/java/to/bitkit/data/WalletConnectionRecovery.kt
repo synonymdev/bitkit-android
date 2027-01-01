@@ -43,7 +43,6 @@ class WalletConnectionRecovery @Inject constructor(
 
     private val stateLock = Any()
     private val operationMutex = Mutex()
-    private val startupMutex = Mutex()
     private val settingsMutex = Mutex()
     private val lifecycleMutex = Mutex()
     private var generation = 0L
@@ -95,9 +94,12 @@ class WalletConnectionRecovery @Inject constructor(
     suspend fun <T> withOperation(owner: Owner, block: suspend (Session) -> T): T =
         withAdmission(owner, operationMutex, block)
 
-    /** Startup must remain able to satisfy LDK-dependent restoration while a restore is admitted. */
+    /** Returns once no create, restore, import or wipe runs. */
+    suspend fun awaitIdentityChange() = lifecycleMutex.withLock { }
+
+    /** For the start of the wallet, which a wipe cancels and waits for. It does not wait for other operations. */
     suspend fun <T> withStartup(owner: Owner, block: suspend (Session) -> T): T =
-        withAdmission(owner, startupMutex, block)
+        withAdmission(owner, mutex = null, block)
 
     /** Historical receipt work drains with its wallet without serializing behind restoration. */
     internal suspend fun <T> withReceiptOperation(block: suspend (Session) -> T): T {
@@ -271,6 +273,8 @@ class WalletConnectionRecovery @Inject constructor(
 
         internal val receiptGeneration: Long get() = owner.generation
 
+        internal val walletIndex: Int get() = owner.walletIndex
+
         /** Final receipt writes run on Core after all suspending lookups have completed. */
         internal fun <T> commitReceiptState(block: () -> T): T = synchronized(stateLock) {
             job.ensureActive()
@@ -306,18 +310,16 @@ class WalletConnectionRecovery @Inject constructor(
             return record
         }
 
-        /** A present RGS choice with null value means the platform's absent default, not no override. */
-        suspend fun save(electrum: String? = null, rgs: RgsChoice? = null): SettingsData = settingsMutex.withLock {
-            require(electrum != null || rgs != null)
+        suspend fun save(electrum: String): SettingsData = settingsMutex.withLock {
             checkCurrent()
-            val previous = read()
+            // Fails on a record it cannot read, such as one of a later version, and leaves it
+            read()
             val record = ConnectionChoices(
                 walletIndex = owner.walletIndex,
                 binding = checkNotNull(owner.binding) { "Connection edits require a credential-bound owner" },
                 network = Env.network.name,
                 revision = UUID.randomUUID().toString(),
-                electrum = electrum ?: previous?.electrum,
-                rgs = rgs ?: previous?.rgs,
+                electrum = electrum,
             )
             // Once the durable intent starts, view cancellation cannot interrupt its settings write.
             // Wipe invalidates this owner, then drains the owning job before erasing either store.
@@ -343,24 +345,35 @@ class WalletConnectionRecovery @Inject constructor(
         }
 
         /** Required even when the optional remote SETTINGS record is missing or failed to restore. */
-        suspend fun replay(): String? = settingsMutex.withLock {
-            val record = read() ?: return@withLock null
+        suspend fun replay() = settingsMutex.withLock {
+            val record = read() ?: return@withLock
             settingsStore.update { record.applyTo(it) }
             checkCurrent()
             require(record.matches(settingsStore.data.first()))
             checkCurrent()
-            record.revision
         }
 
-        suspend fun pendingRevision(): String? = settingsMutex.withLock { read()?.revision }
-
-        suspend fun complete(startedRevision: String?) = settingsMutex.withLock {
+        /**
+         * Deletes the record once no restore can replace the settings any more. The server need not have answered: a
+         * record that stays would be written over each later choice of the user.
+         */
+        suspend fun complete() = settingsMutex.withLock {
             checkCurrent()
             if (keychain.hasPendingWalletRestore()) return@withLock
             val record = read() ?: return@withLock
-            if (record.revision != startedRevision) return@withLock
-            require(record.matches(settingsStore.data.first()))
+            if (!record.matches(settingsStore.data.first())) return@withLock
             checkCurrent()
+            keychain.delete(KEY, owner.walletIndex)
+        }
+
+        /**
+         * Deletes the record when the user chose a server elsewhere, which it would undo. On purpose it does not read
+         * first: a record this version cannot read goes too, as a later version could replay it over that choice.
+         * While a restore is owed the record stays for it, also when that cannot be read.
+         */
+        suspend fun forget() = settingsMutex.withLock {
+            checkCurrent()
+            if (keychain.hasPendingWalletRestore()) return@withLock
             keychain.delete(KEY, owner.walletIndex)
         }
     }
@@ -386,8 +399,9 @@ class WalletConnectionRecovery @Inject constructor(
         }
     }
 
+    /** Read from records of earlier versions, never written and never applied. */
     @Serializable
-    data class RgsChoice(val value: String?)
+    private data class RgsChoice(val value: String?)
 
     @Serializable
     private data class ConnectionChoices(
@@ -403,14 +417,11 @@ class WalletConnectionRecovery @Inject constructor(
         // current default, the same way settings read it.
         private val resolvedElectrum get() = electrum?.let(::replaceRetiredElectrumServer)
 
-        fun applyTo(settings: SettingsData) = settings.copy(
-            electrumServer = resolvedElectrum ?: settings.electrumServer,
-            rgsServerUrl = if (rgs != null) rgs.value else settings.rgsServerUrl,
-        )
+        fun applyTo(settings: SettingsData) =
+            settings.copy(electrumServer = resolvedElectrum ?: settings.electrumServer)
 
         fun matches(settings: SettingsData) =
-            (resolvedElectrum == null || settings.electrumServer == resolvedElectrum) &&
-                (rgs == null || settings.rgsServerUrl == rgs.value)
+            resolvedElectrum == null || settings.electrumServer == resolvedElectrum
     }
 }
 

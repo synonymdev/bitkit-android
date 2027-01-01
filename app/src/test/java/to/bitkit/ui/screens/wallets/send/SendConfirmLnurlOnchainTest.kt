@@ -112,7 +112,7 @@ class SendConfirmLnurlOnchainTest {
                 AppThemeSurface {
                     SendConfirmContent(
                         uiState = uiState,
-                        isNodeRunning = true,
+                        isReady = true,
                         isLoading = false,
                         showBiometrics = false,
                         initialShowDetails = true,

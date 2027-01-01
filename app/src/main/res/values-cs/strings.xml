@@ -92,8 +92,6 @@
     <string name="hardware__passphrase_button">Passphrase - přístupová fráze</string>
     <string name="hardware__passphrase_title">Passphrase - přístupová fráze</string>
     <string name="lightning__balance">Zůstatek</string>
-    <string name="lightning__channel_opened_msg">Nyní můžete platit komukoli, kdekoli a okamžitě.</string>
-    <string name="lightning__channel_opened_title">Disponibilní zůstatek připraven</string>
     <string name="lightning__close_error">Přenos se nezdařil</string>
     <string name="lightning__conn_button_export_logs">Exportovat protokoly</string>
     <string name="lightning__connection_closed__description">Prostředky z vašeho disponibilního zůstatku byly převedeny do úspor.</string>
@@ -580,7 +578,6 @@
     <string name="security__reset_dialog_channel_migration">Vaše Lightning kanály z předchozí aplikace Bitkit ještě nebyly úplně přesunuty do této peněženky. Jejich data zůstávají v tomto zařízení, ale resetování nyní může ztížit obnovení těchto prostředků.</string>
     <string name="security__reset_dialog_desc">Opravdu chcete resetovat svou peněženku Bitkit? Máte zálohu své fráze pro obnovení a dat peněženky?</string>
     <string name="security__reset_dialog_title">Resetovat Bitkit?</string>
-    <string name="security__reset_graph_confirm">Ano, resetovat</string>
     <string name="security__reset_pending_text">Předchozí reset peněženky nebyl dokončen. Před vytvořením nebo obnovením peněženky dokončete reset. Uchovejte obnovovací frázi a zálohu peněženky v bezpečí.</string>
     <string name="security__reset_read_error">Stav obnovy peněženky nelze načíst. Před pokračováním to zkuste znovu.</string>
     <string name="security__reset_text">Nejprve si zálohujte peněženku, abyste se vyhnuli ztrátě finančních prostředků a dat peněženky. Resetováním se přepíše vaše aktuální nastavení Bitkitu.</string>
@@ -747,7 +744,6 @@
     <string name="settings__quickpay__settings__text">Pokud je tato funkce povolena, budou naskenované faktury nižší než{amount} placeny automaticky bez nutnosti potvrzení nebo zadání kódu PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Povolení služby QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay urychluje placení automatickou úhradou naskenovaných QR kódů.</string>
-    <string name="settings__rgs__server_url">URL dresa serveru Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Číst schránku pro snadné použití</string>
     <string name="settings__security__hide_balance_on_open">Skrýt zůstatek při otevření</string>
     <string name="settings__security__pin">PIN kód</string>
@@ -1630,12 +1626,6 @@
     <string name="pubky_auth__signup_description">Vytvořte si na tomto homeserveru novou identitu Pubky. Pokračujte, jen pokud mu důvěřujete.</string>
     <string name="pubky_auth__use_ring">Použít Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit nemůže z Pubky Ring načíst klíč pro tento pubky. Pro schválení tohoto požadavku otevřete Pubky Ring.</string>
-    <string name="security__reset_graph_button">Resetovat síťový graf</string>
-    <string name="security__reset_graph_dialog_desc">Tímto vymažete uložený graf sítě Lightning, který se pak stáhne znovu od začátku. Může to opravit chyby „trasa nenalezena“. Bitkit se automaticky restartuje.</string>
-    <string name="security__reset_graph_dialog_title">Resetovat síťový graf?</string>
-    <string name="security__reset_graph_error">Síťový graf se nepodařilo resetovat. Zkuste to prosím znovu.</string>
-    <string name="security__reset_graph_success_description">Bitkit se za několik sekund restartuje a stáhne nový síťový graf.</string>
-    <string name="security__reset_graph_success_title">Síťový graf resetován</string>
     <string name="settings__addr__load_error">Peněženka se stále spouští. Zkuste to za chvíli znovu.</string>
     <string name="settings__addr_type__applying">Použití změn…</string>
     <string name="settings__addr_type__changed">Typ adresy změněn</string>
@@ -1653,7 +1643,6 @@
     <string name="settings__addr_type__settings_updated">Nastavení aktualizováno</string>
     <string name="settings__addr_type__title">Typ adresy</string>
     <string name="settings__adv__addr_type_currently_selected">Aktuálně vybráno</string>
-    <string name="settings__adv__addr_type_node_starting">Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.</string>
     <string name="settings__bg__intro_button">Povolit</string>
     <string name="settings__bg__keep_active_desc">Udržování Bitkitu aktivního vede ke spolehlivějším platbám. Android může při zapnutí této funkce zobrazovat trvalé oznámení.</string>
     <string name="settings__bg__keep_active_title">Udržovat Bitkit aktivní na pozadí</string>

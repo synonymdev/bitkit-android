@@ -197,7 +197,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
                     .copy(requestedGap = 200u, nodeIndexCurrent = true, syncedOnce = true, completeOnce = true)
-                    .copy(restored = true, nodeStarted = true, earlyAddresses = mapOf(SEGWIT.floorKey() to 4u))
+                    .copy(restored = true, earlyAddresses = mapOf(SEGWIT.floorKey() to 4u))
                     .indexed(SEGWIT),
                 "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
             )
@@ -207,6 +207,21 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(bytes))
 
         assertEquals(written, read)
+    }
+
+    @Test
+    fun `a record that says the node started counts as restored`() = test {
+        val file = """{"wallets":{"0":{"isStoreCreated":true,"requiredGap":1000,"importOwed":true,""" +
+            """"restored":true,"nodeStarted":true}}}"""
+
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(file.toByteArray()))
+
+        val record = checkNotNull(read.recordOf("0"))
+        assertEquals(
+            OnchainWalletFloors(isStoreCreated = true, requiredGap = 1_000u, importOwed = true, restored = true),
+            record,
+        )
+        assertTrue(record.indexed(SEGWIT).isEarly(SEGWIT))
     }
 
     @Test

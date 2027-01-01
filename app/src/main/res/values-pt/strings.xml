@@ -277,8 +277,6 @@
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__support">Suporte</string>
     <string name="lightning__close_error">A Transferência Falhou</string>
-    <string name="lightning__channel_opened_title">Saldo de Gastos Pronto</string>
-    <string name="lightning__channel_opened_msg">Agora é possível pagar qualquer pessoa, em qualquer lugar, instantaneamente.</string>
     <string name="lightning__order_state__payment_canceled">Pagamento cancelado</string>
     <string name="lightning__order_state__open">Conexão aberta</string>
     <string name="lightning__wait_text_top">Por favor, espere que a Bitkit se conecte à rede de pagamento (±10 segundos).</string>
@@ -550,7 +548,6 @@
     <string name="security__reset_button_backup">Fazer Backup Primeiro</string>
     <string name="security__reset_button_reset">Redefinir a Carteira</string>
     <string name="security__reset_dialog_title">Redefinir Bitkit?</string>
-    <string name="security__reset_graph_confirm">Sim, Resetar</string>
     <string name="security__reset_dialog_desc">Você tem certeza de que deseja redefinir sua Bitkit? Você tem um backup de sua frase de recuperação e dos dados da carteira?</string>
     <string name="security__reset_confirm">Sim, Redefinir</string>
     <string name="security__reset_dialog_channel_migration">Os seus canais Lightning da app Bitkit anterior ainda não terminaram de ser transferidos para esta carteira. Os respetivos dados ficam neste dispositivo, mas redefinir agora pode tornar esses fundos mais difíceis de recuperar.</string>
@@ -821,7 +818,6 @@
     <string name="settings__es__protocol">Protocolo</string>
     <string name="settings__es__button_reset">Redefinir para o Padrão</string>
     <string name="settings__es__button_connect">Conectar ao Host</string>
-    <string name="settings__rgs__server_url">URL do Servidor de Rapid-Gossip-Sync</string>
     <string name="settings__bg__customize">Personalizar nas Configurações da Bitkit no Android</string>
     <string name="settings__bg__disabled">As notificações estão desativadas porque as recusou.</string>
     <string name="settings__bg__enabled">As notificações estão ativadas. A Bitkit pode lembrá-lo de subscrições e pedidos de pagamento.</string>
@@ -1613,12 +1609,6 @@
     <string name="pubky_auth__signup_description">Crie uma nova identidade Pubky neste homeserver. Continue apenas se confiar nele.</string>
     <string name="pubky_auth__use_ring">Usar o Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">A Bitkit não consegue ler a chave deste pubky a partir do Pubky Ring. Abra o Pubky Ring para aprovar este pedido.</string>
-    <string name="security__reset_graph_button">Repor grafo da rede</string>
-    <string name="security__reset_graph_dialog_desc">Isto limpa o grafo da rede Lightning em cache para que seja transferido de novo desde o início. Pode resolver erros «route not found». A Bitkit vai reiniciar automaticamente.</string>
-    <string name="security__reset_graph_dialog_title">Repor grafo da rede?</string>
-    <string name="security__reset_graph_error">Não foi possível repor o grafo da rede. Tente novamente.</string>
-    <string name="security__reset_graph_success_description">A Bitkit vai reiniciar dentro de alguns segundos para transferir um grafo da rede novo.</string>
-    <string name="security__reset_graph_success_title">Grafo da rede reposto</string>
     <string name="settings__addr__load_error">A carteira ainda está a iniciar. Tente novamente daqui a pouco.</string>
     <string name="settings__addr_type__applying">A aplicar alterações…</string>
     <string name="settings__addr_type__changed">Tipo de endereço alterado</string>
@@ -1636,7 +1626,6 @@
     <string name="settings__addr_type__settings_updated">Definições atualizadas</string>
     <string name="settings__addr_type__title">Tipo de endereço</string>
     <string name="settings__adv__addr_type_currently_selected">Selecionado</string>
-    <string name="settings__adv__addr_type_node_starting">O nó Lightning está a iniciar. Tente novamente dentro de momentos.</string>
     <string name="settings__bg__intro_button">Ativar</string>
     <string name="settings__bg__keep_active_desc">Manter a Bitkit ativa torna os pagamentos mais fiáveis. O Android pode mostrar uma notificação persistente enquanto esta opção estiver ativada.</string>
     <string name="settings__bg__keep_active_title">Manter a Bitkit ativa em segundo plano</string>

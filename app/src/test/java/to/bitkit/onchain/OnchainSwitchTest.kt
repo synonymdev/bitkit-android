@@ -34,6 +34,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletGate
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
@@ -41,7 +42,6 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.SparkExitRepo
@@ -53,7 +53,6 @@ import to.bitkit.repositories.WalletState
 import to.bitkit.services.AppForeground
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.RNKeychain
@@ -112,9 +111,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(core.storagePath(any())).thenReturn("/no_backup/onchain/regtest/wallet0")
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
-        whenever { lightningRepo.stop() }.thenReturn(Result.success(Unit))
         whenever { lightningRepo.wipeStorage(any()) }.thenReturn(Result.success(Unit))
         whenever { coreService.wipeData() }.thenReturn(Result.success(Unit))
         whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
@@ -197,8 +194,6 @@ class OnchainSwitchTest : BaseUnitTest() {
         ask("sync") { assertTrue(starter.sync(OnchainSyncReason.PULL_TO_REFRESH).isFailure) }
         ask("requestSync") { starter.requestSync(OnchainSyncReason.PULL_TO_REFRESH) }
         ask("scanSoon") { starter.scanSoon() }
-        ask("beforeNodeStarts") { starter.beforeNodeStarts(0) }
-        ask("afterNodeStarted") { starter.afterNodeStarted() }
         ask("reconcileWithSettings") { starter.reconcileWithSettings() }
         ask("holdScan") { starter.holdScan(OnchainScanHold.RECEIVE_ADDRESS).close() }
         ask("watchAddress") { withTimeoutOrNull(1.minutes) { starter.watchAddress("address").collect {} } }
@@ -208,7 +203,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         ask("changeServer") {
             var hasFollowed = false
             starter.changeServer("tcp://new:50001") { Result.success(Unit).also { hasFollowed = true } }
-            assertTrue(hasFollowed, "the node changes without the wallet")
+            assertTrue(hasFollowed, "the server is saved without the wallet")
         }
         ask("setWiping") {
             starter.setWiping(true)
@@ -216,8 +211,6 @@ class OnchainSwitchTest : BaseUnitTest() {
         }
 
         testScheduler.advanceUntilIdle()
-        // The start of the node is noted whoever starts it: from then on its index in VSS proves nothing
-        verify(wallet).nodeStarts(0)
         verifyNoMoreInteractions(wallet)
         assertEquals(before, readiness.state.value)
         val callable = OnchainWalletStarter::class.java.declaredMethods
@@ -235,13 +228,9 @@ class OnchainSwitchTest : BaseUnitTest() {
         wallet = wallet,
         readiness = readiness,
         walletRepo = { walletRepo },
-        lightningRepo = { lightningRepo },
-        backupRepo = { backupRepo },
+        walletGate = WalletGate(keychain, ProfileRemovalStore.inMemoryForTesting()),
         connectivityRepo = mock(),
         appForeground = AppForeground(),
-        nodeServiceFgState = NodeServiceFgState(),
-        keychain = keychain,
-        profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
         settingsStore = settingsStore,
         watchOnlyAccountStore = mock(),
         watchOnlyAccountRepo = { mock() },
@@ -398,6 +387,7 @@ class OnchainSwitchTest : BaseUnitTest() {
             wakeRepo = wake,
             watchLinkRepo = { mock() },
             onchainWallet = onchainWallet,
+            ldkIndexReader = mock(),
             onchainStarter = mock(),
         )
     }

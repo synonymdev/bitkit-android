@@ -13,6 +13,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.models.BalanceState
 import to.bitkit.onchain.OnchainCreatedMark
 import to.bitkit.onchain.OnchainToldReceipt
@@ -27,13 +28,16 @@ import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The order in which the seed of a wallet is stored, and what a death on the way leaves. */
 class SaveWalletSeedUseCaseTest : BaseUnitTest() {
     private companion object {
         val SEED = Keychain.Key.BIP39_MNEMONIC.name
         val PASSPHRASE = Keychain.Key.BIP39_PASSPHRASE.name
+        val OWED = Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name
         val FRESH = AppCacheData()
         val OF_ANOTHER_WALLET = AppCacheData(
             onchainAddress = "old",
@@ -78,6 +82,11 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             check(key !in stored) { "exists" }
             stored[key] = it.getArgument(1)
         }
+        whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
+            step("upsert ${it.getArgument<String>(0)}")
+            stored[it.getArgument(0)] = it.getArgument(1)
+            Unit
+        }
         whenever { keychain.delete(any()) }.doSuspendableAnswer {
             step("delete ${it.getArgument<String>(0)}")
             stored.remove(it.getArgument<String>(0))
@@ -105,7 +114,18 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
     fun `a created wallet is stored with its seed last`() = test {
         sut.saveCreated("words", "secret")
 
-        assertEquals(listOf("stop", "mark", "cache", "delete $PASSPHRASE", "save $PASSPHRASE", "save $SEED"), steps)
+        assertEquals(
+            listOf(
+                "stop",
+                "mark",
+                "cache",
+                "delete $PASSPHRASE",
+                "save $PASSPHRASE",
+                "delete $OWED",
+                "save $SEED",
+            ),
+            steps,
+        )
         verify(createdMark).write(0, "words", "secret")
         assertEquals(mapOf(SEED to "words", PASSPHRASE to "secret"), stored)
         assertEquals(FRESH, cache)
@@ -143,6 +163,52 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
     fun `words the user entered are told from imported ones`() = test {
         sut.saveExisting("words", null, isRestored = true)
         verify(onchainWallet).wipeForSeed(0, isRestored = true)
+    }
+
+    @Test
+    fun `a restore is marked as owed right before its seed, over whatever was left there`() = test {
+        stored[OWED] = "the backup of another wallet"
+
+        sut.saveExisting("words", null, isRestored = true)
+
+        assertEquals(listOf("upsert $OWED", "save $SEED"), steps.takeLast(2))
+        assertEquals(mapOf(SEED to "words", OWED to ""), stored)
+        assertTrue(keychain.hasPendingWalletRestore())
+    }
+
+    @Test
+    fun `a restore whose marker cannot be written stores no seed`() = test {
+        dieBefore = "upsert $OWED"
+
+        assertFailsWith<Died> { sut.saveExisting("words", "secret", isRestored = true) }
+
+        assertNull(stored[SEED])
+        assertNull(stored[OWED])
+    }
+
+    @Test
+    fun `a restore that died before its seed blocks no wallet after it`() = test {
+        dieBefore = "save $SEED"
+        assertFailsWith<Died> { sut.saveExisting("words", null, isRestored = true) }
+        assertEquals(mapOf(OWED to ""), stored)
+        sut.requireNoSeed()
+
+        dieBefore = null
+        sut.saveCreated("new words", null)
+
+        assertEquals(mapOf(SEED to "new words"), stored)
+        assertFalse(keychain.hasPendingWalletRestore())
+    }
+
+    @Test
+    fun `an import from the old app neither sets nor clears the marker`() = test {
+        sut.saveExisting("words", null)
+        assertEquals(mapOf(SEED to "words"), stored)
+
+        stored.clear()
+        stored[OWED] = ""
+        sut.saveExisting("words", null)
+        assertEquals(mapOf(SEED to "words", OWED to ""), stored)
     }
 
     @Test

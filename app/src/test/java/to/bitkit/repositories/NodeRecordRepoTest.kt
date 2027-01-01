@@ -15,7 +15,6 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -133,7 +132,6 @@ class NodeRecordRepoTest : BaseUnitTest() {
         newRepo().recordChannels()
         advanceUntilIdle()
         verifyBlocking(vssBackupClientLdk, times(2)) { listMonitorNames(any()) }
-        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
     }
 
     @Test

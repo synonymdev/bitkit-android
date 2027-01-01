@@ -44,7 +44,6 @@ import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendChangedError
@@ -108,7 +107,6 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_title)).thenReturn("Changed")
         whenever(context.getString(R.string.lightning__spending_amount__error_balance__title)).thenReturn("Short")
         whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(maxSendOnchainSats = 100_000u)))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(sparkRepo.depositClaims).thenReturn(MutableStateFlow(emptyMap()))

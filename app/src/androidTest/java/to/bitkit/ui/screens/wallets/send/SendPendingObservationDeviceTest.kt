@@ -105,7 +105,6 @@ class SendPendingObservationDeviceTest {
         assertEquals(expected, original.txid)
         assertTrue(original.hasPositiveEvidence && original.localFollowupComplete)
         assertTrue(original.requestId == null && !original.isTransfer)
-        assertTrue(!lightningRepo.lightningState.value.nodeLifecycleState.isRunning())
         val binding = vssStoreIdProvider.getBackupWalletBinding(original.walletIndex)
         val wire = ActiveOnchainAttemptBackup.from(original, Env.network.name.lowercase(), binding)
         val restored = wire.restored(Env.network.name.lowercase(), binding, original.walletId, original.walletIndex)

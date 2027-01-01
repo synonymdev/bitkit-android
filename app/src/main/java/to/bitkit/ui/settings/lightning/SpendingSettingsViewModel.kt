@@ -112,7 +112,6 @@ class SpendingSettingsViewModel @Inject constructor(
 
     suspend fun refreshObservedState() {
         sparkRepo.refreshState()
-        lightningRepo.sync()
     }
 
     fun zipLogsForSharing(onReady: (Uri) -> Unit) {

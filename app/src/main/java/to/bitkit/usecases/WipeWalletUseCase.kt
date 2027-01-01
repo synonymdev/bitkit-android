@@ -25,6 +25,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.OnchainLdkIndexReader
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
@@ -87,6 +88,7 @@ class WipeWalletUseCase @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
     private val onchainWallet: OnchainWalletService,
+    private val ldkIndexReader: OnchainLdkIndexReader,
     private val onchainStarter: OnchainWalletStarter,
 ) {
     private val wipeMutex = Mutex()
@@ -129,7 +131,6 @@ class WipeWalletUseCase @Inject constructor(
                             val attemptId = pending.attemptId ?: UUID.randomUUID().toString()
                             profileRemovalStore.withAccess(attemptId, ProfileRemovalScope.WALLET_WIPE) {
                                 privatePaykitRepo.get().withProfileDeletionPaused { pause ->
-                                    requiredStep(WipeStep.STOP_NODE) { lightningRepo.stop().getOrThrow() }
                                     profileRemovalStore.begin(attemptId)
                                     // A reset stopped before its local wipe withdraws the endpoints again: only
                                     // the local wipe erases what that needs.
@@ -199,7 +200,9 @@ class WipeWalletUseCase @Inject constructor(
     ): Result<Unit> {
         // Before the activities, into which a drain that still ran would write
         requiredStep(WipeStep.ONCHAIN_WALLET) { onchainWallet.wipe(walletIndex) }
-        requiredStep(WipeStep.LDK_STORAGE) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
+        requiredStep(WipeStep.SPARK) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
+        // Before the keychain: a new wallet beside the files of ldk-node would take their indexes for its own
+        requiredStep(WipeStep.LDK_STORAGE) { ldkIndexReader.deleteLdkFiles(walletIndex) }
         pubkySwapsRouteRepo.resetForWipe()
         migrationService.clearObsoleteMigrationData()
         // The paired watch is told to unpair while the link keys exist, on a resumed wipe too, which skips the remote
@@ -287,8 +290,8 @@ class WipeIncomplete(cause: Throwable? = null) : AppError("Wallet wipe did not c
 /** The wipe steps that must succeed; [BEGIN] is establishing the durable wipe intent. */
 enum class WipeStep {
     BEGIN,
-    STOP_NODE,
     ONCHAIN_WALLET,
+    SPARK,
     LDK_STORAGE,
     KEYCHAIN,
     SETTINGS,

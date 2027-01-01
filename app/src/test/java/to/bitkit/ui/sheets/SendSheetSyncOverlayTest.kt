@@ -1,17 +1,13 @@
 package to.bitkit.ui.sheets
 
-import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
 import to.bitkit.repositories.SparkState
-import to.bitkit.viewmodels.LnurlParams
-import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.awaitsSavingsSync
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SendSheetSyncOverlayTest {
@@ -38,11 +34,10 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `a payment from savings never waits for the node`() {
-        for (hasUsableChannels in listOf(true, false)) {
-            assertFalse(waitsForNode(false, true, hasUsableChannels, sparkCanPay = false, paysFromSavings = true))
-        }
-        assertTrue(waitsForNode(false, true, hasUsableChannels = false, sparkCanPay = false))
+    fun `a lightning payment waits only until spark is ready, one from savings never`() {
+        assertTrue(waitsForSpark(isSparkReady = false))
+        assertFalse(waitsForSpark(isSparkReady = true))
+        assertFalse(waitsForSpark(isSparkReady = false, paysFromSavings = true))
     }
 
     @Test
@@ -62,51 +57,19 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `a scanned invoice a ready funded spark can pay skips the wait for a stopped node`() {
-        val sparkCanPay = sparkCanPayInvoice(SendMethod.LIGHTNING, 1_000uL, funded)
+    fun `a send goes ahead once spark is ready, and at once when it needs no spark or is submitted`() {
+        fun goes(isHardware: Boolean = false, isSubmitted: Boolean = false, paysFromSavings: Boolean = false) =
+            canSendWithoutWaiting(isSparkReady = false, isHardware, isSubmitted, paysFromSavings)
 
-        assertTrue(sparkCanPay)
-        assertFalse(waitsForNode(false, hasAnyChannels = true, hasUsableChannels = false, sparkCanPay = sparkCanPay))
-        assertFalse(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = false, sparkCanPay = sparkCanPay))
+        assertFalse(goes())
+        assertTrue(goes(isHardware = true))
+        assertTrue(goes(isSubmitted = true))
+        assertTrue(goes(paysFromSavings = true))
+        assertTrue(canSendWithoutWaiting(isSparkReady = true, isHardwareWallet = false))
     }
 
     @Test
-    fun `confirm and quick pay go ahead without the node when spark can pay`() {
-        assertTrue(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = true))
-        assertFalse(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = false))
-        assertTrue(
-            canSendWithoutWaiting(
-                isNodeRunning = false,
-                isHardwareWallet = false,
-                sparkCanPay = false,
-                isSubmitted = true,
-            )
-        )
-        assertTrue(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded))
-        assertFalse(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded.copy(isReady = false)))
-    }
-
-    @Test
-    fun `on-chain, amountless and payments spark can't cover still wait for a stopped node`() {
-        val cases = listOf(
-            sparkCanPayInvoice(SendMethod.ONCHAIN, 1_000uL, funded),
-            sparkCanPayInvoice(SendMethod.LIGHTNING, 0uL, funded),
-            sparkCanPayInvoice(SendMethod.LIGHTNING, null, funded),
-            sparkCanPayInvoice(SendMethod.LIGHTNING, 1_000uL, funded.copy(isReady = false)),
-            sparkCanPayInvoice(SendMethod.LIGHTNING, 1_000uL, funded.copy(balanceSats = 1_000uL)),
-        )
-
-        cases.forEach { sparkCanPay ->
-            assertFalse(sparkCanPay)
-            assertTrue(waitsForNode(false, hasAnyChannels = false, hasUsableChannels = false, sparkCanPay))
-        }
-        assertFalse(waitsForNode(true, hasAnyChannels = false, hasUsableChannels = false, sparkCanPay = false))
-        assertTrue(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = false, sparkCanPay = false))
-        assertFalse(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = true, sparkCanPay = false))
-    }
-
-    @Test
-    fun `recipient steps never wait for the node`() {
+    fun `recipient steps never wait for spark`() {
         // Coming Soon is Contact's fallback while Paykit is off, so it shows at once too
         listOf(
             SendRoute.Recipient,
@@ -123,69 +86,12 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `an amountless invoice spark pays uses the entered amount`() {
-        assertEquals(1_000uL, sendInvoiceSats(invoiceSats = 1_000uL, enteredSats = 5uL))
-        assertEquals(5uL, sendInvoiceSats(invoiceSats = 0uL, enteredSats = 5uL))
-        assertNull(sendInvoiceSats(invoiceSats = 0uL, enteredSats = 0uL))
-        assertNull(sendInvoiceSats(invoiceSats = null, enteredSats = 5uL))
-        assertTrue(sparkCanPayInvoice(SendMethod.LIGHTNING, sendInvoiceSats(0uL, 1_000uL), funded))
-    }
-
-    @Test
     fun `the amount entry takes what spark can send now, and the maximum shown where spark takes no amount`() {
         val lower = funded.copy(balanceSats = 40_000uL)
 
         assertEquals(lower.sendableSats, lightningAmountLimit(100_000uL, lower, sparkTakesAmount = true))
         assertEquals(funded.sendableSats, lightningAmountLimit(0uL, funded, sparkTakesAmount = true))
         assertEquals(30_000uL, lightningAmountLimit(30_000uL, funded, sparkTakesAmount = false))
-    }
-
-    @Test
-    fun `a withdrawal spark receives skips the wait for the node`() {
-        val variable = withdraw(minWithdrawable = 1_000uL, maxWithdrawable = 50_000uL)
-        val fixedSubSat = withdraw(minWithdrawable = 222_538uL, maxWithdrawable = 222_538uL)
-
-        val fixedWholeSat = withdraw(minWithdrawable = 222_000uL, maxWithdrawable = 222_000uL)
-
-        assertTrue(sparkTakesWithdraw(variable, funded, isNodeRunning = false))
-        assertTrue(sparkTakesWithdraw(fixedWholeSat, funded, isNodeRunning = false))
-        assertFalse(sparkTakesWithdraw(fixedSubSat, funded, isNodeRunning = false))
-        assertFalse(sparkTakesWithdraw(withdraw(0uL, 500uL), funded, isNodeRunning = false))
-        assertFalse(sparkTakesWithdraw(variable, funded.copy(isReady = false), isNodeRunning = false))
-        assertFalse(sparkTakesWithdraw(null, funded, isNodeRunning = false))
-        // A running node's channels may take it, so the sheet keeps its usual wait
-        assertFalse(sparkTakesWithdraw(variable, funded, isNodeRunning = true))
-    }
-
-    private fun withdraw(minWithdrawable: ULong, maxWithdrawable: ULong) = LnurlParams.LnurlWithdraw(
-        LnurlWithdrawData(
-            uri = "lnurl",
-            callback = "callback",
-            k1 = "k1",
-            defaultDescription = "desc",
-            minWithdrawable = minWithdrawable,
-            maxWithdrawable = maxWithdrawable,
-            tag = "withdraw",
-        )
-    )
-
-    private fun polls(running: Boolean, overlay: Boolean, any: Boolean, usable: Boolean, submitted: Boolean = false) =
-        pollsChannels(
-            isNodeRunning = running,
-            isPastSubmission = submitted,
-            shouldShowSyncOverlay = overlay,
-            hasAnyChannels = any,
-            hasUsableChannels = usable,
-        )
-
-    @Test
-    fun `channels are polled while they reconnect even with the overlay off`() {
-        assertTrue(polls(running = true, overlay = false, any = true, usable = false))
-        assertFalse(polls(running = true, overlay = false, any = true, usable = false, submitted = true))
-        assertTrue(polls(running = true, overlay = true, any = true, usable = false))
-        assertFalse(polls(running = true, overlay = false, any = true, usable = true))
-        assertFalse(polls(running = true, overlay = false, any = false, usable = false))
-        assertFalse(polls(running = false, overlay = true, any = true, usable = false))
     }
 
     @Test

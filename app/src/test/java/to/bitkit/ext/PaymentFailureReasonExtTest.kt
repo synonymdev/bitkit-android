@@ -9,7 +9,6 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PaymentFailureReason
-import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.services.SparkError
@@ -17,7 +16,6 @@ import to.bitkit.utils.LdkError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
-import kotlin.test.assertTrue
 
 class PaymentFailureReasonExtTest {
     private val context = mock<Context>()
@@ -110,19 +108,5 @@ class PaymentFailureReasonExtTest {
     @Test
     fun `compact failure types ignore sentence punctuation`() {
         assertNotEquals("Unknown", Exception("Payment sending failed.").toCompactFailureType())
-    }
-
-    @Test
-    fun `routing cache reset is gated to one routing failure retry attempt`() {
-        val routingFailure = SendFailureDetails(
-            message = "Route not found",
-            failureType = "routeNotFound",
-            resetRoutingCachesOnRetry = true,
-        )
-        val genericFailure = routingFailure.copy(resetRoutingCachesOnRetry = false)
-
-        assertTrue(routingFailure.shouldResetRoutingCaches(routingCacheResetAttempted = false))
-        assertFalse(routingFailure.shouldResetRoutingCaches(routingCacheResetAttempted = true))
-        assertFalse(genericFailure.shouldResetRoutingCaches(routingCacheResetAttempted = false))
     }
 }

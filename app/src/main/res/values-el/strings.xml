@@ -87,8 +87,6 @@
     <string name="hardware__passphrase_button">Κωδική φράση</string>
     <string name="hardware__passphrase_title">Κωδική φράση</string>
     <string name="lightning__balance">Υπόλοιπο</string>
-    <string name="lightning__channel_opened_msg">Μπορείς τώρα να πληρώσεις οποιονδήποτε, οπουδήποτε, άμεσα.</string>
-    <string name="lightning__channel_opened_title">Υπόλοιπο δαπανών έτοιμο</string>
     <string name="lightning__close_error">Αποτυχία μεταφοράς</string>
     <string name="lightning__conn_button_export_logs">Εξαγωγή αρχείων καταγραφής</string>
     <string name="lightning__error_logs">Αποτυχία εξαγωγής αρχείων καταγραφής</string>
@@ -560,7 +558,6 @@
     <string name="security__reset_dialog_channel_migration">Τα κανάλια Lightning σου από την προηγούμενη εφαρμογή Bitkit δεν έχουν ολοκληρώσει ακόμη τη μεταφορά τους σε αυτό το πορτοφόλι. Τα δεδομένα τους παραμένουν σε αυτή τη συσκευή, αλλά μια επαναφορά τώρα μπορεί να δυσκολέψει την ανάκτηση αυτών των κεφαλαίων.</string>
     <string name="security__reset_dialog_desc">Είσαι σίγουρος ότι θέλεις να επαναφέρεις το πορτοφόλι Bitkit; Έχεις αντίγραφο ασφαλείας της φράσης ανάκτησης και των δεδομένων του πορτοφολιού;</string>
     <string name="security__reset_dialog_title">Επαναφορά Bitkit;</string>
-    <string name="security__reset_graph_confirm">Ναι, Επαναφορά</string>
     <string name="security__reset_pending_text">Η προηγούμενη επαναφορά του πορτοφολιού δεν ολοκληρώθηκε. Ολοκλήρωσέ την πριν δημιουργήσεις ή ανακτήσεις πορτοφόλι. Φύλαξε με ασφάλεια τη φράση ανάκτησης και το αντίγραφο ασφαλείας.</string>
     <string name="security__reset_read_error">Δεν ήταν δυνατή η ανάγνωση της κατάστασης ανάκτησης του πορτοφολιού. Δοκίμασε ξανά πριν συνεχίσεις.</string>
     <string name="security__reset_text">Δημιούργησε πρώτα αντίγραφο ασφαλείας του πορτοφολιού για να αποφύγεις την απώλεια κεφαλαίων και δεδομένων πορτοφολιού. Η επαναφορά θα αντικαταστήσει την τρέχουσα ρύθμιση του Bitkit.</string>
@@ -727,7 +724,6 @@
     <string name="settings__quickpay__settings__text">Αν είναι ενεργοποιημένο, τα σαρωμένα τιμολόγια κάτω από ${amount} θα πληρώνονται αυτόματα χωρίς επιβεβαίωση ή PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Ενεργοποίηση QuickPay</string>
     <string name="settings__quickpay__sheet__description">Το QuickPay κάνει την ολοκλήρωση αγοράς πιο γρήγορη πληρώνοντας αυτόματα σαρωμένους κωδικούς QR.</string>
-    <string name="settings__rgs__server_url">URL διακομιστή Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Ανάγνωση πρόχειρου για ευκολία</string>
     <string name="settings__security__hide_balance_on_open">Απόκρυψη υπολοίπου στο άνοιγμα</string>
     <string name="settings__security__pin">Κωδικός PIN</string>
@@ -1619,12 +1615,6 @@
     <string name="pubky_auth__signup_description">Δημιούργησε μια νέα ταυτότητα Pubky σε αυτόν τον homeserver. Συνέχισε μόνο αν τον εμπιστεύεσαι.</string>
     <string name="pubky_auth__use_ring">Χρήση Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Το Bitkit δεν μπορεί να διαβάσει το κλειδί αυτού του pubky από το Pubky Ring. Άνοιξε το Pubky Ring για να εγκρίνεις αυτό το αίτημα.</string>
-    <string name="security__reset_graph_button">Επαναφορά γράφου δικτύου</string>
-    <string name="security__reset_graph_dialog_desc">Αυτό διαγράφει τον αποθηκευμένο γράφο του δικτύου Lightning, ώστε να ληφθεί ξανά από την αρχή. Μπορεί να διορθώσει σφάλματα «route not found». Το Bitkit θα επανεκκινηθεί αυτόματα.</string>
-    <string name="security__reset_graph_dialog_title">Επαναφορά γράφου δικτύου;</string>
-    <string name="security__reset_graph_error">Δεν ήταν δυνατή η επαναφορά του γράφου δικτύου. Δοκίμασε ξανά.</string>
-    <string name="security__reset_graph_success_description">Το Bitkit θα επανεκκινηθεί σε λίγα δευτερόλεπτα για να λάβει νέο γράφο δικτύου.</string>
-    <string name="security__reset_graph_success_title">Ο γράφος δικτύου επαναφέρθηκε</string>
     <string name="settings__addr__load_error">Το πορτοφόλι ξεκινά ακόμα. Δοκίμασε ξανά σε λίγο.</string>
     <string name="settings__addr_type__applying">Εφαρμογή αλλαγών…</string>
     <string name="settings__addr_type__changed">Ο τύπος διεύθυνσης άλλαξε</string>
@@ -1642,7 +1632,6 @@
     <string name="settings__addr_type__settings_updated">Οι ρυθμίσεις ενημερώθηκαν</string>
     <string name="settings__addr_type__title">Τύπος διεύθυνσης</string>
     <string name="settings__adv__addr_type_currently_selected">Τρέχουσα επιλογή</string>
-    <string name="settings__adv__addr_type_node_starting">Ο κόμβος Lightning ξεκινά. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="settings__bg__intro_button">Ενεργοποίηση</string>
     <string name="settings__bg__keep_active_desc">Η διατήρηση του Bitkit ενεργού κάνει τις πληρωμές πιο αξιόπιστες. Το Android μπορεί να εμφανίζει μόνιμη ειδοποίηση όσο είναι ενεργό.</string>
     <string name="settings__bg__keep_active_title">Διατήρηση του Bitkit ενεργού στο παρασκήνιο</string>

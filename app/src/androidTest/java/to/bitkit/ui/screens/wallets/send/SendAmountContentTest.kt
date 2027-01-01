@@ -12,7 +12,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.viewmodels.SendFundingOption
 import to.bitkit.viewmodels.SendFundingSource
@@ -42,13 +41,11 @@ class SendAmountContentTest {
         ),
     )
 
-    private val nodeLifecycleState = NodeLifecycleState.Running
-
     @Test
     fun whenScreenLoaded_shouldShowAllComponents() {
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState,
                 amountInputViewModel = previewAmountInputViewModel(),
             )
@@ -63,10 +60,10 @@ class SendAmountContentTest {
     }
 
     @Test
-    fun whenNodeNotRunning_shouldShowSyncView() {
+    fun whenNotReady_shouldShowSyncView() {
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Initializing,
+                isReady = false,
                 uiState = uiState,
                 amountInputViewModel = previewAmountInputViewModel(),
             )
@@ -86,7 +83,7 @@ class SendAmountContentTest {
         var selectedSource: SendFundingSource? = null
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState,
                 amountInputViewModel = previewAmountInputViewModel(),
                 onClickPayMethod = { selectedSource = it }
@@ -113,7 +110,7 @@ class SendAmountContentTest {
         var eventTriggered = false
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState.copy(isAmountInputValid = true),
                 amountInputViewModel = previewAmountInputViewModel(),
                 onContinue = { eventTriggered = true }
@@ -130,7 +127,7 @@ class SendAmountContentTest {
     fun whenAmountInvalid_continueButtonShouldBeDisabled() {
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState.copy(amount = 0u, isAmountInputValid = false),
                 amountInputViewModel = previewAmountInputViewModel(),
             )
@@ -143,7 +140,7 @@ class SendAmountContentTest {
     fun whenFundingSourceLoading_sourceIgnoresClicksAndContinueIsDisabled() {
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState.copy(isFundingSourceLoading = true),
                 amountInputViewModel = previewAmountInputViewModel(),
             )
@@ -158,7 +155,7 @@ class SendAmountContentTest {
         var eventTriggered = false
         composeTestRule.setContent {
             SendAmountContent(
-                nodeLifecycleState = nodeLifecycleState,
+                isReady = true,
                 uiState = uiState.copy(isLoading = true),
                 amountInputViewModel = previewAmountInputViewModel(),
                 onClickPayMethod = { eventTriggered = true },

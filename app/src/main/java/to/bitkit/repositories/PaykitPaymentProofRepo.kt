@@ -1218,8 +1218,6 @@ class PaykitPaymentProofRepo @Inject constructor(
             is SparkError.SendRefused,
             is ServiceError.PaymentStoppedAtSubmission,
             is PaymentAbortedBeforeSend,
-            is NodeNotRunningError,
-            is NodeRunTimeoutError,
             is ServiceError.NodeNotSetup,
             is ServiceError.NodeNotStarted,
             is ServiceError.PaymentDeadlineExpired,

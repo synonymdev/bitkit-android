@@ -1,5 +1,6 @@
 package to.bitkit.test
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -13,6 +14,7 @@ fun readyOnchainReadiness() = OnchainReadiness().apply { update { OnchainReadine
 
 /** A starter whose wallet is open and whose syncs succeed. */
 fun idleOnchainStarter(): OnchainWalletStarter = mock {
+    on { rounds } doReturn MutableSharedFlow()
     onBlocking { sync(any()) } doReturn Result.success(Unit)
     onBlocking { isHistoryComplete() } doReturn true
     onBlocking { changeServer(any(), any()) } doSuspendableAnswer {

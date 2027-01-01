@@ -291,8 +291,6 @@
     <string name="lightning__no_funds__title">Pas de fonds disponibles</string>
     <string name="lightning__support">Support</string>
     <string name="lightning__close_error">Échec de transfer </string>
-    <string name="lightning__channel_opened_title">Solde Dépenses</string>
-    <string name="lightning__channel_opened_msg">Vous pouvez désormais payer n\'importe qui, n\'importe où, instantanément.</string>
     <string name="lightning__order_state__payment_canceled">Paiement annulé</string>
     <string name="lightning__order_state__open">Connexion ouverte</string>
     <string name="lightning__wait_text_top">Veuillez attendre que Bitkit se connecte au réseau de paiement (±10 secondes).</string>
@@ -569,7 +567,6 @@
     <string name="security__reset_button_backup">Sauvegarder</string>
     <string name="security__reset_button_reset">Réinitialiser</string>
     <string name="security__reset_dialog_title">Réinitialiser Bitkit ?</string>
-    <string name="security__reset_graph_confirm">Oui, Réinitialiser</string>
     <string name="security__reset_dialog_desc">Êtes-vous sûr de vouloir réinitialiser votre portefeuille Bitkit ? Avez-vous une sauvegarde de votre phrase de récupération et des données de votre portefeuille ?</string>
     <string name="security__reset_confirm">Oui, Réinitialiser</string>
     <string name="security__reset_dialog_channel_migration">Vos canaux Lightning de l\'ancienne application Bitkit n\'ont pas encore fini d\'être transférés vers ce portefeuille. Leurs données restent sur cet appareil, mais une réinitialisation maintenant pourrait rendre ces fonds plus difficiles à récupérer.</string>
@@ -859,7 +856,6 @@
     <string name="settings__es__protocol">Protocole</string>
     <string name="settings__es__button_reset">Réinitialisation des valeurs par défaut</string>
     <string name="settings__es__button_connect">Connexion à un hôte</string>
-    <string name="settings__rgs__server_url">URL du serveur Rapid-Gossip-Sync</string>
     <string name="usdt__address">Adresse du destinataire</string>
     <string name="usdt__amount">Montant</string>
     <string name="usdt__bridge_attention">Le pont requiert une action</string>
@@ -1625,12 +1621,6 @@
     <string name="pubky_auth__signup_description">Créez une nouvelle identité Pubky sur ce serveur domestique. Ne continuez que si vous lui faites confiance.</string>
     <string name="pubky_auth__use_ring">Utiliser Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit ne peut pas lire la clé de ce pubky depuis Pubky Ring. Ouvrez Pubky Ring pour approuver cette demande.</string>
-    <string name="security__reset_graph_button">Réinitialiser le graphe réseau</string>
-    <string name="security__reset_graph_dialog_desc">Cela efface le graphe du réseau Lightning en cache afin qu\'il soit entièrement retéléchargé. Cela peut corriger les erreurs « route not found ». Bitkit redémarrera automatiquement.</string>
-    <string name="security__reset_graph_dialog_title">Réinitialiser le graphe réseau ?</string>
-    <string name="security__reset_graph_error">Impossible de réinitialiser le graphe réseau. Veuillez réessayer.</string>
-    <string name="security__reset_graph_success_description">Bitkit va redémarrer dans quelques secondes pour télécharger un nouveau graphe réseau.</string>
-    <string name="security__reset_graph_success_title">Graphe réseau réinitialisé</string>
     <string name="settings__addr__load_error">Le portefeuille est encore en cours de démarrage. Réessayez dans un instant.</string>
     <string name="settings__addr_type__applying">Application des modifications…</string>
     <string name="settings__addr_type__changed">Type d\'adresse modifié</string>
@@ -1648,7 +1638,6 @@
     <string name="settings__addr_type__settings_updated">Paramètres mis à jour</string>
     <string name="settings__addr_type__title">Type d\'adresse</string>
     <string name="settings__adv__addr_type_currently_selected">Actuellement sélectionné</string>
-    <string name="settings__adv__addr_type_node_starting">Le nœud Lightning démarre. Veuillez réessayer dans un instant.</string>
     <string name="settings__bg__intro_button">Activer</string>
     <string name="settings__bg__keep_active_desc">Garder Bitkit actif rend les paiements plus fiables. Android peut afficher une notification permanente tant que cette option est activée.</string>
     <string name="settings__bg__keep_active_title">Garder Bitkit actif en arrière-plan</string>

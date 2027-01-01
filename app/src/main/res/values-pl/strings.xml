@@ -287,8 +287,6 @@
     <string name="lightning__no_funds__title">Brak dostępnych środków</string>
     <string name="lightning__support">Wsparcie</string>
     <string name="lightning__close_error">Transfer nie powiódł się</string>
-    <string name="lightning__channel_opened_title">Saldo wydatków gotowe</string>
-    <string name="lightning__channel_opened_msg">Teraz możesz zapłacić każdemu, gdziekolwiek, natychmiast.</string>
     <string name="lightning__order_state__payment_canceled">Płatność anulowana</string>
     <string name="lightning__order_state__open">Połączenie otwarte</string>
     <string name="lightning__setting_up_button">Kontunuuj korzystanie z Bitkit\'a</string>
@@ -572,7 +570,6 @@
     <string name="security__reset_button_backup">Wykonaj kopię zapasową.</string>
     <string name="security__reset_button_reset">Zresetuj portfel</string>
     <string name="security__reset_dialog_title">Zresetować Bitkit?</string>
-    <string name="security__reset_graph_confirm">Tak, zresetuj</string>
     <string name="security__reset_dialog_desc">Czy na pewno chcesz zresetować swój portfel Bitkit? Czy masz kopię zapasową swojej frazy odzyskiwania i danych portfela?</string>
     <string name="security__reset_confirm">Tak, zresetuj</string>
     <string name="security__reset_dialog_channel_migration">Twoje kanały Lightning z poprzedniej aplikacji Bitkit nie zostały jeszcze w pełni przeniesione do tego portfela. Ich dane pozostają na tym urządzeniu, ale zresetowanie teraz może utrudnić odzyskanie tych środków.</string>
@@ -861,7 +858,6 @@
     <string name="settings__es__protocol">Protokół</string>
     <string name="settings__es__button_reset">Przywróć domyślne</string>
     <string name="settings__es__button_connect">Połącz</string>
-    <string name="settings__rgs__server_url">URL serwera Rapid-Gossip-Sync</string>
     <string name="usdt__address">Adres odbiorcy</string>
     <string name="usdt__amount">Kwota</string>
     <string name="usdt__bridge_attention">Most wymaga uwagi</string>
@@ -1628,12 +1624,6 @@
     <string name="pubky_auth__signup_description">Utwórz nową tożsamość Pubky na tym serwerze domowym. Kontynuuj tylko, jeśli mu ufasz.</string>
     <string name="pubky_auth__use_ring">Użyj Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit nie może odczytać klucza tego pubky z Pubky Ring. Otwórz Pubky Ring, aby zatwierdzić to żądanie.</string>
-    <string name="security__reset_graph_button">Zresetuj graf sieci</string>
-    <string name="security__reset_graph_dialog_desc">Spowoduje to wyczyszczenie zapisanego grafu sieci Lightning, aby został pobrany od nowa. Może to naprawić błędy „route not found”. Bitkit uruchomi się ponownie automatycznie.</string>
-    <string name="security__reset_graph_dialog_title">Zresetować graf sieci?</string>
-    <string name="security__reset_graph_error">Nie udało się zresetować grafu sieci. Spróbuj ponownie.</string>
-    <string name="security__reset_graph_success_description">Bitkit uruchomi się ponownie za kilka sekund, aby pobrać nowy graf sieci.</string>
-    <string name="security__reset_graph_success_title">Graf sieci zresetowany</string>
     <string name="settings__addr__load_error">Portfel wciąż się uruchamia. Spróbuj ponownie za chwilę.</string>
     <string name="settings__addr_type__applying">Stosowanie zmian…</string>
     <string name="settings__addr_type__changed">Zmieniono typ adresu</string>
@@ -1651,7 +1641,6 @@
     <string name="settings__addr_type__settings_updated">Ustawienia zaktualizowane</string>
     <string name="settings__addr_type__title">Typ adresu</string>
     <string name="settings__adv__addr_type_currently_selected">Obecnie wybrany</string>
-    <string name="settings__adv__addr_type_node_starting">Węzeł Lightning się uruchamia. Spróbuj ponownie za chwilę.</string>
     <string name="settings__bg__intro_button">Włącz</string>
     <string name="settings__bg__keep_active_desc">Utrzymywanie aktywności Bitkit zapewnia bardziej niezawodne płatności. Gdy ta opcja jest włączona, Android może wyświetlać stałe powiadomienie.</string>
     <string name="settings__bg__keep_active_title">Utrzymuj Bitkit aktywny w tle</string>

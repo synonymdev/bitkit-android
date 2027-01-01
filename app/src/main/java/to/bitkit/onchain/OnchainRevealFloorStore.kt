@@ -148,8 +148,6 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * it.
  * @property restored The words of this wallet were used before they came here: the user entered them, or they were
  * imported from the React Native app. A lost store ends it.
- * @property nodeStarted ldk-node started here since the wallet was [restored]. Until it does, an index in VSS is one
- * that ldk-node stored elsewhere: afterwards it can be one this phone's node wrote over an empty store.
  * @property restoredTip The chain tip after the first sync of a [restored] wallet, see [historyUpTo]. A lost store ends
  * it.
  * @property syncedOnce One sync of the store succeeded, or the wallet owed nothing when it opened. A lost store ends
@@ -158,7 +156,7 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * began with every index of ldk-node revealed succeeded, or the last scan the loaded accounts owed did. Sends wait for
  * it. An account that is added later does not take it back; a lost store does.
  * @property indexed The accounts whose floor is the last index ldk-node handed out: any on a wallet with
- * [nodeIndexCurrent], and the main ones of a [restored] wallet whose index was read before [nodeStarted]. They hand
+ * [nodeIndexCurrent], and the main ones of a [restored] wallet whose index was read. They hand
  * out the next one before their scan, see [mayHandOut]. A lost store ends it.
  * @property earlyAddresses How many addresses each account handed out before its scan. It limits those of a restored
  * wallet only, see [mayHandOut]. A lost store ends it.
@@ -197,7 +195,6 @@ data class OnchainWalletFloors(
     val unlistedHidden: Boolean = false,
     val nodeIndexCurrent: Boolean = false,
     val restored: Boolean = false,
-    val nodeStarted: Boolean = false,
     val restoredTip: UInt? = null,
     val syncedOnce: Boolean = false,
     val completeOnce: Boolean = false,
@@ -231,7 +228,6 @@ data class OnchainWalletFloors(
         unlistedHidden = false,
         nodeIndexCurrent = false,
         restored = false,
-        nodeStarted = false,
         restoredTip = null,
         syncedOnce = false,
         completeOnce = false,
@@ -420,7 +416,7 @@ data class OnchainWalletFloors(
      * out. A watch-only account of a restored wallet waits for its scan: a raise of its floor owes no sync.
      */
     fun indexed(account: OnchainAccount): OnchainWalletFloors =
-        if (nodeIndexCurrent || (restored && !nodeStarted && account.accountIndex == 0u)) {
+        if (nodeIndexCurrent || (restored && account.accountIndex == 0u)) {
             copy(indexed = indexed + account.floorKey())
         } else {
             this
@@ -451,9 +447,6 @@ data class OnchainWalletFloors(
             historyUpTo = historyUpTo(),
             isScanOwed = scanEventsUnread || isRestoreScanOwed(loaded),
         )
-
-    /** An index that is read from here on says nothing about what a restored wallet handed out before. */
-    fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this
 
     /** Whether [account] hands out addresses before its scan on a restored wallet, as far as it may. */
     fun isEarly(account: OnchainAccount): Boolean =

@@ -36,10 +36,8 @@ import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
-import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
@@ -53,12 +51,9 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.repositories.NodeStopWork
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.utils.AppError
 import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
-import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,7 +90,6 @@ class LightningServiceTest : BaseUnitTest() {
     private lateinit var sut: LightningService
     private var isAppInBackground = false
     private var exitCount = 0
-    private var stopWorkCancelCount = 0
 
     @Before
     fun setUp() {
@@ -141,7 +135,6 @@ class LightningServiceTest : BaseUnitTest() {
             ldkQueue = ldkDispatcher,
             isAppInBackground = isAppInBackground,
             exitProcess = { exitCount++ },
-            cancelNodeStopWork = { stopWorkCancelCount++ },
         ).also { it.node = node }
 
     @Test
@@ -177,54 +170,6 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `legacy routing data marker is kept per wallet storage and removed by a wipe`() = test {
-        Env.initAppStoragePath(tempFolder.root.absolutePath)
-        sut.node = null
-        assertFalse(sut.isLegacyRoutingDataCleared(0))
-
-        sut.markLegacyRoutingDataCleared(0)
-        sut.markLegacyRoutingDataCleared(0)
-
-        assertTrue(sut.isLegacyRoutingDataCleared(0))
-        assertFalse(sut.isLegacyRoutingDataCleared(1))
-        assertTrue(File(Env.ldkStoragePath(0), "legacy_routing_data_cleared").isFile)
-
-        sut.wipeStorage(0)
-
-        assertFalse(sut.isLegacyRoutingDataCleared(0))
-    }
-
-    @Test
-    fun `legacy routing data attempts are counted per wallet storage and reset by a wipe`() = test {
-        Env.initAppStoragePath(tempFolder.root.absolutePath)
-        sut.node = null
-
-        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
-        assertEquals(2, sut.recordLegacyRoutingDataAttempt(0))
-        assertEquals(1, sut.recordLegacyRoutingDataAttempt(1))
-        assertEquals(3, sut.recordLegacyRoutingDataAttempt(0))
-
-        sut.wipeStorage(0)
-
-        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
-    }
-
-    @Test
-    fun `start publishes the node's electrum only once the node runs`() = test {
-        sut.chainElectrumUrl = "tcp://10.0.2.2:60001"
-        doThrow(NodeException.PersistenceFailed("failed")).doNothing().whenever(node).start()
-
-        assertFailsWith<AppError> { sut.start() }
-        assertNull(Env.activeElectrumServerUrl.value)
-
-        sut.start()
-        assertEquals("tcp://10.0.2.2:60001", Env.activeElectrumServerUrl.value)
-
-        sut.stop()
-        assertNull(Env.activeElectrumServerUrl.value)
-    }
-
-    @Test
     fun `stop destroys the node handle and clears it`() = test {
         sut.stop()
 
@@ -254,7 +199,6 @@ class LightningServiceTest : BaseUnitTest() {
         verify(node).stop()
         verify(node, never()).destroy()
         assertEquals(1, exitCount)
-        assertEquals(1, stopWorkCancelCount)
         assertNull(sut.node)
     }
 
@@ -618,13 +562,12 @@ class LightningServiceTest : BaseUnitTest() {
         val io = newSingleThreadDispatcher("test-gate-io")
         val bg = newSingleThreadDispatcher("test-gate-bg")
         val gated = LightningService(
-            bg,
-            io,
-            keychain,
-            vssStoreIdProvider,
-            settingsStore,
-            loggerLdk,
-            mock<NodeStopWork>(),
+            bgDispatcher = bg,
+            ioDispatcher = io,
+            keychain = keychain,
+            vssStoreIdProvider = vssStoreIdProvider,
+            settingsStore = settingsStore,
+            loggerLdk = loggerLdk,
         )
         gated.node = node
         val destroyGate = CountDownLatch(1)
@@ -642,47 +585,6 @@ class LightningServiceTest : BaseUnitTest() {
         }
     }
 
-    // Regression: destructive storage work must wait for the previous node's release (free_node) so
-    // native lifetimes never overlap. Also pins (d): stop() returns within its bound despite the wedge.
-    @Test
-    fun `resetNetworkGraph waits for the previous node release to finish`() = runGateTest {
-        withTimeout(STOP_BOUND_MS) { gated.stop() } // stop returns within its bound though destroy() is wedged
-
-        val resetDone = CompletableDeferred<Unit>()
-        launch(Dispatchers.Default) {
-            gated.resetNetworkGraph(walletIndex = 0)
-            resetDone.complete(Unit)
-        }
-
-        delay(RELEASE_GATE_PROBE_MS)
-        assertFalse(resetDone.isCompleted) // gate holds while the release is still draining
-        assertFalse(destroyed.get())
-
-        destroyGate.countDown()
-        resetDone.await()
-        assertTrue(destroyed.get()) // release finished before resetNetworkGraph proceeded
-    }
-
-    // Regression (b): wipeStorage deletes storage and must wait for the release just like the rebuild.
-    @Test
-    fun `wipeStorage waits for the previous node release to finish`() = runGateTest {
-        withTimeout(STOP_BOUND_MS) { gated.stop() }
-
-        val wipeDone = CompletableDeferred<Unit>()
-        launch(Dispatchers.Default) {
-            gated.wipeStorage(walletIndex = 0)
-            wipeDone.complete(Unit)
-        }
-
-        delay(RELEASE_GATE_PROBE_MS)
-        assertFalse(wipeDone.isCompleted)
-        assertFalse(destroyed.get())
-
-        destroyGate.countDown()
-        wipeDone.await()
-        assertTrue(destroyed.get())
-    }
-
     // Regression (a): the rebuild path (setup) must wait for the release before building a new node.
     @Test
     fun `setup waits for the previous node release before rebuilding`() = runGateTest {
@@ -698,30 +600,6 @@ class LightningServiceTest : BaseUnitTest() {
 
         destroyGate.countDown()
         setupDone.await() // proceeds once released (build then fails on the mocked deps, which is fine)
-    }
-
-    @Test
-    fun `wipeStorage reports a refused local delete and succeeds after access is restored`() = runGateTest {
-        gated.node = null
-        val directory = File(Env.ldkStoragePath(0)).apply { mkdirs() }
-        val sentinel = File(directory, "retained-node-state").apply { writeText("test-data") }
-        assertTrue(directory.setWritable(false, false))
-        try {
-            assertFailsWith<AppError> { gated.wipeStorage(0) }
-            assertTrue(sentinel.exists())
-        } finally {
-            assertTrue(directory.setWritable(true, true))
-        }
-        gated.wipeStorage(0)
-        assertFalse(directory.exists())
-    }
-
-    // Regression (c): with no pending release the gate must add no latency.
-    @Test
-    fun `wipeStorage proceeds immediately when no release is pending`() = runGateTest {
-        gated.node = null // no stop() has run, so releaseJob is null
-
-        withTimeout(RELEASE_GATE_PROBE_MS) { gated.wipeStorage(walletIndex = 0) } // completes without waiting
     }
 
     // Regression: a stuck free_node must not block rebuilds forever; the gate throws once bounded out.

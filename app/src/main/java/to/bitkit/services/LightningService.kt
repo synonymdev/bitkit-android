@@ -4,7 +4,6 @@ import android.os.Process
 import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -60,7 +59,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Network
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
-import to.bitkit.repositories.NodeStopWork
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.LdkLogWriter
@@ -68,14 +66,12 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.jsonLogOf
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.io.path.Path
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -144,7 +140,6 @@ class LightningService internal constructor(
     private val ldkQueue: CoroutineContext,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
-    private val cancelNodeStopWork: () -> Unit = {},
 ) : BaseCoroutineScope(bgDispatcher, TAG) {
 
     companion object {
@@ -194,7 +189,6 @@ class LightningService internal constructor(
         vssStoreIdProvider: VssStoreIdProvider,
         settingsStore: SettingsStore,
         loggerLdk: LoggerLdk,
-        nodeStopWork: NodeStopWork,
     ) : this(
         bgDispatcher = bgDispatcher,
         ioDispatcher = ioDispatcher,
@@ -203,7 +197,6 @@ class LightningService internal constructor(
         settingsStore = settingsStore,
         loggerLdk = loggerLdk,
         ldkQueue = ServiceQueue.LDK.queueContext,
-        cancelNodeStopWork = nodeStopWork::cancel,
     )
 
     @Volatile
@@ -232,11 +225,6 @@ class LightningService internal constructor(
 
     @VisibleForTesting
     internal val isStopping: Boolean get() = stoppingNode != null
-
-    // The Electrum server the node being built syncs from; published to Env once that node starts.
-    @Volatile
-    @VisibleForTesting
-    internal var chainElectrumUrl: String? = null
 
     // Release of the previous node's rust handle (free_node). Rebuild and destructive storage work
     // wait on this so a new node never touches storage the old one is still draining.
@@ -378,7 +366,6 @@ class LightningService internal constructor(
     private suspend fun Builder.configureChainSource(customServerUrl: String? = null) {
         Env.regtestEsploraUrl?.let { esploraUrl ->
             Logger.info("Using onchain source Esplora url: '$esploraUrl'", context = TAG)
-            chainElectrumUrl = null
             setChainSourceEsplora(
                 serverUrl = esploraUrl,
                 config = EsploraSyncConfig(
@@ -394,7 +381,6 @@ class LightningService internal constructor(
         }
         val serverUrl = customServerUrl ?: settingsStore.data.first().electrumServer
         Logger.info("Using onchain source Electrum Sever url: $serverUrl", context = TAG)
-        chainElectrumUrl = serverUrl
         setChainSourceElectrum(
             serverUrl = serverUrl,
             config = ElectrumSyncConfig(
@@ -419,8 +405,6 @@ class LightningService internal constructor(
         ServiceQueue.LDK.background(ldkQueue) {
             try {
                 node.start()
-                // Published before the queue returns, so a start whose caller was cancelled still shows it.
-                Env.activeElectrumServerUrl.update { chainElectrumUrl }
             } catch (e: NodeException) {
                 throw LdkError(e)
             } finally {
@@ -454,7 +438,6 @@ class LightningService internal constructor(
     // let the GC free it later on the finalizer thread, racing the next node. This covers the whole
     // body, including the listener join, so cancellation during listener cleanup cannot skip it.
     suspend fun stop() = withContext(NonCancellable) {
-        Env.activeElectrumServerUrl.update { null }
         shouldListenForEvents = false
         // A stop requested from inside an event handler runs on the listener job itself; joining it
         // here would deadlock, so let the loop exit on shouldListenForEvents instead.
@@ -499,7 +482,6 @@ class LightningService internal constructor(
     private suspend fun exitBeforeDetachedWorkOverlaps(): Boolean {
         Logger.warn("Exiting process: node stop left ldk_node tasks detached while in background", context = TAG)
         // Cancelled before the wait, so WorkManager does not run the killed job again and start the app for it.
-        cancelNodeStopWork()
         delay(EXIT_LOG_FLUSH_DELAY)
         if (!isAppInBackground()) {
             Logger.warn("Cancelled process exit: app returned to foreground", context = TAG)
@@ -549,61 +531,6 @@ class LightningService internal constructor(
                 Logger.error("Previous node release did not finish within $timeout", context = TAG)
                 throw ServiceError.NodeReleaseTimeout()
             }
-    }
-
-    suspend fun wipeStorage(walletIndex: Int) {
-        if (node != null) throw ServiceError.NodeStillRunning()
-        awaitNodeRelease()
-        Logger.warn("Wiping LDK storage…", context = TAG)
-        if (!Path(Env.ldkStoragePath(walletIndex)).toFile().deleteRecursively()) {
-            throw WalletStorageDeleteError()
-        }
-        Logger.info("LDK storage wiped", context = TAG)
-    }
-
-    suspend fun resetNetworkGraph(walletIndex: Int) {
-        if (node != null) throw ServiceError.NodeStillRunning()
-        awaitNodeRelease()
-        Logger.warn("Resetting network graph cache…", context = TAG)
-        val graphFile = networkGraphCacheFile(walletIndex)
-        if (graphFile.exists()) {
-            if (!graphFile.delete()) throw NetworkGraphCacheDeleteError()
-            Logger.info("Network graph cache deleted", context = TAG)
-        } else {
-            Logger.info("No network graph cache found", context = TAG)
-        }
-    }
-
-    fun networkGraphCacheModificationDate(walletIndex: Int): Long? {
-        val graphFile = networkGraphCacheFile(walletIndex)
-        return graphFile.takeIf { it.exists() }?.lastModified()
-    }
-
-    private fun networkGraphCacheFile(walletIndex: Int): File {
-        return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("network_graph_cache")
-    }
-
-    /** Whether the routing data earlier versions stored was already deleted for the wallet in this storage. */
-    fun isLegacyRoutingDataCleared(walletIndex: Int): Boolean = legacyRoutingDataClearedMarker(walletIndex).exists()
-
-    /** Holds no data: without it the deletion is simply repeated. Wiping the storage removes it with the wallet. */
-    fun markLegacyRoutingDataCleared(walletIndex: Int) {
-        val marker = legacyRoutingDataClearedMarker(walletIndex)
-        marker.parentFile?.mkdirs()
-        marker.createNewFile()
-    }
-
-    /** Counts a cleanup attempt that failed or timed out and returns the count. A wipe removes it with the storage. */
-    fun recordLegacyRoutingDataAttempt(walletIndex: Int): Int {
-        val file = Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_attempts")
-        val attempts = (runCatching { file.readText().trim().toInt() }.getOrDefault(0)) + 1
-        file.parentFile?.mkdirs()
-        file.writeText(attempts.toString())
-        return attempts
-    }
-
-    private fun legacyRoutingDataClearedMarker(walletIndex: Int): File {
-        return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_cleared")
     }
 
     fun aresRequiredPeersInNetworkGraph(): Boolean {
@@ -657,13 +584,6 @@ class LightningService internal constructor(
             runSuspendCatching { call() }.getOrElse { throw AppError(it) }
         }
     }
-
-    /** Runs [block] on the LDK queue once any wallet sync in progress has ended, for calls using the wallet state. */
-    private suspend fun <T> onLdkQueueAfterWalletSync(node: Node, block: suspend CoroutineScope.() -> T): T =
-        offLdkQueueLock.withLock {
-            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
-            ServiceQueue.LDK.background(ldkQueue, block)
-        }
 
     // region peers
     /**
@@ -823,31 +743,6 @@ class LightningService internal constructor(
     }
     // endregion
 
-    suspend fun setPrimaryAddressType(addressType: AddressType) = onLdkQueueAfterWalletSync(
-        node ?: throw ServiceError.NodeNotSetup(),
-    ) {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
-        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-        n.setPrimaryAddressTypeWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
-    }
-
-    suspend fun addAddressTypeToMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
-        node ?: throw ServiceError.NodeNotSetup(),
-    ) {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
-        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-        n.addAddressTypeToMonitorWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
-    }
-
-    suspend fun removeAddressTypeFromMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
-        node ?: throw ServiceError.NodeNotSetup(),
-    ) {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        n.removeAddressTypeFromMonitor(addressType.toLdkAddressType())
-    }
-
     private fun AddressType.toLdkAddressType(): LdkAddressType = when (this) {
         AddressType.P2PKH -> LdkAddressType.LEGACY
         AddressType.P2SH -> LdkAddressType.NESTED_SEGWIT
@@ -897,10 +792,6 @@ data class NetworkGraphInfo(
     val channelCount: Int,
     val latestRgsSyncTimestamp: ULong?,
 )
-
-class NetworkGraphCacheDeleteError : AppError("Failed to delete network graph cache")
-
-class WalletStorageDeleteError : AppError("Failed to delete wallet node storage")
 
 private fun isProcessInBackground(): Boolean = App.currentActivity?.hasStartedActivity != true
 

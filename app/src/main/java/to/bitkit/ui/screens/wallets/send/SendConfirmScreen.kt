@@ -144,7 +144,7 @@ internal suspend fun SavedStateHandle.collectConfirmResets(onReset: () -> Unit) 
 fun SendConfirmScreen(
     savedStateHandle: SavedStateHandle,
     uiState: SendUiState,
-    isNodeRunning: Boolean,
+    isReady: Boolean,
     canAutoStart: Boolean,
     canGoBack: Boolean,
     onBack: () -> Unit,
@@ -232,8 +232,8 @@ fun SendConfirmScreen(
     }
     BackHandler(enabled = isLocked) {}
 
-    // Without the node, or for another send, the swipe is replaced before its animation ends, so it never confirms
-    LaunchedEffect(isNodeRunning, uiState.session) {
+    // Without Spark, or for another send, the swipe is replaced before its animation ends, so it never confirms
+    LaunchedEffect(isReady, uiState.session) {
         isSwipeReleased = false
     }
 
@@ -245,7 +245,7 @@ fun SendConfirmScreen(
 
     SendConfirmContent(
         uiState = uiState,
-        isNodeRunning = isNodeRunning,
+        isReady = isReady,
         isLoading = isBusy,
         showBiometrics = showBiometrics,
         canGoBack = canGoBack,
@@ -324,7 +324,7 @@ internal fun AutoPayOverlay(
 @Composable
 internal fun SendConfirmContent(
     uiState: SendUiState,
-    isNodeRunning: Boolean,
+    isReady: Boolean,
     isLoading: Boolean,
     showBiometrics: Boolean,
     modifier: Modifier = Modifier,
@@ -388,7 +388,7 @@ internal fun SendConfirmContent(
                 FillHeight()
                 GradientCircularProgressIndicator(modifier = Modifier.size(32.dp).align(Alignment.CenterHorizontally))
                 FillHeight()
-            } else if (isPreparing || isNodeRunning) {
+            } else if (isPreparing || isReady) {
                 ContentRunning(
                     uiState = uiState,
                     isLoading = isLoading,
@@ -1201,7 +1201,7 @@ private fun PreviewOnChain() {
                         sats = 1_234,
                     ),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1224,7 +1224,7 @@ private fun PreviewOnChainDetails() {
                         sats = 1_234,
                     ),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 initialShowDetails = true,
@@ -1246,7 +1246,7 @@ private fun PreviewLightningDetails() {
                     selectedTags = persistentListOf("coffee"),
                     lightningFeeSats = 43,
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 initialShowDetails = true,
@@ -1271,7 +1271,7 @@ private fun PreviewOnChainLongFeeSmallScreen() {
                         sats = 654_321,
                     ),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1290,7 +1290,7 @@ private fun PreviewOnChainFeeLoading() {
                     selectedTags = persistentListOf("car", "house", "uber"),
                     onchainFeeUi = OnchainFeeUi(isLoading = true),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1311,7 +1311,7 @@ private fun PreviewLightning() {
                     selectedTags = persistentListOf(),
                     lightningFeeSats = 43,
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1335,7 +1335,7 @@ private fun PreviewPaymentRequest() {
                     ),
                     paymentRequestNote = "Lunch last week",
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1361,7 +1361,7 @@ private fun PreviewPaymentRequestDetails() {
                     paymentRequestNote = "Lunch last week",
                     selectedTags = persistentListOf("Lunch"),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 initialShowDetails = true,
@@ -1382,7 +1382,7 @@ private fun PreviewPaymentRequestWithoutNote() {
                     isPaymentRequest = true,
                     contactPaymentProfile = PubkyProfile.placeholder("pk8e3xqyn5ha6swnhwp4bcw4dkj"),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1412,7 +1412,7 @@ private fun PreviewLnurl() {
                         ),
                     ),
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),
@@ -1445,7 +1445,7 @@ private fun PreviewLnurlDetails() {
                     ),
                     comment = "Thanks for the coffee!",
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight()
@@ -1461,7 +1461,7 @@ private fun PreviewBio() {
         BottomSheetPreview {
             SendConfirmContent(
                 uiState = sendUiState(),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = true,
                 modifier = Modifier.sheetHeight(),
@@ -1479,7 +1479,7 @@ private fun PreviewDialog() {
                 uiState = sendUiState().copy(
                     showSanityWarningDialog = SanityWarning.VALUE_OVER_100_USD,
                 ),
-                isNodeRunning = true,
+                isReady = true,
                 isLoading = false,
                 showBiometrics = true,
                 modifier = Modifier.sheetHeight(),
@@ -1490,7 +1490,7 @@ private fun PreviewDialog() {
 
 @Preview(showSystemUi = true)
 @Composable
-private fun PreviewNodeNotRunning() {
+private fun PreviewWaiting() {
     AppThemeSurface {
         BottomSheetPreview {
             SendConfirmContent(
@@ -1509,7 +1509,7 @@ private fun PreviewNodeNotRunning() {
                         ),
                     ),
                 ),
-                isNodeRunning = false,
+                isReady = false,
                 isLoading = false,
                 showBiometrics = false,
                 modifier = Modifier.sheetHeight(),

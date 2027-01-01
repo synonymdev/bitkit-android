@@ -71,8 +71,10 @@ import to.bitkit.data.profileRemovalCorruptionHandler
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.LdkFilesNotDeleted
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainLdkIndexReader
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
@@ -81,7 +83,6 @@ import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
@@ -166,6 +167,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val watchLinkRepo = mock<WatchLinkRepo>()
     private val onchainWallet = mock<OnchainWalletService>()
+    private val ldkIndexReader = mock<OnchainLdkIndexReader>()
     private val onchainStarter = mock<OnchainWalletStarter>()
 
     private lateinit var sut: WipeWalletUseCase
@@ -188,7 +190,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever { pubkyRepo.withWalletWipeAdmission<Unit>(any()) }.doSuspendableAnswer {
             it.getArgument<suspend () -> Unit>(0).invoke()
         }
-        whenever { lightningRepo.stop() }.thenReturn(Result.success(Unit))
         whenever { coreService.wipeData() }.thenReturn(Result.success(Unit))
         whenever { usdtRepo.wipe(any()) }.doSuspendableAnswer {
             it.getArgument<suspend () -> Unit>(0).invoke()
@@ -197,7 +198,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.success(Unit))
         whenever { hwWalletRepo.resetState() }.thenReturn(Result.success(Unit))
         whenever { migrationService.removeLegacyAppData() }.thenReturn(Result.success(Unit))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever { pubkyRepo.removeBitkitPaymentEndpoints() }.thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
         whenever { privatePaykitAddressReservationRepo.clear() }.thenReturn(Unit)
@@ -247,6 +247,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
         onchainWallet = onchainWallet,
+        ldkIndexReader = ldkIndexReader,
         onchainStarter = onchainStarter,
     )
 
@@ -302,7 +303,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         runCurrent()
         verify(keychain, never()).wipe(any())
         verify(privatePaykitRepo, never()).finishProfileRemoval(any())
-        verify(lightningRepo, never()).stop()
+        verify(onchainWallet, never()).wipe(any())
         assertFalse(wipe.isCompleted)
         release.complete(Unit)
         // The receipt ends on a real thread. The clock of the test must not run on to the limit of the wipe meanwhile.
@@ -638,13 +639,13 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             firebaseMessaging,
             firebaseInstallations,
             onchainWallet,
+            ldkIndexReader,
             onchainStarter,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
         inOrder.verify(onchainStarter).setWiping(true)
         inOrder.verify(backupRepo).reset()
-        inOrder.verify(lightningRepo).stop()
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(wakeRepo).unregister()
@@ -652,6 +653,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(onchainWallet).wipe(0)
         inOrder.verify(lightningRepo).wipeStorage(0)
+        inOrder.verify(ldkIndexReader).deleteLdkFiles(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).clearObsoleteMigrationData()
         inOrder.verify(watchLinkRepo).forget()
@@ -708,10 +710,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     @Test
     fun `invoke should reject a second wipe while one is in flight`() = runTest {
         val release = CompletableDeferred<Unit>()
-        whenever { lightningRepo.stop() }.doSuspendableAnswer {
-            release.await()
-            Result.success(Unit)
-        }
+        whenever { onchainWallet.wipe(0) }.doSuspendableAnswer { release.await() }
         var first: Result<Unit>? = null
         val job = launch { first = sut.invoke(resetWalletState = {}, onSuccess = {}) }
         runCurrent()
@@ -722,7 +721,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         release.complete(Unit)
         job.join()
         assertTrue(requireNotNull(first).isSuccess)
-        verify(lightningRepo).stop()
+        verify(onchainWallet).wipe(0)
     }
 
     @Test
@@ -746,8 +745,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should fail without wiping and restart observers when the stop fails`() = runTest {
-        whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
+    fun `invoke should fail without wiping and restart observers when the backups cannot be stopped`() = runTest {
+        whenever { backupRepo.reset() }.thenThrow(RuntimeException("reset failed"))
 
         val result = sut.invoke(
             resetWalletState = { onWipeCalled = true },
@@ -776,7 +775,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(backupRepo, never()).startObservingBackups()
 
         // The next run stops earlier, on the data the first one left
-        whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
+        whenever { backupRepo.reset() }.thenThrow(RuntimeException("reset failed"))
         val attemptId = assertNotNull(profileRemovalStore.pendingAttempt())
         val retry = sut.invoke(resetWalletState = {}, onSuccess = {}, expectedPendingAttemptId = attemptId)
 
@@ -786,23 +785,25 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `cancellation while stopping preserves prior recovery scope without arming a fresh wipe`() = test {
+    fun `cancellation before the local cleanup preserves prior recovery scope without arming a fresh wipe`() = test {
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        whenever { backupRepo.reset() }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            throw CancellationException("The wipe was cancelled")
+        }
         for (pending in listOf(null, UUID.randomUUID().toString())) {
             if (pending != null) profileRemovalStore.withAccess(pending) { profileRemovalStore.begin(pending) }
-            val entered = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            whenever(lightningRepo.stop()).doSuspendableAnswer {
-                entered.complete(Unit)
-                release.await()
-                Result.failure(CancellationException("Node stop cancelled"))
-            }
+            entered = CompletableDeferred()
+            release = CompletableDeferred()
             val wiping = launch { sut.invoke(resetWalletState = {}, onSuccess = {}) }
             entered.await()
             wiping.cancel()
             release.complete(Unit)
             wiping.join()
             assertEquals(pending, profileRemovalStore.pendingAttempt())
-            // A failed pre-stop wipe must not upgrade an existing PROFILE obligation.
+            // A wipe that failed before it began must not upgrade an existing PROFILE obligation.
             if (pending != null) profileRemovalStore.withAccess(pending) { profileRemovalStore.complete(pending) }
             connectionRecovery.withReceiptOperation { it.requireCurrent() }
         }
@@ -1040,7 +1041,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         assertTrue(testScheduler.currentTime <= PAYKIT_WIPE_BOUNDS.inWholeMilliseconds)
-        verify(lightningRepo, never()).stop()
         verify(lightningRepo, never()).wipeStorage(any())
         verify(keychain, never()).wipe(any())
         assertFalse(onSetWalletExistsStateCalled)
@@ -1142,7 +1142,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         val inOrder = inOrder(hwWalletRepo, lightningRepo)
         inOrder.verify(hwWalletRepo).setWiping(true)
-        inOrder.verify(lightningRepo).stop()
+        inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(hwWalletRepo).resetState()
         inOrder.verify(hwWalletRepo).setWiping(false)
     }
@@ -1152,7 +1152,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val killPoints = listOf(
             killPoint("profile cleanup") { doThrow(it).whenever(privatePaykitRepo).finishProfileRemoval(any()) },
             killPoint("on-chain wallet") { doThrow(it).whenever(onchainWallet).wipe(0) },
-            killPoint("LDK storage") { doThrow(it).whenever(lightningRepo).wipeStorage(0) },
+            killPoint("Spark storage") { doThrow(it).whenever(lightningRepo).wipeStorage(0) },
+            killPoint("LDK files") { doThrow(it).whenever(ldkIndexReader).deleteLdkFiles(0) },
             killPoint("keychain") { doThrow(it).whenever(keychain).wipe(retainedKeys) },
             killPoint("core data") { doThrow(it).whenever(coreService).wipeData() },
             killPoint("settings") { doThrow(it).whenever(settingsStore).reset() },
@@ -1177,6 +1178,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                     lightningRepo,
                     privatePaykitRepo,
                     onchainWallet,
+                    ldkIndexReader,
                 )
                 setUp()
                 whenever { keychain.delete(Keychain.Key.PIN.name) }.doSuspendableAnswer { isPinPresent = false }
@@ -1226,7 +1228,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `invoke should set wiping to false even on failure`() = runTest {
-        whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("Test error")))
+        whenever { backupRepo.reset() }.thenThrow(RuntimeException("Test error"))
 
         val result = sut.invoke(
             resetWalletState = { onWipeCalled = true },
@@ -1316,8 +1318,22 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should fail before wiping local state when LDK storage wipe fails`() = runTest {
-        val error = RuntimeException("Lightning wipe failed")
+    fun `invoke keeps the seed when the files of ldk-node cannot be deleted`() = runTest {
+        whenever(ldkIndexReader.deleteLdkFiles(0)).thenAnswer { throw LdkFilesNotDeleted() }
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        val failure = assertIs<WipeStepFailed>(result.exceptionOrNull())
+        assertEquals(WipeStep.LDK_STORAGE, failure.step)
+        assertIs<LdkFilesNotDeleted>(failure.cause)
+        verify(keychain, never()).wipe(any())
+        verify(keychain, never()).deleteWipePending()
+        assertNotNull(profileRemovalStore.pendingAttempt())
+    }
+
+    @Test
+    fun `invoke should fail before wiping local state when the Spark storage wipe fails`() = runTest {
+        val error = RuntimeException("Spark wipe failed")
         whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(error))
 
         val result = sut.invoke(
@@ -1520,7 +1536,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo, never()).setWiping(any())
         assertTrue(result.isFailure)
         assertEquals(current, profileRemovalStore.pendingAttempt())
-        verify(lightningRepo, never()).stop()
         verify(keychain, never()).wipe(any())
         verify(coreService, never()).wipeData()
     }
@@ -1536,7 +1551,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val result = sut.invoke(resetWalletState = {}, onSuccess = {})
 
         assertIs<WalletChangeStillRunning>(result.exceptionOrNull())
-        verify(lightningRepo, never()).stop()
         verify(onchainWallet, never()).wipe(any())
         verify(lightningRepo, never()).wipeStorage(any())
         verify(keychain, never()).wipe(any())

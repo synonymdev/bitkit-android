@@ -119,7 +119,7 @@ class SendConfirmScreenTest {
                                 SendFundingOption(SendFundingSource.Usdt, enabled = true),
                             ),
                         ),
-                        isNodeRunning = true,
+                        isReady = true,
                         isLoading = false,
                         showBiometrics = false,
                         onEvent = { selected = it },
@@ -165,7 +165,7 @@ class SendConfirmScreenTest {
                 CompositionLocalProvider(LocalInspectionMode provides true) {
                     SendConfirmContent(
                         uiState = state.value,
-                        isNodeRunning = true,
+                        isReady = true,
                         isLoading = false,
                         showBiometrics = false,
                         onEvent = { commentEvent = it },
@@ -224,7 +224,7 @@ class SendConfirmScreenTest {
                         sheets = {
                             SendConfirmContent(
                                 uiState = state.value,
-                                isNodeRunning = preparation.value == null,
+                                isReady = preparation.value == null,
                                 isLoading = false,
                                 showBiometrics = false,
                                 preparingRequest = preparation.value,
@@ -289,7 +289,7 @@ class SendConfirmScreenTest {
                 CompositionLocalProvider(LocalInspectionMode provides true) {
                     SendConfirmContent(
                         uiState = SendUiState(payMethod = SendMethod.LIGHTNING),
-                        isNodeRunning = false,
+                        isReady = false,
                         isLoading = false,
                         showBiometrics = false,
                         preparingRequest = request,
@@ -343,7 +343,7 @@ class SendConfirmScreenTest {
                 CompositionLocalProvider(LocalInspectionMode provides true) {
                     SendConfirmContent(
                         uiState = state,
-                        isNodeRunning = true,
+                        isReady = true,
                         isLoading = false,
                         showBiometrics = false,
                         autoPayContent = {
@@ -380,7 +380,7 @@ class SendConfirmScreenTest {
                 CompositionLocalProvider(LocalInspectionMode provides true) {
                     SendConfirmContent(
                         uiState = state,
-                        isNodeRunning = true,
+                        isReady = true,
                         isLoading = false,
                         showBiometrics = false,
                     )
@@ -412,7 +412,7 @@ class SendConfirmScreenTest {
                     Box(modifier = Modifier.size(width = 360.dp, height = 400.dp)) {
                         SendConfirmContent(
                             uiState = state,
-                            isNodeRunning = true,
+                            isReady = true,
                             isLoading = false,
                             showBiometrics = false,
                         )
@@ -461,7 +461,7 @@ class SendConfirmScreenTest {
                         feeRates = FeeRates(fast = 2u, mid = 1u, slow = 1u),
                         onchainFeeUi = OnchainFeeUi(rate = FeeRate.CUSTOM),
                     ),
-                    isNodeRunning = true,
+                    isReady = true,
                     isLoading = false,
                     showBiometrics = false,
                     modifier = Modifier.sheetHeight(),
@@ -493,7 +493,7 @@ class SendConfirmScreenTest {
             AppThemeSurface {
                 SendConfirmContent(
                     uiState = state.value,
-                    isNodeRunning = true,
+                    isReady = true,
                     isLoading = false,
                     showBiometrics = false,
                     modifier = Modifier.sheetHeight(),

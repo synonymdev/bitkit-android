@@ -121,6 +121,17 @@ class WipeCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe that an earlier version left at the stop of its node resumes`() = test {
+        store.wipePending = PENDING_RESET.replace("BEGIN", "STOP_NODE")
+
+        sut.resumeAtLaunch()
+
+        verify(walletRepo).wipeWallet(any(), isNull())
+        assertEquals(WipeState.Idle, sut.state.value)
+        assertNull(store.wipePending)
+    }
+
+    @Test
     fun `resumes at launch when the flag is present`() = test {
         store.wipePending = PENDING_RESET
 

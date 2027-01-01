@@ -42,6 +42,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.PrivatePaykitCacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.awaitAtMost
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.ext.isPaykitRecoveryRequired
@@ -1028,7 +1029,10 @@ class PrivatePaykitRepo @Inject constructor(
                 knownSavedContactKeys.clear()
                 unavailableLinkRetryAt.clear()
                 if (backup == null) {
-                    paykitSdkService.clearState()
+                    // It waits for a sign-in that runs, which can hang. A restore always follows a wipe, so what stays
+                    // then is of an earlier try of the same restore.
+                    runSuspendCatching { awaitAtMost { paykitSdkService.clearState() } }
+                        .onFailure { Logger.warn("Failed to clear the Paykit state in a restore", it, context = TAG) }
                 } else {
                     val restored = requireNotNull(decoded)
                     restored.consumedPrivatePaymentListVersions.forEach { (publicKey, versions) ->
@@ -2600,7 +2604,7 @@ class PrivatePaykitRepo @Inject constructor(
     }
 
     private suspend fun canReceiveNow(): Boolean =
-        onchainReadiness.state.value.addressWait() == OnchainAddressWait.NONE || lightningRepo.canReceiveWithSpark()
+        onchainReadiness.state.value.addressWait() == OnchainAddressWait.NONE || lightningRepo.canReceive()
 
     private suspend fun hasPrivatePaymentAccessForCurrentProfile(priority: Priority): Boolean = runSuspendCatching {
         paykitSdkService.hasPrivatePaymentAccess(priority)

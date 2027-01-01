@@ -70,18 +70,24 @@ import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backedUpDroppedJadeWalletIds
 import to.bitkit.data.backup.BackupClientSetupTimeout
 import to.bitkit.data.backup.MergedCopy
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
+import to.bitkit.data.backup.RESTORE_READ_LIMIT_MAX
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.backup.VssMergeConflict
+import to.bitkit.data.backup.VssReadLimit
+import to.bitkit.data.backup.VssReadTimedOut
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.hwWalletNames
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
+import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
@@ -398,6 +404,7 @@ class BackupRepo @Inject constructor(
             this.isRequired &&
             !this.running &&
             !shouldSkipBackup(category) &&
+            !keychain.hasPendingWalletRestore() &&
             failedBackupRequired[category] != this.required
 
     fun startObservingBackups() {
@@ -935,6 +942,7 @@ class BackupRepo @Inject constructor(
 
         // find if there are any backup categories that have been failing for more than 30 minutes
         owner.scope.launch {
+            if (hasPendingWalletRestore()) return@launch // Held back, not failed
             val backupStatuses = cacheStore.backupStatuses.first()
             val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 val status = backupStatuses[category] ?: BackupItemStatus()
@@ -1045,23 +1053,11 @@ class BackupRepo @Inject constructor(
         if (synchronized(lifecycleLock) { resetting || !ownsState(expectedGeneration) }) {
             return Result.failure(UsdtException.BackupUnavailable())
         }
-        val upload = when (category) {
-            BackupCategory.WALLET -> uploadWalletBackup(expectedGeneration).map { true }
-            BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup(usdtSnapshot).map { true }
-            BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
-            BackupCategory.ACTIVITY -> uploadActivityBackup(expectedGeneration, explicitAttempt)
-            BackupCategory.METADATA -> runSuspendCatching {
-                val payload = getMetadataBackupPayload()
-                vssBackupClient.ensureSetupForUpload()
-                putMetadataBackup(expectedGeneration, payload)
-                true
-            }
-            else -> runSuspendCatching {
-                val data = getBackupDataBytes(category)
-                vssBackupClient.ensureSetupForUpload()
-                vssBackupClient.putObject(key = category.name, data = data).getOrThrow()
-                true
-            }
+        // Nothing goes up before the restore is settled: the server still has what it reads
+        val upload = if (hasPendingWalletRestore()) {
+            Result.failure(WalletBackupRestorePendingError())
+        } else {
+            uploadCategory(category, expectedGeneration, usdtSnapshot, explicitAttempt)
         }
         return upload
             .onSuccess { uploaded ->
@@ -1103,6 +1099,31 @@ class BackupRepo @Inject constructor(
             .onFailure { markBackupFailed(category, backupRequired, expectedGeneration, it, explicitAttempt) }
     }
 
+    private suspend fun uploadCategory(
+        category: BackupCategory,
+        expectedGeneration: BackupOwner,
+        usdtSnapshot: String?,
+        explicitAttempt: Boolean,
+    ): Result<Boolean> = when (category) {
+        BackupCategory.WALLET -> uploadWalletBackup(expectedGeneration).map { true }
+        BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup(usdtSnapshot).map { true }
+        BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
+        BackupCategory.ACTIVITY -> uploadActivityBackup(expectedGeneration, explicitAttempt)
+        BackupCategory.METADATA -> runSuspendCatching {
+            val payload = getMetadataBackupPayload()
+            vssBackupClient.ensureSetupForUpload()
+            putMetadataBackup(expectedGeneration, payload)
+            true
+        }
+        else -> runSuspendCatching {
+            val data = getBackupDataBytes(category)
+            vssBackupClient.ensureSetupForUpload()
+            keychain.requireWalletRestoreComplete()
+            vssBackupClient.putObject(key = category.name, data = data).getOrThrow()
+            true
+        }
+    }
+
     /**
      * Defers until Spark has connected and synced, which marks [BackupCategory.SPARK_EXIT] required again. The first
      * upload merges the stored backup into Spark before replacing it, and fails rather than replace one it could not
@@ -1124,6 +1145,7 @@ class BackupRepo @Inject constructor(
             vssBackupClient.ensureSetupForUpload()
         }
         val backup = sparkRepo.exitBackup().getOrThrow() ?: throw SparkExitBackupDeferred()
+        keychain.requireWalletRestoreComplete()
         vssBackupClient.putObject(
             key = BackupCategory.SPARK_EXIT.name,
             data = json.encodeToString(backup).toByteArray(),
@@ -1252,13 +1274,13 @@ class BackupRepo @Inject constructor(
      */
     private suspend fun uploadWalletBackup(owner: BackupOwner): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
+            keychain.requireWalletRestoreComplete()
             if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
             vssBackupClient.ensureSetupForUpload()
             val merged = AtomicReference<ByteArray?>(null)
             val merge: suspend (ByteArray) -> Unit = {
                 if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
-                check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
+                keychain.requireWalletRestoreComplete()
                 mergeStoredWallet(it)
                 merged.set(it)
             }
@@ -1449,13 +1471,14 @@ class BackupRepo @Inject constructor(
         explicitAttempt: Boolean,
     ) {
         val temporary = e.isTemporaryBackupFailure()
+        val isDeferred = e is WalletBackupSnapshotChanged || e is WalletBackupRestorePendingError
         withContext(NonCancellable) {
             updateBackupStatus(category, expectedGeneration) {
                 if (temporary && explicitAttempt) explicitBackups[category] = expectedGeneration.native.generation
-                if (!temporary && e !is WalletBackupSnapshotChanged && it.required == backupRequired) {
+                if (!temporary && !isDeferred && it.required == backupRequired) {
                     explicitBackups -= category
                 }
-                if (it.required == backupRequired && e !is WalletBackupSnapshotChanged) {
+                if (it.required == backupRequired && !isDeferred) {
                     failedBackupRequired[category] = backupRequired
                 } else if ((failedBackupRequired[category] ?: 0) <= backupRequired) {
                     failedBackupRequired -= category
@@ -1466,6 +1489,8 @@ class BackupRepo @Inject constructor(
         when {
             e is WalletBackupSnapshotChanged ->
                 Logger.debug("Deferred changing backup snapshot for: '$category'", context = TAG)
+            e is WalletBackupRestorePendingError ->
+                Logger.info("Held back backup while a restore is owed for: '$category'", context = TAG)
             e is SparkExitBackupDeferred ->
                 Logger.debug("Deferred backup until Spark syncs for: '$category'", context = TAG)
             temporary -> retryAfterTemporaryFailure(category, backupRequired, expectedGeneration, e)
@@ -1850,7 +1875,7 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun getMetadataBackupPayload(): MetadataBackupV1 = withContext(ioDispatcher) {
-        check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
+        keychain.requireWalletRestoreComplete()
         val walletBackupRequired = cacheStore.data.first().backupStatuses[BackupCategory.WALLET]?.isRequired == true
         if (walletBackupRequired) {
             check(privatePaykitAddressReservationRepo.get().quarantinedPublicAddressesSnapshot().isEmpty()) {
@@ -1951,9 +1976,7 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun captureWalletBackupDataBytes(sdkGeneration: Long): ByteArray {
-        check(!keychain.hasPendingWalletRestore()) {
-            "Wallet backup restore is incomplete"
-        }
+        keychain.requireWalletRestoreComplete()
         lateinit var transfers: List<TransferEntity>
         val privateRepo = privatePaykitRepo.get()
         val privateVersion = privateRepo.backupStateVersion.value
@@ -2037,6 +2060,10 @@ class BackupRepo @Inject constructor(
             .onFailure { Logger.warn("Left the receive indexes out of the wallet backup", it, context = TAG) }
             .getOrNull()
 
+    /** Doubles after each time-out, so a large backup gets through on a slow line. Only kept in memory. */
+    @Volatile
+    private var restoreReadLimit = RESTORE_CALL_LIMIT
+
     /**
      * Restores every backup category. Only WALLET is fatal; the result holds the other categories that were
      * found but could not be restored, so the caller can report an incomplete restore.
@@ -2052,8 +2079,24 @@ class BackupRepo @Inject constructor(
                 }
             }
         }
+        val limit = restoreReadLimit
+        withContext(VssReadLimit(limit)) { restoreFromLatestBackup(onCacheRestored, connectionSession) }
+            .onSuccess { restoreReadLimit = RESTORE_CALL_LIMIT }
+            .onFailure {
+                if (it is VssReadTimedOut) restoreReadLimit = (limit * 2).coerceAtMost(RESTORE_READ_LIMIT_MAX)
+            }
+    }
+
+    private suspend fun restoreFromLatestBackup(
+        onCacheRestored: suspend () -> Unit,
+        connectionSession: WalletConnectionRecovery.Session,
+    ): Result<Set<BackupCategory>> = withContext(ioDispatcher) {
         if (isUsdtRestorePending() && !keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
-            return@withContext resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
+            return@withContext try {
+                resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
+            } finally {
+                scope.launch { requireHeldBackups() }
+            }
         }
         Logger.debug("Full restore starting", context = TAG)
 
@@ -2065,6 +2108,7 @@ class BackupRepo @Inject constructor(
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
         val failedCategories = mutableSetOf<BackupCategory>()
         var restoredAttempt: OnchainSendAttempt? = null
+        var heldBackups: Job? = null
 
         val result = try {
             runSuspendCatching {
@@ -2184,6 +2228,7 @@ class BackupRepo @Inject constructor(
         } finally {
             _isRestoring.update { false }
             followRestoreOnchain()
+            heldBackups = scope.launch { requireHeldBackups() }
         }
         restoredAttempt?.let { attempt ->
             scope.launch {
@@ -2194,7 +2239,12 @@ class BackupRepo @Inject constructor(
             }
         }
         if (result.isSuccess) {
-            rewriteMigratedBackups(categoriesNeedingRewrite)
+            markMigratedBackups(categoriesNeedingRewrite)
+            // After the restore and beside the start of the wallet, which must not wait for an upload
+            scope.launch {
+                heldBackups.join()
+                rewriteMigratedBackups(categoriesNeedingRewrite)
+            }
         }
 
         return@withContext result
@@ -2517,6 +2567,34 @@ class BackupRepo @Inject constructor(
         categories.forEach { triggerBackup(it) }
     }
 
+    /**
+     * Asks again for the uploads an owed restore held back, once uploads run again. Their age starts here, as the time
+     * before was no failure. Runs after every restore: one that failed or was closed after its wallet part is owed no
+     * longer either.
+     */
+    private suspend fun requireHeldBackups() {
+        restoreInProgress.first { !it }
+        runSuspendCatching {
+            if (hasPendingWalletRestore()) return@runSuspendCatching
+            cacheStore.update { data ->
+                val statuses = data.backupStatuses.mapValues { (category, status) ->
+                    if (!category.isUploaded || !status.isRequired) return@mapValues status
+                    status.copy(required = maxOf(currentTimeMillis(), status.required + 1))
+                }
+                data.copy(backupStatuses = statuses)
+            }
+        }.onFailure { Logger.warn("Failed to ask again for held back backups", it, context = TAG) }
+    }
+
+    /** Stored, so a rewrite the app does not get to is made after its next start. */
+    private suspend fun markMigratedBackups(categories: Set<BackupCategory>) = categories.forEach { category ->
+        runSuspendCatching {
+            cacheStore.updateBackupStatus(category) {
+                it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
+            }
+        }.onFailure { Logger.warn("Failed to mark '$category' for its rewrite", it, context = TAG) }
+    }
+
     private suspend fun performRestore(
         category: BackupCategory,
         failedCategories: MutableSet<BackupCategory>? = null,
@@ -2545,8 +2623,10 @@ class BackupRepo @Inject constructor(
 
         updateRestoredBackupStatus(category, createdAtTimestamp, restored)
     }.onFailure {
-        // Full restore continues after optional category failures, so record them here.
         Logger.warn("Failed to restore: '$category'", it, context = TAG)
+        // Whether a backup is stored is not known, so the whole restore fails and the user can retry it
+        if (it is VssReadTimedOut) throw it
+        // Full restore continues after optional category failures, so record them here.
         failedCategories?.add(category)
     }
 
@@ -2557,7 +2637,9 @@ class BackupRepo @Inject constructor(
     ) {
         cacheStore.updateBackupStatus(category) { status ->
             val restored = copy?.let { status.copy(mergedVersion = it.version, mergedDigest = it.digest) } ?: status
-            if ((category == BackupCategory.WALLET || category == BackupCategory.METADATA) && status.isRequired) {
+            // Without a stored copy, a change that was held back is still nowhere but here
+            val isKept = category == BackupCategory.WALLET || category == BackupCategory.METADATA || copy == null
+            if (isKept && status.isRequired) {
                 restored.copy(running = false)
             } else {
                 restored.copy(running = false, synced = createdAt, required = createdAt)

@@ -26,6 +26,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
@@ -249,7 +250,15 @@ class VssBackupClient @Inject constructor(
         }
     }
 
-    suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
+    suspend fun getObject(key: String): Result<VssItem?> = limited { readObject(key) }
+
+    /** A read that waits longer than [VssReadLimit] fails with [VssReadTimedOut]. */
+    private suspend fun <T> limited(read: suspend () -> Result<T>): Result<T> {
+        val limit = currentCoroutineContext()[VssReadLimit]?.limit ?: return read()
+        return withTimeoutOrNull(limit) { read() } ?: Result.failure(VssReadTimedOut(limit))
+    }
+
+    private suspend fun readObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
         Logger.verbose("VSS 'getObject' call for '$key'", context = TAG)
         runSuspendCatching {
             coordinator.withClient(VssClientCoordinator.Domain.APP) {
@@ -268,7 +277,9 @@ class VssBackupClient @Inject constructor(
         }
     }
 
-    suspend fun listKeys(prefix: String? = null): Result<List<KeyVersion>> = withContext(ioDispatcher) {
+    suspend fun listKeys(prefix: String? = null): Result<List<KeyVersion>> = limited { readKeys(prefix) }
+
+    private suspend fun readKeys(prefix: String?): Result<List<KeyVersion>> = withContext(ioDispatcher) {
         Logger.verbose("VSS 'listKeys' call with prefix: '$prefix'", context = TAG)
         runSuspendCatching {
             coordinator.withClient(VssClientCoordinator.Domain.APP) {

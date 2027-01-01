@@ -34,13 +34,12 @@ import to.bitkit.data.ProfileRemovalState
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletGate
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
-import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.SparkWithdrawal
@@ -49,7 +48,6 @@ import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.ServiceError
@@ -109,22 +107,20 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         on { walletExists() } doAnswer { isSeedThere }
     }
     private var isSeedThere = true
-    private val restoring = MutableStateFlow(false)
-    private val backupRepo = mock<BackupRepo> { on { restoreInProgress } doReturn restoring }
     private val network = MutableStateFlow(ConnectivityState.CONNECTED)
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn network }
     private val foreground = AppForeground()
-    private val nodeService = NodeServiceFgState()
-    private val keychain = mock<Keychain>()
+    private val keychain = mock<Keychain> {
+        on { exists(Keychain.Key.BIP39_MNEMONIC.name) } doAnswer { isSeedThere }
+    }
     private val removalData = spy(InMemoryDataStore(ProfileRemovalState()))
     private val profileRemoval = ProfileRemovalStore(removalData)
+    private val gate = WalletGate(keychain, profileRemoval)
     private val settings = MutableStateFlow(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
     private val watchOnlyAccountRepo = mock<WatchOnlyAccountRepo>()
     private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
-    private val recoveryMode = MutableStateFlow(false)
-    private val lightningRepo = mock<LightningRepo> { on { isRecoveryMode } doReturn recoveryMode }
     private val spark = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo> { on { state } doReturn spark }
 
@@ -145,13 +141,9 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             wallet = wallet,
             readiness = readiness,
             walletRepo = { walletRepo },
-            lightningRepo = { lightningRepo },
-            backupRepo = { backupRepo },
+            walletGate = gate,
             connectivityRepo = connectivityRepo,
             appForeground = foreground,
-            nodeServiceFgState = nodeService,
-            keychain = keychain,
-            profileRemovalStore = profileRemoval,
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             watchOnlyAccountRepo = { watchOnlyAccountRepo },
@@ -213,8 +205,8 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             onImport()
             true
         }
-        whenever { wallet.importLdkIndexes(any()) }.doSuspendableAnswer {
-            calls += "import(${it.getArgument<Boolean>(0)})"
+        whenever { wallet.importLdkIndexes() }.doSuspendableAnswer {
+            calls += "import"
             Unit
         }
         whenever { wallet.monitoredAddressTypes() }.thenAnswer { types.toList() }
@@ -254,6 +246,12 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         setWalletExists(true)
         sut.start(mock())
         settle()
+    }
+
+    /** What the use case of the wipe does before and after it. */
+    private fun setWiping(isWiping: Boolean) {
+        gate.setWiping(isWiping)
+        sut.setWiping(isWiping)
     }
 
     /** Past the moment by which the starter takes a leave of the screen for one. */
@@ -400,7 +398,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         openErrors += OnchainWalletOpenError.StoreOfAnotherWallet(IllegalStateException())
         whenever { wallet.moveStoreAside(any()) }.doSuspendableAnswer {
             calls += "moveAside"
-            sut.setWiping(true)
+            setWiping(true)
         }
         calls.clear()
         givenStarted()
@@ -411,7 +409,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(OnchainWalletPhase.CatchingUp, state().phase, "a wipe is no fault of the wallet")
 
         // A wipe that failed leaves the wallet there
-        sut.setWiping(false)
+        setWiping(false)
         settle()
         assertEquals(0, openIndex)
     }
@@ -427,9 +425,9 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(5.minutes)
         assertEquals(emptyList(), calls)
 
-        sut.setWiping(true)
+        setWiping(true)
         profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.complete(RESET) }
-        sut.setWiping(false)
+        setWiping(false)
         settle()
         assertEquals(1, count("open"))
         assertTrue(count("sync") > 0)
@@ -516,7 +514,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(1, rounds)
         assertEquals(lastSyncAt, state().lastSyncAt)
         assertFalse(true in failures)
-        advance(OnchainWalletStarter.SYNC_INTERVAL_IN_FRONT - TICK)
+        advance(OnchainWalletStarter.SYNC_INTERVAL - TICK)
         assertEquals(2, calls.size)
         advance(TICK)
         assertEquals(3, calls.size)
@@ -568,7 +566,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         givenStarted()
         calls.clear()
         openIndex = null
-        sut.setWiping(true)
+        setWiping(true)
 
         sut.ensureOpen()
         assertIs<OnchainWalletNotOpen>(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).exceptionOrNull())
@@ -584,7 +582,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
 
         setWalletExists(false)
         settle()
-        sut.setWiping(false)
+        setWiping(false)
         settle()
         assertEquals(emptyList(), calls)
         setWalletExists(true)
@@ -612,21 +610,18 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `an open waits for a restore, and for 30 seconds at most`() = starterTest {
-        restoring.value = true
+    fun `an open waits for the answer to a restore, however long it takes`() = starterTest {
+        gate.setRestoreAnswered(false)
         givenStarted()
-        advance(29.seconds)
-        assertEquals(0, count("open"))
-        restoring.value = false
+        sut.ensureOpen()
+        assertTrue(sut.retry().isFailure)
+        advance(5.minutes)
+        assertEquals(emptyList(), calls)
+
+        gate.setRestoreAnswered(true)
         settle()
         assertEquals(1, count("open"))
-
-        openIndex = null
-        restoring.value = true
-        val open = async { sut.ensureOpen() }
-        advance(30.seconds)
-        assertTrue(open.isCompleted)
-        assertEquals(2, count("open"))
+        assertTrue(state().canSend)
     }
 
     @Test
@@ -672,23 +667,11 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `off the screen it syncs every 120 seconds with the service and never without it`() = starterTest {
+    fun `off the screen it never syncs`() = starterTest {
         givenStarted(inFront = false)
         assertEquals(listOf("open"), calls)
         advance(10.minutes)
         assertEquals(0, count("sync"))
-
-        nodeService.setForegroundServiceRunning(true)
-        settle()
-        assertEquals(1, count("sync"))
-        advance(119.seconds)
-        assertEquals(1, count("sync"))
-        advance(1.seconds)
-        assertEquals(2, count("sync"))
-
-        nodeService.setForegroundServiceRunning(false)
-        advance(10.minutes)
-        assertEquals(2, count("sync"))
     }
 
     @Test
@@ -813,22 +796,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `the wallet hears of the start of the node, and a record that fails stops none`() = starterTest {
-        whenever { wallet.nodeStarts(0) }.thenAnswer { throw IOException("disk full") }
-        sut.beforeNodeStarts(0)
-        verify(wallet).nodeStarts(0)
-    }
-
-    @Test
-    fun `after the start of the node the indexes are read again before the sync`() = starterTest {
-        givenStarted()
-        calls.clear()
-        sut.afterNodeStarted()
-        settle()
-        assertEquals(listOf("import(true)", "sync"), calls)
-    }
-
-    @Test
     fun `money at the watched address asks for a sync, also at the first reading`() = starterTest {
         givenStarted()
         var sats = 0uL
@@ -944,7 +911,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `no scan starts off the screen, and one that runs is not ended by leaving`() = starterTest {
-        nodeService.setForegroundServiceRunning(true)
         givenStarted(OWING, inFront = false)
         advance(10.minutes)
         assertEquals(0, count("scan"))
@@ -1269,13 +1235,13 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a change of the server by the user moves the wallet, then the node, and nothing sets it back`() = starterTest {
+    fun `a change of the server by the user moves the wallet, then saves it, and nothing sets it back`() = starterTest {
         givenStarted()
         calls.clear()
         val hold = Hold()
         val change = async {
             sut.changeServer("tcp://new:50001") {
-                calls += "node"
+                calls += "save"
                 hold.pass()
                 settings.update { it.copy(electrumServer = "tcp://new:50001") }
                 Result.success(Unit)
@@ -1284,7 +1250,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         settle()
         sut.compareServer()
         advance(30.seconds)
-        assertEquals(listOf("server", "node"), calls.filter { it != "sync" })
+        assertEquals(listOf("server", "save"), calls.filter { it != "sync" })
         assertEquals("tcp://new:50001", server)
 
         hold.release()
@@ -1294,7 +1260,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a wallet that cannot reach the new server leaves the node alone`() = starterTest {
+    fun `a wallet that cannot reach the new server saves nothing`() = starterTest {
         givenStarted()
         val before = server
         serverErrors += IllegalStateException("unreachable")
@@ -1305,7 +1271,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a change the node refuses or the user leaves takes the wallet back`() = starterTest {
+    fun `a change that cannot be saved or the user leaves takes the wallet back`() = starterTest {
         givenStarted()
         val before = server
         assertTrue(sut.changeServer("tcp://new:50001") { Result.failure(IllegalStateException("node")) }.isFailure)
@@ -1356,7 +1322,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `the recovery mode closes the wallet, and nothing opens it before the mode ends`() = starterTest {
         givenStarted()
         calls.clear()
-        recoveryMode.value = true
+        gate.setRecoveryMode(true)
         settle()
         assertEquals(listOf("stop"), calls)
         assertEquals(OnchainReadinessState.NOT_OPENED, state())
@@ -1371,7 +1337,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(5.minutes)
         assertEquals(listOf("stop"), calls)
 
-        recoveryMode.value = false
+        gate.setRecoveryMode(false)
         settle()
         assertEquals(1, count("open"))
         assertTrue(state().canSend)
@@ -1382,12 +1348,12 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         val hold = Hold().also { openHold = it }
         openErrors += IllegalStateException("late")
         givenStarted()
-        sut.setWiping(true)
+        setWiping(true)
         setWalletExists(false)
         settle()
         hold.release()
         settle()
-        sut.setWiping(false)
+        setWiping(false)
         advance(4.seconds)
         assertEquals(1, count("open"))
         assertEquals(OnchainReadinessState.NOT_OPENED, state())
@@ -1403,10 +1369,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `the end of a wipe opens no wallet whose seed is gone, also before the state says so`() = starterTest {
         givenStarted()
         calls.clear()
-        sut.setWiping(true)
+        setWiping(true)
         openIndex = null
         isSeedThere = false
-        sut.setWiping(false)
+        setWiping(false)
         settle()
 
         assertEquals(emptyList(), calls)
@@ -1416,10 +1382,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a wipe that gives up leaves sends possible`() = starterTest {
         givenStarted()
-        sut.setWiping(true)
+        setWiping(true)
         settle()
         assertTrue(state().canSend)
-        sut.setWiping(false)
+        setWiping(false)
         settle()
         assertTrue(state().canSend)
         assertEquals(1, count("open"))
@@ -1428,13 +1394,13 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a wipe that gives up takes the wallet back to the address types of the settings`() = starterTest {
         givenStarted()
-        sut.setWiping(true)
+        setWiping(true)
         // A change of the type that the wipe overtook before it was saved
         types.add(0, AddressType.P2TR)
         settle()
         assertEquals(AddressType.P2TR, types.first())
 
-        sut.setWiping(false)
+        setWiping(false)
         settle()
 
         assertEquals(AddressType.P2WPKH, types.first())
@@ -1568,10 +1534,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `nothing is opened and nothing is known of the wallet as long as nobody starts it`() = starterTest {
         setWalletExists(true)
         foreground.set(true)
-        sut.setWiping(true)
+        setWiping(true)
         advance(1.minutes)
         // A wipe that failed leaves the wallet there
-        sut.setWiping(false)
+        setWiping(false)
         advance(5.minutes)
         assertEquals(emptyList(), calls)
         assertEquals(OnchainReadinessState.NOT_OPENED, state())

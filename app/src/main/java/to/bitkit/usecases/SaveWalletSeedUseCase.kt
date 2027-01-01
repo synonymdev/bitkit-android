@@ -18,8 +18,9 @@ import javax.inject.Singleton
  * [to.bitkit.data.WalletConnectionRecovery.withIdentityChange].
  *
  * A stored seed is what makes a wallet exist, so it is written last: an app that dies on the way has no wallet, and
- * the next try starts over. Everything before it touches only files of bitkit-core's on-chain wallet, the passphrase
- * and the cache. Nothing here deletes ldk-node's files, the remote backup or a file of the old app.
+ * the next try starts over. Everything before it touches only files of bitkit-core's on-chain wallet, the passphrase,
+ * the marker of an owed restore and the cache. Nothing here deletes ldk-node's files, the remote backup or a file of
+ * the old app.
  */
 @Singleton
 class SaveWalletSeedUseCase @Inject constructor(
@@ -49,21 +50,31 @@ class SaveWalletSeedUseCase @Inject constructor(
             runSuspendCatching { createdMark.write(walletIndex = 0, mnemonic, passphrase) }
                 .onFailure { Logger.warn("Failed to mark the wallet as created here", it, context = TAG) }
         }
-        save(mnemonic, passphrase)
+        save(mnemonic, passphrase) {
+            // Left by a restore that died before its seed was stored. No backup can exist for words made up here
+            keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
+        }
     }
 
     /**
      * For words the user had before. An on-chain store that is still here could be out of date for them. With
      * [isRestored] the user entered them; without it they come from the React Native app on this phone, and only the
-     * limit of the wait is different, see [OnchainWalletService.wipeForSeed].
+     * limit of the wait and the marker are different, see [OnchainWalletService.wipeForSeed].
+     *
+     * The marker says that the backup of the words is still to be read, as the restore itself writes it when it
+     * begins. An app that dies between the seed and the restore would else open the wallet as one without a backup,
+     * and upload over it. For words of the old app it stays as it is: no restore follows their import.
      */
     suspend fun saveExisting(mnemonic: String, passphrase: String?, walletIndex: Int = 0, isRestored: Boolean = false) {
         requireNoSeed()
         onchainWallet.wipeForSeed(walletIndex, isRestored)
-        save(mnemonic, passphrase)
+        save(mnemonic, passphrase) {
+            if (isRestored) keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
+        }
     }
 
-    private suspend fun save(mnemonic: String, passphrase: String?) {
+    /** [mark] ends on disk or throws, and then no seed is stored. */
+    private suspend fun save(mnemonic: String, passphrase: String?, mark: suspend () -> Unit) {
         // On a phone set up from a backup they are of another wallet
         cacheStore.update {
             it.resetBip21().copy(
@@ -81,6 +92,7 @@ class SaveWalletSeedUseCase @Inject constructor(
         // Nobody asks for a passphrase that is there without a seed, and the words alone would not restore the wallet
         keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name)
         if (!passphrase.isNullOrEmpty()) keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, passphrase)
+        mark()
         keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
     }
 }

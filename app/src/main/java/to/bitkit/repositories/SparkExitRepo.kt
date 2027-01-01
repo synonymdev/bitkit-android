@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletOpening
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -318,7 +319,7 @@ class SparkExitRepo @Inject constructor(
             tick()
             if (_state.value.isExiting && !sparkService.isConnected) {
                 // The connect keeps going past the timeout, so the next run finds Spark connecting or connected.
-                val connect = scope.async { sparkRepo.start(walletIndex) }
+                val connect = scope.async { sparkRepo.start(walletIndex, WalletOpening.EXIT) }
                 withTimeoutOrNull(BACKGROUND_CONNECT_TIMEOUT) { connect.await() }
                 if (sparkService.isConnected) tick()
             }

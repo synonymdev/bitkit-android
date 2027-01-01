@@ -252,7 +252,8 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         val reveal = async { sut.revealReceiveAddresses(WATCHED, 1_200u) }
         hold.reached.await()
         // The import waits for its turn in the store
-        val import = async { runCatching { sut.importLdkIndexes(reread = true) } }
+        floorStore.update(0) { it!!.copy(importOwed = true, imported = emptySet()) }
+        val import = async { runCatching { sut.importLdkIndexes() } }
         testScheduler.runCurrent()
         val waiting = async { sut.waitForRunningImport() }
         testScheduler.runCurrent()

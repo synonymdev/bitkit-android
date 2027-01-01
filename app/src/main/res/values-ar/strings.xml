@@ -87,8 +87,6 @@
     <string name="hardware__passphrase_button">عبارة المرور</string>
     <string name="hardware__passphrase_title">عبارة المرور</string>
     <string name="lightning__balance">الرصيد</string>
-    <string name="lightning__channel_opened_msg">يمكنك الآن الدفع لأي شخص، في أي مكان، فورًا.</string>
-    <string name="lightning__channel_opened_title">رصيد الإنفاق جاهز</string>
     <string name="lightning__close_error">فشل التحويل</string>
     <string name="lightning__conn_button_export_logs">تصدير السجلات</string>
     <string name="lightning__error_logs">فشل تصدير السجلات</string>
@@ -560,7 +558,6 @@
     <string name="security__reset_dialog_channel_migration">لم يكتمل بعد نقل قنوات Lightning الخاصة بك من تطبيق Bitkit السابق إلى هذه المحفظة. تبقى بياناتها على هذا الجهاز، لكن إعادة التعيين الآن قد تجعل استرداد تلك الأموال أصعب.</string>
     <string name="security__reset_dialog_desc">هل أنت متأكد من رغبتك في إعادة تعيين محفظة Bitkit؟ هل لديك نسخة احتياطية من عبارة الاسترداد وبيانات المحفظة؟</string>
     <string name="security__reset_dialog_title">إعادة تعيين Bitkit؟</string>
-    <string name="security__reset_graph_confirm">نعم، أعد التعيين</string>
     <string name="security__reset_pending_text">لم تكتمل إعادة ضبط المحفظة السابقة. أكمل إعادة الضبط قبل إنشاء محفظة أو استعادتها. احتفظ بعبارة الاسترداد والنسخة الاحتياطية للمحفظة في مكان آمن.</string>
     <string name="security__reset_read_error">تعذرت قراءة حالة استرداد المحفظة. أعد المحاولة قبل المتابعة.</string>
     <string name="security__reset_text">انسخ محفظتك احتياطيًا أولاً لتجنب فقدان أموالك وبيانات محفظتك. ستؤدي إعادة التعيين إلى الكتابة فوق إعداد Bitkit الحالي.</string>
@@ -727,7 +724,6 @@
     <string name="settings__quickpay__settings__text">إذا تم التفعيل، سيتم دفع الفواتير الممسوحة التي تقل عن ${amount} تلقائيًا دون الحاجة إلى تأكيدك أو رمز PIN*.</string>
     <string name="settings__quickpay__settings__toggle">تفعيل QuickPay</string>
     <string name="settings__quickpay__sheet__description">يجعل QuickPay الدفع أسرع من خلال الدفع تلقائيًا لرموز QR الممسوحة ضوئيًا.</string>
-    <string name="settings__rgs__server_url">عنوان URL لخادم Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">قراءة الحافظة لسهولة الاستخدام</string>
     <string name="settings__security__hide_balance_on_open">إخفاء الرصيد عند الفتح</string>
     <string name="settings__security__pin">رمز PIN</string>
@@ -1617,12 +1613,6 @@
     <string name="pubky_auth__signup_description">أنشئ هوية Pubky جديدة على هذا الخادم الرئيسي. تابع فقط إذا كنت تثق به.</string>
     <string name="pubky_auth__use_ring">استخدام Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">لا يستطيع Bitkit قراءة مفتاح هذا الـ pubky من Pubky Ring. افتح Pubky Ring للموافقة على هذا الطلب.</string>
-    <string name="security__reset_graph_button">إعادة تعيين مخطط الشبكة</string>
-    <string name="security__reset_graph_dialog_desc">يمسح هذا مخطط شبكة Lightning المخزن مؤقتًا ليتم تنزيله من جديد. قد يصلح أخطاء «لم يتم العثور على مسار». سيُعاد تشغيل Bitkit تلقائيًا.</string>
-    <string name="security__reset_graph_dialog_title">إعادة تعيين مخطط الشبكة؟</string>
-    <string name="security__reset_graph_error">تعذرت إعادة تعيين مخطط الشبكة. يرجى المحاولة مرة أخرى.</string>
-    <string name="security__reset_graph_success_description">سيُعاد تشغيل Bitkit خلال ثوانٍ قليلة لتنزيل مخطط شبكة جديد.</string>
-    <string name="security__reset_graph_success_title">تمت إعادة تعيين مخطط الشبكة</string>
     <string name="settings__addr__load_error">لا تزال المحفظة قيد التشغيل. حاول مرة أخرى بعد لحظة.</string>
     <string name="settings__addr_type__applying">جارٍ تطبيق التغييرات…</string>
     <string name="settings__addr_type__changed">تم تغيير نوع العنوان</string>
@@ -1640,7 +1630,6 @@
     <string name="settings__addr_type__settings_updated">تم تحديث الإعدادات</string>
     <string name="settings__addr_type__title">نوع العنوان</string>
     <string name="settings__adv__addr_type_currently_selected">محدد حاليًا</string>
-    <string name="settings__adv__addr_type_node_starting">عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.</string>
     <string name="settings__bg__intro_button">تفعيل</string>
     <string name="settings__bg__keep_active_desc">يؤدي إبقاء Bitkit نشطًا إلى مدفوعات أكثر موثوقية. قد يعرض Android إشعارًا دائمًا أثناء تفعيل هذا الخيار.</string>
     <string name="settings__bg__keep_active_title">إبقاء Bitkit نشطًا في الخلفية</string>

@@ -10,7 +10,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.models.BalanceState
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -38,7 +37,7 @@ class SendAmountAvailableTest {
         composeRule.setContent {
             AppThemeSurface {
                 SendAmountContent(
-                    nodeLifecycleState = NodeLifecycleState.Running,
+                    isReady = true,
                     uiState = uiState,
                     amountInputViewModel = previewAmountInputViewModel(),
                     balances = balances,

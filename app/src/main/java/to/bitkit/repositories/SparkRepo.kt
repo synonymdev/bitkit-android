@@ -58,7 +58,10 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WalletGate
+import to.bitkit.data.WalletOpening
 import to.bitkit.data.WatchGuardState
+import to.bitkit.data.backup.awaitAtMost
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
@@ -75,8 +78,8 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainHandedOn
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainReplacement
+import to.bitkit.services.AppForeground
 import to.bitkit.services.CoreService
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.utils.Logger
@@ -117,8 +120,9 @@ class SparkRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
-    private val nodeServiceFgState: NodeServiceFgState,
+    private val appForeground: AppForeground,
     private val connectivityRepo: ConnectivityRepo,
+    private val walletGate: WalletGate,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -348,7 +352,11 @@ class SparkRepo @Inject constructor(
     /** Fires with the wallet index once its Spark wallet, and any emergency exit of it, was wiped. */
     val walletWiped: SharedFlow<Int> = _walletWiped.asSharedFlow()
 
-    suspend fun start(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
+    /** [opening] is [WalletOpening.EXIT] for the background run of an exit; it counts only while an exit is active. */
+    suspend fun start(
+        walletIndex: Int,
+        opening: WalletOpening = WalletOpening.START,
+    ): Result<Unit> = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext Result.success(Unit)
         this@SparkRepo.walletIndex = walletIndex
         // A retry reads as connecting until it fails again.
@@ -363,7 +371,8 @@ class SparkRepo @Inject constructor(
             restoreSentDeposits()
             val isExiting = exitStore(walletIndex).isActive()
             _state.update { it.copy(isExiting = isExiting) }
-            val connected = runSuspendCatching { sparkService.connect(walletIndex, isExiting) }
+            val allowed = if (isExiting) opening else WalletOpening.START
+            val connected = runSuspendCatching { sparkService.connect(walletIndex, isExiting, allowed) }
                 .onFailure { isSparkAsked = it is SparkError.ConnectFailed }
                 .getOrThrow()
             isSparkAsked = true
@@ -393,12 +402,14 @@ class SparkRepo @Inject constructor(
 
     /** Starts Spark again from a screen. On the repo's scope, so leaving the screen never cuts a connect short. */
     fun retryStart() {
-        scope.launch { start(walletIndex) }
+        scope.launch {
+            val refusal = walletGate.refusal()
+            if (refusal == null) start(walletIndex) else Logger.info("Refused Spark's start: '$refusal'", context = TAG)
+        }
     }
 
-    /** Holds Spark's start off for the whole wallet wipe. */
+    /** To be told after [WalletGate] of the begin and the end of a wipe. */
     fun setWiping(isWiping: Boolean) {
-        sparkService.isWiping = isWiping
         if (!isWiping) synchronized(depositsLock) { depositsOwner = depositsOwner ?: Any() }
     }
 
@@ -413,7 +424,7 @@ class SparkRepo @Inject constructor(
         // Under the lock, so a save already under way can't write the wiped wallet's deposits back after the wipe.
         sentDepositsMutex.withLock {
             synchronized(depositsLock) {
-                depositsOwner = if (sparkService.isWiping) null else Any()
+                depositsOwner = if (walletGate.state.value.isWiping) null else Any()
                 sentDeposits.clear()
                 broadcastDeposits.clear()
                 droppedDeposits.clear()
@@ -465,7 +476,7 @@ class SparkRepo @Inject constructor(
         runSuspendCatching {
             onOptimizationCutShort()
             sparkService.disconnect()
-            sparkService.connect(walletIndex, isExiting)
+            sparkService.connect(walletIndex, isExiting, openingFor(isExiting))
             isLostForExit = false
             refresh()
         }.onFailure {
@@ -486,11 +497,15 @@ class SparkRepo @Inject constructor(
     suspend fun reconnectForExit() = withContext(bgDispatcher) {
         if (!isLostForExit || sparkService.isConnected) return@withContext
         runSuspendCatching {
-            sparkService.connect(walletIndex, _state.value.isExiting)
+            val isExiting = _state.value.isExiting
+            sparkService.connect(walletIndex, isExiting, openingFor(isExiting))
             isLostForExit = false
             refresh()
         }.onFailure { Logger.warn("Failed to connect Spark again for the exit", it, context = TAG) }
     }
+
+    // Once the exit ended Spark can send again, so that connect waits for the gate, and [WalletStart] makes it then
+    private fun openingFor(isExiting: Boolean) = if (isExiting) WalletOpening.EXIT else WalletOpening.START
 
     /**
      * Holds Spark for an exit about to start: no sends, receives, spending or kept balance, in the same step the exit's
@@ -1169,7 +1184,7 @@ class SparkRepo @Inject constructor(
     }
 
     private fun logSyncError(message: String, error: SyncError) {
-        if (nodeServiceFgState.isNetworkRestricted) {
+        if (!appForeground.isInFront.value) {
             Logger.debug("$message in the background: '$error'", context = TAG)
         } else {
             Logger.warn("$message: '$error'", context = TAG)
@@ -1424,7 +1439,7 @@ class SparkRepo @Inject constructor(
     private suspend fun readSentDeposits(): Boolean {
         if (hasRestoredSentDeposits) return true
         // What is saved belongs to the wallet that goes
-        if (sparkService.isWiping) return false
+        if (walletGate.state.value.isWiping) return false
         val saved = runSuspendCatching { cacheStore.data.first().sparkSentDeposits }
             .onFailure { Logger.warn("Failed to read the sent Spark deposits", it, context = TAG) }
             .getOrElse { return false }
@@ -2296,7 +2311,7 @@ class SparkRepo @Inject constructor(
                 }
                 exitImportMutex.withLock { File(Env.sparkExitRestorePath(walletIndex)).writeText(backup.exitState) }
                 if (sparkService.isSupported && !sparkService.isConnected) connectForRestore(walletIndex)
-                if (sparkService.isConnected) importRestoredExitState(walletIndex).getOrThrow()
+                if (sparkService.isConnected) awaitAtMost { importRestoredExitState(walletIndex).getOrThrow() }
             }
         }
 
@@ -2315,7 +2330,8 @@ class SparkRepo @Inject constructor(
         // The sends held before the restore are taken back first, so its events settle them.
         restoreUncertainSends()
         collectEvents()
-        runSuspendCatching { sparkService.connect(walletIndex, exitStore(walletIndex).isActive()) }
+        val isExiting = exitStore(walletIndex).isActive()
+        runSuspendCatching { awaitAtMost { sparkService.connect(walletIndex, isExiting, WalletOpening.RESTORE) } }
             .onSuccess { if (it) _exitStateGeneration.update { generation -> generation + 1 } }
             .onFailure { Logger.warn("Failed to connect Spark to import restored exit data", it, context = TAG) }
     }

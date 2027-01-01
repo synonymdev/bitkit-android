@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.wallets.send
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -8,26 +9,23 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.NodeNotRunningError
-import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -147,56 +145,7 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `loadUtxos retries when node is not setup and loads utxos on success`() = test {
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(
-            Result.failure(ServiceError.NodeNotSetup()),
-            Result.success(listOf(SMALL_UTXO, LARGE_UTXO)),
-        )
-        stubFee()
-
-        sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
-        advanceUntilIdle()
-
-        val state = sut.uiState.value
-        verify(lightningRepo, times(2)).listSpendableOutputs()
-        assertEquals(listOf(LARGE_UTXO, SMALL_UTXO), state.availableUtxos)
-        assertEquals(listOf(LARGE_UTXO, SMALL_UTXO), state.selectedUtxos)
-        assertNull(state.loadError)
-        assertFalse(state.isLoading)
-        assertTrue(state.isSelectionValid)
-    }
-
-    @Test
-    fun `loadUtxos retries node not running error`() = test {
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(
-            Result.failure(NodeNotRunningError("listSpendableOutputs", NodeLifecycleState.Stopped)),
-            Result.success(listOf(LARGE_UTXO)),
-        )
-        stubFee()
-
-        sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
-        advanceUntilIdle()
-
-        verify(lightningRepo, times(2)).listSpendableOutputs()
-        assertEquals(listOf(LARGE_UTXO), sut.uiState.value.availableUtxos)
-        assertNull(sut.uiState.value.loadError)
-    }
-
-    @Test
-    fun `loadUtxos does not retry node run timeout error`() = test {
-        val error = NodeRunTimeoutError("listSpendableOutputs")
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(error))
-
-        sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
-        advanceUntilIdle()
-
-        verify(lightningRepo, times(1)).listSpendableOutputs()
-        assertEquals(error, sut.uiState.value.loadError)
-        assertFalse(sut.uiState.value.isLoading)
-    }
-
-    @Test
-    fun `loadUtxos sets load error after bounded attempts without toast`() = test {
+    fun `loadUtxos sets load error without another attempt or a toast`() = test {
         val error = ServiceError.NodeNotSetup()
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(error))
         val toasts = mutableListOf<Toast>()
@@ -206,24 +155,13 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val state = sut.uiState.value
-        verify(lightningRepo, times(3)).listSpendableOutputs()
+        verify(lightningRepo, times(1)).listSpendableOutputs()
         assertEquals(error, state.loadError)
         assertFalse(state.isLoading)
         assertTrue(state.availableUtxos.isEmpty())
         assertFalse(state.isSelectionValid)
         assertTrue(toasts.isEmpty())
         collectJob.cancel()
-    }
-
-    @Test
-    fun `loadUtxos does not retry non transient list failure`() = test {
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(AppError("wallet failure")))
-
-        sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
-        advanceUntilIdle()
-
-        verify(lightningRepo, times(1)).listSpendableOutputs()
-        assertIs<AppError>(sut.uiState.value.loadError)
     }
 
     @Test
@@ -271,12 +209,14 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
         sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
         advanceUntilIdle()
 
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(ServiceError.NodeNotSetup()))
+        val outputs = CompletableDeferred<Result<List<OnchainUtxo>>>()
+        whenever { lightningRepo.listSpendableOutputs() }.doSuspendableAnswer { outputs.await() }
         sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
 
         val state = sut.uiState.value
         assertTrue(state.isLoading)
         assertEquals(error, state.loadError)
+        outputs.complete(Result.failure(error))
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoading)
     }

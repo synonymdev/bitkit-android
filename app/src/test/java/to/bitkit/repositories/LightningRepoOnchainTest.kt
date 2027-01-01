@@ -5,12 +5,8 @@ import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -19,16 +15,11 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.BalanceDetails
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.Node
-import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
-import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -41,10 +32,9 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
-import to.bitkit.data.backup.VssClientCoordinator
+import to.bitkit.data.WalletGate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.CoinSelectionPreference
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAccount
@@ -69,7 +59,6 @@ import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.ActivityService
 import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
-import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.idleOnchainStarter
 import to.bitkit.test.idleSparkRepo
@@ -86,9 +75,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
-private typealias LdkHandler = suspend (Event) -> Unit
-
-/** What [LightningRepo] asks of the on-chain wallet of bitkit-core, beside a node that is something else. */
+/** What [LightningRepo] asks of the on-chain wallet of bitkit-core. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LightningRepoOnchainTest : BaseUnitTest() {
     private companion object {
@@ -122,6 +109,9 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             settings.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settings.value)
         }
     }
+
+    /** What happens the next time a step runs, before its effect. */
+    private val hooks = mutableMapOf<String, suspend () -> Unit>()
     private val entries = mutableListOf<OnchainPendingBroadcastEntry>()
     private val stored = mutableMapOf<String, OnchainStoredTransaction>()
     private var listed: Map<String, OnchainListing>? = emptyMap()
@@ -170,30 +160,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             OnchainBalance(sats, sats)
         }
     }
-    private var ldkHandler: LdkHandler? = null
-    private val noNodeBalances = mock<BalanceDetails> {
-        on { lightningBalances } doReturn emptyList()
-        on { pendingBalancesFromChannelClosures } doReturn emptyList()
-    }
-    private val lightningService = mock<LightningService> {
-        on { balances } doReturn noNodeBalances
-        onBlocking { start(anyOrNull(), any()) } doSuspendableAnswer {
-            step("node start")
-            @Suppress("UNCHECKED_CAST")
-            ldkHandler = it.arguments[1] as LdkHandler
-        }
-        onBlocking { aresRequiredPeersInNetworkGraph() } doReturn true
-        onBlocking { isLegacyRoutingDataCleared(any()) } doReturn true
-        onBlocking { setPrimaryAddressType(any()) } doSuspendableAnswer {
-            step("node primary ${it.getArgument<AddressType>(0)}")
-        }
-        onBlocking { addAddressTypeToMonitor(any()) } doSuspendableAnswer {
-            step("node add ${it.getArgument<AddressType>(0)}")
-        }
-        onBlocking { removeAddressTypeFromMonitor(any()) } doSuspendableAnswer {
-            step("node remove ${it.getArgument<AddressType>(0)}")
-        }
-    }
     private val starter = idleOnchainStarter()
     private val readiness = readyOnchainReadiness()
     private val attemptStore = mock<OnchainSendAttemptStore>()
@@ -213,12 +179,9 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         val cacheStore = mock<CacheStore> {
             on { data } doReturn flowOf(AppCacheData(onchainAddress = "bcrt1qown", ldkSendHashesSeeded = true))
         }
-        val connectivityRepo = mock<ConnectivityRepo> {
-            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
-        }
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
-            lightningService = lightningService,
+            lightningService = mock(),
             onchainBackend = backend,
             onchainReader = mock(),
             onchainReadiness = readiness,
@@ -229,28 +192,18 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             cacheStore = cacheStore,
             preActivityMetadataRepo = preActivityMetadataRepo,
             onchainSendAttemptStore = attemptStore,
-            connectivityRepo = connectivityRepo,
-            vssBackupClientLdk = mock(),
-            vssClients = VssClientCoordinator(),
-            urlValidator = { Result.success(Unit) },
             electrumProbeService = mock { onBlocking { probe(any(), any()) } doReturn Result.success(Unit) },
-            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
+            walletGate = WalletGate(mock<Keychain>(), ProfileRemovalStore.inMemoryForTesting()),
             sparkRepo = idleSparkRepo(),
             storedPayments = mock(),
             onchainStarter = { starter },
-            nodeStopWork = mock(),
         )
     }
 
-    private fun step(name: String) {
+    private suspend fun step(name: String) {
         steps += name
+        hooks.remove(name)?.invoke()
         errors[name]?.let { throw it }
-    }
-
-    private suspend fun startNode() {
-        whenever(lightningService.node).thenReturn(mock())
-        assertTrue(sut.start(shouldRetry = false).isSuccess)
-        steps.clear()
     }
 
     private fun monitor(vararg types: String, selected: String = "nativeSegwit") {
@@ -296,7 +249,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type stays on while a payment in any state spends a coin of it`() = test {
-        startNode()
         for (state in OnchainPendingBroadcastEntry.State.entries) {
             for (kind in OnchainPendingBroadcastEntry.Kind.entries) {
                 monitor("nativeSegwit", "taproot", "legacy")
@@ -316,7 +268,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type stays on while the open attempt spends a coin of it`() = test {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         whenever(attemptStore.current()).thenReturn(openAttempt(coin("a", SEGWIT), coin("b", TAPROOT)))
@@ -329,7 +280,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type stays on while a payment or its coins cannot be read`() = test {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         suspend fun assertRefused() {
@@ -355,13 +305,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a type a payment began to use while the node let go of it is put back`() = test {
-        startNode()
+    fun `a type a payment began to use while it is turned off is put back`() = test {
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
-        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer {
-            payment("tx", TAPROOT)
-        }
+        hooks["save"] = { payment("tx", TAPROOT) }
 
         assertIs<AddressTypeInOpenPaymentError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
 
@@ -371,7 +318,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type that is off is turned on once when a dropped payment returned coins there`() = test {
-        startNode()
         payment("unknown", LEGACY, OnchainPendingBroadcastEntry.State.UNKNOWN)
         payment("accepted", LEGACY, OnchainPendingBroadcastEntry.State.ACCEPTED)
         payment("on", SEGWIT)
@@ -382,14 +328,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertEquals(mapOf(TAPROOT to "tx"), sut.monitorTypesOfReturnedCoins())
         assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
         assertEquals(listOf(SEGWIT, TAPROOT), loaded)
-        assertTrue("node add P2TR" in steps)
 
         assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
     }
 
     @Test
     fun `a returned coin that cannot be read does not hold back the type of another one`() = test {
-        startNode()
         payment("tx", TAPROOT)
         stored["tx"] = OnchainStoredTransaction(listOf(coin("unread", null), coin("read", TAPROOT)), emptyList())
 
@@ -404,7 +348,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `an open attempt turns its type on only while the wallet has no record of it`() = test {
-        startNode()
         whenever(attemptStore.current()).thenReturn(openAttempt(coin("a", LEGACY)))
         payment("ATTEMPT TX", LEGACY, OnchainPendingBroadcastEntry.State.UNKNOWN)
         assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
@@ -421,7 +364,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type stays on while a listed payment without a record spends a coin of it`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot", "legacy")
         loaded += listOf(TAPROOT, LEGACY)
         oldPayment("old", coin("a", TAPROOT))
@@ -435,7 +377,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a payment that is stored and not listed keeps no type on`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         oldPayment("old", coin("a", TAPROOT))
@@ -446,7 +387,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a payment from somebody else keeps no other type on`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         // What it spends is not read, so it need not be stored
@@ -456,7 +396,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `who pays twice from their change keeps no empty type on`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT)
         // The change of the first payment is on Taproot too, and its transaction is in the wallet's list
         oldPayment("second", coin("first", TAPROOT))
@@ -471,7 +410,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a payment to an own address keeps the type it spends from on`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT, LEGACY)
         oldPayment("self", coin("a", TAPROOT))
         listed = listed.orEmpty() + ("self" to OnchainListing(height = 0u, netSats = -141))
@@ -483,7 +421,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a child that speeds an incoming payment up keeps the type of that payment on`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT, LEGACY)
         oldPayment("child", coin("in", TAPROOT))
         listed = mapOf("child" to OnchainListing(height = 0u, netSats = -300), "paid in" to RECEIVED)
@@ -495,7 +432,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a payment of the wallet without a listed parent keeps the type on`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT)
         oldPayment("old", OnchainOutpoint("unlisted", 0u))
 
@@ -506,7 +442,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `no type is turned off before the look at the types that are off is done`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         isLookOwed = true
@@ -520,7 +455,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type stays on while a listed payment or its parent has no stored coins`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         suspend fun assertRefused() {
@@ -537,7 +471,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `turning a type off waits for the end of a sync that lists payments`() = test(LOOK_TIMEOUT) {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         listed = null
@@ -552,7 +485,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `the look turns on types with coins or an open payment and takes the empty one away`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT, LEGACY, AddressType.P2SH)
         balances[LEGACY] = 5_000uL
         oldPayment("old", coin("a", TAPROOT))
@@ -561,7 +493,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
         assertEquals(setOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor.toSet())
         assertEquals(setOf(TAPROOT, LEGACY), sut.typesToTell())
-        assertTrue("node add P2TR" in steps && "node add P2PKH" in steps && "node add P2SH" !in steps)
+        assertEquals(setOf(SEGWIT, TAPROOT, LEGACY), loaded.toSet())
         // The user is told also when the app dies in between, and the mark comes last
         assertTrue(steps.indexOf("remember") < steps.indexOf("save"))
         assertEquals("end look [P2SH]", steps.last { it.startsWith("end look") || it == "save" })
@@ -569,7 +501,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `an empty type stays off without a word`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT)
 
         sut.endTypeLook()
@@ -581,7 +512,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `the look turns a type on when what it is needed for cannot be read`() = test(LOOK_TIMEOUT) {
-        startNode()
         for (failure in listOf("entries", "balance P2TR")) {
             monitor("nativeSegwit")
             loaded.clear()
@@ -596,7 +526,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `the look goes on later when a setting cannot be saved or a type is being changed`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT)
         balances[TAPROOT] = 5_000uL
         errors["save"] = IllegalStateException("disk")
@@ -605,7 +534,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         errors.clear()
 
         val told = CompletableDeferred<Unit>()
-        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(LEGACY)
+        hooks["save"] = { told.await() }
         val change = async { sut.setMonitoring(LEGACY, enabled = true) }
         runCurrent()
         sut.endTypeLook()
@@ -620,7 +549,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type a dropped payment turned on is not told again by the look`() = test(LOOK_TIMEOUT) {
-        startNode()
         looked = setOf(TAPROOT)
         payment("tx", TAPROOT)
 
@@ -679,10 +607,9 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type waits for the next sync while another change runs`() = test {
-        startNode()
         payment("tx", TAPROOT)
         val told = CompletableDeferred<Unit>()
-        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(LEGACY)
+        hooks["save"] = { told.await() }
         val change = async { sut.setMonitoring(LEGACY, enabled = true) }
         runCurrent()
         assertEquals(emptyMap(), sut.monitorTypesOfReturnedCoins())
@@ -840,12 +767,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     // region address types
 
     @Test
-    fun `a new address type goes to the wallet, then the setting, then the node, and is scanned`() = test {
-        startNode()
-
+    fun `a new address type goes to the wallet, then the setting, and is scanned`() = test {
         assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
 
-        assertEquals(listOf("wallet primary P2TR", "save", "node primary P2TR"), steps)
+        assertEquals(listOf("wallet primary P2TR", "save"), steps)
         assertEquals("taproot", settings.value.selectedAddressType)
         // Native SegWit stays: Blocktank pays refunds to it
         assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
@@ -853,7 +778,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a new address type needs no node, and one the wallet has needs no scan`() = test {
+    fun `a new address type the wallet has needs no scan`() = test {
         loaded += TAPROOT
 
         assertTrue(sut.updateAddressType("taproot", listOf("taproot", "nativeSegwit")).isSuccess)
@@ -864,24 +789,21 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `nothing is saved when the wallet refuses a new address type`() = test {
-        startNode()
         val before = settings.value
         errors["wallet primary P2TR"] = IllegalStateException("store busy")
 
         assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
 
         assertEquals(before, settings.value)
-        assertTrue(steps.none { it.startsWith("node") })
         verify(starter, never()).scanSoon()
     }
 
     @Test
-    fun `a new type the node refuses is not selected and stays monitored, as change can be there`() = test {
-        startNode()
-        // A payment sent while the node is told gives its change to the new type
-        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+    fun `a new type that cannot be saved is not selected and stays monitored, as change can be there`() = test {
+        // A payment sent meanwhile gives its change to the new type
+        hooks["save"] = {
             balances[TAPROOT] = 5_000uL
-            error("refused")
+            error("disk")
         }
 
         assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
@@ -922,17 +844,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the old type is saved with the new one before the node is told, although no list had it`() = test {
-        startNode()
+    fun `the old type is saved with the new one, although no list had it`() = test {
         monitor("nativeSegwit", selected = "legacy")
-        var toldWith: List<String>? = null
-        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
-            toldWith = settings.value.addressTypesToMonitor
-        }
 
         assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
 
-        assertEquals(listOf("legacy", "nativeSegwit", "taproot"), assertNotNull(toldWith).sorted())
+        assertEquals(listOf("legacy", "nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
         assertEquals("taproot", settings.value.selectedAddressType)
     }
 
@@ -966,44 +883,23 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a type that got money while the node was told stays, and so does one whose balance cannot be read`() = test {
-        startNode()
+    fun `a type that got money while it was turned off stays, and so does one whose balance cannot be read`() = test {
         for (sats in listOf(1uL, null)) {
             monitor("nativeSegwit", "taproot")
             loaded.clear()
             loaded += listOf(SEGWIT, TAPROOT)
             balances.clear()
             errors.clear()
-            doSuspendableAnswer {
+            hooks["save"] = {
                 if (sats == null) errors["balance P2TR"] = IllegalStateException("closed")
                 balances[TAPROOT] = sats ?: 0uL
-            }.whenever(lightningService).removeAddressTypeFromMonitor(any())
+            }
 
             val message = assertNotNull(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull()?.message)
 
             assertTrue((if (errors.isEmpty()) "has balance" else "verify") in message, message)
             assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
             assertEquals(listOf(SEGWIT, TAPROOT), loaded)
-        }
-    }
-
-    @Test
-    fun `a type the node does not have can be turned off, unless it holds money`() = test {
-        startNode()
-        for (sats in listOf(0uL, 1uL)) {
-            monitor("nativeSegwit", "taproot")
-            loaded.clear()
-            loaded += listOf(SEGWIT, TAPROOT)
-            balances.clear()
-            doSuspendableAnswer {
-                balances[TAPROOT] = sats
-                throw AppError(NodeException.AddressTypeNotMonitored("not monitored"))
-            }.whenever(lightningService).removeAddressTypeFromMonitor(any())
-
-            assertEquals(sats == 0uL, sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
-
-            assertEquals(sats != 0uL, "taproot" in settings.value.addressTypesToMonitor)
-            assertEquals(sats != 0uL, TAPROOT in loaded)
         }
     }
 
@@ -1016,8 +912,8 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             val read = CompletableDeferred<Unit>()
             var reads = 0
             doSuspendableAnswer {
-                // The first two are of the refusals
-                if (++reads > 2) {
+                // The first one is of the refusal
+                if (++reads > 1) {
                     read.await()
                     error?.let { e -> throw e }
                 }
@@ -1042,12 +938,8 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a caller that leaves does not end a change half way`() = test {
-        startNode()
         val saving = CompletableDeferred<Unit>()
-        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
-            step("node primary ${it.getArgument<AddressType>(0)}")
-            saving.await()
-        }
+        hooks["save"] = { saving.await() }
 
         val change = launch { sut.updateAddressType("taproot", listOf("taproot")) }
         runCurrent()
@@ -1069,20 +961,19 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a caller that leaves does not end a change of the monitored types half way`() = test {
-        startNode()
-        val telling = CompletableDeferred<Unit>()
-        whenever(lightningService.addAddressTypeToMonitor(any())).doSuspendableAnswer { telling.await() }
+        val adding = CompletableDeferred<Unit>()
+        hooks["save"] = { adding.await() }
 
         val added = launch { sut.setMonitoring(TAPROOT, enabled = true) }
         runCurrent()
         added.cancel()
-        telling.complete(Unit)
+        adding.complete(Unit)
         added.join()
         assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
         assertEquals(listOf(SEGWIT, TAPROOT), loaded)
 
         val removing = CompletableDeferred<Unit>()
-        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer { removing.await() }
+        hooks["save"] = { removing.await() }
         val removed = launch { sut.setMonitoring(TAPROOT, enabled = false) }
         runCurrent()
         removed.cancel()
@@ -1094,23 +985,15 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a monitored type is added in the same order, and stays on when only the node refuses`() = test {
-        startNode()
-
+    fun `a monitored type is added in the same order, and not when the wallet refuses it`() = test {
         assertTrue(sut.setMonitoring(TAPROOT, enabled = true).isSuccess)
-        assertEquals(listOf("wallet add P2TR", "save", "node add P2TR"), steps)
+        assertEquals(listOf("wallet add P2TR", "save"), steps)
         assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
         verify(starter).scanSoon()
 
-        errors["node add P2PKH"] = IllegalStateException("refused")
-        assertTrue(sut.setMonitoring(LEGACY, enabled = true).isSuccess)
-        assertEquals(listOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, TAPROOT, LEGACY), loaded)
-
-        // The wallet refuses and does not have it
         errors["wallet add P2SH"] = IllegalStateException("store busy")
         assertTrue(sut.setMonitoring(AddressType.P2SH, enabled = true).isFailure)
-        assertEquals(listOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
     }
 
     @Test
@@ -1151,36 +1034,32 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wipe during the node's step leaves the next wallet's address types alone`() = test {
-        startNode()
+    fun `a wipe while a change of the address types fails leaves the next wallet's alone`() = test {
         val told = CompletableDeferred<Unit>()
-        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+        hooks["save"] = {
             told.await()
-            error("stopped")
+            error("disk")
         }
         assertWipeLeavesNextWalletAlone(told)
     }
 
     @Test
-    fun `a wipe while the node takes a change of the address types ends it without a scan or a success`() = test {
-        startNode()
+    fun `a wipe while a change of the address types is saved ends it without a scan or a success`() = test {
         val told = CompletableDeferred<Unit>()
-        doSuspendableAnswer { told.await() }.whenever(lightningService).setPrimaryAddressType(any())
+        hooks["save"] = { told.await() }
         assertWipeLeavesNextWalletAlone(told)
     }
 
     @Test
-    fun `a wipe while the node takes a monitored type ends the change without a scan or a success`() = test {
-        startNode()
+    fun `a wipe while a monitored type is saved ends the change without a scan or a success`() = test {
         val told = CompletableDeferred<Unit>()
-        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(any())
+        hooks["save"] = { told.await() }
         assertWipeLeavesNextWalletAlone(told) { sut.setMonitoring(TAPROOT, enabled = true) }
     }
 
     @Test
     fun `a wipe during the way back leaves the next wallet's address types alone`() = test {
-        startNode()
-        errors["node primary P2TR"] = IllegalStateException("refused")
+        hooks["save"] = { error("disk") }
         val read = CompletableDeferred<Unit>()
         var reads = 0
         whenever(backend.monitoredAddressTypes()).doSuspendableAnswer {
@@ -1208,7 +1087,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         steps.clear()
         held.complete(Unit)
 
-        // Not the error of the node, which the screen would tell over the wipe
+        // Not the error of the setting, which the screen would tell over the wipe
         assertIs<WalletReplacedError>(change.await().exceptionOrNull())
         assertEquals(next, settings.value)
         assertTrue(steps.none { it.startsWith("wallet") })
@@ -1245,7 +1124,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type looked at before a wipe is not taken from the next wallet`() = test {
-        startNode()
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         val read = CompletableDeferred<Unit>()
@@ -1265,14 +1143,13 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a type the node keeps is not put back into the settings of the next wallet`() = test {
-        startNode()
+    fun `a type that could not be turned off is not put back into the settings of the next wallet`() = test {
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
         val removed = CompletableDeferred<Unit>()
-        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer {
+        hooks["save"] = {
             removed.await()
-            error("stopped")
+            error("disk")
         }
         val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
         runCurrent()
@@ -1286,24 +1163,22 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an empty type is taken from the setting and the node first and from the wallet last`() = test {
-        startNode()
+    fun `an empty type is taken from the setting first and from the wallet last`() = test {
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
 
         assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
 
-        assertEquals(listOf("save", "node remove P2TR", "wallet remove P2TR"), steps.filterNot { "balance" in it })
+        assertEquals(listOf("save", "wallet remove P2TR"), steps.filterNot { "balance" in it })
         assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
         assertEquals(listOf(SEGWIT), loaded)
     }
 
     @Test
-    fun `a type the node keeps stays in the setting and in the wallet`() = test {
-        startNode()
+    fun `a type whose setting cannot be saved stays in the setting and in the wallet`() = test {
         monitor("nativeSegwit", "taproot")
         loaded += TAPROOT
-        errors["node remove P2TR"] = IllegalStateException("refused")
+        hooks["save"] = { error("disk") }
 
         assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isFailure)
 
@@ -1313,7 +1188,6 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `a type that is needed, holds money or could hold some is not taken away`() = test {
-        startNode()
         suspend fun refusal(type: AddressType) =
             assertNotNull(sut.setMonitoring(type, enabled = false).exceptionOrNull()?.message)
 
@@ -1336,201 +1210,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertTrue(steps.none { "remove" in it || it == "save" })
     }
 
-    @Test
-    fun `taking a type away waits for a node that starts and changes nothing when that takes too long`() = test {
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        sut.setInitNodeLifecycleState()
-
-        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
-        testScheduler.advanceTimeBy(29.seconds)
-        runCurrent()
-        assertFalse(change.isCompleted)
-        testScheduler.advanceTimeBy(2.seconds)
-        runCurrent()
-
-        assertIs<NodeStillStartingError>(change.await().exceptionOrNull())
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
-    }
-
-    @Test
-    fun `taking a type away goes on once the node that starts runs`() = test {
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { delay(10.seconds) }
-        val start = async { sut.start(shouldRetry = false) }
-        runCurrent()
-
-        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
-        testScheduler.advanceTimeBy(9.seconds)
-        runCurrent()
-        assertFalse(change.isCompleted)
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-
-        assertTrue(change.await().isSuccess)
-        assertTrue(start.await().isSuccess)
-        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT), loaded)
-        assertEquals(listOf("node remove P2TR", "wallet remove P2TR"), steps.filter { "remove" in it })
-    }
-
-    @Test
-    fun `taking a type away that is cancelled while it waits changes nothing and blocks no later change`() = test {
-        monitor("nativeSegwit", "taproot")
-        loaded += TAPROOT
-        sut.setInitNodeLifecycleState()
-
-        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
-        testScheduler.advanceTimeBy(5.seconds)
-        runCurrent()
-        change.cancelAndJoin()
-        testScheduler.advanceTimeBy(60.seconds)
-        runCurrent()
-
-        assertTrue(steps.none { "remove" in it || it == "save" })
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
-        assertIs<NodeStillStartingError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
-    }
-
-    @Test
-    fun `a change made while the node is built is told to it before it counts as running`() = test {
-        var node: Node? = null
-        whenever(lightningService.node).thenAnswer { node }
-        whenever(lightningService.setup(any(), anyOrNull())).doSuspendableAnswer { node = mock() }
-        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
-            // The node was built with the types of before
-            assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
-            steps.clear()
-        }
-        var stateWhenTold: NodeLifecycleState? = null
-        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
-            step("node primary ${it.getArgument<AddressType>(0)}")
-            stateWhenTold = sut.lightningState.value.nodeLifecycleState
-        }
-
-        assertTrue(sut.start(shouldRetry = false).isSuccess)
-
-        assertEquals(listOf("node primary P2TR"), steps)
-        assertEquals(NodeLifecycleState.Starting, stateWhenTold)
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-    }
-
     // endregion
 
-    // region start of the node, and what it still tells
+    // region what is read of the wallet, and its server
 
     @Test
-    fun `the wallet opens before the node starts, and a call of the node waits meanwhile`() = test {
-        whenever(lightningService.node).thenReturn(mock())
-        val opened = CompletableDeferred<Unit>()
-        whenever(starter.ensureOpen(any())).doSuspendableAnswer { opened.await() }
-
-        val start = async { sut.start(shouldRetry = false) }
-        runCurrent()
-        try {
-            assertEquals(emptyList(), steps)
-            assertEquals(NodeLifecycleState.Initializing, sut.lightningState.value.nodeLifecycleState)
-        } finally {
-            opened.complete(Unit)
-        }
-
-        assertTrue(start.await().isSuccess)
-        assertEquals(listOf("node start"), steps)
-        inOrder(starter, lightningService) {
-            verify(starter).beforeNodeStarts(0)
-            verify(lightningService).start(anyOrNull(), any())
-            verify(starter).afterNodeStarted()
-        }
-    }
-
-    @Test
-    fun `an update whose node does not start is no wallet setup, a restore is`() = test {
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { error("fee rates timed out") }
-        val setups = mutableListOf<Boolean>()
-        val states = launch(start = CoroutineStart.UNDISPATCHED) {
-            sut.lightningState.collect { setups += it.isSettingUpWallet }
-        }
-
-        val start = async { sut.start() }
-        runCurrent()
-        // Between the two tries a call still waits for the node
-        assertEquals(NodeLifecycleState.Initializing, sut.lightningState.value.nodeLifecycleState)
-        assertTrue(start.await().isFailure)
-
-        assertIs<NodeLifecycleState.ErrorStarting>(sut.lightningState.value.nodeLifecycleState)
-        assertFalse(true in setups)
-
-        sut.setInitNodeLifecycleState()
-        assertTrue(sut.lightningState.value.isSettingUpWallet)
-        val retry = async { sut.start() }
-        runCurrent()
-        assertTrue(sut.lightningState.value.isSettingUpWallet)
-        assertTrue(retry.await().isFailure)
-        states.cancel()
-    }
-
-    @Test
-    fun `a stop that comes while the wallet opens keeps the node off, one before the start does not`() = test {
-        sut.stop()
-        val opened = CompletableDeferred<Unit>()
-        whenever(starter.ensureOpen(any())).doSuspendableAnswer { opened.await() }
-        val start = async { sut.start(shouldRetry = false) }
-        runCurrent()
-        try {
-            sut.stop()
-        } finally {
-            opened.complete(Unit)
-        }
-
-        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
-        assertFalse("node start" in steps)
-
-        assertTrue(sut.start(shouldRetry = false).isSuccess)
-        assertTrue("node start" in steps)
-    }
-
-    @Test
-    fun `a start that is cancelled while the wallet opens leaves the state it found`() = test {
-        whenever(starter.ensureOpen(any())).doSuspendableAnswer { awaitCancellation() }
-        val before = sut.lightningState.value.nodeLifecycleState
-
-        val start = launch(start = CoroutineStart.UNDISPATCHED) { sut.start(shouldRetry = false) }
-        runCurrent()
-        start.cancel()
-        start.join()
-
-        assertEquals(before, sut.lightningState.value.nodeLifecycleState)
-        assertEquals(emptyList(), steps)
-    }
-
-    @Test
-    fun `what the node tells of on-chain payments reaches nobody`() = test {
-        startNode()
-        val told = mutableListOf<Any>()
-        val updates = launch { sut.nodeEventUpdates.collect { told += it } }
-        runCurrent()
-        val handler = assertNotNull(ldkHandler)
-
-        handler(Event.OnchainTransactionReceived("aa", mock()))
-        handler(Event.OnchainTransactionConfirmed("aa", "hash", 1u, 0uL, mock()))
-        handler(Event.OnchainTransactionReplaced("aa", listOf("bb")))
-        handler(Event.OnchainTransactionReorged("aa"))
-        handler(Event.OnchainTransactionEvicted("aa"))
-        runCurrent()
-        assertEquals(emptyList(), told)
-
-        handler(Event.ProbeSuccessful("id", "hash", null))
-        runCurrent()
-        assertEquals(1, told.size)
-        updates.cancel()
-    }
-
-    @Test
-    fun `savings are read while the node is stopped`() = test {
+    fun `savings are read, and unknown while the wallet is closed`() = test {
         whenever(backend.balance()).thenReturn(OnchainBalance(5_000uL, 4_000uL))
         assertEquals(OnchainBalance(5_000uL, 4_000uL), sut.getSavingsReading())
 
@@ -1555,15 +1240,13 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the node is left alone when the wallet cannot use a new server`() = test {
-        startNode()
+    fun `a server the wallet cannot use is not written`() = test {
         val refusal = IllegalStateException("wrong network")
         whenever(starter.changeServer(any(), any())).thenReturn(Result.failure(refusal))
 
-        assertEquals(refusal, sut.restartWithElectrumServer(SERVER).exceptionOrNull())
+        assertEquals(refusal, sut.changeElectrumServer(SERVER).exceptionOrNull())
 
         verify(starter).changeServer(eq(SERVER), any())
-        verifyBlocking(lightningService, never()) { stop() }
         assertEquals(emptyList(), steps)
     }
 
@@ -1662,7 +1345,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a confirmed maximum empties the wallet only while it is the maximum, and needs no node or sync`() = test {
+    fun `a confirmed maximum empties the wallet only while it is the maximum, and needs no sync`() = test {
         settings.value = settings.value.copy(coinSelectAuto = false)
         whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(99_000uL))
 
@@ -1671,7 +1354,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertEquals("all of null", asked)
         verifyBlocking(starter) { ensureOpen() }
         verify(starter).afterOwnTransaction()
-        verifyBlocking(lightningService, never()) { sync() }
+        verifyBlocking(starter, never()) { sync(any()) }
     }
 
     @Test

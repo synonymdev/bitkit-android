@@ -44,14 +44,15 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
+import to.bitkit.services.AppForeground
 import to.bitkit.services.CoreService
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.test.UsdtSpendingFixtures.PAYMENT_ID
 import to.bitkit.test.UsdtSpendingFixtures.QUOTE_ID
 import to.bitkit.test.UsdtSpendingFixtures.RECIPIENT
+import to.bitkit.test.openWalletGate
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -94,8 +95,9 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         settingsStore = settingsStore,
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
-        nodeServiceFgState = NodeServiceFgState(),
+        appForeground = AppForeground().also { it.set(isInFront = true) },
         connectivityRepo = mock { on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED) },
+        walletGate = openWalletGate(),
     )
 
     @Before
@@ -105,7 +107,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
         whenever(sparkService.events).thenReturn(sparkEvents)
-        whenever { sparkService.connect(any(), any()) }.thenReturn(true)
+        whenever { sparkService.connect(any(), any(), any()) }.thenReturn(true)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isCrossChainEnabled).thenReturn(true)
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))

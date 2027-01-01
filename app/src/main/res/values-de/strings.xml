@@ -286,8 +286,6 @@
     <string name="lightning__no_funds__title">Keine verfügbaren Mittel</string>
     <string name="lightning__support">Support</string>
     <string name="lightning__close_error">Übertragung fehlgeschlagen</string>
-    <string name="lightning__channel_opened_title">Ausgabenguthaben bereit</string>
-    <string name="lightning__channel_opened_msg">Du kannst jetzt jedermann, überall, instant bezahlen.</string>
     <string name="lightning__order_state__payment_canceled">Zahlung abgebrochen</string>
     <string name="lightning__order_state__open">Verbindung offen</string>
     <string name="lightning__setting_up_button">Bitkit weiter verwenden</string>
@@ -569,7 +567,6 @@
     <string name="security__reset_button_backup">Zuerst sichern</string>
     <string name="security__reset_button_reset">Wallet zurücksetzen</string>
     <string name="security__reset_dialog_title">Bitkit zurücksetzen?</string>
-    <string name="security__reset_graph_confirm">Ja, zurücksetzen</string>
     <string name="security__reset_dialog_desc">Bist du dir sicher, dass du dein Bitkit-Wallet zurücksetzen willst? Hast du ein Backup deiner Wiederherstellungsphrase und deiner Wallet-Daten?</string>
     <string name="security__reset_confirm">Ja, zurücksetzen</string>
     <string name="security__reset_dialog_channel_migration">Deine Lightning-Kanäle aus der vorherigen Bitkit-App wurden noch nicht vollständig in dieses Wallet übertragen. Ihre Daten bleiben auf diesem Gerät, aber wenn du jetzt zurücksetzt, kann es schwieriger werden, dieses Guthaben wiederherzustellen.</string>
@@ -858,7 +855,6 @@
     <string name="settings__es__protocol">Protokoll</string>
     <string name="settings__es__button_reset">Zurücksetzen</string>
     <string name="settings__es__button_connect">Verbinden</string>
-    <string name="settings__rgs__server_url">Rapid-Gossip-Sync-Server-URL</string>
     <string name="usdt__address">Empfängeradresse</string>
     <string name="usdt__amount">Betrag</string>
     <string name="usdt__bridge_attention">Bridge erfordert Prüfung</string>
@@ -1626,12 +1622,6 @@
     <string name="pubky_auth__signup_description">Erstelle eine neue Pubky-Identität auf diesem Homeserver. Fahre nur fort, wenn du ihm vertraust.</string>
     <string name="pubky_auth__use_ring">Pubky Ring verwenden</string>
     <string name="pubky_auth__use_ring_desc">Bitkit kann den Schlüssel für diesen pubky nicht aus Pubky Ring lesen. Öffne Pubky Ring, um diese Anfrage zu genehmigen.</string>
-    <string name="security__reset_graph_button">Netzwerkgraph zurücksetzen</string>
-    <string name="security__reset_graph_dialog_desc">Dadurch wird der zwischengespeicherte Lightning-Netzwerkgraph gelöscht und komplett neu heruntergeladen. Das kann „route not found“-Fehler beheben. Bitkit wird automatisch neu gestartet.</string>
-    <string name="security__reset_graph_dialog_title">Netzwerkgraph zurücksetzen?</string>
-    <string name="security__reset_graph_error">Der Netzwerkgraph konnte nicht zurückgesetzt werden. Bitte versuche es erneut.</string>
-    <string name="security__reset_graph_success_description">Bitkit startet in wenigen Sekunden neu, um einen neuen Netzwerkgraph herunterzuladen.</string>
-    <string name="security__reset_graph_success_title">Netzwerkgraph zurückgesetzt</string>
     <string name="settings__addr__load_error">Das Wallet startet noch. Versuche es gleich noch einmal.</string>
     <string name="settings__addr_type__applying">Änderungen werden übernommen…</string>
     <string name="settings__addr_type__changed">Adresstyp geändert</string>
@@ -1649,7 +1639,6 @@
     <string name="settings__addr_type__settings_updated">Einstellungen aktualisiert</string>
     <string name="settings__addr_type__title">Adresstyp</string>
     <string name="settings__adv__addr_type_currently_selected">Derzeit ausgewählt</string>
-    <string name="settings__adv__addr_type_node_starting">Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.</string>
     <string name="settings__bg__intro_button">Aktivieren</string>
     <string name="settings__bg__keep_active_desc">Wenn Bitkit aktiv bleibt, sind Zahlungen zuverlässiger. Android zeigt möglicherweise eine dauerhafte Benachrichtigung an, solange dies aktiviert ist.</string>
     <string name="settings__bg__keep_active_title">Bitkit im Hintergrund aktiv halten</string>

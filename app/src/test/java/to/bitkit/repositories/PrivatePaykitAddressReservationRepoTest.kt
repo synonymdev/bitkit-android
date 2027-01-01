@@ -32,7 +32,6 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.BackupCategory
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.isOnlyOnchainAddressMissing
@@ -61,9 +60,6 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     private val cacheData = MutableStateFlow(AppCacheData())
     private val reservationData = MutableStateFlow(PrivatePaykitReservationData())
     private val settingsData = MutableStateFlow(SettingsData())
-    private val lightningState = MutableStateFlow(
-        LightningState(nodeLifecycleState = NodeLifecycleState.Running),
-    )
 
     private lateinit var sut: PrivatePaykitAddressReservationRepo
 
@@ -84,7 +80,6 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
-        whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever { lightningRepo.watchedReceiveIndexes() }.thenReturn(emptyMap())
         whenever(keychain.exists(any())).thenAnswer { it.getArgument<String>(0) in keychainValues }
         whenever(keychain.loadString(any())).thenAnswer { keychainValues[it.getArgument<String>(0)] }

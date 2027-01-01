@@ -90,7 +90,6 @@
     <string name="fee__custom__description">Depende de la tarifa</string>
     <string name="fee__custom__duration">Depende de la tarifa</string>
     <string name="fee__custom__shortDescription">Depende de la tarifa</string>
-    <string name="lightning__channel_opened_title">Saldo de Gastos Listo</string>
     <string name="lightning__close_error">Transferencia Fallida</string>
     <string name="lightning__error_logs">Exportación de Registros Fallida</string>
     <string name="lightning__export_logs">Exportar Registros Lightning</string>
@@ -290,7 +289,6 @@
     <string name="lightning__status">Estatus</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__support">Soporte</string>
-    <string name="lightning__channel_opened_msg">Ahora puede pagar a cualquier persona, en cualquier lugar y al instante.</string>
     <string name="lightning__order_state__payment_canceled">Pago cancelado</string>
     <string name="lightning__order_state__open">Conexión abierta</string>
     <string name="lightning__wait_text_top">Por favor, espere a que Bitkit se conecte a la red de pagos (±10 segundos).</string>
@@ -565,7 +563,6 @@
     <string name="security__reset_button_backup">Primero, la copia de seguridad</string>
     <string name="security__reset_button_reset">Restablecer cartera</string>
     <string name="security__reset_dialog_title">¿Restablecer Bitkit a los parámetros iniciales?</string>
-    <string name="security__reset_graph_confirm">Sí, restaurar</string>
     <string name="security__reset_dialog_desc">¿Está seguro de que desea restablecer su monedero Bitkit? ¿Tiene una copia de seguridad de su frase de recuperación y de los datos de su monedero?</string>
     <string name="security__reset_confirm">Sí, restaurar</string>
     <string name="security__reset_dialog_channel_migration">Sus canales Lightning de la aplicación Bitkit anterior aún no han terminado de trasladarse a este monedero. Sus datos permanecen en este dispositivo, pero restablecer ahora puede dificultar la recuperación de esos fondos.</string>
@@ -855,7 +852,6 @@
     <string name="settings__es__button_connect">Conectar con el servidor</string>
     <string name="settings__es__server_error">Error del Servidor Electrum</string>
     <string name="settings__es__server_error_description">Bitkit no pudo conectarse al servidor Electrum especificado.</string>
-    <string name="settings__rgs__server_url">URL del Servidor Rapid-Gossip-Sync</string>
     <string name="usdt__address">Dirección de destino</string>
     <string name="usdt__amount">Cantidad</string>
     <string name="usdt__bridge_attention">El puente requiere atención</string>
@@ -1623,12 +1619,6 @@
     <string name="pubky_auth__signup_description">Cree una nueva identidad Pubky en este servidor principal. Continúe solo si confía en él.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit no puede leer la clave de este pubky desde Pubky Ring. Abra Pubky Ring para aprobar esta solicitud.</string>
-    <string name="security__reset_graph_button">Restablecer grafo de red</string>
-    <string name="security__reset_graph_dialog_desc">Esto borra el grafo de la red Lightning almacenado en caché para que se descargue de nuevo desde cero. Puede solucionar errores de «ruta no encontrada». Bitkit se reiniciará automáticamente.</string>
-    <string name="security__reset_graph_dialog_title">¿Restablecer el grafo de red?</string>
-    <string name="security__reset_graph_error">No se pudo restablecer el grafo de red. Inténtelo de nuevo.</string>
-    <string name="security__reset_graph_success_description">Bitkit se reiniciará en unos segundos para descargar un grafo de red nuevo.</string>
-    <string name="security__reset_graph_success_title">Grafo de red restablecido</string>
     <string name="settings__addr__load_error">El monedero aún se está iniciando. Inténtelo de nuevo en un momento.</string>
     <string name="settings__addr_type__applying">Aplicando cambios…</string>
     <string name="settings__addr_type__changed">Tipo de dirección cambiado</string>
@@ -1646,7 +1636,6 @@
     <string name="settings__addr_type__settings_updated">Ajustes actualizados</string>
     <string name="settings__addr_type__title">Tipo de dirección</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionado actualmente</string>
-    <string name="settings__adv__addr_type_node_starting">El nodo Lightning se está iniciando. Inténtelo de nuevo en un momento.</string>
     <string name="settings__bg__intro_button">Activar</string>
     <string name="settings__bg__keep_active_desc">Mantener Bitkit activo hace que los pagos sean más fiables. Android puede mostrar una notificación persistente mientras esté activado.</string>
     <string name="settings__bg__keep_active_title">Mantener Bitkit activo en segundo plano</string>
