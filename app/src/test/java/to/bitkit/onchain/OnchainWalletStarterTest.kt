@@ -109,7 +109,9 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val network = MutableStateFlow(ConnectivityState.CONNECTED)
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn network }
     private val foreground = AppForeground()
-    private val keychain = mock<Keychain> { on { exists(any()) } doAnswer { isSeedThere } }
+    private val keychain = mock<Keychain> {
+        on { exists(Keychain.Key.BIP39_MNEMONIC.name) } doAnswer { isSeedThere }
+    }
     private val removalData = spy(InMemoryDataStore(ProfileRemovalState()))
     private val profileRemoval = ProfileRemovalStore(removalData)
     private val gate = WalletGate(keychain, profileRemoval)

@@ -312,6 +312,8 @@ class WalletConnectionRecovery @Inject constructor(
 
         suspend fun save(electrum: String): SettingsData = settingsMutex.withLock {
             checkCurrent()
+            // Fails on a record it cannot read, such as one of a later version, and leaves it
+            read()
             val record = ConnectionChoices(
                 walletIndex = owner.walletIndex,
                 binding = checkNotNull(owner.binding) { "Connection edits require a credential-bound owner" },
@@ -364,7 +366,10 @@ class WalletConnectionRecovery @Inject constructor(
             keychain.delete(KEY, owner.walletIndex)
         }
 
-        /** Deletes the record when the user chose a server elsewhere, which it would undo. */
+        /**
+         * Deletes the record when the user chose a server elsewhere, which it would undo. On purpose it does not read
+         * first: a record this version cannot read goes too, as a later version could replay it over that choice.
+         */
         suspend fun forget() = settingsMutex.withLock {
             checkCurrent()
             keychain.delete(KEY, owner.walletIndex)

@@ -786,15 +786,17 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `cancellation before the local cleanup preserves prior recovery scope without arming a fresh wipe`() = test {
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        whenever { backupRepo.reset() }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            throw CancellationException("The wipe was cancelled")
+        }
         for (pending in listOf(null, UUID.randomUUID().toString())) {
             if (pending != null) profileRemovalStore.withAccess(pending) { profileRemovalStore.begin(pending) }
-            val entered = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            whenever { backupRepo.reset() }.doSuspendableAnswer {
-                entered.complete(Unit)
-                release.await()
-                throw CancellationException("The wipe was cancelled")
-            }
+            entered = CompletableDeferred()
+            release = CompletableDeferred()
             val wiping = launch { sut.invoke(resetWalletState = {}, onSuccess = {}) }
             entered.await()
             wiping.cancel()
