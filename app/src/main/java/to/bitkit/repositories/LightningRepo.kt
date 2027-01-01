@@ -1507,7 +1507,7 @@ class LightningRepo @Inject constructor(
                 // Recover in the background: a wedged node's release can gate the rebuild for tens of
                 // seconds, and the caller must surface this failure now rather than block on recovery.
                 Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig(stopRequests) }
+                walletSessions.launchIn(scope) { restartWithPreviousConfig(stopRequests) }
             }.onSuccess {
                 runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
                     .onFailure {
@@ -1549,7 +1549,7 @@ class LightningRepo @Inject constructor(
                 // Recover in the background: a wedged node's release can gate the rebuild for tens of
                 // seconds, and the caller must surface this failure now rather than block on recovery.
                 Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig(stopRequests) }
+                walletSessions.launchIn(scope) { restartWithPreviousConfig(stopRequests) }
             }.onSuccess {
                 settingsStore.update { it.copy(rgsServerUrl = newRgsUrl) }
 
@@ -1604,7 +1604,7 @@ class LightningRepo @Inject constructor(
             // A stop requested since the change's own stop still wins over that recovery.
             Logger.warn("Cancelled ldk-node config change, recovering in background…", context = TAG)
             val stopRequests = stopRequestsSeen()
-            scope.launch { restartWithPreviousConfig(stopRequests) }
+            walletSessions.launchIn(scope) { restartWithPreviousConfig(stopRequests) }
             throw e
         }
     }
@@ -1678,7 +1678,7 @@ class LightningRepo @Inject constructor(
         suspend fun rollback() =
             settingsStore.update { it.copy(selectedAddressType = oldSelected, addressTypesToMonitor = oldMonitored) }
 
-        return runCatching {
+        return runSuspendCatching {
             settingsStore.update {
                 it.copy(selectedAddressType = selectedType, addressTypesToMonitor = requiredMonitoredTypes)
             }
@@ -1717,7 +1717,7 @@ class LightningRepo @Inject constructor(
 
         suspend fun rollback() = settingsStore.update { it.copy(addressTypesToMonitor = oldMonitored) }
 
-        return runCatching {
+        return runSuspendCatching {
             settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
             if (enabled) {
                 lightningService.addAddressTypeToMonitor(addressType)
@@ -1756,7 +1756,7 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun syncMonitoredTypesFromNode() {
-        runCatching {
+        runSuspendCatching {
             val nodeMonitored = lightningService.listMonitoredAddressTypes()
             val settings = settingsStore.data.first()
             val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
@@ -1802,7 +1802,7 @@ class LightningRepo @Inject constructor(
         settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
         for (typeStr in toRemove) {
             val type = typeStr.toAddressType() ?: continue
-            runCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure {
+            runSuspendCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure {
                 Logger.error("Failed to remove address type $typeStr from monitor", it, context = TAG)
             }
         }

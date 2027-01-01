@@ -6945,7 +6945,10 @@ class LightningRepoTest : BaseUnitTest() {
         release.complete(Unit)
 
         assertTrue(change.await().exceptionOrNull() is WalletSessionEnded)
+        advanceUntilIdle()
         verify(settingsStore, never()).update(any())
+        // No recovery of the wiped wallet's node runs beside the next wallet.
+        verify(lightningService, times(1)).setup(any(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test

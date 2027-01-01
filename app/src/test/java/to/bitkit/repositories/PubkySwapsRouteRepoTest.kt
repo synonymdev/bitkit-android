@@ -642,6 +642,32 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a swap advancing in the background is over before the next wallet's phrase is saved`() = test {
+        mockStatic(CORE).use { core ->
+            val phrases = mutableListOf<String>()
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                phrases += it.getArgument<String>(1)
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+            cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+            assertEquals(listOf("mnemonic"), phrases)
+
+            // Without the local wipe's own reset of this repo, so only the session stops the loop.
+            walletSessions.end()
+            assertTrue(walletSessions.awaitOver(1.seconds))
+            walletSessions.open()
+            whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("next wallet")
+            advanceTimeBy(20.minutes)
+            runCurrent()
+
+            assertEquals(listOf("mnemonic"), phrases)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `restoredSwaps leaves a swap dropped this session alone`() = test {
         contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
         sut.dropFailedSwap(SWAP_ID)

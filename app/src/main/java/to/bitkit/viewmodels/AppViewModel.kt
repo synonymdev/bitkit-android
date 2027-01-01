@@ -9027,9 +9027,7 @@ class AppViewModel @Inject constructor(
             authorizationError = incomingPaymentRequest?.let {
                 paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
             }
-            (authorizationError == null).also { isAllowed ->
-                if (isAllowed) allowanceAttemptId?.let { paykitAllowanceRepo.paymentHandedOver(it) }
-            }
+            authorizationError == null
         }
         // A refusal ends the request only when nothing left: a Spark resend refused after an earlier try stays pending.
         val sentNothing = result.exceptionOrNull()?.let { error ->
