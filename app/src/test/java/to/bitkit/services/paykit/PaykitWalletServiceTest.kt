@@ -16618,6 +16618,74 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that may not read any more once the wallet opened closes it without reading the feed`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        suspend fun closeForBackground(): NativeWallet {
+            val wallet = openWallet()
+            sut.runIfCurrent(wallet, isCurrent = true)
+            sut.isInUse = false
+            sut.shutdown()
+            return wallet
+        }
+
+        var allowed = true
+        val refused = mock<NativeWallet>()
+        sut.loadInstalled = {
+            allowed = false
+            refused
+        }
+        val closed = closeForBackground()
+        assertNull(sut.readAfterShutdown(closed, assertNotNull(sut.currentSignIn)) { allowed })
+        verifyBlocking(refused, never()) { receive() }
+        verifyBlocking(refused, never()) { recurringRequests() }
+        verifyBlocking(refused) { shutdown() }
+
+        // The app that comes back while the wallet opens reads the feed itself.
+        val returned = mock<NativeWallet>()
+        sut.loadInstalled = {
+            sut.isInUse = true
+            returned
+        }
+        val closedAgain = closeForBackground()
+        assertNull(sut.readAfterShutdown(closedAgain, assertNotNull(sut.currentSignIn)) { true })
+        verifyBlocking(returned, never()) { receive() }
+        verifyBlocking(returned) { shutdown() }
+    }
+
+    @Test
+    fun `a wake cancelled while it asks whether it may read closes the wallet`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        val wallet = openWallet()
+        sut.runIfCurrent(wallet, isCurrent = true)
+        sut.isInUse = false
+        sut.shutdown()
+        val wake = mock<NativeWallet>()
+        var hasLoaded = false
+        sut.loadInstalled = {
+            hasLoaded = true
+            wake
+        }
+        val asking = CompletableDeferred<Unit>()
+        val read = async {
+            sut.readAfterShutdown(wallet, assertNotNull(sut.currentSignIn)) {
+                if (hasLoaded) {
+                    asking.complete(Unit)
+                    awaitCancellation()
+                }
+                true
+            }
+        }
+        asking.await()
+
+        read.cancelAndJoin()
+
+        verifyBlocking(wake, never()) { receive() }
+        verifyBlocking(wake) { shutdown() }
+    }
+
+    @Test
     fun `a wake whose sign-in ends during load closes the wallet without reading the feed`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         stubWakeEnrollment()

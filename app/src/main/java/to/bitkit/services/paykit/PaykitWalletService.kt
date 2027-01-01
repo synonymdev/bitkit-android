@@ -1505,6 +1505,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun openForWake(
         beforeLoad: suspend () -> Boolean,
         load: suspend (PaykitEnrollmentState) -> NativeWallet,
+        mayRead: suspend () -> Boolean = { true },
     ): PaykitWakeRead? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
@@ -1538,7 +1539,7 @@ class PaykitWalletService @Inject constructor(
                     shutdownWakeWallet(wallet)
                     return@withContext null
                 }
-                readForWake(wallet).takeIf { isCurrent() }
+                readForWake(wallet, mayRead).takeIf { isCurrent() }
             } finally {
                 mutex.unlock()
             }
@@ -1622,13 +1623,21 @@ class PaykitWalletService @Inject constructor(
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
         }
 
-    private suspend fun readForWake(wallet: NativeWallet): PaykitWakeRead? = try {
+    private suspend fun readForWake(
+        wallet: NativeWallet,
+        mayRead: suspend () -> Boolean,
+    ): PaykitWakeRead? = try {
         wakeWallet = wallet
-        // The app that opens meanwhile waits for the wallet, and reads the feed itself.
-        merge(
-            flow<PaykitWakeRead?> { emit(readOnWake(wallet)) },
-            startsUnderway.filter { it > 0 && isInUse }.map { null },
-        ).first()
+        // Asked once it is open, as that takes time. A read moves the feed on and removes reminders of what ended.
+        if (mayRead()) {
+            // The app that opens meanwhile waits for the wallet, and reads the feed itself.
+            merge(
+                flow<PaykitWakeRead?> { emit(readOnWake(wallet)) },
+                startsUnderway.filter { it > 0 && isInUse }.map { null },
+            ).first()
+        } else {
+            null
+        }
     } finally {
         wakeWallet = null
         shutdownWakeWallet(wallet)
@@ -2842,6 +2851,7 @@ class PaykitWalletService @Inject constructor(
                 true
             },
             load = loadInstalled,
+            mayRead = { isCurrent() && allowed() },
         )?.takeIf { allowed() && isCurrent() }
     }
 
