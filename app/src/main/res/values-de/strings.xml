@@ -789,7 +789,6 @@
     <string name="settings__status__electrum__pending">Verbinden...</string>
     <string name="settings__status__electrum__error">Konnte nicht verbinden</string>
     <string name="settings__status__lightning_connection__title">Lightning-Verbindung</string>
-    <string name="settings__status__lightning_connection__ready">Geöffnet</string>
     <string name="settings__status__lightning_connection__pending">In Vorbereitung...</string>
     <string name="settings__status__lightning_connection__error">Keine offenen Verbindungen</string>
     <string name="settings__status__backup__title">Vollständiges Backup</string>

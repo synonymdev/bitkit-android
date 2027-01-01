@@ -774,7 +774,6 @@
     <string name="settings__status__internet__title">Internet</string>
     <string name="settings__status__lightning_connection__error">No hi ha connexions obertes</string>
     <string name="settings__status__lightning_connection__pending">Obrint...</string>
-    <string name="settings__status__lightning_connection__ready">Oberta</string>
     <string name="settings__status__lightning_connection__title">Connexió Lightning</string>
     <string name="settings__status__spark__exit">Transferència forçosa a estalvis en curs...</string>
     <string name="settings__status__title">Estat de l\'aplicació</string>

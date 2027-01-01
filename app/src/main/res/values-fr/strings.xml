@@ -786,7 +786,6 @@
     <string name="settings__status__electrum__pending">Connexion...</string>
     <string name="settings__status__electrum__error">Impossible de se connecter à Electrum</string>
     <string name="settings__status__lightning_connection__title">Connexion Lightning</string>
-    <string name="settings__status__lightning_connection__ready">Ouvrir</string>
     <string name="settings__status__lightning_connection__pending">Ouverture...</string>
     <string name="settings__status__lightning_connection__error">Pas de connexions ouvertes</string>
     <string name="settings__status__backup__title">Dernière sauvegarde complète</string>

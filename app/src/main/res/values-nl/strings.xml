@@ -774,7 +774,6 @@
     <string name="settings__status__internet__title">Internet</string>
     <string name="settings__status__lightning_connection__error">Geen open verbindingen</string>
     <string name="settings__status__lightning_connection__pending">Openen...</string>
-    <string name="settings__status__lightning_connection__ready">Open</string>
     <string name="settings__status__lightning_connection__title">Lightning-verbinding</string>
     <string name="settings__status__spark__exit">Geforceerde overboeking naar spaargeld bezig...</string>
     <string name="settings__status__title">App-status</string>

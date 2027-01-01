@@ -792,7 +792,6 @@
     <string name="settings__status__internet__title">Интернет</string>
     <string name="settings__status__lightning_connection__error">Нет открытых соединений</string>
     <string name="settings__status__lightning_connection__pending">Открытие...</string>
-    <string name="settings__status__lightning_connection__ready">Открыто</string>
     <string name="settings__status__lightning_connection__title">Лайтнинг-соединение</string>
     <string name="settings__status__spark__exit">Идёт принудительный перевод в сбережения...</string>
     <string name="settings__status__title">Статус Приложения</string>
