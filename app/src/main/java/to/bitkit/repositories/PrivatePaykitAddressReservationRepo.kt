@@ -210,20 +210,34 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
      * only a contact that phone gave it to tells.
      */
     suspend fun startSending(contact: String, address: String, isBackedUp: Boolean): Boolean =
-        withContext(ioDispatcher) {
-            val contactKey = normalizedPublicKey(contact)
-            locked { current ->
-                if (current.isTakenElsewhere(contactKey, address, isBackedUp)) return@locked false
-                if (address in current.unsentAddresses) {
-                    val next = current.copy(
-                        unsentAddresses = current.unsentAddresses - address,
-                        uncheckedAddresses = current.uncheckedAddresses - address,
-                    )
-                    persist(next)
+        startSending(mapOf(contact to (address to isBackedUp))).contains(contact)
+
+    /**
+     * Batch version of [startSending]: checks each contact's `(address, isBackedUp)` pair under one lock, persists
+     * all newly sending addresses in a single store write, and returns the contacts whose list may go out.
+     */
+    suspend fun startSending(contacts: Map<String, Pair<String, Boolean>>): Set<String> = withContext(ioDispatcher) {
+        if (contacts.isEmpty()) return@withContext emptySet()
+        locked { current ->
+            val theirs = mutableSetOf<String>()
+            val sent = mutableSetOf<String>()
+            contacts.forEach { (contact, entry) ->
+                val (address, isBackedUp) = entry
+                if (!current.isTakenElsewhere(normalizedPublicKey(contact), address, isBackedUp)) {
+                    theirs += contact
+                    if (address in current.unsentAddresses) sent += address
                 }
-                true
             }
+            if (sent.isNotEmpty()) {
+                val next = current.copy(
+                    unsentAddresses = current.unsentAddresses - sent,
+                    uncheckedAddresses = current.uncheckedAddresses - sent,
+                )
+                persist(next)
+            }
+            theirs
         }
+    }
 
     private fun PrivatePaykitReservationData.isTakenElsewhere(
         contactKey: String,
@@ -361,6 +375,127 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
      */
     suspend fun newContactAddress(contact: String, isForList: Boolean = false): Result<String> =
         giveAddress(contact, isForList = isForList)
+
+    /**
+     * Batch version of [newContactAddress]: derives and durably reserves one address per contact under one lock, one
+     * LDK reveal, and one store write, stopping on the first failure while persisting any addresses already derived
+     * before it so no unpersisted address is ever returned and no derived reservation is orphaned.
+     */
+    suspend fun newContactAddresses(
+        contacts: List<String>,
+        isForList: Boolean = false,
+        shouldContinue: () -> Boolean = { true },
+    ): Map<String, Result<String>> = withContext(ioDispatcher) {
+        val unique = contacts.distinct()
+        if (unique.isEmpty() || !shouldContinue()) return@withContext emptyMap()
+        allocationMutex.withLock {
+            if (!shouldContinue()) return@withLock emptyMap()
+            allocateContactBatch(unique, isForList, shouldContinue)
+        }
+    }
+
+    private suspend fun allocateContactBatch(
+        contacts: List<String>,
+        isForList: Boolean,
+        shouldContinue: () -> Boolean,
+    ): Map<String, Result<String>> {
+        val setup = runSuspendCatching {
+            ensurePublicAddressRestoreComplete()
+            quarantineLegacyPublicAddress()
+            val wipesBefore = locked { wipes }
+            val addressType = selectedAddressType()
+            val ordinaryAddress = cacheStore.data.first().onchainAddress
+            requireReadableLedger()
+            prepareReusableReceive(addressType).getOrThrow()
+            BatchDerivationSetup(wipesBefore, addressType, addressType.toSettingsString(), ordinaryAddress)
+        }.getOrElse { error ->
+            Logger.warn("Failed to give '${redacted(contacts.first())}' a new address", error, context = TAG)
+            return mapOf(contacts.first() to Result.failure(error))
+        }
+        return deriveAndPersistContactBatch(contacts, isForList, setup, shouldContinue)
+    }
+
+    private class BatchDerivationSetup(
+        val wipesBefore: Int,
+        val addressType: AddressType,
+        val addressTypeKey: String,
+        val ordinaryAddress: String?,
+    )
+
+    private suspend fun deriveAndPersistContactBatch(
+        contacts: List<String>,
+        isForList: Boolean,
+        setup: BatchDerivationSetup,
+        shouldContinue: () -> Boolean,
+    ): Map<String, Result<String>> {
+        val results = LinkedHashMap<String, Result<String>>(contacts.size)
+        val allocated = mutableListOf<Pair<String, PaykitGivenAddress>>()
+        val allocatedIndexes = mutableSetOf<Int>()
+        var previousIndex = -1
+        var failure: Pair<String, Throwable>? = null
+        val iterator = contacts.iterator()
+        while (iterator.hasNext() && failure == null && shouldContinue()) {
+            val contact = iterator.next()
+            val derived = runSuspendCatching {
+                val contactKey = normalizedPublicKey(contact)
+                val info = nextAvailableAddressPrepared(
+                    addressType = setup.addressType,
+                    addressTypeKey = setup.addressTypeKey,
+                    wipesBefore = setup.wipesBefore,
+                    ordinaryAddress = setup.ordinaryAddress,
+                    skipsUsed = !isForList,
+                    initialPreviousIndex = previousIndex,
+                    reservedInBatch = allocatedIndexes,
+                )
+                contactKey to info
+            }
+            derived.onSuccess { (contactKey, info) ->
+                previousIndex = info.index
+                allocatedIndexes += info.index
+                allocated += contactKey to PaykitGivenAddress(setup.addressTypeKey, info.index, info.address)
+                results[contact] = Result.success(info.address)
+            }.onFailure { error ->
+                Logger.warn("Failed to give '${redacted(contact)}' a new address", error, context = TAG)
+                failure = contact to error
+            }
+        }
+        if (allocated.isNotEmpty()) {
+            val persisted = runSuspendCatching { persistContactBatch(setup.wipesBefore, allocated, isForList) }
+            persisted.onFailure { error ->
+                Logger.warn("Failed to persist reserved contact addresses", error, context = TAG)
+                return mapOf(contacts.first() to Result.failure(error))
+            }
+        }
+        failure?.let { (contact, error) -> results[contact] = Result.failure(error) }
+        return results
+    }
+
+    private suspend fun persistContactBatch(
+        wipesBefore: Int,
+        allocated: List<Pair<String, PaykitGivenAddress>>,
+        isForList: Boolean,
+    ) = persistAllocation(wipesBefore) { current ->
+        val reservedByType = current.reservedReceiveIndexesByAddressType.mapValues { it.value.toMutableSet() }
+            .toMutableMap()
+        val history = current.contactAssignmentHistory.mapValues { it.value.toMutableList() }.toMutableMap()
+        val unsent = current.unsentAddresses.toMutableSet()
+        val unchecked = current.uncheckedAddresses.toMutableSet()
+        allocated.forEach { (contactKey, given) ->
+            reservedByType.getOrPut(given.addressType) { mutableSetOf() }.add(given.receiveIndex)
+            history.getOrPut(contactKey) { mutableListOf() }.add(given)
+            if (isForList) {
+                val address = checkNotNull(given.address)
+                unsent += address
+                unchecked += address
+            }
+        }
+        current.copy(
+            reservedReceiveIndexesByAddressType = reservedByType.mapValues { it.value.toSet() },
+            contactAssignmentHistory = history.mapValues { it.value.toList() },
+            unsentAddresses = unsent.toSet(),
+            uncheckedAddresses = unchecked.toSet(),
+        )
+    }
 
     /** Nobody paid to these [addresses] of payment lists so far. */
     suspend fun confirmUnpaid(addresses: Collection<String>) = withContext(ioDispatcher) {
@@ -737,11 +872,33 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     ): AddressDerivationInfo {
         requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
-        val addressTypeKey = addressType.toSettingsString()
-        var previousIndex = -1
+        return nextAvailableAddressPrepared(
+            addressType = addressType,
+            addressTypeKey = addressType.toSettingsString(),
+            wipesBefore = wipesBefore,
+            ordinaryAddress = ordinaryAddress,
+            skipsUsed = skipsUsed,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun nextAvailableAddressPrepared(
+        addressType: AddressType,
+        addressTypeKey: String,
+        wipesBefore: Int,
+        ordinaryAddress: String? = null,
+        skipsUsed: Boolean = false,
+        initialPreviousIndex: Int = -1,
+        reservedInBatch: Set<Int> = emptySet(),
+    ): AddressDerivationInfo {
+        var previousIndex = initialPreviousIndex
         while (true) {
             val candidate = lightningRepo.newAddressInfoForType(addressType).getOrThrow()
-            if (candidate.index <= previousIndex || isUnavailableForReusableReceive(candidate.index, addressTypeKey)) {
+            if (
+                candidate.index <= previousIndex ||
+                candidate.index in reservedInBatch ||
+                isUnavailableForReusableReceive(candidate.index, addressTypeKey)
+            ) {
                 throw PrivatePaykitAddressReservationError.AddressReservationFailed
             }
             previousIndex = candidate.index

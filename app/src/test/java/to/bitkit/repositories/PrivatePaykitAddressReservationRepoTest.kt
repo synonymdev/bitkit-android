@@ -38,6 +38,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.json
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletBackupV1
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
@@ -1382,4 +1383,185 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         verify(lightningRepo, never()).addressInfoForType(any(), any())
         verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
     }
+
+    @Test
+    fun `newContactAddresses and startSending batch a wave into one store write and one reveal each`() = test {
+        stubDerivation()
+        val contacts = List(24) { i ->
+            val bytes = ByteArray(32)
+            bytes[0] = (i + 1).toByte()
+            bytes[31] = 0x5a
+            checkNotNull(PubkyPublicKeyFormat.fromBytes(bytes))
+        }
+        // Seed one prior reservation so prepareReusableReceive exercises revealReceiveAddresses.
+        sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        var storeWrites = 0
+        whenever { reservationStore.update(any()) }.thenAnswer {
+            storeWrites++
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+        }
+        var reveals = 0
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+            reveals++
+            Result.success(Unit)
+        }
+
+        val results = sut.newContactAddresses(contacts, isForList = true)
+
+        assertEquals(24, results.size)
+        assertTrue(results.values.all { it.isSuccess })
+        assertEquals(1, storeWrites, "One DataStore write for all 24 reservations")
+        assertEquals(1, reveals, "One LDK reveal for the whole batch")
+        val allocated = results.mapValues { it.value.getOrThrow() }
+        assertEquals(24, allocated.values.toSet().size)
+        assertTrue(allocated.values.all { it in reservationData.value.unsentAddresses })
+        assertTrue(allocated.values.all { it in reservationData.value.uncheckedAddresses })
+
+        sut.confirmUnpaid(allocated.values)
+        assertEquals(2, storeWrites)
+
+        val sending = sut.startSending(allocated.mapValues { (_, addr) -> addr to true })
+        assertEquals(contacts.toSet(), sending)
+        assertEquals(3, storeWrites, "One DataStore write for batch startSending")
+        assertTrue(allocated.values.none { it in reservationData.value.unsentAddresses })
+    }
+
+    @Test
+    fun `newContactAddresses persists earlier addresses before mid-batch failure and stops deriving`() = test {
+        var calls = 0
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            when (++calls) {
+                1 -> Result.success(AddressDerivationInfo("bcrt1q0", 0))
+                2 -> Result.success(AddressDerivationInfo("bcrt1q1", 1))
+                else -> Result.failure(IOException("node offline"))
+            }
+        }
+        val third = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val fourth = "pubky6rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        val results = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY, third, fourth), isForList = true)
+
+        assertEquals(3, calls)
+        assertEquals("bcrt1q0", results[CONTACT_KEY]?.getOrThrow())
+        assertEquals("bcrt1q1", results[OTHER_CONTACT_KEY]?.getOrThrow())
+        assertTrue(results[third]?.isFailure == true)
+        assertNull(results[fourth])
+        assertEquals(setOf(0, 1), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
+        assertEquals(setOf("bcrt1q0", "bcrt1q1"), reservationData.value.unsentAddresses)
+    }
+
+    @Test
+    fun `newContactAddresses returns failure and no unpersisted addresses when wiped before persist`() = test {
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        var calls = 0
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            if (++calls == 2) sut.clear()
+            Result.success(AddressDerivationInfo("bcrt1q$calls", calls))
+        }
+
+        val results = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true)
+
+        assertTrue(results.values.all { it.isFailure })
+        assertTrue(reservationData.value.reservedReceiveIndexesByAddressType.isEmpty())
+        assertTrue(reservationData.value.unsentAddresses.isEmpty())
+    }
+
+    @Test
+    fun `newContactAddresses skips quarantined and ordinary addresses inside a batch`() = test {
+        cacheData.value = AppCacheData(onchainAddress = "bcrt1qordinary")
+        sut.quarantinePublicAddress("bcrt1qquarantined")
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo("bcrt1qordinary", 0)),
+            Result.success(AddressDerivationInfo("bcrt1qgood0", 1)),
+            Result.success(AddressDerivationInfo("bcrt1qquarantined", 2)),
+            Result.success(AddressDerivationInfo("bcrt1qgood1", 3)),
+        )
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+
+        val results = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true)
+
+        assertEquals("bcrt1qgood0", results[CONTACT_KEY]?.getOrThrow())
+        assertEquals("bcrt1qgood1", results[OTHER_CONTACT_KEY]?.getOrThrow())
+        assertEquals(setOf(1, 2, 3), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
+    }
+
+    @Test
+    fun `startSending batch keeps taken-elsewhere contacts out and persists valid unsent ones once`() = test {
+        stubDerivation()
+        val allocated = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true)
+        val firstAddr = allocated.getValue(CONTACT_KEY).getOrThrow()
+        val secondAddr = allocated.getValue(OTHER_CONTACT_KEY).getOrThrow()
+        sut.quarantinePublicAddress(firstAddr)
+        var storeWrites = 0
+        whenever { reservationStore.update(any()) }.thenAnswer {
+            storeWrites++
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+        }
+
+        val allowed = sut.startSending(
+            mapOf(
+                CONTACT_KEY to (firstAddr to true),
+                OTHER_CONTACT_KEY to (secondAddr to false),
+            ),
+        )
+
+        assertEquals(setOf(OTHER_CONTACT_KEY), allowed)
+        assertEquals(1, storeWrites)
+        assertTrue(firstAddr in reservationData.value.unsentAddresses)
+        assertFalse(secondAddr in reservationData.value.unsentAddresses)
+    }
+
+    @Test
+    fun `newContactAddresses persists earlier valid contacts and fails cleanly on invalid key or duplicates`() = test {
+        stubDerivation()
+        var storeWrites = 0
+        whenever { reservationStore.update(any()) }.thenAnswer {
+            storeWrites++
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+        }
+
+        val dup = sut.newContactAddresses(listOf(CONTACT_KEY, CONTACT_KEY), isForList = true)
+        assertEquals(1, dup.size)
+        assertEquals("bcrt1q0", dup[CONTACT_KEY]?.getOrThrow())
+        assertEquals(1, storeWrites)
+
+        val mixed = sut.newContactAddresses(listOf(OTHER_CONTACT_KEY, "not-a-pubky", CONTACT_KEY), isForList = true)
+        assertEquals("bcrt1q1", mixed[OTHER_CONTACT_KEY]?.getOrThrow())
+        assertTrue(mixed["not-a-pubky"]?.isFailure == true)
+        assertNull(mixed[CONTACT_KEY])
+        assertEquals(2, storeWrites)
+        assertEquals(setOf("bcrt1q0", "bcrt1q1"), reservationData.value.unsentAddresses)
+    }
+
+    @Test
+    fun `newContactAddresses stops when shouldContinue turns false and persists earlier contacts`() =
+        test {
+            var keepGoing = true
+            var calls = 0
+            whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+                when (++calls) {
+                    1 -> {
+                        keepGoing = false
+                        Result.success(AddressDerivationInfo("bcrt1q0", 0))
+                    }
+                    else -> error("Must not derive later contacts after shouldContinue turns false")
+                }
+            }
+            val third = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+            val results = sut.newContactAddresses(
+                contacts = listOf(CONTACT_KEY, OTHER_CONTACT_KEY, third),
+                isForList = true,
+                shouldContinue = { keepGoing },
+            )
+
+            assertEquals(1, calls)
+            assertEquals(setOf(CONTACT_KEY), results.keys)
+            assertEquals("bcrt1q0", results[CONTACT_KEY]?.getOrThrow())
+            assertEquals(setOf(0), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
+            assertEquals(setOf("bcrt1q0"), reservationData.value.unsentAddresses)
+        }
 }

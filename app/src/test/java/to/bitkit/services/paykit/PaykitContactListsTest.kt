@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -33,6 +34,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
 import org.junit.Rule
@@ -218,6 +220,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             steps += "address"
             Result.success("bcrt1qaddress${++addresses}")
         }
+        whenever(addressReservationRepo.newContactAddresses(any(), eq(true), any())).doSuspendableAnswer { invocation ->
+            val contacts = invocation.getArgument<List<String>>(0)
+            val shouldContinue = invocation.getArgument<() -> Boolean>(2)
+            val results = LinkedHashMap<String, Result<String>>(contacts.size)
+            var failed = false
+            val iterator = contacts.iterator()
+            while (iterator.hasNext() && !failed && shouldContinue()) {
+                val contact = iterator.next()
+                val res = addressReservationRepo.newContactAddress(contact, true)
+                results[contact] = res
+                failed = res.isFailure
+            }
+            results
+        }
         whenever(addressReservationRepo.areUsed(any())).doSuspendableAnswer {
             onLook()
             (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
@@ -234,6 +250,12 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(addressReservationRepo.startSending(any(), any(), any())).thenAnswer {
             val address = it.getArgument<String>(1)
             address !in givenElsewhere && (it.getArgument<Boolean>(2) || address !in reservedElsewhere)
+        }
+        whenever(addressReservationRepo.startSending(any())).doSuspendableAnswer { invocation ->
+            val entries = invocation.getArgument<Map<String, Pair<String, Boolean>>>(0)
+            entries.entries.mapNotNull { (contact, entry) ->
+                contact.takeIf { addressReservationRepo.startSending(contact, entry.first, entry.second) }
+            }.toSet()
         }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.lastOnchainSyncAt).thenAnswer { lastSync() }
@@ -269,10 +291,15 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
     }
 
-    private fun createSut() = PaykitContactLists(
-        file = PaykitJsonFile(folder.root.resolve("contact-lists.json"), PaykitContactListsRecord.serializer()) {
+    private fun createSut(
+        file: PaykitJsonFile<PaykitContactListsRecord> = PaykitJsonFile(
+            folder.root.resolve("contact-lists.json"),
+            PaykitContactListsRecord.serializer(),
+        ) {
             PaykitContactListsRecord()
         },
+    ) = PaykitContactLists(
+        file = file,
         addressReservationRepo = Lazy { reservations },
         lightningRepo = Lazy { lightningRepo },
         sparkRepo = Lazy { sparkRepo },
@@ -3354,5 +3381,714 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
 
         assertEquals((2..101).map { "hash$it" }.toSet(), sut.contactsByPaymentHash().keys)
+    }
+
+    private fun distinctContacts(count: Int): List<String> = (1..count).map { n ->
+        val bytes = ByteArray(32)
+        bytes[0] = (n and 0xff).toByte()
+        bytes[1] = ((n ushr 8) and 0xff).toByte()
+        bytes[31] = 0x5a
+        checkNotNull(PubkyPublicKeyFormat.fromBytes(bytes))
+    }
+
+    @Test
+    fun `bulk Spark import batches file writes, reservation writes, and wave queueLists across 10, 60, and 200`() =
+        test {
+            val cases = listOf(
+                Triple(10, listOf(8, 2), 2),
+                Triple(60, listOf(8, 24, 24, 4), 4),
+                Triple(200, listOf(8) + List(8) { 24 }, 9),
+            )
+            for ((count, expectedCallSizes, waves) in cases) {
+                folder.root.resolve("contact-lists.json").delete()
+                peers.clear()
+                sent.clear()
+                queued = 0
+                makeOnSpark()
+                val contacts = distinctContacts(count)
+                val ledger = MutableStateFlow(PrivatePaykitReservationData())
+                var reservationWrites = 0
+                val store = mock<PrivatePaykitReservationStore> { on { data } doReturn ledger }
+                whenever(store.update(any())).thenAnswer {
+                    reservationWrites++
+                    ledger.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
+                }
+                var revealed = 0
+                var ldkReveals = 0
+                whenever(lightningRepo.newAddressInfoForType(any())).doSuspendableAnswer {
+                    Result.success(AddressDerivationInfo("bcrt1qbatch${++revealed}", revealed))
+                }
+                whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+                    ldkReveals++
+                    Result.success(Unit)
+                }
+                whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0uL))
+                val coreService = mock<CoreService>()
+                whenever(coreService.isAddressUsed(any())).thenReturn(false)
+                whenever(coreService.getAddressUsage(any())).thenAnswer {
+                    it.getArgument<Collection<String>>(0).associateWith { Result.success(false) }
+                }
+                reservations = PrivatePaykitAddressReservationRepo(
+                    ioDispatcher = testDispatcher,
+                    reservationStore = store,
+                    settingsStore = mock { on { data } doReturn flowOf(SettingsData()) },
+                    coreService = coreService,
+                    lightningRepo = lightningRepo,
+                    cacheStore = mock { on { data } doReturn flowOf(AppCacheData()) },
+                    keychain = mock(),
+                    backupRepo = { backupRepo },
+                )
+                var fileSaves = 0
+                val trackedFile = PaykitJsonFile(
+                    folder.root.resolve("contact-lists.json"),
+                    PaykitContactListsRecord.serializer(),
+                    canWrite = {
+                        fileSaves++
+                        true
+                    },
+                ) { PaykitContactListsRecord() }
+                val lists = createSut(file = trackedFile)
+                val wallet = wallet()
+                val callSizes = mutableListOf<Int>()
+                doAnswer { invocation ->
+                    val calls = invocation.getArgument<List<ListCall>>(0)
+                    callSizes += calls.size
+                    queue(calls)
+                }.whenever(wallet).queueLists(any())
+
+                val job = open(lists, wallet = wallet)
+                peers += contacts.map {
+                    AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null)
+                }
+                lists.contactsSaving(wallet, contacts)
+                contacts.forEach { lists.contactSaved(wallet, it) }
+                lists.contactsSaved()
+                runCurrent()
+                close(job)
+
+                assertEquals(expectedCallSizes, callSizes, "N=$count wave queueLists sizes")
+                assertEquals(count, seen().size, "N=$count all contacts received lists")
+                assertEquals(3 * waves, reservationWrites, "N=$count reservation writes (alloc + confirm + start)")
+                assertEquals(waves - 1, ldkReveals, "N=$count LDK reveals (waves 2..W)")
+                assertEquals(1 + 4 * waves, fileSaves, "N=$count contact-lists.json saves")
+            }
+        }
+
+    @Test
+    fun `withdrawAll preempts an in-flight wave queueLists call and halts later import waves`() = test {
+        makeOnSpark()
+        peers.clear()
+        val contacts = distinctContacts(40)
+        val wallet = wallet()
+        val waveStarted = CompletableDeferred<Unit>()
+        var waveCancelled = false
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (calls.size == 24 && calls.first() is ListCall.Publish) {
+                waveStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    waveCancelled = true
+                }
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val job = open(wallet = wallet)
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        sut.contactsSaving(wallet, contacts)
+        contacts.forEach { sut.contactSaved(wallet, it) }
+        sut.contactsSaved()
+        waveStarted.await()
+
+        sut.withdrawAll(wallet)
+        runCurrent()
+        close(job)
+
+        assertTrue(waveCancelled, "Active 24-contact queueLists call must cancel on withdrawAll")
+        assertEquals(32, addresses, "Wave 3 must not start allocating during withdrawAll")
+        assertEquals(32, steps.count { it == "withdraw" })
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `whileDeletingAll preempts an in-flight wave queueLists call and retries unsent lists after failure`() = test {
+        makeOnSpark()
+        peers.clear()
+        val contacts = distinctContacts(32)
+        val wallet = wallet()
+        val waveStarted = CompletableDeferred<Unit>()
+        var waveCancelled = false
+        var shouldHold = true
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (shouldHold && calls.size == 24 && calls.first() is ListCall.Publish) {
+                shouldHold = false
+                waveStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    waveCancelled = true
+                }
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val job = open(wallet = wallet)
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        sut.contactsSaving(wallet, contacts)
+        contacts.forEach { sut.contactSaved(wallet, it) }
+        sut.contactsSaved()
+        waveStarted.await()
+
+        assertFailsWith<AppError> {
+            sut.whileDeletingAll { throw AppError("offline") }
+        }
+        runCurrent()
+        close(job)
+
+        assertTrue(waveCancelled)
+        assertEquals(contacts.toSet(), seen().map { it.first }.toSet())
+    }
+
+    @Test
+    fun `partial address failure inside a Spark wave persists earlier contacts and stops deriving`() = test {
+        makeOnSpark()
+        val contacts = distinctContacts(12)
+        peers.clear()
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        whenever(addressReservationRepo.newContactAddress(eq(contacts[6]), eq(true)))
+            .thenReturn(Result.failure(AppError("full")))
+
+        open()
+
+        assertEquals(contacts.take(6), seen().map { it.first })
+        assertEquals(6, addresses)
+    }
+
+    @Test
+    fun `removing one contact preempts an in-flight wave queueLists call and retries the remaining contacts`() = test {
+        makeOnSpark()
+        peers.clear()
+        val contacts = distinctContacts(32)
+        val removed = contacts[10]
+        val wallet = wallet()
+        val waveStarted = CompletableDeferred<Unit>()
+        var waveCancelled = false
+        var shouldHold = true
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (shouldHold && calls.size == 24 && calls.first() is ListCall.Publish) {
+                shouldHold = false
+                waveStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    waveCancelled = true
+                }
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val job = open(wallet = wallet)
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        sut.contactsSaving(wallet, contacts)
+        contacts.forEach { sut.contactSaved(wallet, it) }
+        sut.contactsSaved()
+        waveStarted.await()
+
+        sut.removing(wallet, removed) {
+            peers.removeIf { PubkyPublicKeyFormat.fromBytes(it.pubky) == removed }
+        }
+        runCurrent()
+        close(job)
+
+        assertTrue(waveCancelled)
+        assertEquals((contacts - removed).toSet(), seen().map { it.first }.toSet())
+    }
+
+    @Test
+    fun `withdrawAll unhalts after a failed final save without reviving withdrawn lists`() = test {
+        peers.clear()
+        val contacts = distinctContacts(10)
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        var allowWrite = true
+        var failAfterChunkOne = false
+        val file = PaykitJsonFile(
+            folder.root.resolve("contact-lists.json"),
+            PaykitContactListsRecord.serializer(),
+            canWrite = { allowWrite },
+        ) { PaykitContactListsRecord() }
+        val lists = createSut(file = file)
+        val wallet = wallet()
+        doAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        close(open(lists, wallet = wallet))
+        assertEquals(contacts.toSet(), seen().map { it.first }.toSet())
+
+        // Allow chunk 1 (8 contacts) to withdraw and clear its withdrawing state, then fail the next disk write
+        // so chunk 2 fails and withdrawAll's final cleanup change also throws PaykitWalletClosedError.
+        var writesAfterChunkOne = 0
+        val gatedFile = PaykitJsonFile(
+            folder.root.resolve("contact-lists.json"),
+            PaykitContactListsRecord.serializer(),
+            canWrite = {
+                if (failAfterChunkOne && ++writesAfterChunkOne > 1) allowWrite = false
+                allowWrite
+            },
+        ) { PaykitContactListsRecord() }
+        val gatedLists = createSut(file = gatedFile)
+        doAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (calls.size == 8 && calls.first() is ListCall.Withdraw) failAfterChunkOne = true
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        assertFailsWith<PaykitWalletClosedError> { gatedLists.withdrawAll(wallet) }
+
+        // Recovery on the same singleton instance: new contacts publish, withdrawn ones are not revived,
+        // and the two remaining contacts from chunk 2 still get withdrawn.
+        failAfterChunkOne = false
+        allowWrite = true
+        keptPeer = { KeptPeer.NOT_KEPT }
+        steps.clear()
+        peers.clear()
+        peers += AllowedPeer(CAROL_BYTES, kept = true, reply = null)
+
+        val next = open(gatedLists, wallet = wallet)
+        assertEquals(listOf(CAROL), seen().map { it.first })
+        assertEquals(2, steps.count { it == "withdraw" })
+        close(next)
+    }
+
+    @Test
+    fun `simultaneous withdrawAll calls stay halted until both end and unhalt after a failed final save`() = test {
+        peers.clear()
+        val contacts = distinctContacts(10)
+        peers += contacts.map { AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null) }
+        var failFirstCleanup = false
+        var writesAfterChunkOne = 0
+        val file = PaykitJsonFile(
+            folder.root.resolve("contact-lists.json"),
+            PaykitContactListsRecord.serializer(),
+            canWrite = {
+                if (!failFirstCleanup) {
+                    true
+                } else {
+                    val n = ++writesAfterChunkOne
+                    n !in 2..3
+                }
+            },
+        ) { PaykitContactListsRecord() }
+        val lists = createSut(file = file)
+        val wallet = wallet()
+        close(open(lists, wallet = wallet))
+        seen()
+
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (calls.size == 8 && calls.first() is ListCall.Withdraw && !firstEntered.isCompleted) {
+                firstEntered.complete(Unit)
+                releaseFirst.await()
+                failFirstCleanup = true
+            } else if (calls.size == 2 && calls.first() is ListCall.Withdraw && !secondEntered.isCompleted) {
+                secondEntered.complete(Unit)
+                releaseSecond.await()
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val first = async { runCatching { lists.withdrawAll(wallet) } }
+        firstEntered.await()
+        val second = async { runCatching { lists.withdrawAll(wallet) } }
+        runCurrent()
+        assertFalse(second.isCompleted)
+
+        releaseFirst.complete(Unit)
+        assertIs<PaykitWalletClosedError>(first.await().exceptionOrNull())
+        secondEntered.await()
+
+        // Even after first failed and decremented, second still holds isHalted() so no pass publishes yet.
+        peers.clear()
+        peers += AllowedPeer(CAROL_BYTES, kept = true, reply = null)
+        val next = open(lists, wallet = wallet)
+        assertEquals(emptyList(), seen())
+
+        releaseSecond.complete(Unit)
+        assertTrue(second.await().isSuccess)
+        read(lists)
+        assertEquals(listOf(CAROL), seen().map { it.first })
+        close(next)
+    }
+
+    private suspend fun realReservationRepo(): PrivatePaykitAddressReservationRepo {
+        val ledger = MutableStateFlow(PrivatePaykitReservationData())
+        val store = mock<PrivatePaykitReservationStore> { on { data } doReturn ledger }
+        whenever(store.update(any())).thenAnswer {
+            ledger.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
+        }
+        whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0uL))
+        val coreService = mock<CoreService>()
+        whenever(coreService.isAddressUsed(any())).thenAnswer { it.getArgument<String>(0) in usedAddresses }
+        whenever(coreService.getAddressUsage(any())).thenAnswer {
+            it.getArgument<Collection<String>>(0).associateWith { addr -> Result.success(addr in usedAddresses) }
+        }
+        return PrivatePaykitAddressReservationRepo(
+            ioDispatcher = testDispatcher,
+            reservationStore = store,
+            settingsStore = mock { on { data } doReturn flowOf(SettingsData()) },
+            coreService = coreService,
+            lightningRepo = lightningRepo,
+            cacheStore = mock { on { data } doReturn flowOf(AppCacheData()) },
+            keychain = mock(),
+            backupRepo = { backupRepo },
+        )
+    }
+
+    @Test
+    fun `removing during a stalled first allocation completes immediately without waiting for a second stall`() =
+        test {
+            makeOnSpark()
+            peers.clear()
+            val contacts = distinctContacts(3)
+            val firstEntered = CompletableDeferred<Unit>()
+            val releaseFirst = CompletableDeferred<Unit>()
+            val secondStalled = CompletableDeferred<Unit>()
+            var stalledSecondEntered = false
+            var freshMode = false
+            var derived = 0
+            whenever(lightningRepo.newAddressInfoForType(any())).doSuspendableAnswer {
+                if (freshMode) {
+                    return@doSuspendableAnswer Result.success(AddressDerivationInfo("bcrt1qfresh${++derived}", derived))
+                }
+                when (++derived) {
+                    1 -> withContext(NonCancellable) {
+                        firstEntered.complete(Unit)
+                        releaseFirst.await()
+                        Result.success(AddressDerivationInfo("bcrt1qstall1", 1))
+                    }
+                    2 -> {
+                        stalledSecondEntered = true
+                        secondStalled.await()
+                        Result.success(AddressDerivationInfo("bcrt1qstall2", 2))
+                    }
+                    else -> Result.success(AddressDerivationInfo("bcrt1qother$derived", derived))
+                }
+            }
+            whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+            reservations = realReservationRepo()
+            val lists = createSut()
+            val wallet = wallet()
+
+            val job = open(lists, wallet = wallet)
+            peers += contacts.map {
+                AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null)
+            }
+            lists.contactsSaving(wallet, contacts)
+            contacts.forEach { lists.contactSaved(wallet, it) }
+            lists.contactsSaved()
+            firstEntered.await()
+
+            var removedNow = false
+            lists.removing(wallet, contacts[1]) {
+                peers.removeIf { PubkyPublicKeyFormat.fromBytes(it.pubky) == contacts[1] }
+                removedNow = true
+            }
+            assertTrue(removedNow, "removing must not wait on stalled address allocation")
+            assertFalse(releaseFirst.isCompleted)
+
+            freshMode = true
+            releaseFirst.complete(Unit)
+            runCurrent()
+            close(job)
+
+            assertFalse(stalledSecondEntered, "Preempted wave must not start a second stalled allocation")
+            assertEquals(setOf(contacts[0], contacts[2]), seen().map { it.first }.toSet())
+        }
+
+    @Test
+    fun `stalled allocation with existing lists does not block withdrawAll timeout or restore cleared lists`() = test {
+        makeOnSpark()
+        val wallet = wallet()
+        var stallWithdraw = false
+        val withdrawnContacts = mutableListOf<String>()
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (calls.firstOrNull() is ListCall.Withdraw) {
+                if (stallWithdraw) awaitCancellation()
+                calls.forEach { call ->
+                    val recipient = (call as ListCall.Withdraw).recipient
+                    withdrawnContacts += checkNotNull(PubkyPublicKeyFormat.fromBytes(recipient))
+                }
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val job = open(wallet = wallet)
+        assertEquals(listOf(ALICE), seen().map { it.first })
+
+        val allocEntered = CompletableDeferred<Unit>()
+        val releaseLateAlloc = CompletableDeferred<Unit>()
+        var allocCalls = 0
+        whenever(addressReservationRepo.newContactAddresses(any(), eq(true), any())).doSuspendableAnswer { invocation ->
+            val requested = invocation.getArgument<List<String>>(0)
+            allocCalls++
+            withContext(NonCancellable) {
+                allocEntered.complete(Unit)
+                releaseLateAlloc.await()
+                requested.mapIndexed { idx, contact -> contact to Result.success("bcrt1qlate$idx") }.toMap()
+            }
+        }
+        peers += listOf(
+            AllowedPeer(BOB_BYTES, kept = true, reply = null),
+            AllowedPeer(CAROL_BYTES, kept = true, reply = null),
+        )
+        sut.contactsSaving(wallet, listOf(BOB, CAROL))
+        sut.contactSaved(wallet, BOB)
+        sut.contactSaved(wallet, CAROL)
+        sut.contactsSaved()
+        allocEntered.await()
+
+        stallWithdraw = true
+        val withdraw = async { sut.withdrawAll(wallet) }
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        withdraw.await()
+        assertFalse(releaseLateAlloc.isCompleted, "withdrawAll must finish without waiting on stalled allocation")
+        assertTrue(sut.hasListsToWithdraw("01"), "Prior ALICE list must stay pending withdrawal after timeout")
+
+        // Late completion after withdrawAll has already unhalted must neither restore cleared lists nor re-run pass.
+        releaseLateAlloc.complete(Unit)
+        runCurrent()
+        close(job)
+        assertEquals(1, allocCalls, "Pass must stop at withdrawal epoch rather than re-allocating after withdrawAll")
+        assertEquals(emptyList(), seen())
+
+        stallWithdraw = false
+        sut.withdrawAll(wallet)
+        assertEquals(listOf(ALICE), withdrawnContacts)
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `cancelling open wallet or whileDeletingAll during stalled allocation never reinserts a prior list`() =
+        test {
+            makeOnSpark()
+            var derived = 0
+            var stallAllocation = false
+            var allocEntered = CompletableDeferred<Unit>()
+            var allocCancelled = false
+            whenever(lightningRepo.newAddressInfoForType(any())).doSuspendableAnswer {
+                if (stallAllocation) {
+                    allocEntered.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        allocCancelled = true
+                    }
+                }
+                Result.success(AddressDerivationInfo("bcrt1qcanc${++derived}", derived))
+            }
+            whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+            reservations = realReservationRepo()
+            val lists = createSut()
+            val wallet = wallet()
+
+            // Part 1: cancelling parent feed (closeLocked) unwinds derivation so withdrawAll takes ALICE back.
+            val job1 = open(lists, wallet = wallet)
+            val aliceAddress = seen().single().second.first { it.identifier != PaykitBitcoin.LIGHTNING_BOLT11 }.payload
+            usedAddresses += aliceAddress
+            activitiesChanged.update { it + 1 }
+            stallAllocation = true
+            read(lists)
+            allocEntered.await()
+
+            job1.cancel()
+            runCurrent()
+            assertTrue(allocCancelled, "Parent feed cancel must unwind suspended derivation")
+            lists.withdrawAll(wallet)
+            assertEquals(1, steps.count { it == "withdraw" })
+            assertFalse(lists.hasListsToWithdraw("01"))
+
+            // Part 2: whileDeletingAll leaves producer live, cancels derivation, withdraws ALICE, and never reinserts.
+            stallAllocation = false
+            steps.clear()
+            peers.clear()
+            peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+            val job2 = open(lists, wallet = wallet)
+            val aliceAddress2 = seen().single().second.first { it.identifier != PaykitBitcoin.LIGHTNING_BOLT11 }.payload
+
+            usedAddresses += aliceAddress2
+            activitiesChanged.update { it + 1 }
+            peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+            now += 15.minutes
+            allocEntered = CompletableDeferred()
+            allocCancelled = false
+            stallAllocation = true
+            read(lists)
+            allocEntered.await()
+
+            lists.whileDeletingAll {
+                runCurrent()
+                lists.takeAllBack(wallet, listOf(ALICE, BOB)) { it() }
+                peers.removeIf { it.pubky.contentEquals(ALICE_BYTES) }
+            }
+            assertTrue(allocCancelled, "whileDeletingAll must cancel live stalled derivation")
+            assertEquals(2, steps.count { it == "withdraw" })
+
+            stallAllocation = false
+            runCurrent()
+            close(job2)
+            assertEquals(listOf(BOB), seen().map { it.first })
+        }
+
+    @Test
+    fun `overlapping keepContacts saves stay bounded by FIRST_GROUP and LATER_GROUP`() = test {
+        makeOnSpark()
+        peers.clear()
+        val contacts = distinctContacts(30)
+        val wallet = wallet()
+        val allocBatchSizes = mutableListOf<Int>()
+        val publishCallSizes = mutableListOf<Int>()
+        whenever(addressReservationRepo.newContactAddresses(any(), eq(true), any())).doSuspendableAnswer { invocation ->
+            val batch = invocation.getArgument<List<String>>(0)
+            allocBatchSizes += batch.size
+            batch.associateWith { addressReservationRepo.newContactAddress(it, true) }
+        }
+        doAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (calls.firstOrNull() is ListCall.Publish) publishCallSizes += calls.size
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val job = open(wallet = wallet)
+        peers += contacts.map {
+            AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null)
+        }
+        contacts.chunked(10).forEach { save ->
+            sut.contactsSaving(wallet, save)
+            save.forEach { sut.contactSaved(wallet, it) }
+            sut.contactsSaved()
+        }
+        runCurrent()
+        close(job)
+
+        assertEquals(listOf(8, 8, 8, 6), allocBatchSizes)
+        assertEquals(listOf(8, 8, 8, 6), publishCallSizes)
+        assertEquals(contacts.toSet(), seen().map { it.first }.toSet())
+    }
+
+    @Test
+    fun `removing during startSending before a large wave publish finishes without stalling and survivors progress`() =
+        test {
+            makeOnSpark()
+            peers.clear()
+            val contacts = distinctContacts(32)
+            val removed = contacts[10]
+            val wallet = wallet()
+            val sendStartEntered = CompletableDeferred<Unit>()
+            val releaseSendStart = CompletableDeferred<Unit>()
+            var waveStartSendingCalls = 0
+            whenever(addressReservationRepo.startSending(any())).doSuspendableAnswer { invocation ->
+                val entries = invocation.getArgument<Map<String, Pair<String, Boolean>>>(0)
+                if (entries.size == 24 && ++waveStartSendingCalls == 2) {
+                    sendStartEntered.complete(Unit)
+                    releaseSendStart.await()
+                }
+                entries.entries.mapNotNull { (contact, entry) ->
+                    contact.takeIf { addressReservationRepo.startSending(contact, entry.first, entry.second) }
+                }.toSet()
+            }
+            var largePublishEntered = false
+            doSuspendableAnswer { invocation ->
+                val calls = invocation.getArgument<List<ListCall>>(0)
+                if (calls.size == 24 && calls.first() is ListCall.Publish) {
+                    largePublishEntered = true
+                    awaitCancellation()
+                }
+                queue(calls)
+            }.whenever(wallet).queueLists(any())
+
+            val job = open(wallet = wallet)
+            peers += contacts.map {
+                AllowedPeer(checkNotNull(PubkyPublicKeyFormat.toBytes(it)), kept = true, reply = null)
+            }
+            sut.contactsSaving(wallet, contacts)
+            contacts.forEach { sut.contactSaved(wallet, it) }
+            sut.contactsSaved()
+            sendStartEntered.await()
+
+            val removal = async {
+                sut.removing(wallet, removed) {
+                    peers.removeIf { PubkyPublicKeyFormat.fromBytes(it.pubky) == removed }
+                }
+            }
+            runCurrent()
+            assertFalse(removal.isCompleted)
+
+            releaseSendStart.complete(Unit)
+            runCurrent()
+            assertTrue(removal.isCompleted, "removing must finish once sendGroup yields before publish")
+            removal.await()
+            close(job)
+
+            assertFalse(largePublishEntered, "Large publish must not start while removal is already waiting")
+            assertEquals((contacts - removed).toSet(), seen().map { it.first }.toSet())
+        }
+
+    @Test
+    fun `removing waiting before a held-list retry yields cleanly and retries surviving held lists`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        refusals += listOf("transport", "transport")
+        val wallet = wallet()
+        val job = open(wallet = wallet)
+        assertEquals(emptyList(), seen())
+
+        now += 1.days + 1.seconds
+        val initialPublishEntered = CompletableDeferred<Unit>()
+        val releaseInitialPublish = CompletableDeferred<Unit>()
+        var heldAttemptedForAlice = false
+        var firstFreshPublish = true
+        doSuspendableAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            if (firstFreshPublish && calls.firstOrNull() is ListCall.Publish) {
+                firstFreshPublish = false
+                refusals += listOf("endpoint_reused", "endpoint_reused")
+                initialPublishEntered.complete(Unit)
+                releaseInitialPublish.await()
+            } else if (
+                calls.any { it is ListCall.Publish && it.recipient.contentEquals(ALICE_BYTES) }
+            ) {
+                heldAttemptedForAlice = true
+            }
+            queue(calls)
+        }.whenever(wallet).queueLists(any())
+
+        val passTrigger = launch { read() }
+        initialPublishEntered.await()
+
+        val removal = async {
+            sut.removing(wallet, ALICE) { peers.removeIf { it.pubky.contentEquals(ALICE_BYTES) } }
+        }
+        runCurrent()
+        assertFalse(removal.isCompleted)
+
+        releaseInitialPublish.complete(Unit)
+        runCurrent()
+        assertTrue(removal.isCompleted, "removing must finish before held-list retry publishes")
+        removal.await()
+        passTrigger.join()
+        close(job)
+
+        assertFalse(heldAttemptedForAlice, "Held-list retry must not publish to the removed contact")
+        assertEquals(listOf(BOB to list(2)), seen())
     }
 }
