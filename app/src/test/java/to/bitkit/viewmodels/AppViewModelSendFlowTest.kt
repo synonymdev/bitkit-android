@@ -348,6 +348,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -18350,11 +18351,91 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a pending spark send of a request fails once its withdrawal is found unsent`() = test {
         val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val (request, effects) = uncertainRequestSparkSend(leg)
+        val release = PaykitSparkWithdrawalRelease(testPublicKey, request.id)
+
+        pubkyPublicKey.value = testPublicKey
+        sparkWithdrawalReleases.value = listOf(release)
+        runCurrent()
+
+        assertIs<SendEffect.NavigateToError>(effects.last(), "a withdrawal that never sent can be tried again")
+        verify(paykitPaymentProofRepo).consumeSparkWithdrawalRelease(release)
+    }
+
+    @Test
+    fun `a request takes another swipe once its spark withdrawal is found unsent`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val (request, _) = uncertainRequestSparkSend(leg)
+        pubkyPublicKey.value = testPublicKey
+        sparkWithdrawalReleases.value = listOf(PaykitSparkWithdrawalRelease(testPublicKey, request.id))
+        runCurrent()
+
+        confirmCurrentPayment()
+
+        verifyServiceLegPaid(leg, testPublicKey, times = 2)
+    }
+
+    @Test
+    fun `a request whose spark withdrawal stays unknown takes no other swipe`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val (request, effects) = uncertainRequestSparkSend(leg)
+        val other = request.id.copy(paymentRequestId = "another-request")
+        pubkyPublicKey.value = testPublicKey
+        sparkWithdrawalReleases.value = listOf(PaykitSparkWithdrawalRelease(testPublicKey, other))
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+        advanceTimeBy(1.hours)
+        runCurrent()
+
+        confirmCurrentPayment()
+
+        assertIs<SendEffect.NavigateToPending>(effects.last())
+        verifyServiceLegPaid(leg, testPublicKey, times = 1)
+    }
+
+    @Test
+    fun `a contact's spark withdrawal found unsent takes another swipe and an unknown one does not`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown)
+        confirmCurrentPayment()
+        assertIs<SendEffect.NavigateToPending>(effects.last())
+        verifyServiceLegPaid(leg, "pubkycontact", times = 1)
+
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+        runCurrent()
+        confirmCurrentPayment()
+
+        verifyServiceLegPaid(leg, "pubkycontact", times = 2)
+    }
+
+    @Test
+    fun `a spark withdrawal found sent shows its success for another swipe`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        sparkWithdrawalSettlements.emit(
+            SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, "ab".repeat(32)),
+        )
+        runCurrent()
+        assertEquals(SendEffect.PaymentSuccess, effects.last())
+        effects.clear()
+
+        confirmCurrentPayment()
+
+        assertEquals(SendEffect.PaymentSuccess, effects.last())
+        verifyServiceLegPaid(leg, "pubkycontact", times = 1)
+    }
+
+    private suspend fun verifyServiceLegPaid(leg: ServiceRouteLeg, contact: String, times: Int) {
+        verify(paykitRouteRepo, times(times)).payServiceLeg(eq(leg), eq(contact), any(), anyOrNull(), any(), any())
+    }
+
+    private suspend fun TestScope.uncertainRequestSparkSend(
+        leg: ServiceRouteLeg,
+    ): Pair<PaykitPaymentRequest, List<SendEffect>> {
         val request = paymentRequest().copy(
             amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
             acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
         )
-        val release = PaykitSparkWithdrawalRelease(testPublicKey, request.id)
         val privateContext = privatePaymentContext(7uL)
         whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
         whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
@@ -18394,12 +18475,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         confirmCurrentPayment()
         val pending = assertIs<SendEffect.NavigateToPending>(effects.last())
         sut.showSheet(Sheet.Send(SendRoute.Pending(pending.paymentHash, pending.amount, false, isOnchain = true)))
-        pubkyPublicKey.value = testPublicKey
-        sparkWithdrawalReleases.value = listOf(release)
-        runCurrent()
-
-        assertIs<SendEffect.NavigateToError>(effects.last(), "a withdrawal that never sent can be tried again")
-        verify(paykitPaymentProofRepo).consumeSparkWithdrawalRelease(release)
+        return request to effects
     }
 
     @Test
@@ -18551,7 +18627,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         leg: ServiceRouteLeg,
         outcome: SparkWithdrawalOutcome,
         whileOutcomeIsRead: suspend () -> Unit = {},
-    ): List<SendEffect> {
+    ): MutableList<SendEffect> {
         whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
         whenever(lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, emptySet()))
             .doSuspendableAnswer {

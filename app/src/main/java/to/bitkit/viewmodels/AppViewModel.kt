@@ -1727,10 +1727,11 @@ class AppViewModel @Inject constructor(
         if (uncertainSparkWithdrawal != (settlement.address to settlement.amountSats)) return
         uncertainSparkWithdrawal = null
         val txid = settlement.txid
-        if (txid == null) clearSentSend(settlement.address to settlement.amountSats)
+        val key = settlement.address to settlement.amountSats
+        if (txid == null) clearSentSend(key)
         if (_currentSheet.value !is Sheet.Send) return
         if (txid != null) {
-            onSendSuccess(sparkWithdrawalSent(txid, settlement.amountSats))
+            onSendSuccess(sparkWithdrawalSent(txid, settlement.amountSats), paidSession = sentSendSession(key))
             return
         }
         setSendEffect(SendEffect.NavigateToError(SparkError.WithdrawalNotSent().toSendFailureDetails(context)))
@@ -1756,6 +1757,7 @@ class AppViewModel @Inject constructor(
     private fun handlePaykitSparkWithdrawalRelease(release: PaykitSparkWithdrawalRelease) {
         if (!PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, release.identity)) return
         paykitPaymentProofRepo.consumeSparkWithdrawalRelease(release)
+        clearSentSend(release.requestId)
         if (uncertainOnchainPaymentRequestId != release.requestId || _currentSheet.value !is Sheet.Send) return
         uncertainOnchainPaymentRequestId = null
         // Spark never sent it and its proof is released, so the request can be tried again.
@@ -1793,7 +1795,8 @@ class AppViewModel @Inject constructor(
                 sats = resolution.amountSats?.toLong() ?: _sendUiState.value.amount.toLong(),
                 activityWalletId = resolution.walletId,
                 isLoadingDetails = true,
-            )
+            ),
+            paidSession = sentSendSession(resolution.requestId),
         )
         synchronizeResolvedPaykitOnchainPayment(resolution, updateSendDetails = true)
     }
@@ -7889,6 +7892,8 @@ class AppViewModel @Inject constructor(
         if (sentSend?.key == key) sentSend = null
     }
 
+    private fun sentSendSession(key: Any): Long? = sentSend?.takeIf { it.key == key }?.session
+
     private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
         synchronized(sendSwipeRuns) { sendSwipeRuns[session] = (sendSwipeRuns[session] ?: 0) + 1 }
         refreshSendSwipeRunning()
@@ -9202,9 +9207,14 @@ class AppViewModel @Inject constructor(
             )
             return
         }
-        incomingPaymentRequest?.let { paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(it) }
         // Registered before the outcome is read, so a journal that closes meanwhile still reaches this send.
         val attempt = leg.endpoint.value to leg.deliveredSat
+        val sentKey: Any = incomingPaymentRequest?.id ?: attempt
+        if (earlierTxids != null) {
+            val pending = unresolvedOnchainSend(null, leg.deliveredSat, incomingPaymentRequest?.id)
+            sentSend = SentSend(session, pending, key = sentKey)
+        }
+        incomingPaymentRequest?.let { paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(it) }
         if (incomingPaymentRequest == null && earlierTxids != null) uncertainSparkWithdrawal = attempt
         val outcome = earlierTxids?.let {
             runSuspendCatching { lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, it) }
@@ -9234,11 +9244,10 @@ class AppViewModel @Inject constructor(
         if (outcome != null && outcome != SparkWithdrawalOutcome.Unsent) {
             Logger.warn("Left a Spark withdrawal with an uncertain send result to Spark", error, context = TAG)
             finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
-            val pending = unresolvedOnchainSend(null, leg.deliveredSat, incomingPaymentRequest?.id)
-            sentSend = SentSend(session, pending, key = attempt)
             showUnresolvedOnchainSend(null, leg.deliveredSat, incomingPaymentRequest)
             return
         }
+        clearSentSend(sentKey)
         failServiceLegBeforeSend(error, preparedPaymentProofRequest, contactPaymentContext, allowanceAttemptId, session)
     }
 
