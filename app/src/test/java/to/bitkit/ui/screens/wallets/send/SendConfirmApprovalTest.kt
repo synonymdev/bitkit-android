@@ -52,6 +52,7 @@ class SendConfirmApprovalTest {
     private val approvals = mutableListOf<Boolean>()
     private val events = mutableListOf<SendEvent>()
     private var isLocked = false
+    private var isSwipeRunning by mutableStateOf(false)
 
     @Test
     fun `spark no longer ready during a released swipe ends its approval`() {
@@ -95,6 +96,32 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(emptyList(), released)
+    }
+
+    @Test
+    fun `a review opened again takes no swipe while the one before it runs`() {
+        isSwipeRunning = true
+        renderSend()
+        assertEquals(true, isLocked)
+        swipe()
+        assertEquals(emptyList(), released)
+
+        composeRule.runOnUiThread { isSwipeRunning = false }
+        composeRule.waitForIdle()
+        assertEquals(false, isLocked)
+        swipe()
+        assertEquals(listOf(reviewed), released)
+        assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+    }
+
+    @Test
+    fun `a higher prepared fee takes a swipe while its payment waits`() {
+        isSwipeRunning = true
+        shown = reviewed.copy(isPreparedFeeReview = true)
+        renderSend()
+        swipe()
+
+        assertEquals(listOf(shown), released)
     }
 
     @Test
@@ -153,6 +180,12 @@ class SendConfirmApprovalTest {
         assertEquals(true, approvals.last())
     }
 
+    private fun swipe() {
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+    }
+
     private fun dragPastThreshold() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
@@ -189,6 +222,7 @@ class SendConfirmApprovalTest {
                         onClickAddTag = {},
                         onClickTag = {},
                         onNavigateToPin = {},
+                        isSwipeRunning = isSwipeRunning,
                         onLockChange = { isLocked = it },
                         onApprovalChange = { approvals += it },
                         onSwipeRelease = { released.add(it) },
