@@ -32,6 +32,7 @@ import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -2816,11 +2817,16 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun shutdown() {
         closingForBackground.incrementAndGet()
-        try {
-            stop { shutdownLocked(opensAgain = true, forBackground = true) }
+        var tracked = false
+        val job = try {
+            stopAsync { shutdownLocked(opensAgain = true, forBackground = true) }.also {
+                it.invokeOnCompletion { closingForBackground.decrementAndGet() }
+                tracked = true
+            }
         } finally {
-            closingForBackground.decrementAndGet()
+            if (!tracked) closingForBackground.decrementAndGet()
         }
+        job.await()
     }
 
     private var lastShutdown: WeakReference<NativeWallet>? = null
@@ -3339,10 +3345,12 @@ class PaykitWalletService @Inject constructor(
     // The generation moves at the call, so a start in flight ends. The rest runs in this service's own scope: a caller
     // that is cancelled or stops waiting leaves it to finish, so the store's writer is released and a later start
     // waits for it.
-    private suspend fun <T> stop(block: suspend () -> T): T {
+    private fun <T> stopAsync(block: suspend () -> T): Deferred<T> {
         beginStop()
-        return scope.async { mutex.withLock { block() } }.await()
+        return scope.async { mutex.withLock { block() } }
     }
+
+    private suspend fun <T> stop(block: suspend () -> T): T = stopAsync(block).await()
 
     private fun beginStop() {
         generation.incrementAndGet()
