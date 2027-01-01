@@ -591,15 +591,38 @@ class PubkyRepo @Inject constructor(
             .getOrDefault(true)
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayName: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.name ?: cached.cachedName
+    // A confirmed absence hides this sign-in's preview immediately while the store clear lands; a failed lookup without
+    // a confirmed absence leaves the cached preview available while offline.
+    private val missingProfile = MutableStateFlow<PubkySignIn?>(null)
+    private val visibleProfileCache = combine(
+        pubkyStore.data,
+        signIn,
+        missingProfile,
+    ) { data, current, missing ->
+        val cacheOwner = data.cachedProfileOwner ?: data.ownerPublicKey
+        val confirmedMissing = missing != null &&
+            missing == current &&
+            (cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, missing.publicKey))
+        data.takeUnless { confirmedMissing }
+    }
+
+    private val currentOwnerProfileCache = combine(visibleProfileCache, signIn) { data, current ->
+        data?.takeIf {
+            val activeOwner = current?.publicKey ?: it.ownerPublicKey
+            val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+            activeOwner == null || cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, activeOwner)
+        }
+    }
+
+    val displayName: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        profile?.name ?: cached?.cachedName
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayImageUri: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.imageUrl ?: cached.cachedImageUri
+    val displayImageUri: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        if (profile != null) profile.imageUrl else cached?.cachedImageUri
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val cachedProfile: StateFlow<PubkyCachedProfile?> = pubkyStore.data.map { it.cachedProfile() }
+    val cachedProfile: StateFlow<PubkyCachedProfile?> = visibleProfileCache.map { it?.cachedProfile() }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private enum class RefusedSignIn { Ended, ApprovedSince, Unknown }
@@ -1799,6 +1822,7 @@ class PubkyRepo @Inject constructor(
                     tagsReadEpoch.incrementAndGet()
                     tagsUnavailable = loaded.tagsUnread
                     _profile.value = loaded.profile
+                    missingProfile.value = null
                     true
                 }
                 if (!installed) {
@@ -1818,13 +1842,18 @@ class PubkyRepo @Inject constructor(
                         ownProfileRevision = null
                         tagsUnavailable = false
                         tagsReadEpoch.incrementAndGet()
+                        missingProfile.value = signIn
                         _profile.value = null
                         true
                     }
                     if (cleared) {
-                        settingsStore.setPubkyProfileSetupPending(true)
-                        // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
-                        if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        if (isCurrentLoad()) invalidateReadOnlyProfile()
+                        clearCachedProfileMetadata(signIn.publicKey, isCurrentLoad)
+                        if (isCurrentLoad()) {
+                            settingsStore.setPubkyProfileSetupPending(true)
+                            // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
+                            if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        }
                     }
                 }
             }
@@ -4862,6 +4891,21 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    private suspend fun clearCachedProfileMetadata(publicKey: String, isCurrent: () -> Boolean) {
+        runSuspendCatching {
+            pubkyStore.update {
+                if (!isCurrent()) return@update it
+                val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+                if (cacheOwner != null && !PubkyPublicKeyFormat.matches(cacheOwner, publicKey)) return@update it
+                it.copy(
+                    cachedProfileOwner = null,
+                    cachedName = null,
+                    cachedImageUri = null,
+                )
+            }
+        }.onFailure { Logger.warn("Failed to clear cached profile metadata", it, context = TAG) }
+    }
+
     private suspend fun managedSecretKeyFor(publicKey: String): String? = withContext(ioDispatcher) {
         val bareKey = publicKey.removePrefix(PUBKY_PREFIX)
         val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
@@ -4925,6 +4969,7 @@ class PubkyRepo @Inject constructor(
             tagsUnavailable = false
         }
         _profile.value = profile
+        missingProfile.value = null
     }
 
     private fun installSavedProfile(
