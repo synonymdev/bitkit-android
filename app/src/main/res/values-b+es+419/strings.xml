@@ -1070,8 +1070,14 @@
     <string name="wallet__balance_unit_switched_title">Cambiado a %1$s</string>
     <string name="wallet__boost">Impulsar</string>
     <string name="wallet__boost_decrease_fee">Reducir comisión</string>
+    <string name="wallet__boost_error_descendant">Un pago posterior usa el cambio de este. Impulsa ese pago en su lugar.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Espera a que se confirme.</string>
+    <string name="wallet__boost_error_funds">Tus ahorros no alcanzan para esta comisión. Elige una más baja.</string>
     <string name="wallet__boost_error_msg">Bitkit no pudo impulsar la transacción.</string>
+    <string name="wallet__boost_error_no_change">Este pago envió todas sus monedas, así que su comisión no se puede subir.</string>
     <string name="wallet__boost_error_title">Impulso fallido</string>
+    <string name="wallet__boost_fee_added">{amount} más que ahora</string>
+    <string name="wallet__boost_fee_changed">La comisión cambió, así que no se envió nada. Revisa la nueva comisión y desliza de nuevo.</string>
     <string name="wallet__boost_fee_custom">Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Establece tu comisión personalizada abajo.</string>
     <string name="wallet__boost_fee_recomended">Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Aquí tienes una recomendación:</string>
     <string name="wallet__boost_increase_fee">Aumentar comisión</string>
@@ -1163,6 +1169,7 @@
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Por favor, copie una dirección o una factura.</string>
     <string name="wallet__send_clipboard_empty_title">Portapapeles vacío</string>
+    <string name="wallet__send_coins_changed">Una de las monedas de este pago se gastó mientras tanto, así que Bitkit eligió otras. La comisión de red ahora es {amount}. No se envió nada. Deslice de nuevo para confirmar.</string>
     <string name="wallet__send_confirming_in">Confirmando en</string>
     <string name="wallet__send_contact_title">Seleccionar contacto</string>
     <string name="wallet__send_details">Detalles</string>
@@ -1178,6 +1185,7 @@
     <string name="wallet__send_dropped_prompt_title">Un pago anterior no llegó a la red</string>
     <string name="wallet__send_dropped_prompt_view">Ver el pago anterior</string>
     <string name="wallet__send_error_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Pide una dirección nueva o inténtalo de nuevo en una hora aproximadamente.</string>
+    <string name="wallet__send_error_coin_gone">Una de las monedas que eligió ya no está disponible. No se envió nada. Elija sus monedas de nuevo.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Con esta comisión, enviar las monedas cuesta más de lo que valen. Elige una comisión más baja.</string>
     <string name="wallet__send_error_create_tx">No se ha podido emitir la transacción. Por favor, inténtelo de nuevo.</string>
     <string name="wallet__send_error_parent_dropped">Primero envía de nuevo el pago anterior del que depende este.</string>

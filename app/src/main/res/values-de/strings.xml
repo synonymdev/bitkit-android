@@ -1061,6 +1061,7 @@
     <string name="wallet__send_pending__nav_title">Zahlung ausstehend</string>
     <string name="wallet__send_max_spending__description">Der maximal auszahlbare Betrag ist etwas niedriger, da eine Reserve erforderlich ist.</string>
     <string name="wallet__send_review">Bestätigen</string>
+    <string name="wallet__send_coins_changed">Eine der Münzen für diese Zahlung wurde inzwischen ausgegeben, deshalb hat Bitkit andere gewählt. Die Netzwerkgebühr beträgt jetzt {amount}. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.</string>
     <string name="wallet__send_confirming_in">Bestätigung in</string>
     <string name="wallet__send_contact_title">Kontakt auswählen</string>
     <string name="wallet__send_invoice_expiration">Rechnungsverfall</string>
@@ -1079,6 +1080,7 @@
     <string name="wallet__send_dropped_prompt_title">Eine frühere Zahlung hat das Netzwerk nicht erreicht</string>
     <string name="wallet__send_dropped_prompt_view">Frühere Zahlung ansehen</string>
     <string name="wallet__send_error_address_unsettled">Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Bitte um eine neue Adresse oder versuche es in etwa einer Stunde erneut.</string>
+    <string name="wallet__send_error_coin_gone">Eine der Münzen, die du gewählt hast, ist nicht mehr verfügbar. Es wurde nichts gesendet. Wähle deine Münzen erneut.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Bei dieser Gebühr kostet das Senden der Coins mehr, als sie wert sind. Wähle eine niedrigere Gebühr.</string>
     <string name="wallet__send_sent">Bitcoin gesendet</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
@@ -1258,13 +1260,19 @@
     <string name="wallet__boost_success_title">Beschleunigt!</string>
     <string name="wallet__boost_success_msg">Die Transaktion wurde erfolgreich beschleunigt.</string>
     <string name="wallet__boost_error_title">Beschleunigen fehlgeschlagen</string>
+    <string name="wallet__boost_fee_added">{amount} mehr als jetzt</string>
+    <string name="wallet__boost_fee_changed">Die Gebühr hat sich geändert, daher wurde nichts gesendet. Prüfe die neue Gebühr und wische erneut.</string>
     <string name="wallet__boost_error_msg">Bitkit konnte die Transaktion nicht beschleunigen.</string>
+    <string name="wallet__boost_error_no_change">Diese Zahlung hat alle ihre Coins gesendet, daher kann ihre Gebühr nicht erhöht werden.</string>
     <string name="wallet__boost_fee_custom">Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Lege deine benutzerdefinierte Gebühr unten fest.</string>
     <string name="wallet__boost_fee_recomended">Deine Transaktion könnte schneller abgeschlossen werden, wenn du eine zusätzliche Netzwerkgebühr einbeziehst. Hier ist eine Empfehlung:</string>
     <string name="wallet__boost_pending_msg">Die Beschleunigung steht noch aus. Die aktualisierten Transaktionsdetails sind noch nicht verfügbar.</string>
     <string name="wallet__boost_pending_title">Beschleunigung ausstehend</string>
     <string name="wallet__boost_recomended_button">Empfohlene Gebühr verwenden</string>
     <string name="wallet__boost_decrease_fee">Gebühr reduzieren</string>
+    <string name="wallet__boost_error_descendant">Eine spätere Zahlung verwendet das Wechselgeld dieser Zahlung. Beschleunige stattdessen die spätere Zahlung.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit kann die Gebühr dieser Zahlung nicht ändern. Warte, bis sie bestätigt ist.</string>
+    <string name="wallet__boost_error_funds">Dein Sparguthaben reicht für diese Gebühr nicht aus. Wähle eine niedrigere Gebühr.</string>
     <string name="wallet__boost_increase_fee">Gebühr erhöhen</string>
     <string name="wallet__boost_swipe">Zum Beschleunigen wischen</string>
     <string name="wallet__payment_received">Bitcoin empfangen</string>

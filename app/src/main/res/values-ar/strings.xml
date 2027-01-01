@@ -1040,8 +1040,14 @@
     <string name="wallet__activity_tx_id">معرّف المعاملة</string>
     <string name="wallet__boost">تعزيز</string>
     <string name="wallet__boost_decrease_fee">تقليل الرسوم</string>
+    <string name="wallet__boost_error_descendant">تستخدم دفعة لاحقة باقي هذه الدفعة. عزّز تلك الدفعة بدلًا من ذلك.</string>
+    <string name="wallet__boost_error_fee_fixed">لا يمكن لـ Bitkit تغيير رسوم هذه الدفعة. انتظر حتى تتأكد.</string>
+    <string name="wallet__boost_error_funds">لا تكفي مدخراتك لدفع هذه الرسوم. اختر رسومًا أقل.</string>
     <string name="wallet__boost_error_msg">تعذر على Bitkit تعزيز المعاملة.</string>
+    <string name="wallet__boost_error_no_change">أرسلت هذه الدفعة كل عملاتها، لذلك لا يمكن رفع رسومها.</string>
     <string name="wallet__boost_error_title">فشل التعزيز</string>
+    <string name="wallet__boost_fee_added">{amount} أكثر من الآن</string>
+    <string name="wallet__boost_fee_changed">تغيرت الرسوم، لذلك لم يُرسل شيء. تحقق من الرسوم الجديدة واسحب مرة أخرى.</string>
     <string name="wallet__boost_fee_custom">قد تتم تسوية معاملتك بشكل أسرع إذا أضفت رسوم شبكة إضافية. عيّن رسومك المخصصة أدناه.</string>
     <string name="wallet__boost_fee_recomended">قد تتم تسوية معاملتك بشكل أسرع إذا أضفت رسوم شبكة إضافية. إليك توصية:</string>
     <string name="wallet__boost_increase_fee">زيادة الرسوم</string>
@@ -1133,6 +1139,7 @@
     <string name="wallet__send_bitcoin">إرسال Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">يرجى نسخ عنوان أو فاتورة.</string>
     <string name="wallet__send_clipboard_empty_title">الحافظة فارغة</string>
+    <string name="wallet__send_coins_changed">أُنفقت إحدى عملات هذه الدفعة في هذه الأثناء، لذا اختار Bitkit عملات أخرى. رسوم الشبكة الآن {amount}. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.</string>
     <string name="wallet__send_confirming_in">يتأكد خلال</string>
     <string name="wallet__send_details">التفاصيل</string>
     <string name="wallet__send_dialog1">يبدو أنك ترسل أكثر من 100$. هل تريد المتابعة؟</string>
@@ -1147,6 +1154,7 @@
     <string name="wallet__send_dropped_prompt_title">لم تصل دفعة سابقة إلى الشبكة</string>
     <string name="wallet__send_dropped_prompt_view">عرض الدفعة السابقة</string>
     <string name="wallet__send_error_address_unsettled">لم تتم تسوية دفعة سابقة إلى هذا العنوان بعد. اطلب عنوانًا جديدًا، أو حاول مرة أخرى بعد ساعة تقريبًا.</string>
+    <string name="wallet__send_error_coin_gone">إحدى العملات التي اخترتها لم تعد متاحة. لم يُرسل شيء. اختر عملاتك مرة أخرى.</string>
     <string name="wallet__send_error_coins_not_worth_fee">بهذه الرسوم يكلّف إرسال العملات أكثر من قيمتها. اختر رسومًا أقل.</string>
     <string name="wallet__send_error_create_tx">تعذر بث المعاملة. يرجى المحاولة مرة أخرى.</string>
     <string name="wallet__send_error_parent_dropped">أرسل أولًا الدفعة السابقة التي تعتمد عليها هذه الدفعة مرة أخرى.</string>

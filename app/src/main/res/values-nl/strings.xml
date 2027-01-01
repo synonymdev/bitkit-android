@@ -1061,8 +1061,14 @@
     <string name="wallet__balance_unit_switched_title">Overgeschakeld naar %1$s</string>
     <string name="wallet__boost">Boost</string>
     <string name="wallet__boost_decrease_fee">Vergoeding verlagen</string>
+    <string name="wallet__boost_error_descendant">Een latere betaling gebruikt het wisselgeld van deze. Boost in plaats daarvan die betaling.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit kan de kosten van deze betaling niet wijzigen. Wacht tot de betaling is bevestigd.</string>
+    <string name="wallet__boost_error_funds">Je spaargeld is niet genoeg voor deze kosten. Kies lagere kosten.</string>
     <string name="wallet__boost_error_msg">Bitkit kon de transactie niet boosten.</string>
+    <string name="wallet__boost_error_no_change">Deze betaling heeft al haar munten verzonden, dus de kosten kunnen niet worden verhoogd.</string>
     <string name="wallet__boost_error_title">Boost mislukt</string>
+    <string name="wallet__boost_fee_added">{amount} meer dan nu</string>
+    <string name="wallet__boost_fee_changed">De kosten zijn gewijzigd, dus er is niets verzonden. Controleer de nieuwe kosten en veeg opnieuw.</string>
     <string name="wallet__boost_fee_custom">Je transactie kan sneller afgehandeld worden als je een extra netwerkvergoeding toevoegt. Stel hieronder je aangepaste vergoeding in.</string>
     <string name="wallet__boost_fee_recomended">Je transactie kan sneller afgehandeld worden als je een extra netwerkvergoeding toevoegt. Hier is een aanbeveling:</string>
     <string name="wallet__boost_increase_fee">Vergoeding verhogen</string>
@@ -1154,6 +1160,7 @@
     <string name="wallet__send_bitcoin">Bitcoin verzenden</string>
     <string name="wallet__send_clipboard_empty_text">Kopieer een adres of factuur.</string>
     <string name="wallet__send_clipboard_empty_title">Klembord leeg</string>
+    <string name="wallet__send_coins_changed">Een van de munten voor deze betaling is intussen uitgegeven, dus Bitkit heeft andere gekozen. De netwerkkosten zijn nu {amount}. Er is niets verzonden. Veeg opnieuw om te bevestigen.</string>
     <string name="wallet__send_confirming_in">Bevestigt in</string>
     <string name="wallet__send_contact_title">Selecteer Een Contact</string>
     <string name="wallet__send_details">Details</string>
@@ -1169,6 +1176,7 @@
     <string name="wallet__send_dropped_prompt_title">Een eerdere betaling heeft het netwerk niet bereikt</string>
     <string name="wallet__send_dropped_prompt_view">Eerdere betaling bekijken</string>
     <string name="wallet__send_error_address_unsettled">Een eerdere betaling naar dit adres is nog niet afgerond. Vraag om een nieuw adres of probeer het over ongeveer een uur opnieuw.</string>
+    <string name="wallet__send_error_coin_gone">Een van de munten die u hebt gekozen is niet meer beschikbaar. Er is niets verzonden. Kies uw munten opnieuw.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Bij deze kosten kost het verzenden van de munten meer dan ze waard zijn. Kies lagere kosten.</string>
     <string name="wallet__send_error_create_tx">Kan de transactie niet verzenden. Probeer het opnieuw.</string>
     <string name="wallet__send_error_parent_dropped">Verzend eerst de eerdere betaling opnieuw waarvan deze afhangt.</string>

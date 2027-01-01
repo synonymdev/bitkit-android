@@ -7,13 +7,19 @@ import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainRebroadcastResult
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainWalletException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import to.bitkit.repositories.OnchainSendAbandonRefusedError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
@@ -33,7 +39,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
 
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 @Suppress("LargeClass")
 class OnchainCoreSendTest : BaseUnitTest() {
     private companion object {
@@ -242,6 +248,23 @@ class OnchainCoreSendTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletException.Connection> { pending.broadcast() }
         pending.release()
         verify(failed, never()).cancel()
+    }
+
+    @Test
+    fun `a waited release returns once the coins are free, and at once for a send that is out`() = test {
+        val isFree = CompletableDeferred<Unit>()
+        val slow = prepared()
+        whenever { slow.cancel() }.doSuspendableAnswer { isFree.await() }
+        val send = sut.wrap(open, slow, ADDRESS, deadline = null)
+        val waiting = async { send.releaseAndWait() }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        isFree.complete(Unit)
+        waiting.await()
+
+        val sent = sut.wrap(open, prepared(), ADDRESS, deadline = null)
+        sent.broadcast()
+        sent.releaseAndWait()
     }
 
     @Test

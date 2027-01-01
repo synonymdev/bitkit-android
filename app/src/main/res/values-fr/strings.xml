@@ -1062,6 +1062,7 @@
     <string name="wallet__send_pending__nav_title">Paiement en attente</string>
     <string name="wallet__send_max_spending__description">Le montant maximum pouvant être dépensé est un peu moins élevé en raison d\'un solde de Réserve requis.</string>
     <string name="wallet__send_review">Confirmer</string>
+    <string name="wallet__send_coins_changed">Une des pièces de ce paiement a été dépensée entre-temps, Bitkit en a donc choisi d\'autres. Les frais de réseau sont maintenant de {amount}. Rien n\'a été envoyé. Glissez à nouveau pour confirmer.</string>
     <string name="wallet__send_confirming_in">Confirmation en</string>
     <string name="wallet__send_contact_title">Sélectionnez un contact</string>
     <string name="wallet__send_invoice_expiration">Expiration de la facture</string>
@@ -1080,6 +1081,7 @@
     <string name="wallet__send_dropped_prompt_title">Un paiement précédent n\'a pas atteint le réseau</string>
     <string name="wallet__send_dropped_prompt_view">Voir le paiement précédent</string>
     <string name="wallet__send_error_address_unsettled">Un paiement précédent à cette adresse n\'est pas encore réglé. Demandez une nouvelle adresse ou réessayez dans environ une heure.</string>
+    <string name="wallet__send_error_coin_gone">Une des pièces que vous avez choisies n\'est plus disponible. Rien n\'a été envoyé. Choisissez à nouveau vos pièces.</string>
     <string name="wallet__send_error_coins_not_worth_fee">À ce niveau de frais, l\'envoi des pièces coûte plus que leur valeur. Choisissez des frais plus bas.</string>
     <string name="wallet__send_sent">Envoi de bitcoins</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
@@ -1250,8 +1252,14 @@
     <string name="wallet__boost_success_title">Boostée !</string>
     <string name="wallet__boost_success_msg">La transaction a été boostée avec succès.</string>
     <string name="wallet__boost_error_title">Échec du boost</string>
+    <string name="wallet__boost_fee_added">{amount} de plus que maintenant</string>
+    <string name="wallet__boost_fee_changed">Les frais ont changé, rien n\'a donc été envoyé. Vérifiez les nouveaux frais et glissez à nouveau.</string>
     <string name="wallet__boost_error_msg">Bitkit n\'a pas été en mesure de relancer la transaction.</string>
+    <string name="wallet__boost_error_no_change">Ce paiement a envoyé toutes ses pièces, ses frais ne peuvent donc pas être augmentés.</string>
     <string name="wallet__boost_decrease_fee">Réduire les frais</string>
+    <string name="wallet__boost_error_descendant">Un paiement ultérieur utilise la monnaie rendue de celui-ci. Boostez plutôt ce paiement ultérieur.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit ne peut pas modifier les frais de ce paiement. Attendez sa confirmation.</string>
+    <string name="wallet__boost_error_funds">Votre épargne ne peut pas payer ces frais. Choisissez des frais plus bas.</string>
     <string name="wallet__boost_increase_fee">Augmenter les frais</string>
     <string name="wallet__boost_fee_custom">Votre transaction peut être confirmée plus rapidement si vous incluez des frais de réseau supplémentaires. Définissez vos frais personnalisés ci-dessous.</string>
     <string name="wallet__boost_fee_recomended">Votre transaction peut être confirmée plus rapidement si vous incluez des frais de réseau supplémentaires. Voici une recommandation :</string>

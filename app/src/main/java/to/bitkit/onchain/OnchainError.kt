@@ -6,6 +6,10 @@ import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 
+/** The wallet refused to build the transaction, as one of the coins it was asked to spend is not there any more. */
+val Throwable.isCoinGone: Boolean
+    get() = generateSequence(this) { it.cause }.any { it is OnchainWalletException.UtxoNotSpendable }
+
 /**
  * Why an on-chain transaction could not be built or sent, the same for every wallet behind [OnchainBackend]. The
  * wallets throw their own errors, so each keeps its text; [of] tells code which case one is. No case decides that
@@ -37,6 +41,9 @@ sealed interface OnchainError {
     data class DroppedPayment(val txid: String) : OnchainError
     data class ParentDropped(val txid: String) : OnchainError
     data object UseCpfp : OnchainError
+
+    /** The payment sent all of its coins and there is no other one that could pay a higher fee. */
+    data object NothingForFee : OnchainError
 
     /** Its fee cannot change, as a channel may wait for exactly this transaction. */
     data object MayFundChannel : OnchainError
@@ -98,8 +105,9 @@ sealed interface OnchainError {
 
             is OnchainWalletException.TransactionMayFundChannel -> MayFundChannel
             is OnchainWalletException.TransactionNotOwned,
-            is OnchainWalletException.TransactionNotReplaceable,
-            is OnchainWalletException.NoChangeOutput -> UseCpfp
+            is OnchainWalletException.TransactionNotReplaceable -> UseCpfp
+
+            is OnchainWalletException.NoChangeOutput -> NothingForFee
 
             is OnchainWalletException.TransactionHasDescendant -> HasDescendant(error.descendantTxid)
 

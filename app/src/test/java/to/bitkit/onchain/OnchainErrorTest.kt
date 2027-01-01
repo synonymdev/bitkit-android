@@ -27,7 +27,7 @@ class OnchainErrorTest {
         assertEquals(OnchainError.CoinsNotWorthFee, OnchainError.of(OnchainWalletException.UneconomicalOutputs()))
         assertEquals(OnchainError.CoinsChanged, OnchainError.of(OnchainWalletException.UtxoNotSpendable()))
         assertEquals(OnchainError.CoinsSpent, OnchainError.of(OnchainWalletException.InputsAlreadySpent()))
-        assertEquals(OnchainError.UseCpfp, OnchainError.of(OnchainWalletException.NoChangeOutput()))
+        assertEquals(OnchainError.NothingForFee, OnchainError.of(OnchainWalletException.NoChangeOutput()))
         assertEquals(OnchainError.MayFundChannel, OnchainError.of(OnchainWalletException.TransactionMayFundChannel()))
         assertEquals(OnchainError.Connection, OnchainError.of(OnchainWalletException.Connection("refused")))
         assertIs<OnchainError.Other>(OnchainError.of(OnchainWalletException.Internal("disk")))

@@ -1045,8 +1045,14 @@
     <string name="wallet__balance_unit_switched_title">Αλλαγή σε %1$s</string>
     <string name="wallet__boost">Ενίσχυση</string>
     <string name="wallet__boost_decrease_fee">Μείωση τέλους</string>
+    <string name="wallet__boost_error_descendant">Μια μεταγενέστερη πληρωμή χρησιμοποιεί τα ρέστα αυτής. Ενισχύστε εκείνη την πληρωμή.</string>
+    <string name="wallet__boost_error_fee_fixed">Το Bitkit δεν μπορεί να αλλάξει τη χρέωση αυτής της πληρωμής. Περιμένετε μέχρι να επιβεβαιωθεί.</string>
+    <string name="wallet__boost_error_funds">Οι αποταμιεύσεις σας δεν επαρκούν για αυτή τη χρέωση. Επιλέξτε χαμηλότερη χρέωση.</string>
     <string name="wallet__boost_error_msg">Το Bitkit δεν μπόρεσε να ενισχύσει τη συναλλαγή.</string>
+    <string name="wallet__boost_error_no_change">Αυτή η πληρωμή έστειλε όλα τα νομίσματά της, οπότε η χρέωσή της δεν μπορεί να αυξηθεί.</string>
     <string name="wallet__boost_error_title">Αποτυχία ενίσχυσης</string>
+    <string name="wallet__boost_fee_added">{amount} περισσότερα από τώρα</string>
+    <string name="wallet__boost_fee_changed">Η χρέωση άλλαξε, οπότε δεν στάλθηκε τίποτα. Ελέγξτε τη νέα χρέωση και σύρετε ξανά.</string>
     <string name="wallet__boost_fee_custom">Η συναλλαγή σου μπορεί να ολοκληρωθεί πιο γρήγορα αν συμπεριλάβεις επιπλέον τέλος δικτύου. Όρισε το προσαρμοσμένο τέλος παρακάτω.</string>
     <string name="wallet__boost_fee_recomended">Η συναλλαγή σου μπορεί να ολοκληρωθεί πιο γρήγορα αν συμπεριλάβεις επιπλέον τέλος δικτύου. Εδώ είναι μια πρόταση:</string>
     <string name="wallet__boost_increase_fee">Αύξηση τέλους</string>
@@ -1138,6 +1144,7 @@
     <string name="wallet__send_bitcoin">Αποστολή Bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Αντίγραψε μια διεύθυνση ή τιμολόγιο.</string>
     <string name="wallet__send_clipboard_empty_title">Κενό πρόχειρο</string>
+    <string name="wallet__send_coins_changed">Ένα από τα νομίσματα αυτής της πληρωμής ξοδεύτηκε στο μεταξύ, οπότε το Bitkit επέλεξε άλλα. Το τέλος δικτύου είναι τώρα {amount}. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.</string>
     <string name="wallet__send_confirming_in">Επιβεβαίωση σε</string>
     <string name="wallet__send_details">Λεπτομέρειες</string>
     <string name="wallet__send_dialog1">Φαίνεται ότι στέλνεις πάνω από $100. Θέλεις να συνεχίσεις;</string>
@@ -1152,6 +1159,7 @@
     <string name="wallet__send_dropped_prompt_title">Μια προηγούμενη πληρωμή δεν έφτασε στο δίκτυο</string>
     <string name="wallet__send_dropped_prompt_view">Προβολή προηγούμενης πληρωμής</string>
     <string name="wallet__send_error_address_unsettled">Μια προηγούμενη πληρωμή σε αυτή τη διεύθυνση δεν έχει διευθετηθεί ακόμη. Ζητήστε νέα διεύθυνση ή δοκιμάστε ξανά σε περίπου μία ώρα.</string>
+    <string name="wallet__send_error_coin_gone">Ένα από τα νομίσματα που επέλεξες δεν είναι πλέον διαθέσιμο. Δεν στάλθηκε τίποτα. Επίλεξε ξανά τα νομίσματά σου.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Με αυτή τη χρέωση, η αποστολή των νομισμάτων κοστίζει περισσότερο από την αξία τους. Επιλέξτε χαμηλότερη χρέωση.</string>
     <string name="wallet__send_error_create_tx">Δεν ήταν δυνατή η μετάδοση της συναλλαγής. Δοκίμασε ξανά.</string>
     <string name="wallet__send_error_parent_dropped">Στείλτε πρώτα ξανά την προηγούμενη πληρωμή από την οποία εξαρτάται αυτή.</string>

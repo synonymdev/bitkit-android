@@ -23,6 +23,7 @@ import to.bitkit.onchain.OnchainReplacement
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.utils.Logger
 import to.bitkit.utils.RbfOriginalConfirmed
 import to.bitkit.utils.RbfReplacementNotListed
@@ -71,22 +72,38 @@ class RbfBoostRepo @Inject constructor(
         return attempt.isUnresolved && attempt.candidateTxids.any { it.equals(txid, ignoreCase = true) }
     }
 
-    fun confirm(activity: OnchainActivity, expectedGeneration: Long?, quote: Quote): Attempt? {
-        val attempt = synchronized(lock) {
-            if (!admit(activity, expectedGeneration)) return null
-            val existing = findAttempt(activity)
-            if (activity.confirmed && activity.txId != existing?.replacementTxId) return null
-            if (existing != null && existing.state.value !is Status.Pending) return existing
-            if (existing == null && !canStartBoost(activity, quote)) {
-                return null
+    /**
+     * Sends [prepared], the replacement whose fee [quote] shows, or goes on with the attempt that exists. [prepared]
+     * belongs to this repo from here on: it is sent or released. Null when nothing may be sent.
+     */
+    fun confirm(
+        activity: OnchainActivity,
+        expectedGeneration: Long?,
+        quote: Quote,
+        prepared: PreparedOnchainSend?,
+    ): Attempt? {
+        var isTaken = false
+        try {
+            val attempt = synchronized(lock) {
+                if (!admit(activity, expectedGeneration)) return null
+                val existing = findAttempt(activity)
+                if (activity.confirmed && activity.txId != existing?.replacementTxId) return null
+                if (existing != null && existing.state.value !is Status.Pending) return existing
+                if (existing == null && (prepared == null || !canStartBoost(activity, quote))) return null
+                val started = existing ?: Attempt(activity, quote, prepared).also {
+                    attempts[key(activity)] = it
+                    isTaken = true
+                }
+                started.also {
+                    it.update(if (it.replacementTxId == null) Status.Broadcasting else Status.Publishing())
+                    notifyChanged()
+                }
             }
-            (existing ?: Attempt(activity, quote).also { attempts[key(activity)] = it }).also {
-                it.update(if (it.replacementTxId == null) Status.Broadcasting else Status.Publishing())
-                notifyChanged()
-            }
+            scope.launch { runAttempt(key(attempt.original), attempt, checkNotNull(expectedGeneration)) }
+            return attempt
+        } finally {
+            if (!isTaken) prepared?.release()
         }
-        scope.launch { runAttempt(key(attempt.original), attempt, checkNotNull(expectedGeneration)) }
-        return attempt
     }
 
     private fun key(activity: OnchainActivity) = scopedActivityId(activity.walletId, activity.txId)
@@ -151,6 +168,9 @@ class RbfBoostRepo @Inject constructor(
             Logger.warn("RBF attempt failed", error, context = TAG)
             val originalConfirmed = error.cause is RbfOriginalConfirmed
             finishFailure(key, attempt, expectedGeneration, cancelled = false, originalConfirmed = originalConfirmed)
+        } finally {
+            // Does nothing once its broadcast was entered
+            attempt.prepared?.release()
         }
     }
 
@@ -160,10 +180,8 @@ class RbfBoostRepo @Inject constructor(
         requireCurrent(expectedGeneration)
         check(current.id == original.id && current.txType == PaymentType.SENT && !current.confirmed)
         check(canStartBoost(current, attempt.quote)) { "Activity is no longer eligible for Boost" }
-        val outcome = lightningRepo.bumpFeeByRbf(
-            originalTxId = original.txId,
-            satsPerVByte = attempt.quote.feeRate,
-        ) { replacementTxId ->
+        val prepared = checkNotNull(attempt.prepared) { "No replacement was prepared" }
+        val outcome = lightningRepo.sendBoost(original.txId, prepared) { replacementTxId ->
             followers.handOn(
                 OnchainReplacement(
                     txid = replacementTxId.lowercase(),
@@ -239,7 +257,11 @@ class RbfBoostRepo @Inject constructor(
 
     data class Quote(val feeRate: ULong, val totalFeeSats: ULong, val isCustom: Boolean)
 
-    class Attempt internal constructor(internal val original: OnchainActivity, val quote: Quote) {
+    class Attempt internal constructor(
+        internal val original: OnchainActivity,
+        val quote: Quote,
+        internal val prepared: PreparedOnchainSend?,
+    ) {
         private val _state = MutableStateFlow<Status>(Status.Broadcasting)
         val state = _state.asStateFlow()
         internal var replacementTxId: String? = null

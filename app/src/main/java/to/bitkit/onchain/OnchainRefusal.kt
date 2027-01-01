@@ -57,3 +57,19 @@ fun OnchainError.refusalOnSendAgain(): OnchainRefusal? = when (this) {
     is OnchainError.Refused -> OnchainRefusal(R.string.wallet__send_again_refused)
     else -> null
 }
+
+/** For a boost of a payment that is on the network. Nothing was sent, and the payment stays as it is. */
+fun OnchainError.refusalOnBoost(): OnchainRefusal? = when (this) {
+    is OnchainError.ReplacementFeeTooLow -> OnchainRefusal(R.string.wallet__send_fee_minimum, minSatsPerVByte)
+    is OnchainError.FeeRateTooLow -> OnchainRefusal(R.string.wallet__send_fee_too_low, minSatsPerVByte)
+    is OnchainError.ParentDropped -> OnchainRefusal(R.string.wallet__send_error_parent_dropped, null, txid)
+    is OnchainError.HasDescendant -> OnchainRefusal(R.string.wallet__boost_error_descendant, null, txid)
+    OnchainError.TooManyUnconfirmed -> OnchainRefusal(R.string.wallet__send_error_unconfirmed_chain)
+    OnchainError.CoinsNotWorthFee -> OnchainRefusal(R.string.wallet__send_error_coins_not_worth_fee)
+    OnchainError.InsufficientFunds -> OnchainRefusal(R.string.wallet__boost_error_funds)
+    OnchainError.NothingForFee -> OnchainRefusal(R.string.wallet__boost_error_no_change)
+    OnchainError.MayFundChannel,
+    OnchainError.UseCpfp -> OnchainRefusal(R.string.wallet__boost_error_fee_fixed)
+
+    else -> null
+}

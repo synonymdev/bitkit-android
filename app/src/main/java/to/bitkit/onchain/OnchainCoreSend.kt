@@ -503,6 +503,8 @@ internal class OnchainCoreSend(
         }
     }
 
+    suspend fun feePaidBy(wallet: OnchainWalletInterface, txid: String): ULong? = WalletView.read(wallet).feeOf(txid)
+
     /** What became of the transactions of an attempt, [txids]. It never says that nothing was sent. */
     suspend fun broadcastStatus(wallet: OnchainWalletInterface, txids: List<String>): OnchainBroadcastStatus {
         val view = WalletView.read(wallet)

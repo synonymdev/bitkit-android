@@ -39,6 +39,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.models.BITCOIN_SYMBOL
+import to.bitkit.models.formatToModernDisplay
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
@@ -117,7 +118,15 @@ fun BoostTransactionSheet(
         }
     }
 
+    val dismiss by rememberUpdatedState(onDismiss)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    // The wallet changed: nothing was sent, and what is shown belongs to the wallet before
+    LaunchedEffect(uiState.isObsolete) {
+        if (!uiState.isObsolete) return@LaunchedEffect
+        viewModel.clearActivity()
+        dismiss()
+    }
 
     BottomSheet(onDismissRequest = {
         viewModel.clearActivity()
@@ -165,7 +174,10 @@ fun BoostTransactionContent(
         }
 
         BodyS(
-            text = stringResource(if (uiState.publicationSlow) R.string.wallet__boost_pending_msg else bodyText),
+            text = when {
+                uiState.publicationSlow -> stringResource(R.string.wallet__boost_pending_msg)
+                else -> uiState.note ?: stringResource(bodyText)
+            },
             color = Colors.White64,
             modifier = Modifier.testTag(BoostTransactionTestTags.DESCRIPTION_TEXT)
         )
@@ -254,13 +266,8 @@ private fun DefaultModeContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val feeText =
-                        rememberMoneyText(sats = uiState.totalFeeSats.toLong(), showSymbol = true)
-                            ?.withAccent(defaultColor = Colors.White, accentColor = Colors.White)
-                            ?: AnnotatedString("")
-
                     BodyMSB(
-                        text = feeText,
+                        text = rememberFeeText(uiState, color = Colors.White),
                         color = Colors.White,
                         modifier = Modifier.testTag(BoostTransactionTestTags.TOTAL_FEE_PRIMARY)
                     )
@@ -274,17 +281,12 @@ private fun DefaultModeContent(
                     )
                 }
 
-                val feeTextSecondary = rememberMoneyText(
-                    sats = uiState.totalFeeSats.toLong(),
-                    reversed = true,
-                    showSymbol = true,
-                )?.withAccent(defaultColor = Colors.White64, accentColor = Colors.White64) ?: AnnotatedString("")
-
                 BodySSB(
-                    text = feeTextSecondary,
+                    text = rememberFeeText(uiState, color = Colors.White64, reversed = true),
                     color = Colors.White64,
                     modifier = Modifier.testTag(BoostTransactionTestTags.TOTAL_FEE_SECONDARY)
                 )
+                AddedFee(uiState)
             }
         }
 
@@ -295,6 +297,7 @@ private fun DefaultModeContent(
             color = Colors.Yellow,
             endIcon = R.drawable.ic_timer_alt_yellow,
             onConfirm = onSwipe,
+            enabled = uiState.isFeeReady,
             loading = uiState.boosting,
             modifier = Modifier
                 .fillMaxWidth()
@@ -342,14 +345,8 @@ private fun CustomModeContent(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val feeTextSecondary = rememberMoneyText(
-                        sats = uiState.totalFeeSats.toLong(),
-                        reversed = true,
-                        showSymbol = true,
-                    )?.withAccent(defaultColor = Colors.White64, accentColor = Colors.White64) ?: AnnotatedString("")
-
                     BodySSB(
-                        text = feeTextSecondary,
+                        text = rememberFeeText(uiState, color = Colors.White64, reversed = true),
                         color = Colors.White64,
                         modifier = Modifier.testTag(BoostTransactionTestTags.TOTAL_FEE_SECONDARY)
                     )
@@ -360,6 +357,7 @@ private fun CustomModeContent(
                         modifier = Modifier.testTag(BoostTransactionTestTags.ESTIMATE_TIME)
                     )
                 }
+                AddedFee(uiState)
             }
 
             QuantityButton(
@@ -391,12 +389,37 @@ private fun CustomModeContent(
             color = Colors.Yellow,
             endIcon = R.drawable.ic_timer_alt_yellow,
             onConfirm = onSwipe,
+            enabled = uiState.isFeeReady,
             loading = uiState.boosting,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(BoostTransactionTestTags.SWIPE_TO_CONFIRM)
         )
     }
+}
+
+/** The fee of what was prepared, "…" until it is there, and nothing when the wallet refused to prepare it. */
+@Composable
+private fun rememberFeeText(
+    uiState: BoostTransactionUiState,
+    color: Color,
+    reversed: Boolean = false,
+): AnnotatedString {
+    if (uiState.totalFeeSats == 0uL) return AnnotatedString(if (uiState.note == null) FEE_PENDING else "")
+    return rememberMoneyText(sats = uiState.totalFeeSats.toLong(), reversed = reversed, showSymbol = true)
+        ?.withAccent(defaultColor = color, accentColor = color)
+        ?: AnnotatedString("")
+}
+
+@Composable
+private fun AddedFee(uiState: BoostTransactionUiState) {
+    val added = uiState.addedFeeSats ?: return
+    BodySSB(
+        text = stringResource(R.string.wallet__boost_fee_added)
+            .replace("{amount}", "$BITCOIN_SYMBOL ${added.formatToModernDisplay()}"),
+        color = Colors.White64,
+        modifier = Modifier.testTag(BoostTransactionTestTags.ADDED_FEE)
+    )
 }
 
 @Composable
@@ -438,6 +461,8 @@ fun QuantityButton(
     }
 }
 
+private const val FEE_PENDING = "…"
+
 object BoostTransactionTestTags {
     const val BOOST_TRANSACTION_CONTENT = "boost_transaction_content"
     const val SHEET_TOP_BAR = "sheet_top_bar"
@@ -451,6 +476,7 @@ object BoostTransactionTestTags {
     const val ESTIMATE_TIME = "estimate_time"
     const val TOTAL_FEE_PRIMARY = "total_fee_primary"
     const val TOTAL_FEE_SECONDARY = "total_fee_secondary"
+    const val ADDED_FEE = "added_fee"
     const val SWIPE_TO_CONFIRM = "swipe_to_confirm"
     const val DECREASE_FEE_BUTTON = "Minus"
     const val INCREASE_FEE_BUTTON = "Plus"
@@ -476,6 +502,8 @@ private fun Preview() {
                     loading = false,
                     isDefaultMode = true,
                     feeRate = 4UL,
+                    isFeeReady = true,
+                    addedFeeSats = 1200UL,
                 ),
             )
         }
@@ -498,6 +526,8 @@ private fun PreviewCustomMode() {
                     loading = false,
                     isDefaultMode = false,
                     feeRate = 4UL,
+                    isFeeReady = true,
+                    addedFeeSats = 1200UL,
                 ),
             )
         }
@@ -520,6 +550,8 @@ private fun PreviewLoading() {
                     loading = true,
                     isDefaultMode = false,
                     feeRate = 4UL,
+                    isFeeReady = true,
+                    addedFeeSats = 1200UL,
                 ),
             )
         }

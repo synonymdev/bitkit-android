@@ -1304,21 +1304,24 @@ class OnchainWalletService @Inject constructor(
     override suspend fun rebroadcast(txid: String): OnchainRebroadcastOutcome =
         send.rebroadcast(readyToSend(walletIndex = null).wallet, txid)
 
-    override suspend fun bumpFeeByRbf(
-        txid: String,
-        satsPerVByte: ULong,
-        handOn: suspend (txid: String) -> OnchainHandedOn,
-    ): OnchainSendOutcome {
+    override suspend fun prepareBumpFeeByRbf(txid: String, satsPerVByte: ULong): PreparedOnchainSend {
         val open = readyToSend(walletIndex = null)
         val bump = open.wallet.prepareBumpFeeByRbf(txid, satsPerVByte.toFeeRate())
-        return send.broadcastReplacement(send.wrap(open, bump, address = "", deadline = null), handOn)
+        return send.wrap(open, bump, address = "", deadline = null)
     }
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome {
+    override suspend fun prepareAccelerateByCpfp(txid: String, satsPerVByte: ULong): PreparedOnchainSend {
         val open = readyToSend(walletIndex = null)
-        val child = open.wallet.prepareAccelerateByCpfp(txid, satsPerVByte.toFeeRate(), destination)
-        return send.broadcastNow(send.wrap(open, child, destination.orEmpty(), deadline = null))
+        val child = open.wallet.prepareAccelerateByCpfp(txid, satsPerVByte.toFeeRate(), null)
+        return send.wrap(open, child, address = "", deadline = null)
     }
+
+    override suspend fun sendBoost(
+        prepared: PreparedOnchainSend,
+        handOn: suspend (txid: String) -> OnchainHandedOn,
+    ): OnchainSendOutcome = send.broadcastReplacement(prepared, handOn)
+
+    override suspend fun feePaidBy(txid: String): ULong? = send.feePaidBy(wallet(), txid)
 
     override suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus =
         send.broadcastStatus(wallet(), txids)

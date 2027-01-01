@@ -1068,8 +1068,14 @@
     <string name="wallet__balance_unit_switched_title">Přepnuto na %1$s</string>
     <string name="wallet__boost">Posílit</string>
     <string name="wallet__boost_decrease_fee">Snížit poplatek</string>
+    <string name="wallet__boost_error_descendant">Pozdější platba používá drobné z této platby. Posilte místo toho tu platbu.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit nemůže změnit poplatek této platby. Počkejte, až se potvrdí.</string>
+    <string name="wallet__boost_error_funds">Vaše úspory na tento poplatek nestačí. Zvolte nižší poplatek.</string>
     <string name="wallet__boost_error_msg">Bitkit se nepodařilo posílit transakci.</string>
+    <string name="wallet__boost_error_no_change">Tato platba odeslala všechny své mince, takže její poplatek nelze zvýšit.</string>
     <string name="wallet__boost_error_title">Posílení se nezdařilo</string>
+    <string name="wallet__boost_fee_added">o {amount} více než nyní</string>
+    <string name="wallet__boost_fee_changed">Poplatek se změnil, proto nebylo nic odesláno. Zkontrolujte nový poplatek a přejeďte znovu.</string>
     <string name="wallet__boost_fee_custom">Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Níže si nastavte vlastní poplatek.</string>
     <string name="wallet__boost_fee_recomended">Vaše transakce se může vypořádat rychleji, pokud zahrnete další síťový poplatek. Zde je doporučení:</string>
     <string name="wallet__boost_increase_fee">Zvýšit poplatek</string>
@@ -1161,6 +1167,7 @@
     <string name="wallet__send_bitcoin">Odeslat bitcoin</string>
     <string name="wallet__send_clipboard_empty_text">Zkopírujte prosím adresu nebo fakturu.</string>
     <string name="wallet__send_clipboard_empty_title">Schránka je prázdná</string>
+    <string name="wallet__send_coins_changed">Jedna z mincí pro tuto platbu byla mezitím utracena, takže Bitkit vybral jiné. Síťový poplatek je nyní {amount}. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.</string>
     <string name="wallet__send_confirming_in">Potvrzení během</string>
     <string name="wallet__send_contact_title">Vybrat kontakt</string>
     <string name="wallet__send_details">Podrobnosti</string>
@@ -1176,6 +1183,7 @@
     <string name="wallet__send_dropped_prompt_title">Předchozí platba se nedostala do sítě</string>
     <string name="wallet__send_dropped_prompt_view">Zobrazit předchozí platbu</string>
     <string name="wallet__send_error_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Požádejte o novou adresu nebo to zkuste znovu asi za hodinu.</string>
+    <string name="wallet__send_error_coin_gone">Jedna z mincí, které jste vybrali, už není k dispozici. Nic nebylo odesláno. Vyberte mince znovu.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Při tomto poplatku stojí odeslání mincí víc, než kolik mají hodnotu. Zvolte nižší poplatek.</string>
     <string name="wallet__send_error_create_tx">Transakci se nepodařilo provést. Zkuste to prosím znovu.</string>
     <string name="wallet__send_error_parent_dropped">Nejdříve odešlete znovu předchozí platbu, na které tato závisí.</string>

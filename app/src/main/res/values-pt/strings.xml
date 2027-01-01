@@ -919,6 +919,7 @@
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
     <string name="wallet__send_max_spending__description">O valor máximo utilizável é um pouco menor devido a um saldo de reserva obrigatório.</string>
     <string name="wallet__send_review">Confirmar</string>
+    <string name="wallet__send_coins_changed">Uma das moedas deste pagamento foi gasta entretanto, por isso o Bitkit escolheu outras. A taxa de rede é agora {amount}. Nada foi enviado. Deslize novamente para confirmar.</string>
     <string name="wallet__send_confirming_in">Confirmando em</string>
     <string name="wallet__send_invoice_expiration">Vencimento do invoice</string>
     <string name="wallet__send_swap_route">Rota</string>
@@ -936,6 +937,7 @@
     <string name="wallet__send_dropped_prompt_title">Um pagamento anterior não chegou à rede</string>
     <string name="wallet__send_dropped_prompt_view">Ver o pagamento anterior</string>
     <string name="wallet__send_error_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Peça um novo endereço ou tente novamente dentro de cerca de uma hora.</string>
+    <string name="wallet__send_error_coin_gone">Uma das moedas que escolheu já não está disponível. Nada foi enviado. Escolha novamente as suas moedas.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Com esta taxa, enviar as moedas custa mais do que elas valem. Escolha uma taxa mais baixa.</string>
     <string name="wallet__send_sent">Bitcoin Enviado</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
@@ -1089,7 +1091,10 @@
     <string name="wallet__boost_success_title">Acelerado!</string>
     <string name="wallet__boost_success_msg">A transação foi acelerada com sucesso.</string>
     <string name="wallet__boost_error_title">Aceleração Falhou</string>
+    <string name="wallet__boost_fee_added">{amount} a mais do que agora</string>
+    <string name="wallet__boost_fee_changed">A taxa mudou, por isso nada foi enviado. Verifique a nova taxa e deslize novamente.</string>
     <string name="wallet__boost_error_msg">A Bitkit não conseguiu acelerar a transação.</string>
+    <string name="wallet__boost_error_no_change">Este pagamento enviou todas as suas moedas, por isso a sua taxa não pode ser aumentada.</string>
     <string name="wallet__boost_fee_custom">Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Configure sua taxa personalizada abaixo.</string>
     <string name="wallet__boost_fee_recomended">Sua transação pode ser confirmada mais rapidamente se você incluir uma taxa adicional de rede. Aqui está uma recomendação:</string>
     <string name="wallet__boost_pending_msg">A aceleração está pendente. Os detalhes atualizados da transação ainda não estão disponíveis.</string>
@@ -1098,6 +1103,9 @@
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_increase_fee">Aumentar taxa</string>
     <string name="wallet__boost_decrease_fee">Reduzir taxa</string>
+    <string name="wallet__boost_error_descendant">Um pagamento posterior usa o troco deste. Impulsione antes esse pagamento.</string>
+    <string name="wallet__boost_error_fee_fixed">A Bitkit não pode alterar a taxa deste pagamento. Aguarde até que seja confirmado.</string>
+    <string name="wallet__boost_error_funds">As suas poupanças não chegam para esta taxa. Escolha uma taxa mais baixa.</string>
     <string name="wallet__send_fee_error_max">Não é possível aumentar a taxa mais. Caso contrário, excederá metade do saldo de entrada atual.</string>
     <string name="wallet__transfer_to_savings">Transferir Para Poupança</string>
     <string name="wallet__transfer_to_spending">Transferir Para Gastos</string>

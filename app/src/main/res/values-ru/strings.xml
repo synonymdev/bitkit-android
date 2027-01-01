@@ -1082,8 +1082,14 @@
     <string name="wallet__balance_unit_switched_title">Переключено на %1$s</string>
     <string name="wallet__boost">Ускорить</string>
     <string name="wallet__boost_decrease_fee">Уменьшить комиссию</string>
+    <string name="wallet__boost_error_descendant">Более поздний платёж использует сдачу этого. Ускорьте тот платёж.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit не может изменить комиссию этого платежа. Дождитесь его подтверждения.</string>
+    <string name="wallet__boost_error_funds">Ваших сбережений не хватает на эту комиссию. Выберите комиссию ниже.</string>
     <string name="wallet__boost_error_msg">Bitkit не удалось ускорить транзакцию.</string>
+    <string name="wallet__boost_error_no_change">Этот платёж отправил все свои монеты, поэтому его комиссию нельзя повысить.</string>
     <string name="wallet__boost_error_title">Не удалось ускорить</string>
+    <string name="wallet__boost_fee_added">на {amount} больше, чем сейчас</string>
+    <string name="wallet__boost_fee_changed">Комиссия изменилась, поэтому ничего не отправлено. Проверьте новую комиссию и проведите ещё раз.</string>
     <string name="wallet__boost_fee_custom">Ваша транзакция может быть подтверждена быстрее, если вы включите дополнительную комиссию. Установите значение ниже.</string>
     <string name="wallet__boost_fee_recomended">Ваша транзакция может быть подтверждена быстрее, если вы включите дополнительную комиссию. Вот рекомендация:</string>
     <string name="wallet__boost_increase_fee">Увеличить комиссию</string>
@@ -1175,6 +1181,7 @@
     <string name="wallet__send_bitcoin">Отправить Биткоин</string>
     <string name="wallet__send_clipboard_empty_text">Пожалуйста, скопируйте адрес или инвойс.</string>
     <string name="wallet__send_clipboard_empty_title">Буфер обмена пуст</string>
+    <string name="wallet__send_coins_changed">Одна из монет этого платежа тем временем была потрачена, поэтому Bitkit выбрал другие. Комиссия сети теперь {amount}. Ничего не отправлено. Проведите ещё раз для подтверждения.</string>
     <string name="wallet__send_confirming_in">Подтверждение через</string>
     <string name="wallet__send_contact_title">Выбрать Контакт</string>
     <string name="wallet__send_details">Подробности</string>
@@ -1190,6 +1197,7 @@
     <string name="wallet__send_dropped_prompt_title">Предыдущий платёж не дошёл до сети</string>
     <string name="wallet__send_dropped_prompt_view">Посмотреть предыдущий платёж</string>
     <string name="wallet__send_error_address_unsettled">Предыдущий платёж на этот адрес ещё не завершён. Попросите новый адрес или повторите попытку примерно через час.</string>
+    <string name="wallet__send_error_coin_gone">Одна из выбранных вами монет больше недоступна. Ничего не отправлено. Выберите монеты ещё раз.</string>
     <string name="wallet__send_error_coins_not_worth_fee">При такой комиссии отправка монет стоит больше, чем они содержат. Выберите комиссию ниже.</string>
     <string name="wallet__send_error_create_tx">Не удалось отправить транзакцию. Пожалуйста, попробуйте снова.</string>
     <string name="wallet__send_error_parent_dropped">Сначала снова отправьте предыдущий платёж, от которого зависит этот.</string>

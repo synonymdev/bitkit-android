@@ -1064,6 +1064,7 @@
     <string name="wallet__send_pending__nav_title">Płatność w toku</string>
     <string name="wallet__send_max_spending__description">Maksymalna kwota do wydania jest nieco niższa ze względu na wymagane saldo rezerwowe.</string>
     <string name="wallet__send_review">Potwierdź</string>
+    <string name="wallet__send_coins_changed">Jedna z monet tej płatności została w międzyczasie wydana, więc Bitkit wybrał inne. Opłata sieciowa wynosi teraz {amount}. Nic nie zostało wysłane. Przesuń ponownie, aby potwierdzić.</string>
     <string name="wallet__send_confirming_in">Potwierdzenie w ciągu</string>
     <string name="wallet__send_contact_title">Wybierz kontakt</string>
     <string name="wallet__send_invoice_expiration">Termin faktury</string>
@@ -1082,6 +1083,7 @@
     <string name="wallet__send_dropped_prompt_title">Wcześniejsza płatność nie dotarła do sieci</string>
     <string name="wallet__send_dropped_prompt_view">Zobacz wcześniejszą płatność</string>
     <string name="wallet__send_error_address_unsettled">Wcześniejsza płatność na ten adres nie jest jeszcze rozliczona. Poproś o nowy adres lub spróbuj ponownie za około godzinę.</string>
+    <string name="wallet__send_error_coin_gone">Jedna z wybranych monet nie jest już dostępna. Nic nie zostało wysłane. Wybierz monety ponownie.</string>
     <string name="wallet__send_error_coins_not_worth_fee">Przy tej opłacie wysłanie monet kosztuje więcej, niż są warte. Wybierz niższą opłatę.</string>
     <string name="wallet__send_sent">Wysłane bitcoiny</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
@@ -1256,8 +1258,14 @@
     <string name="wallet__boost_success_title">Przyśpieszona!</string>
     <string name="wallet__boost_success_msg">Transakcja została pomyślnie przyspieszona.</string>
     <string name="wallet__boost_error_title">Przyśpieszenie nie powiodło się</string>
+    <string name="wallet__boost_fee_added">o {amount} więcej niż teraz</string>
+    <string name="wallet__boost_fee_changed">Opłata się zmieniła, więc nic nie zostało wysłane. Sprawdź nową opłatę i przesuń ponownie.</string>
     <string name="wallet__boost_error_msg">Bitkit nie był w stanie przyśpieszyć transakcji.</string>
+    <string name="wallet__boost_error_no_change">Ta płatność wysłała wszystkie swoje monety, więc jej opłaty nie można zwiększyć.</string>
     <string name="wallet__boost_decrease_fee">Zmniejsz opłatę</string>
+    <string name="wallet__boost_error_descendant">Późniejsza płatność używa reszty z tej płatności. Przyśpiesz zamiast tego tamtą płatność.</string>
+    <string name="wallet__boost_error_fee_fixed">Bitkit nie może zmienić opłaty tej płatności. Poczekaj, aż zostanie potwierdzona.</string>
+    <string name="wallet__boost_error_funds">Twoje oszczędności nie wystarczą na tę opłatę. Wybierz niższą opłatę.</string>
     <string name="wallet__boost_increase_fee">Zwiększ opłatę</string>
     <string name="wallet__boost_fee_custom">Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Ustaw niestandardową opłatę poniżej.</string>
     <string name="wallet__boost_fee_recomended">Twoja transakcja może zostać rozliczona szybciej, jeśli uwzględnisz dodatkową opłatę sieciową. Oto zalecenie:</string>
