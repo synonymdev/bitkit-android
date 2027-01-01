@@ -46,7 +46,7 @@ The source run drove every journey on 2026-09-24 across two Android 16 emulators
 staging regtest LSP, with Paykit built from pubky/paykit-rs#161. A $2 and a $4 request were paid
 about two seconds after arriving, a $20 request asked, the third $4 request on a $10 monthly cap
 raised Limit Reached, ending the allowance from either side stopped automatic payments, and a payer
-killed right after handing the payment to the node never paid twice after relaunch.
+killed right after handing the payment to the Lightning node, which the app still had then, never paid twice after relaunch.
 
 ## Identifiers used
 

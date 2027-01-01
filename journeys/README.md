@@ -176,7 +176,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `send/own-invoice-guard.xml` | not ported — iOS has no own-invoice guard |
 | `send/recovery-pin-system-back.xml` | not ported — iOS has no system Back button, and `SendPinScreen` already answers cancel in `onDisappear` |
 | `send/retry-original-dialog-style.xml` | not ported — iOS shows the two Retry original payment steps as native alerts |
-| `send/onchain-connecting-view.xml` | ported with another route — iOS holds the node down with a launch argument, since returning from the background leaves it running there. On both, a payment from Savings must not show the connecting view |
+| `send/onchain-connecting-view.xml` | ported with another route — iOS keeps the Electrum server away with a launch argument, since returning from the background leaves the wallet open there. On both, a payment from Savings must not show the connecting view |
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
 | `settings/electrum-server-error-toasts.xml` | not ported — iOS still shows one generic message for every manual Electrum connect failure |
 | `onchain-receive/*` | same files and journey names; both platforms take received payments from the on-chain wallet of bitkit-core. |

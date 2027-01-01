@@ -13,7 +13,9 @@
     The contact is bitkit-docker's fixture-issuer, which publishes only a btc-regtest-p2wpkh endpoint.
 
     Blocked on today's fixtures: Spending is on Spark, and bitkit-docker has no Lightning route from Spark's nodes to
-    the LND the provider runs against. Report the journey as blocked until the provider can be paid from Spark.
+    the LND the provider runs against. Report the journey as blocked until the provider can be paid from Spark. Spark
+    also pays such a contact itself when its balance covers the withdrawal (paykit-spark-route.xml), so the swap needs
+    a balance that covers the swap but not the withdrawal and its fee.
   </description>
   <actions>
     <action>Verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
