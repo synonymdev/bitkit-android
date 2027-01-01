@@ -1357,7 +1357,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `preparation errors release an admitted send without dispatch`() = test {
         val attempt = pendingSendAttempt()
         val repo = prepareGuardedSend(attempt)
-        var sendError: Throwable = OnchainWalletException.InvalidAddress("invalid address")
+        var sendError: Throwable = OnchainWalletException.InvalidAddress()
         whenever(
             sendPreparer.prepare(
                 any(),

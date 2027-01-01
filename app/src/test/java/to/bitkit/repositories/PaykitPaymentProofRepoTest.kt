@@ -592,7 +592,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val attempts = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val attempts = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val repo = paymentProofRepo()
         repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
         var admitted = attempts.admit(
@@ -622,7 +622,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             false
         )
         assertFalse(attempts.releaseInterruptedShopPreparation { error("live prepared receipt must not be cleared") })
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         whenever(lightningRepo.currentOnchainSendAttempt()).doSuspendableAnswer { reopened.current() }
         whenever(lightningRepo.releaseInterruptedShopPreparation(any())).doSuspendableAnswer {
             reopened.releaseInterruptedShopPreparation(it.getArgument(0))

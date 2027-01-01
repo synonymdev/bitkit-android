@@ -21384,7 +21384,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `definite onchain failure after send attempt releases private payment details`() = test {
         for (error in listOf(
-            OnchainWalletException.InvalidAddress("invalid address"),
+            OnchainWalletException.InvalidAddress(),
             AppError(ServiceError.PaymentDeadlineExpired()),
             OnchainWalletException.InsufficientFunds(),
             OnchainWalletException.Internal("wallet"),

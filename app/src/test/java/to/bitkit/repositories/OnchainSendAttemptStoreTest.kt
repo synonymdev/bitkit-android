@@ -89,7 +89,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admitForTest()
         val captureEntered = CompletableDeferred<Unit>()
         val finishCapture = CompletableDeferred<Unit>()
@@ -224,7 +224,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admitForTest()
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
@@ -285,7 +285,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val empty = store.admitForTest()
         store.releaseBeforeDispatch("foreign-attempt", 0)
         assertEquals(empty, store.current())
@@ -312,7 +312,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             whenever(keychain.loadString(key, 0)).thenAnswer { saved }
             whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
             whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+            val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
             val original = store.admit(
                 walletId = WalletScope.default,
                 requestId = null, orderId = if (isTransfer) "original-order" else null,
@@ -321,7 +321,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
                 tags = emptyList(), beforeSendAttempt = {},
             )
             assertEquals(original, store.current(), "Current process must retain its live preparation")
-            val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+            val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
             val snapshot = reopened.backupSnapshot(0) { emptyList() }
             assertNull(snapshot.first, "An unsigned abandoned attempt must not stall wallet backup")
             assertNull(reopened.current(), "An unsigned crash guard cannot represent a dispatched transaction")
@@ -336,9 +336,9 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val original = store.admitForTest()
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertEquals(false, reopened.releaseInterruptedShopPreparation { error("legacy guard must remain") })
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
@@ -357,7 +357,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         store.admitForTest {
             assertTrue(saved != null, "guard must exist before proof mutation")
         }
@@ -367,7 +367,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     fun `failed admission save does not consume request details`() = test {
         val keychain = mock<Keychain>()
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { error("storage failure") }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         var callbacks = 0
         assertFailsWith<IllegalStateException> { store.admitForTest { callbacks++ } }
         assertEquals(0, callbacks)
@@ -379,13 +379,13 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val contact = "original-contact"
         val attempt = store.admitForTest(contactPublicKey = contact) {
             assertTrue(requireNotNull(saved).contains(contact), "original contact must be saved before dispatch")
         }
         assertEquals(contact, (attempt.backupFollowup?.contact as? kotlinx.serialization.json.JsonPrimitive)?.content)
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertEquals(attempt.backupFollowup?.contact, reopened.current()?.backupFollowup?.contact)
     }
 
@@ -394,7 +394,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         val clock = mock<kotlin.time.Clock>()
         whenever(clock.now()).thenReturn(kotlin.time.Instant.fromEpochMilliseconds(123_456L))
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), clock)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, clock)
         assertEquals("123456", store.admitForTest().backupFollowup?.createdAtMillis)
     }
 
@@ -476,7 +476,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         store.restoreActive(accepted)
         store.retainWinningFee(accepted.attemptId, 0, requireNotNull(accepted.txid), 777u)
         val progressed = store.current()
@@ -509,7 +509,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         store.restoreActive(accepted)
         assertTrue(store.current()?.localFollowupComplete == false)
         assertFailsWith<OnchainSendBlockedError> { store.admitForTest() }
@@ -524,7 +524,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val admitted = store.admitForTest()
         val local = admitted.copy(backupFollowup = null)
         saved = kotlinx.serialization.json.Json.encodeToString(OnchainSendAttempt.serializer(), local)
@@ -545,11 +545,11 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer {
             saved = it.getArgument(1)
         }
-        val firstStore = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val firstStore = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = firstStore.admitForTest()
         firstStore.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown("ab".repeat(32)), attempt.walletIndex)
 
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
         assertNull(reopened.observeForTest("cd".repeat(32)))
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
@@ -567,7 +567,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val context = OnchainTransferContext(100_000uL, 100_000uL, 97_000uL, 99_000uL)
         val attempt = store.admit(
             walletId = "wallet-1", requestId = null, orderId = "order-1", address = "bcrt1qfunding",
@@ -643,7 +643,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        return OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        return OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
     }
 
     private suspend fun OnchainSendAttemptStore.admitSendAllTransfer(orderId: String?) = admit(
@@ -659,14 +659,14 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         val context = OnchainTransferContext(txTotalSats = 99_000uL, preTransferOnchainSats = 125_000uL)
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admit(
             walletId = "wallet-1", requestId = null, orderId = "order-1", address = "bcrt1qfunding",
             amountSats = 98_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL, isTransfer = true,
             channelId = null, tags = emptyList(), transferContext = context, beforeSendAttempt = {},
         )
 
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertEquals(context, reopened.current()?.transferContext)
         assertEquals(OnchainSendEvidence.Pending, reopened.current()?.evidence)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
@@ -678,7 +678,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     fun `corrupt attempt refuses a new send without replacing evidence`() = test {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenReturn("not-json")
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
 
         assertFailsWith<OnchainSendAttemptUnreadableError> { store.admitForTest() }
         verify(keychain).loadString(key, 0)
@@ -715,7 +715,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             if (failWrite) error("storage unavailable")
             saved = it.getArgument(1)
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admitForTest()
         val txid = "ab".repeat(32)
         failWrite = true
@@ -731,7 +731,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             )
         }
         assertFailsWith<OnchainSendBlockedError> { store.admitForTest() }
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertEquals(OnchainSendEvidence.Pending, reopened.current()?.evidence)
         assertNull(reopened.current()?.txid)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
@@ -744,7 +744,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val entered = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
         val first = async {
@@ -772,7 +772,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             if (failWrite) error("storage unavailable")
             saved = it.getArgument(1)
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val admitted = CompletableDeferred<OnchainSendAttempt>()
         val send = launch {
             admitted.complete(store.admitForTest())
@@ -784,7 +784,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         assertFailsWith<IllegalStateException> {
             store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Accepted("ab".repeat(32)), attempt.walletIndex)
         }
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         assertEquals(OnchainSendEvidence.Pending, reopened.current()?.evidence)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
     }
@@ -795,7 +795,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admitForTest()
         val txid = "ab".repeat(32)
         store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(txid), attempt.walletIndex)
@@ -834,7 +834,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admit(
             walletId = WalletScope.default, requestId = PaykitPaymentRequestId("request", "payer"),
             orderId = "order", address = "bcrt1qrecipient", amountSats = 1000uL,
@@ -883,7 +883,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admitForTest(walletId = WalletScope.default)
         store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown("ab".repeat(32)), attempt.walletIndex)
         val unknown = requireNotNull(store.current())
@@ -900,7 +900,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val attempt = store.admit(
             walletId = WalletScope.default, requestId = null, orderId = "order-1", address = "bcrt1qfunding",
             amountSats = 50_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL, isTransfer = true,
