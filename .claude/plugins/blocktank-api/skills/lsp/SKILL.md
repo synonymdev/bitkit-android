@@ -77,35 +77,17 @@ On HTTP errors (4xx/5xx), the script prints the status code to stderr and the er
 
 ## Common Workflows
 
-### Automated Invoice Payments
+### Create an Invoice in the App
 
-Bulk-create and pay invoices to populate the app with payment activity.
-
-**Prerequisites:** Dev debug build installed, wallet set up, Spark connected, ADB connected.
-
-**Run with defaults** (21 invoices of 1..21 sats, mine 150 blocks in batches of 10):
-
-```bash
-"${CLAUDE_PLUGIN_ROOT}/skills/lsp/scripts/pay-invoices.sh"
-```
-
-**Custom parameters** via env vars:
-
-```bash
-INVOICE_COUNT=10 DESCRIPTION="test-ovi-{i}" MINE_TOTAL=60 MINE_BATCH=10 \
-  "${CLAUDE_PLUGIN_ROOT}/skills/lsp/scripts/pay-invoices.sh"
-```
-
-- `DESCRIPTION` — invoice description; `{i}` is replaced with the invoice index (default: `dev-payment-{i}`)
-
-The script uses the `DevToolsProvider` ContentProvider (dev builds only) to create invoices in the app via `adb shell content call`, then pays each via the LSP's `POST /regtest/channel/pay` endpoint.
-
-**Create a single invoice manually:**
+Dev debug builds only, with Spark connected. The `DevToolsProvider` takes calls from the adb shell alone:
 
 ```bash
 adb shell "content call --uri content://to.bitkit.dev.devtools \
   --method createInvoice --arg '{\"amount\":1000,\"description\":\"test\"}'"
 ```
+
+The invoice is Spark's, and Blocktank staging cannot pay it: the two have no Lightning route to each other. See the
+`spark-regtest` skill for what can.
 
 ## State Machines
 
