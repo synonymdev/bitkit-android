@@ -12,7 +12,7 @@
     <action>After the server deletes the profile, trigger the configured failure</action>
     <action>Verify failure options are shown and no success notification or onboarding navigation occurs</action>
     <action>Once failure options appear, verify no further deletion starts without user action</action>
-    <action>Cancel the failure dialog and verify the app does not retry deletion</action>
+    <action>Press back to close the failure dialog, without tapping Retry or Disconnect, and verify the app does not retry deletion</action>
     <action>Restart the app without choosing Retry and verify it does not automatically repeat the deletion</action>
     <action>Open Profile from the Home header and tap Edit (id "ProfileEdit")</action>
     <action>Verify the proxy saw no recreation of the pubky.app profile or republication of public payment addresses since deletion</action>
