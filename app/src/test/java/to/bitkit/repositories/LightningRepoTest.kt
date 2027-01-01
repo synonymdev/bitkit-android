@@ -2904,7 +2904,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a late spark failure is an earlier attempt's once spark has returned the retry as paid`() = test {
+    fun `a late spark failure is an earlier attempt's once spark has the retry as paid or holds it`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
         backgroundScope.launch { sut.nodeEvents.collect { events += it } }
@@ -2914,19 +2914,32 @@ class LightningRepoTest : BaseUnitTest() {
             .thenReturn(Result.success("hash"))
         sut.payInvoice("bolt11", 1_000uL).getOrThrow()
         val failure = Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR)
-        for (isPaid in listOf(false, true)) {
+        for ((isPaid, isHeld) in listOf(false to false, true to false, false to true)) {
+            val isRetried = isPaid || isHeld
+            val case = "Paid: $isPaid, held: $isHeld"
             events.clear()
             whenever(sparkRepo.isToldPaid("hash")).thenReturn(isPaid)
+            whenever(sparkRepo.holdsSend("hash")).thenReturn(isHeld)
 
             @Suppress("UNCHECKED_CAST")
             (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(failure)
             runCurrent()
 
-            assertEquals(listOf<Event>(failure).filterNot { isPaid }, events, "Paid: $isPaid")
+            assertEquals(listOf<Event>(failure).filterNot { isRetried }, events, case)
             // Also for one told before, which Send reads only once its call returns.
-            assertEquals(isPaid, sut.isOfEarlierAttempt(failure, isOfSpark = true), "Paid: $isPaid")
-            assertEquals(isPaid, sut.canStillPay("hash", isOfSpark = true), "Paid: $isPaid")
+            assertEquals(isRetried, sut.isOfEarlierAttempt(failure, isOfSpark = true), case)
+            assertEquals(isRetried, sut.canStillPay("hash", isOfSpark = true), case)
         }
+    }
+
+    @Test
+    fun `a late spark failure is an earlier attempt's when the retry ends as paid between both looks`() = test {
+        // Spark notes a send as paid before its hold ends.
+        var isPaid = false
+        whenever(sparkRepo.isToldPaid("hash")).thenAnswer { isPaid }
+        whenever(sparkRepo.holdsSend("hash")).thenAnswer { false.also { isPaid = true } }
+
+        assertTrue(sut.canStillPay("hash", isOfSpark = true))
     }
 
     @Test

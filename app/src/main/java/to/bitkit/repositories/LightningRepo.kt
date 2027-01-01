@@ -978,8 +978,8 @@ class LightningRepo @Inject constructor(
      */
     suspend fun isOfEarlierAttempt(event: Event.PaymentFailed, isOfSpark: Boolean = false): Boolean {
         val paymentHash = event.paymentHash ?: return false
-        // Spark can still tell of the failure once it has returned the retry as paid.
-        if (isOfSpark) return isLdkSend(paymentHash) || sparkRepo.isToldPaid(paymentHash)
+        // Spark can still tell of the failure once it has returned the retry as paid, or took it and holds it.
+        if (isOfSpark) return isLdkSend(paymentHash) || hasSparkRetry(paymentHash)
         if (isSparkSend(paymentHash)) return true
         // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
         val status = lightningService.sentPayment(paymentHash)?.status
@@ -3032,7 +3032,11 @@ class LightningRepo @Inject constructor(
     suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean =
         isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED ||
             // Asked last, as Spark can take the payment over while the node is asked.
-            if (isOfSpark) sparkRepo.isToldPaid(paymentHash) else isSparkSend(paymentHash)
+            if (isOfSpark) hasSparkRetry(paymentHash) else isSparkSend(paymentHash)
+
+    // In this order, as a paid send is noted as told before its hold ends.
+    private fun hasSparkRetry(paymentHash: String): Boolean =
+        sparkRepo.holdsSend(paymentHash) || sparkRepo.isToldPaid(paymentHash)
 
     /** The success of the send of [paymentHash] if Spark told it as paid in this launch, also before its list does. */
     fun toldSparkSuccess(paymentHash: String): Event.PaymentSuccessful? =
