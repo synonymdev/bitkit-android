@@ -2,15 +2,20 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainAddressType
+import com.synonym.bitkitcore.OnchainKeychainKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -74,9 +79,15 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
                 OnchainLdkRevealIndex(suffix, nodeIndex.takeIf { suffix == "native_segwit" })
             }
         }
-        // The payments a scan finds are listed as "paid-<index>"
+        // The payments a scan finds are listed as "paid-<index>", and a send of the coin of one as "spent-<index>"
         whenever { pump.storedTransaction(any()) }.thenAnswer {
-            val index = it.getArgument<String>(0).substringAfter("paid-").toUInt()
+            val txid = it.getArgument<String>(0)
+            if (txid.startsWith("spent-")) {
+                val coin = OnchainOutpoint("paid-${txid.substringAfter("spent-")}", 0u)
+                val payee = OnchainSpender.Output("payee", 900uL)
+                return@thenAnswer OnchainStoredTransaction(listOf(coin), listOf(payee))
+            }
+            val index = txid.substringAfter("paid-").toUInt()
             val output = OnchainSpender.Output(FakeWallet.watchedAddress(index), 1_000uL)
             OnchainStoredTransaction(emptyList(), listOf(output)).takeIf { hasDetails }
         }
@@ -117,6 +128,18 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         sut.sync()
         assertTrue(sut.runOwedScan())
     }
+
+    // As the starter does after a sync, and the scan is followed by one
+    private suspend fun syncAndLook() {
+        sut.sync()
+        sut.recordPaidIndexes()
+    }
+
+    private fun detailReads() = mockingDetails(pump).invocations
+        .count { it.method.name.startsWith("storedTransaction") }
+
+    private fun derivations() = mockingDetails(wallet.mock).invocations
+        .count { it.method.name.startsWith("addressInfosForAccount") }
 
     @Test
     fun `30 unpaid addresses of the new app are not handed out again`() = test {
@@ -262,6 +285,95 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         assertEquals(emptyMap(), record().backupIndexes)
         assertNull(floor(TAPROOT))
         assertEquals(listOf(AddressType.P2WPKH), sut.monitoredAddressTypes())
+    }
+
+    @Test
+    fun `the record keeps the highest paid receive index and no shown or change one`() = test {
+        restore(AddressType.P2WPKH to 9u)
+        wallet.paid = 8u
+        syncAndScan()
+        syncAndLook()
+        assertEquals(9u, floor())
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        verifyBlocking(wallet.mock, never()) {
+            addressInfosForAccount(any(), any(), eq(OnchainKeychainKind.INTERNAL), any(), any())
+        }
+    }
+
+    @Test
+    fun `the paid index stays when its coin is spent, also for a wallet that finds both at once`() = test {
+        restore()
+        wallet.paid = 8u
+        syncAndScan()
+        syncAndLook()
+        wallet.payments["spent-8"] = 0u
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        restore()
+        wallet.paid = 8u
+        wallet.payments["spent-8"] = 0u
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+        syncAndScan()
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+    }
+
+    @Test
+    fun `a paid index is found past unpaid ones, and once the payment has details`() = test {
+        hasDetails = false
+        restore()
+        wallet.paid = 999u
+        syncAndScan()
+        syncAndLook()
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+
+        hasDetails = true
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 999u), record().paidReceiveIndexes())
+
+        // Above the floor, and then above the payment before it
+        wallet.syncGap = 1_000u
+        wallet.paid = 1_500u
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 1_500u), record().paidReceiveIndexes())
+    }
+
+    @Test
+    fun `a paid index far above unpaid ones is found below the floor`() = test {
+        restore(AddressType.P2WPKH to 2_650u)
+        wallet.paid = 2_000u
+        syncAndScan()
+        syncAndLook()
+        assertEquals(2_650u, floor())
+        // The raise comes with the scan, and the look after it has the floor
+        assertEquals(mapOf(AddressType.P2WPKH to 2_000u), record().paidReceiveIndexes())
+    }
+
+    @Test
+    fun `the look reads and derives nothing while nothing is new, also after an app start`() = test {
+        restore()
+        wallet.paid = 8u
+        syncAndScan()
+        sut.sync()
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+        sut.recordPaidIndexes()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        sut.stop()
+        sut = service()
+        sut.open(0)
+        sut.sync()
+        val before = detailReads() to derivations()
+        assertTrue(before.first > 0 && before.second > 0)
+        sut.recordPaidIndexes()
+        assertEquals(before, detailReads() to derivations())
+
+        wallet.syncGap = 25u
+        wallet.paid = 9u
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 9u), record().paidReceiveIndexes())
     }
 
     @Test

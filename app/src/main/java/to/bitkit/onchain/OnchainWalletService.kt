@@ -51,6 +51,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.ensureDir
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
@@ -79,6 +80,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 /** The calls of bitkit-core that take no wallet object, behind a class so that a test can stand in for them. */
 @Singleton
@@ -299,6 +301,10 @@ class OnchainWalletService @Inject constructor(
          * as far as the widest scan looks for a payment.
          */
         private const val BACKUP_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
+
+        /** How many unpaid receive addresses in a row the look for the highest paid one passes over. */
+        private const val PAID_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
+        private const val PAID_INDEX_BATCH = 100u
 
         /** How many syncs after the scan may leave the receive index of a restored backup undecided. */
         private const val BACKUP_INDEX_SYNCS = 3
@@ -1031,14 +1037,114 @@ class OnchainWalletService @Inject constructor(
     }
 
     // The addresses the wallet's transactions pay. bitkit-core does not tell which addresses were used, so they come
-    // from the stored details, each transaction read once while the wallet is open.
-    private suspend fun paidAddresses(open: OpenedWallet): Set<String> = open.lookAheadTurn.withLock {
-        open.wallet.listTransactions().map { it.txid }.filter { it !in open.readForLookAhead }.forEach { txid ->
+    // from the stored details, each transaction read once while the wallet is open. The turn is not held during the
+    // reads, so that no caller waits for those of another one.
+    private suspend fun paidAddresses(open: OpenedWallet): Set<String> {
+        val listed = open.wallet.listTransactions().map { it.txid }
+        val unread = open.lookAheadTurn.withLock { listed.filter { it !in open.readForLookAhead } }
+        unread.forEach { txid ->
             val details = pump.storedTransaction(txid) ?: return@forEach
-            open.readForLookAhead += txid
-            open.paidAddresses += details.outputs.mapNotNull { it.address }
+            open.lookAheadTurn.withLock {
+                open.readForLookAhead += txid
+                open.paidAddresses += details.outputs.mapNotNull { it.address }
+            }
         }
-        open.paidAddresses.toSet()
+        return open.lookAheadTurn.withLock { open.paidAddresses.toSet() }
+    }
+
+    /**
+     * Records the highest paid receive index of each main account, for the wallet backup. To be called after a sync,
+     * with nothing waiting for it: it reads the details of every transaction and derives many addresses. It does
+     * neither while the transactions and accounts are those of the last look, also after an app start. A call made
+     * while one runs does nothing, and the next sync looks again at what it left out.
+     */
+    suspend fun recordPaidIndexes() {
+        val open = requireOpen()
+        if (!open.paidLookTurn.tryLock()) return
+        try {
+            lookForPaidIndexes(open)
+        } finally {
+            open.paidLookTurn.unlock()
+        }
+    }
+
+    private suspend fun lookForPaidIndexes(open: OpenedWallet) {
+        val start = TimeSource.Monotonic.markNow()
+        val txids = open.wallet.listTransactions().map { it.txid }
+        val accounts = open.wallet.loadedAccounts().filter { it.accountIndex == 0u }
+        val known = record(open)
+        val mark = paidLookMark(accounts, txids)
+        if (txids.isEmpty() || mark == known.paidLook) return
+        val paid = paidAddresses(open)
+        // One without details yet is read after a later sync, so this look does not count as the last one
+        val isComplete = open.lookAheadTurn.withLock { open.readForLookAhead.containsAll(txids) }
+        val look = paid.size to accounts
+        if (!isComplete && look == open.paidLook) return
+        val found = accounts.mapNotNull { account ->
+            highestPaidReceiveIndex(open, account, known, paid)?.let { account to it }
+        }
+        storeTurn.withLock {
+            if (opened !== open) return
+            updateRecord(open) {
+                val all = found.fold(it) { floors, (account, index) -> floors.paid(account, index) }
+                if (isComplete) all.copy(paidLook = mark) else all
+            }
+        }
+        open.paidLook = look
+        Logger.info(
+            "Looked for paid receive indexes in '${txids.size}' transactions in " +
+                "'${start.elapsedNow().inWholeMilliseconds}' ms",
+            context = TAG,
+        )
+    }
+
+    // Without the floors: each address shown would cost a whole look. So when one transaction pays two addresses, and
+    // one is out of reach until a floor rises, that one is found only after the next transaction.
+    private fun paidLookMark(accounts: List<OnchainAccount>, txids: List<String>): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest((accounts.map { it.floorKey() }.sorted() + txids.sorted()).joinToString("\n").encodeToByteArray())
+            .toHex()
+
+    // The highest one above the index that is known, or null. Looks PAID_INDEX_REACH past the floor and past each
+    // payment it finds.
+    private suspend fun highestPaidReceiveIndex(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        known: OnchainWalletFloors,
+        paid: Set<String>,
+    ): UInt? {
+        val start = known.paidIndexOf(account)?.plus(1u) ?: 0u
+        val addresses = open.receiveAddresses.getOrPut(account) { mutableListOf() }
+        var end = maxOf(start, minOf(known.floorOf(account) ?: 0u, MAX_REVEAL_INDEX)) + PAID_INDEX_REACH
+        while (true) {
+            deriveReceiveAddresses(open, account, addresses, start..end)
+            val highest = addresses.filter { it.address in paid }.maxOfOrNull { it.index }
+            if (highest == null || highest < start) return null
+            if (highest + PAID_INDEX_REACH <= end) return highest
+            end = highest + PAID_INDEX_REACH
+        }
+    }
+
+    // Continues the [addresses] of an earlier look, so that a payment costs the few that are new. In small parts,
+    // because bitkit-core holds the wallet for each call and a send would wait for it.
+    private suspend fun deriveReceiveAddresses(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        addresses: MutableList<OnchainAddressInfo>,
+        range: UIntRange,
+    ) {
+        var next = addresses.lastOrNull()?.index?.plus(1u) ?: range.first
+        while (next <= range.last) {
+            val count = minOf(PAID_INDEX_BATCH, range.last - next + 1u)
+            addresses += open.wallet.addressInfosForAccount(
+                addressType = account.addressType.toOnchainAddressType(),
+                accountIndex = account.accountIndex,
+                keychain = OnchainKeychainKind.EXTERNAL,
+                startIndex = next,
+                count = count,
+            )
+            next += count
+        }
     }
 
     private suspend fun isEveryPaymentRead(open: OpenedWallet): Boolean = open.lookAheadTurn.withLock {
@@ -2239,6 +2345,15 @@ private class OpenedWallet(
     val lookAheadTurn = Mutex()
     val readForLookAhead = mutableSetOf<String>()
     val paidAddresses = mutableSetOf<String>()
+
+    /** Held by the one look for paid indexes that runs. It guards the two below, and nobody waits for it. */
+    val paidLookTurn = Mutex()
+
+    /** How many paid addresses and which accounts that look had, for while a transaction has no details. */
+    var paidLook: Pair<Int, List<OnchainAccount>>? = null
+
+    /** The receive addresses that look derived, one after the other. */
+    val receiveAddresses = mutableMapOf<OnchainAccount, MutableList<OnchainAddressInfo>>()
 
     /** Set when an import failed: the syncs before this time do not try again. `importLdkIndexes` does. */
     @Volatile
