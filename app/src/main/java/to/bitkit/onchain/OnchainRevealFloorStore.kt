@@ -181,6 +181,7 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property backupIndexSyncs How many syncs since its scan left the index of an account in [backupIndexes] undecided.
  * A lost store ends it.
  * @property paidIndexes The highest receive index per main account that a transaction of this wallet pays.
+ * @property paidLook A hash of the accounts and transactions of the last look for [paidIndexes] that read them all.
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -218,6 +219,8 @@ data class OnchainWalletFloors(
     val backupIndexSyncs: Map<String, Int> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val paidIndexes: Map<String, UInt> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val paidLook: String? = null,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 

@@ -10,6 +10,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
@@ -128,6 +129,18 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         sut.sync()
         assertTrue(sut.runOwedScan())
     }
+
+    // As the starter does after a sync, and the scan is followed by one
+    private suspend fun syncAndLook() {
+        sut.sync()
+        sut.recordPaidIndexes()
+    }
+
+    private fun detailReads() = mockingDetails(pump).invocations
+        .count { it.method.name.startsWith("storedTransaction") }
+
+    private fun derivations() = mockingDetails(wallet.mock).invocations
+        .count { it.method.name.startsWith("addressInfosForAccount") }
 
     @Test
     fun `30 unpaid addresses of the new app are not handed out again`() = test {
@@ -280,6 +293,7 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         restore(AddressType.P2WPKH to 9u)
         wallet.paid = 8u
         syncAndScan()
+        syncAndLook()
         assertEquals(9u, floor())
         assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
 
@@ -293,8 +307,9 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         restore()
         wallet.paid = 8u
         syncAndScan()
+        syncAndLook()
         wallet.payments["spent-8"] = 0u
-        sut.sync()
+        syncAndLook()
         assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
 
         restore()
@@ -302,6 +317,7 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         wallet.payments["spent-8"] = 0u
         assertEquals(emptyMap(), record().paidReceiveIndexes())
         syncAndScan()
+        syncAndLook()
         assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
     }
 
@@ -311,16 +327,17 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         restore()
         wallet.paid = 999u
         syncAndScan()
+        syncAndLook()
         assertEquals(emptyMap(), record().paidReceiveIndexes())
 
         hasDetails = true
-        sut.sync()
+        syncAndLook()
         assertEquals(mapOf(AddressType.P2WPKH to 999u), record().paidReceiveIndexes())
 
         // Above the floor, and then above the payment before it
         wallet.syncGap = 1_000u
         wallet.paid = 1_500u
-        sut.sync()
+        syncAndLook()
         assertEquals(mapOf(AddressType.P2WPKH to 1_500u), record().paidReceiveIndexes())
     }
 
@@ -329,9 +346,33 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         restore(AddressType.P2WPKH to 2_650u)
         wallet.paid = 2_000u
         syncAndScan()
+        syncAndLook()
         assertEquals(2_650u, floor())
         // The raise comes with the scan, and the look after it has the floor
         assertEquals(mapOf(AddressType.P2WPKH to 2_000u), record().paidReceiveIndexes())
+    }
+
+    @Test
+    fun `the look reads and derives nothing while nothing is new, also after an app start`() = test {
+        restore()
+        wallet.paid = 8u
+        syncAndScan()
+        sut.sync()
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+        sut.recordPaidIndexes()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        sut.stop()
+        sut = service()
+        sut.open(0)
+        sut.sync()
+        val before = detailReads() to derivations()
+        sut.recordPaidIndexes()
+        assertEquals(before, detailReads() to derivations())
+
+        wallet.paid = 9u
+        syncAndLook()
+        assertEquals(mapOf(AddressType.P2WPKH to 9u), record().paidReceiveIndexes())
     }
 
     @Test

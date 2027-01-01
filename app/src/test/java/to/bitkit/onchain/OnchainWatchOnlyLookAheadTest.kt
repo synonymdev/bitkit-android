@@ -113,6 +113,7 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         wallet.payments["tx$index"] = index
         sut.sync()
         sut.extendWatchOnlyLookAhead()
+        sut.recordPaidIndexes()
     }
 
     @Test
