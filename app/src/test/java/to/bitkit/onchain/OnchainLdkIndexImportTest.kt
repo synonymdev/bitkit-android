@@ -2675,7 +2675,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     companion object {
         const val SEED_XPUB = "tpub-seed"
 
-        fun watchedAddress(index: UInt) = "watched-$index"
+        fun watchedAddress(index: UInt, account: UInt = 0u) = "watched-$account-$index"
 
         suspend fun create(types: List<OnchainAddressType>): FakeWallet = FakeWallet(types.toMutableList()).also {
             it.stub()
@@ -2774,10 +2774,11 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
             (payments.keys + found).map { OnchainWalletTransaction(it, 1L, null, false, null, null, null, null, null) }
         }
         whenever(mock.addressInfosForAccount(any(), any(), any(), any(), any())).thenAnswer {
+            val account = it.getArgument<Any>(1).toString().toUInt()
             val start = it.getArgument<Any>(3).toString().toUInt()
             val count = it.getArgument<Any>(4).toString().toUInt()
             (start until start + count).map { index ->
-                OnchainAddressInfo(index, watchedAddress(index), OnchainKeychainKind.EXTERNAL)
+                OnchainAddressInfo(index, watchedAddress(index, account), OnchainKeychainKind.EXTERNAL)
             }
         }
         whenever(mock.sync()).doSuspendableAnswer {

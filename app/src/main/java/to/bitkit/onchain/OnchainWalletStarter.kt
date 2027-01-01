@@ -665,6 +665,14 @@ class OnchainWalletStarter @Inject constructor(
         if (!readiness.state.value.syncOwed) owedSyncTries = 0
         if (error == null) _rounds.tryEmit(Unit)
         wake()
+        // On its own, so that neither the sync, its callers nor the scan wait for it
+        if (error == null) {
+            scope.launch {
+                runSuspendCatching { wallet.recordPaidIndexes() }.onFailure {
+                    Logger.warn("Failed to record the paid receive indexes: ${redacted(it)}", context = TAG)
+                }
+            }
+        }
         return result
     }
 
