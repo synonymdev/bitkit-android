@@ -1800,15 +1800,156 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion that cannot be recorded stops before the request`() = test {
+    fun `a profile deletion that cannot be recorded keeps the contacts and the addresses`() = test {
+        val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val contacts = sut.contacts.value
+        val stored = store.data
         doAnswer { throw TestAppError("storage") }.whenever(settingsStore).setDeletedPubkyProfile(VALID_SELF_KEY)
 
         assertTrue(sut.deleteProfile().isFailure)
 
+        assertEquals(listOf(VALID_CONTACT_KEY_A), contacts.map { it.publicKey })
+        assertEquals(contacts, sut.contacts.value)
+        assertEquals(stored, store.data)
+        verifyBlocking(paykitWalletService, never()) { deleteAllContacts(any(), any()) }
+        verifyBlocking(paykitWalletService, never()) { withdrawPublicEndpoints() }
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
         verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
+    }
+
+    @Test
+    fun `a profile deletion that stops before the request ends only its own record`() = test {
+        listOf(null, VALID_SELF_KEY).forEachCase({ "recorded before: ${it != null}" }) { before ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            deletedProfile.value = before
+            clearInvocations(paykitWalletService)
+            var recorded: String? = null
+            doAnswer {
+                recorded = deletedProfile.value
+                isWalletPaused.value = true
+            }.whenever(paykitWalletService).withdrawPublicEndpoints()
+
+            assertTrue(sut.deleteProfile().isFailure)
+            isWalletPaused.value = false
+
+            assertEquals(VALID_SELF_KEY, recorded)
+            assertEquals(before, deletedProfile.value)
+            verify(paykitWalletService, times(if (before == null) 1 else 0)).resumePublicEndpoints()
+            verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        }
+    }
+
+    @Test
+    fun `a live profile read during its deletion leaves the record`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Live")))
+        val withdrawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            withdrawing.complete(Unit)
+            release.await()
+        }
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("lost reply") }
+        val deletion = async { sut.deleteProfile() }
+        withdrawing.await()
+
+        sut.loadProfile()
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+        release.complete(Unit)
+        assertTrue(deletion.await().isFailure)
+
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion that stops leaves the record of another one that sent its request`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val withdrawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            // Only the first deletion waits here.
+            if (withdrawing.complete(Unit)) {
+                release.await()
+                isWalletPaused.value = true
+            }
+        }
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("lost reply") }
+        val first = async { sut.deleteProfile() }
+        withdrawing.await()
+
+        assertTrue(sut.deleteProfile().isFailure)
+        release.complete(Unit)
+        assertTrue(first.await().isFailure)
+
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion that stops leaves a record made while it looked for one`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(
+            flow {
+                val record = deletedProfile.value
+                // Only the first deletion's read waits, and then tells what it saw before.
+                if (reading.complete(Unit)) release.await()
+                emit(record)
+            },
+        )
+        var withdrawals = 0
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer {
+            if (++withdrawals == 2) isWalletPaused.value = true
+        }
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("lost reply") }
+        val first = async { sut.deleteProfile() }
+        reading.await()
+
+        assertTrue(sut.deleteProfile().isFailure)
+        release.complete(Unit)
+        assertTrue(first.await().isFailure)
+
+        assertEquals(2, withdrawals)
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a stopped profile deletion of a Ring identity shares again though the record can't be read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        adoptedSource = SharedPubkyContract.RING_SOURCE_PREFIX + VALID_SELF_KEY.removePrefix("pubky")
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(flow { throw TestAppError("storage") })
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+
+        assertTrue(sut.deleteProfile().isFailure)
+
+        verifyBlocking(settingsStore, never()) { setDeletedPubkyProfile(VALID_SELF_KEY) }
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
         verify(paykitWalletService).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion that cannot be recorded ends no subscription`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        doAnswer { throw TestAppError("storage") }.whenever(settingsStore).setDeletedPubkyProfile(VALID_SELF_KEY)
+
+        assertTrue(sut.deleteProfile(endsSubscriptions = true).isFailure)
+
+        verifyBlocking(paykitWalletService, never()) { requireDeletableProfile(any()) }
+        verifyBlocking(paykitWalletService, never()) { withdrawPublicEndpoints() }
     }
 
     @Test
@@ -1921,10 +2062,11 @@ class PubkyRepoTest : BaseUnitTest() {
             settingsFlow.value = settingsFlow.value.copy(publicPaykitCleanupPending = owedBefore == "in 3.2")
             var isNoted = false
             if (case == "profile kept") {
+                // Another phone goes on with the wallet, so the deletion stops before its request.
                 doAnswer {
                     isNoted = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
-                    throw TestAppError("storage")
-                }.whenever(settingsStore).setDeletedPubkyProfile(VALID_SELF_KEY)
+                    isWalletPaused.value = true
+                }.whenever(paykitWalletService).withdrawPublicEndpoints()
             }
             whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
                 isNoted = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
@@ -1934,6 +2076,7 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
 
             assertTrue(sut.deleteProfile().isFailure)
+            isWalletPaused.value = false
 
             assertTrue(isNoted)
             verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
@@ -2000,7 +2143,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a profile deletion cancelled while it publishes the endpoints again ends cancelled`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        doAnswer { throw AppError("storage") }.whenever(settingsStore).setDeletedPubkyProfile(VALID_SELF_KEY)
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { isWalletPaused.value = true }
         var resumes = 0
         whenever(paykitWalletService.resumePublicEndpoints()).thenAnswer {
             if (resumes++ == 0) throw CancellationException("cancelled")

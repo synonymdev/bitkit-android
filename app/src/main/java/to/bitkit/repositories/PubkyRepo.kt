@@ -233,8 +233,16 @@ private sealed interface DeletionMark {
     /** A profile created for [signIn]: its public endpoints resume, whether a deletion was recorded or not. */
     data class Created(override val signIn: PubkySignIn) : DeletionMark
 
-    /** A deletion of [signIn] that left the profile: its public endpoints resume, and a removal it noted ends. */
-    data class Kept(override val signIn: PubkySignIn, val hasNotedRemoval: Boolean) : DeletionMark
+    /**
+     * A deletion of [signIn] that left the profile: its public endpoints resume, and a removal it noted ends, as does
+     * the record it made at the deletion generation [recordedAt]. One of an identity of Pubky Ring has no record.
+     */
+    data class Kept(
+        override val signIn: PubkySignIn,
+        val hasNotedRemoval: Boolean,
+        val recordedAt: Long?,
+        val isRings: Boolean,
+    ) : DeletionMark
 
     /** A teardown: the identity after it starts with no record. */
     data object TornDown : DeletionMark {
@@ -2382,7 +2390,7 @@ class PubkyRepo @Inject constructor(
         } finally {
             // A cancelled deletion that left the profile publishes its public endpoints again.
             if (!isSettled && progress.isOnlyWithdrawn && signIn != null) {
-                withContext(NonCancellable) { markDeletion(DeletionMark.Kept(signIn, progress.hasNotedRemoval)) }
+                withContext(NonCancellable) { markDeletion(progress.kept(signIn)) }
             }
         }
     }
@@ -2402,7 +2410,7 @@ class PubkyRepo @Inject constructor(
             if (!isStillOn(signIn) || teardowns.get() > 0) return@fold Result.failure(PubkyContactError.SignInChanged)
             // A profile that stays publishes its public endpoints again; a cancellation here still cancels.
             if (progress.isOnlyWithdrawn && signIn != null) {
-                runSuspendCatching { markDeletion(DeletionMark.Kept(signIn, progress.hasNotedRemoval)) }
+                runSuspendCatching { markDeletion(progress.kept(signIn)) }
                     .onFailure { Logger.warn("Failed to resume public endpoints of a kept profile", it, context = TAG) }
             }
             Result.failure(error)
@@ -2423,7 +2431,16 @@ class PubkyRepo @Inject constructor(
         @Volatile
         var hasNotedRemoval = false
 
-        val isOnlyWithdrawn: Boolean get() = hasWithdrawn && !mayBeDeleted
+        @Volatile
+        var isRings = false
+
+        /** The deletion generation this deletion made the record at; none where an earlier one may have made it. */
+        @Volatile
+        var recordedAt: Long? = null
+
+        val isOnlyWithdrawn: Boolean get() = (recordedAt != null || hasWithdrawn) && !mayBeDeleted
+
+        fun kept(signIn: PubkySignIn) = DeletionMark.Kept(signIn, hasNotedRemoval, recordedAt, isRings)
     }
 
     private suspend fun deleteProfileAndSignOut(
@@ -2438,14 +2455,19 @@ class PubkyRepo @Inject constructor(
             }
             // Asked once, before anything goes.
             val isRings = whileSignedIn(signIn) { readsRingAdoptedIdentity() }
+            progress.isRings = isRings
             // Opening the wallet here can restore an enrollment the screen never saw.
             val hasWallet = whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
                 requireNotPaused()
+                // Before anything goes, so a phone that can't save it keeps all: the subscriptions once they may end,
+                // else the contacts and the addresses, as a deletion not told to end any can still be refused.
+                if (endsSubscriptions) recordDeletion(signIn, progress)
                 requireDeletableWallet(signIn, endsSubscriptions)
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
+                recordDeletion(signIn, progress)
                 progress.hasWithdrawn = true
                 // Before the profile goes, as the deletion can end before the sign-out that removes them.
                 progress.hasNotedRemoval = noteLegacyWithdrawal(signIn.publicKey, isOwed = true)
@@ -2463,13 +2485,14 @@ class PubkyRepo @Inject constructor(
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRings) {
-                        // Record the withdrawal before the request. Only its success changes the sharing preference.
+                        // Again, as another deletion that stopped meanwhile can have ended the record.
                         withContext(NonCancellable) {
                             if (!markDeletion(DeletionMark.Deleting(signIn))) throw PubkyContactError.SignInChanged
                             progress.mayBeDeleted = true
                         }
                         currentCoroutineContext().ensureActive()
                         whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
+                        // Only the request's success changes the sharing preference.
                         val isRecorded = withContext(NonCancellable) { markDeletion(DeletionMark.Deleted(signIn)) }
                         if (!isRecorded) throw PubkyContactError.SignInChanged
                     }
@@ -2492,6 +2515,32 @@ class PubkyRepo @Inject constructor(
         } else {
             ProfileDeletion.COMPLETE
         }
+    }
+
+    private suspend fun recordDeletion(signIn: PubkySignIn, progress: DeletionProgress) {
+        if (progress.isRings || progress.recordedAt != null) return
+        withContext(NonCancellable) {
+            // Read before the record, so a request another deletion sends meanwhile keeps the record from this one.
+            val generation = profileDeletionGeneration(signIn)
+            val earlier = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
+            if (!markDeletion(DeletionMark.Deleting(signIn))) throw PubkyContactError.SignInChanged
+            // One that can't be read may be an earlier deletion's.
+            if (earlier.isSuccess && earlier.getOrNull() != signIn.publicKey) progress.recordedAt = generation
+        }
+    }
+
+    /** Whether no record is left of a deletion that stopped before its request, which ends only the one it made. */
+    private suspend fun endDeletionRecord(mark: DeletionMark.Kept): Boolean {
+        if (mark.isRings) return true
+        if (mark.recordedAt == null) {
+            // A retry may have stopped before reaching the request that an earlier deletion sent.
+            val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrElse { return false }
+            return deleted != mark.signIn.publicKey
+        }
+        // Another deletion may have sent its request since.
+        if (profileDeletionGeneration(mark.signIn) != mark.recordedAt) return false
+        forgetDeletionRecord()
+        return true
     }
 
     private fun requireNotPaused() {
@@ -2543,6 +2592,8 @@ class PubkyRepo @Inject constructor(
             is DeletionMark.Live -> {
                 val startedAt = mark.deletionAtStart
                 if (startedAt % 2 != 0L || profileDeletionGeneration(signIn) != startedAt) return@withLock false
+                // The record of a deletion under way is made before its request.
+                if (isDeletingProfile()) return@withLock false
                 val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrNull()
                     ?: return@withLock true
                 Logger.info("Found a live profile after deleting '${redacted(deleted)}'", context = TAG)
@@ -2557,10 +2608,7 @@ class PubkyRepo @Inject constructor(
             }
 
             is DeletionMark.Kept -> {
-                // A retry may have stopped before reaching the request that an earlier deletion sent.
-                val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
-                    .getOrElse { return@withLock false }
-                if (deleted == mark.signIn.publicKey) return@withLock false
+                if (!endDeletionRecord(mark)) return@withLock false
                 if (mark.hasNotedRemoval) noteLegacyWithdrawal(mark.signIn.publicKey, isOwed = false)
                 paykitWalletService.resumePublicEndpoints()
             }
@@ -3153,7 +3201,7 @@ class PubkyRepo @Inject constructor(
         block()
     }
 
-    /** Run under [profileWrite]'s lock, which a deletion holds from before its record until it ends. */
+    /** Run under [profileWrite]'s lock, which a deletion takes once it is recorded and holds until it ends. */
     private suspend fun requireDeletionKept(keepsDeletion: Boolean, publicKey: String) {
         if (!keepsDeletion) return
         check(settingsStore.deletedPubkyProfile.first() != publicKey) { "The profile's deletion is still open" }
