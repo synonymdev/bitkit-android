@@ -1002,8 +1002,8 @@ prompt) and the prompt to pair a watch that has it (Pair prompt).
   name the Data Layer's classes.
 - **Listener services.** Each app has one `WearableListenerService`, exported because Play services binds it,
   filtered to the `wear` scheme and the `/bitkit/v1` path prefix. It handles each event to its end on its own
-  thread, so a command also lands while the app is closed. The phone's only writes the link's store and starts
-  neither the Lightning node nor Spark.
+  thread, so a command also lands while the app is closed. The phone's only writes the link's store and does not
+  start Spark.
 - **Release build.** Both apps' release builds shrink resources, and nothing in the code refers to the
   capability array, so each app's `res/raw/keep.xml` keeps it; without that rule the capability would vanish from
   release builds only.
@@ -1247,8 +1247,7 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   it. That only refuses more, and ends with the day.
 - **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
   again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
-  noted, and `SparkRepo.earlierLightningSend` for a payment over its channels, where Spark's shared key does not
-  apply) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
+  noted) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
   watch shows "Pending", the phone its pending screen, as for a send Spark lists as under way. It stops counting
   when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), or 5
   minutes after its start (below); the start bounds every open send, so the invoice's expiry decides nothing. A

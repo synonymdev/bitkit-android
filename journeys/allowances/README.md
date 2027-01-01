@@ -22,8 +22,8 @@ Run Bitkit against regtest with Paykit UI enabled on two instances that have eac
 contacts and linked over Paykit, exactly as for
 [`../subscriptions/README.md`](../subscriptions/README.md). One instance plays the payer (the one
 that sets the allowance), the other the payee (the one that sends requests). Automatic payments go
-over Lightning only, so the payer needs a spending balance above 50,000 sats with a usable channel,
-and the payee needs receiving capacity; fund both through the staging LSP.
+over Lightning only, so the payer needs a spending balance above 50,000 sats and the payee a connected Spark wallet. Fund the payer
+on Spark's regtest, as [spark-regtest](../../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says.
 
 Grant both instances notification permission first (`adb shell pm grant to.bitkit.dev
 android.permission.POST_NOTIFICATIONS`): the payer's "Payment Executed" and "Limit Reached" events and

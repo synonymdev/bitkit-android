@@ -7,7 +7,7 @@
     kept choice and the resumed early claim.
 
     Precondition: as in spark-transfer-to-spending.xml: a dev build with Spark connected on its regtest and
-    reading Bitkit's chain, Savings funded on that chain (at least 20 000 sats, confirmed) and no channels. Start
+    reading Bitkit's chain, Savings funded on that chain (at least 20 000 sats, confirmed). Start
     on the wallet home screen.
   </description>
   <actions>

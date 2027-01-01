@@ -2,7 +2,7 @@
   <description>
     Verifies that fixed-amount Lightning invoices and Paykit requests show an available numeric
     routing-fee estimate before payment approval. Preconditions: two owned regtest wallets linked
-    as contacts, usable Spending channels with a nonzero route fee, and QuickPay disabled on the
+    as contacts, a spending balance on the sending wallet, and QuickPay disabled on the
     sending wallet. Keep both apps running. Review and cancel each payment without submitting it.
   </description>
   <actions>

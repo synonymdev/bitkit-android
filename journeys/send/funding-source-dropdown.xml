@@ -2,7 +2,7 @@
   <description>
     Verifies that the Send Amount wallet picker opens as a dropdown: an outlined button with the
     selected wallet name followed by a downward chevron. Preconditions: an onboarded regtest wallet
-    with confirmed Savings funds and a usable Spending channel, a fresh zero-amount unified BIP21 URI
+    with confirmed Savings funds and a spending balance, a fresh zero-amount unified BIP21 URI
     (on-chain address plus Lightning invoice) from another wallet, and a fresh on-chain address
     from another wallet. Close each send without paying.
   </description>

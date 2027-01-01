@@ -41,14 +41,14 @@ do not reset a funded wallet.
    Repeat with a retained temporary-failure retry for another category becoming
    due during the wait; that automatic retry must wait too.
 2. Request a new USDT recovery backup during cleanup and again after observation
-   is stopped. Verify both can finish without restarting Lightning, and transient
+   is stopped. Verify both can finish without restarting the wallet, and transient
    backup failures retain bounded retry without repeating the payment.
 3. Repeatedly start and immediately stop observation. Change a wallet record only
    after the stopped listeners finish; verify no new automatic upload starts.
    Restart observation and verify a single set of listeners resumes pending work.
 4. Hold setup, upload or final status persistence, then request fixture wallet
    reset. Verify both VSS clients remain unchanged until old work finishes, even
-   if the reset caller is canceled. Once reset returns, simulate failed node stop
+   if the reset caller is canceled. Once reset returns, simulate a failed wallet stop
    and resume observation without clearing the cache; pending work must recover.
 5. Keep wallet wipe admission closed after reset returns. Request manual retry,
    full backup and USDT persistence; all must avoid new uploads/status changes.

@@ -10,8 +10,8 @@
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket, with both apps built for the
     local ./spark stack from the start and one wallet on both, paired: after pair-receive-wallet.xml, or after
-    pair-same-wallet.xml. No balance is needed: both refusals come before any balance check. The phone has no
-    Lightning channel, so its Receive invoice is made on Spark, without an amount. Phone: on Home. Watch: on the
+    pair-same-wallet.xml. No balance is needed: both refusals come before any balance check. The phone's
+    Receive invoice is made on Spark, without an amount. Phone: on Home. Watch: on the
     Balance page with the loading ring stopped. The toast never reaches `android layout`: take a screenshot within
     2 s.
   </description>

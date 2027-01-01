@@ -86,7 +86,7 @@ tells the user it is not moving.
 The tick reconnects Spark first if an earlier reconnect for the exit failed. Without it, the driver still broadcasts each step that is due, checking
 dependencies and timelocks against the chain, and ends the exit once every step confirmed. Building and rebuilding wait
 for the SDK, and fee rates come from the chain host. The background worker runs every 15 minutes with a network
-connection; it ticks without the SDK first, then starts Spark (never the Lightning node) and ticks again. A deadline
+connection; it ticks without the SDK first, then starts Spark and ticks again. A deadline
 alarm fires if the exit falls behind before the operators' window closes.
 
 ## What the UI blocks

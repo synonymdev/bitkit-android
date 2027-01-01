@@ -374,7 +374,7 @@ investigate, not a bug report on its own.
     - **theme/**: Material3 theme configuration
   - **viewmodels/**: Shared ViewModels for business logic
   - **repositories/**: Data access layer
-  - **services/**: Core services (Lightning, Currency, etc.)
+  - **services/**: Core services (Spark, Currency, etc.)
   - **data/**: Data layer: database, DTOs, and data stores
   - **di/**: Dependency Injection: Hilt modules
   - **models/**: Domain models
@@ -608,4 +608,4 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
-- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after the on-chain wallet opened, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

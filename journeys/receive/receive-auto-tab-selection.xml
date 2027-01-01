@@ -2,14 +2,14 @@
   <description>
     Verifies that the Receive sheet opens on the Auto tab without sliding to it, that a tab the user
     picks is not overridden by the Auto tab, and that a leftover invoice amount from an earlier Edit
-    Invoice session does not open the sheet on Savings. Requires a wallet with a usable spending
-    channel so the Auto tab is available once the Lightning node is running. The selected tab is
+    Invoice session does not open the sheet on Savings. Requires a wallet on a build
+    where Spark connects, so the Auto tab is available once it has. The selected tab is
     shown only by its underline, which `android layout` does not expose, so tab assertions need a
     screenshot; the Auto tab's presence can be read from the testTag "Tab-auto". The underline itself
     crossfades over 200 ms even when the switch is instant, so the two steps that check for an
     animation read the QR pager out of a screen recording instead of the underline. Each of those
     steps first requires the recording to contain the frames it reasons about; a recording that ended
-    before the node started, or before the sheet opened, is a rerun with a longer `--time-limit`, not
+    before Spark connected, or before the sheet opened, is a rerun with a longer `--time-limit`, not
     a pass.
   </description>
   <actions>
@@ -32,7 +32,7 @@
     </action>
     <action>
       As soon as the home screen shows, tap the Receive button and verify the tab row has no Auto tab
-      (testTag "Tab-auto" absent) while the Lightning node starts
+      (testTag "Tab-auto" absent) while Spark connects
     </action>
     <action>
       Tap the hardware wallet tab (testTag "Tab-hardware") if present, then tap the Savings tab (testTag
@@ -66,9 +66,9 @@
     </action>
     <action>
       Tap "Edit" (testTag "SpecifyInvoiceButton"), tap the amount field (testTag
-      "ReceiveNumberPadTextField"), enter an amount above the inbound Lightning capacity (for example
+      "ReceiveNumberPadTextField"), enter an amount (for example
       N3 N0 N0 N0 in USD), tap Continue (testTag "ReceiveNumberPadSubmit") and then "QR Code" (testTag
-      "ShowQrReceive"); verify the Auto tab (testTag "Tab-auto") is absent
+      "ShowQrReceive"); verify the Auto tab (testTag "Tab-auto") is still present, as Spark takes any amount
     </action>
     <action>
       Start `adb shell screenrecord --time-limit 20 /sdcard/receive-reopen.mp4`, close the sheet and
@@ -79,8 +79,7 @@
       (`ffmpeg -i receive-reopen.mp4 -vf fps=30 frames/%03d.png`) and verify that the recording holds
       frames in which the sheet is visible — if it holds none, rerun the step, it is not a pass — then
       that the first such frame already shows the Auto tab in the tab row with the selected underline,
-      and that no frame shows Savings selected. A sheet that opens on Savings and only then gains the
-      Auto tab means the leftover invoice amount was not cleared
+      and that no frame shows Savings selected
     </action>
   </actions>
 </journey>

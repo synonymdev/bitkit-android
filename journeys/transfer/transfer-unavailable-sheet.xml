@@ -4,10 +4,10 @@
     while Spark cannot take the transfer. The sheet shows "TRANSFER UNAVAILABLE" (testTag "TransferUnavailableTitle")
     and the buttons "Learn More" (testTag "TransferUnavailableLearnMore"), which opens https://blog.bitkit.to/ in the
     browser, and "Continue" (testTag "TransferUnavailableContinue"), which closes the sheet. Receive has no Lightning
-    path here: without a usable Spark wallet or channel its Spending and Auto tabs are hidden.
+    path here: without a usable Spark wallet its Spending and Auto tabs are hidden.
 
     Precondition: dev build, onboarded wallet with a positive on-chain Savings balance, an empty Spending
-    balance, no channels and Spark failing to start. On regtest Spark needs no Breez key and starts from local
+    balance and Spark failing to start. On regtest Spark needs no Breez key and starts from local
     state even when its servers are blocked; on a debug build, stop it by replacing the app's
     `files/regtest/wallet0/spark` directory with a plain file through `run-as`, then relaunch (the log shows
     "Failed to start Spark wallet"). A build on Spark's hosted regtest reaches the sheet from the Transfer To

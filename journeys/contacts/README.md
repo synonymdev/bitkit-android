@@ -138,7 +138,7 @@ payment-completion work keeps its normal behavior. This requires controlled oper
 With public sharing enabled and unchanged public endpoints, compare retained-profile startup and
 Home/resume. The foreground event and initial wallet-address observation must not start duplicate
 public publication. Change the ordinary Receive address while backgrounded, then resume: the public
-address must stay unchanged. An expired public invoice is refreshed on resume; explicit channel and payment updates
+address must stay unchanged. An expired public invoice is refreshed on resume; Spark becoming ready and payment updates
 keep their normal publication behavior. Counting publications and controlling invoice expiry require
 an instrumented fixture, not the standard journey runner.
 

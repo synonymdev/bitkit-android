@@ -7,7 +7,6 @@ set -euo pipefail
 # Examples:
 #   ./lsp GET /info
 #   ./lsp GET /channels/abc-123
-#   ./lsp POST /channels '{"lspBalanceSat":100000,"channelExpiryWeeks":12}'
 #   ./lsp POST /regtest/chain/mine '{"count":6}'
 #   ./lsp POST /regtest/chain/deposit '{"address":"bcrt1q...","amountSat":500000}'
 #

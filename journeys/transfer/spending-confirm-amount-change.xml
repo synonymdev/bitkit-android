@@ -25,7 +25,7 @@
     Precondition: `./spark up` running in bitkit-docker; a dev build with that setting, built and connected as
     the doc's "Point a Bitkit dev build at it" section says (`SPARK_LOCAL_CONFIG_B64` from `./spark config
     --base64`, `SPARK_LOCAL_CHAIN_URL`, and the `adb reverse` ports), with Savings on bitkit-docker's Electrum
-    (`tcp://127.0.0.1:60001`); a freshly onboarded wallet with no channel
+    (`tcp://127.0.0.1:60001`); a freshly onboarded wallet
     and exactly two confirmed on-chain UTXOs of 150 000 sats each (in bitkit-docker, `./spark send
     &lt;savings address&gt; 150000` twice, each mining a block). Start on the wallet home screen.
   </description>
