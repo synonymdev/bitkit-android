@@ -157,6 +157,7 @@ private fun Content(
             ProfileBody(
                 profile = currentProfile,
                 canEdit = uiState.canEdit,
+                canEditTags = uiState.canEditTags,
                 isLoading = uiState.isLoading || uiState.isSigningOut,
                 showsAuthorizedApps = uiState.showsAuthorizedApps,
                 onClickEdit = onClickEdit,
@@ -243,6 +244,7 @@ internal fun fittedAvatarSize(qrWidth: Dp): Dp = minOf(AVATAR_SIZE, qrWidth * AV
 private fun ProfileBody(
     profile: PubkyProfile,
     canEdit: Boolean,
+    canEditTags: Boolean,
     isLoading: Boolean,
     showsAuthorizedApps: Boolean,
     onClickEdit: () -> Unit,
@@ -369,9 +371,10 @@ private fun ProfileBody(
                     profile.tags.forEach { tag ->
                         TagButton(
                             text = tag,
-                            onClick = if (canEdit) ({ onRemoveTag(tag) }) else null,
-                            accessibilityLabel = stringResource(R.string.common__remove_tag, tag).takeIf { canEdit },
-                            displayIconClose = canEdit,
+                            onClick = if (canEditTags) ({ onRemoveTag(tag) }) else null,
+                            accessibilityLabel = stringResource(R.string.common__remove_tag, tag)
+                                .takeIf { canEditTags },
+                            displayIconClose = canEditTags,
                         )
                     }
                 }
@@ -381,7 +384,7 @@ private fun ProfileBody(
                 PrimaryButton(
                     text = stringResource(R.string.profile__add_tag),
                     onClick = onClickAddTag,
-                    enabled = canEdit,
+                    enabled = canEditTags,
                     size = ButtonSize.Small,
                     fullWidth = false,
                     icon = {

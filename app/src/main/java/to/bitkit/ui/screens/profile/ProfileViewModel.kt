@@ -78,14 +78,17 @@ class ProfileViewModel @Inject constructor(
         _isRefreshing,
     ) { loading, restoring, refreshing -> loading || restoring || refreshing }
     private val controls = combine(
-        _showSignOutDialog,
-        _isSigningOut,
-        _showAddTagSheet,
-        _copiedPublicKey,
-        _showsAuthorizedApps,
-    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps ->
-        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps)
-    }
+        combine(
+            _showSignOutDialog,
+            _isSigningOut,
+            _showAddTagSheet,
+            _copiedPublicKey,
+            _showsAuthorizedApps,
+        ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps ->
+            ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps)
+        },
+        pubkyRepo.isProfileDeletionOpen,
+    ) { controls, isDeletionOpen -> controls.copy(isDeletionOpen = isDeletionOpen) }
 
     init {
         if (pubkyRepo.isLoadingProfile.value) loadProfileAfterInFlightLoad() else loadProfile()
@@ -278,6 +281,8 @@ class ProfileViewModel @Inject constructor(
         cachedProfile = cachedProfile?.takeIf { isLoading && it.publicKey == publicKey },
         publicKey = publicKey ?: profile?.publicKey,
         canEdit = publicKey != null && publicKey == pubkyRepo.profile.value?.publicKey,
+        canEditTags = publicKey != null && publicKey == pubkyRepo.profile.value?.publicKey &&
+            !(controls.isDeletionOpen && pubkyRepo.profileEditBase().revision == null),
         isLoading = isLoading,
         showSignOutDialog = controls.showSignOutDialog,
         isSigningOut = controls.isSigningOut,
@@ -296,6 +301,8 @@ class ProfileViewModel @Inject constructor(
                 val editBase = pubkyRepo.profileEditBase()
                 // Another identity's profile, or none signed in: the change was for the identity shown before.
                 if (signIn == null || editBase.signIn != signIn) return@withLock
+                // A tag alone never creates a profile again that the user wanted deleted.
+                if (editBase.revision == null && pubkyRepo.isProfileDeletionOpen.first()) return@withLock
                 val profile = editBase.profile ?: return@withLock
                 val tags = transform(profile.tags)
                 if (tags == profile.tags) {
@@ -335,6 +342,7 @@ data class ProfileUiState(
     val cachedProfile: PubkyCachedProfile? = null,
     val publicKey: String? = null,
     val canEdit: Boolean = false,
+    val canEditTags: Boolean = canEdit,
     val isLoading: Boolean = true,
     val showSignOutDialog: Boolean = false,
     val isSigningOut: Boolean = false,
@@ -349,6 +357,7 @@ private data class ProfileControls(
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
     val showsAuthorizedApps: Boolean = false,
+    val isDeletionOpen: Boolean = false,
 )
 
 sealed interface ProfileEffect {

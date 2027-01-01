@@ -470,6 +470,11 @@ class PubkyRepo @Inject constructor(
     /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
     val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
 
+    /** Whether a deletion of the signed-in profile began and no live profile was read or saved since. */
+    val isProfileDeletionOpen: Flow<Boolean>
+        get() = combine(publicKey, settingsStore.deletedPubkyProfile) { key, deleted -> key != null && key == deleted }
+            .distinctUntilChanged()
+
     // The sign-in whose new profile lacks its photo or Bitkit's copy, or whose Paykit v0.1 endpoints nobody tried to
     // remove yet. Extending the session can replace the one these are written with, so that waits. It is here before
     // that sign-in shows, and goes with it.

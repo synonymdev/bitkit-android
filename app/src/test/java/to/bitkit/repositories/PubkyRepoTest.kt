@@ -76,6 +76,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.nullableArgumentCaptor
@@ -1834,6 +1835,26 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
             verifyBlocking(pubkyService) { deleteBitkitProfileCopy(VALID_SELF_KEY) }
         }
+    }
+
+    @Test
+    fun `saving the surviving copy of a deleted profile creates the profile again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        deletedProfile.value = VALID_SELF_KEY
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(createProfileCopy("Surviving"))
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+        val restarted = createSut()
+        restarted.initialize()
+        assertTrue(restarted.isProfileDeletionOpen.first())
+        clearInvocations(pubkyService, paykitWalletService)
+
+        assertTrue(restarted.saveProfile("Again", "", emptyList(), emptyList(), null).isSuccess)
+
+        verifyBlocking(pubkyService) { publishPubkyProfile(any(), isNull(), eq(VALID_SELF_KEY)) }
+        assertFalse(restarted.isProfileDeletionOpen.first())
+        verify(paykitWalletService).resumePublicEndpoints()
     }
 
     @Test
