@@ -335,6 +335,15 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a later choice also removes a record this version cannot read`() = test {
+        for (value in listOf("not-json", """{"version":99}""")) {
+            record = value
+            sut.withOperation(sut.captureRuntimeOwner()) { it.forget() }
+            assertNull(record)
+        }
+    }
+
+    @Test
     fun `settings failure retains durable choice for restart replay`() = test {
         val unavailable = mock<SettingsStore>()
         whenever(unavailable.update(any())).thenAnswer { throw AppError("settings unavailable") }
