@@ -126,7 +126,6 @@ import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -391,80 +390,11 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
 
-        val earlier = sut.earlierLightningSend("lnbc1280n1send", null)
-
-        assertEquals(EarlierSend.Pending("hash"), earlier)
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
-    fun `an unreadable history holds the node off an invoice spark started sending`() = test {
-        cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
-        whenever(sparkService.isConnected).thenReturn(false)
-        val sut = createSut()
-
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "HASH"))
-
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.listPayments() }.thenAnswer { throw IllegalStateException("offline") }
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
-    @Test
-    fun `an empty history spark has not synced yet holds the node off an invoice spark started sending`() = test {
-        cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.listPayments() }.thenReturn(emptyList())
-
-        assertEquals(EarlierSend.Pending("hash"), createSut().earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
-    @Test
-    fun `an unreadable history lets the node pay an invoice spark never sent`() = test {
-        cacheData.value = AppCacheData(sparkSendHashes = listOf("other"))
-        whenever(sparkService.isConnected).thenReturn(false)
-
-        assertNull(createSut().earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
-    @Test
-    fun `a restored wallet's unsynced spark refuses the node's pre-restore send while operators can't be asked`() =
-        test {
-            val restoredAt = now.epochSeconds
-            cacheData.value = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
-            whenever(sparkService.isConnected).thenReturn(true)
-            val sut = createSut()
-
-            assertFailsWith<SparkError.SendRefused> {
-                sut.earlierLightningSend("lnbc1280n1send", "hash", invoiceCreatedAt = now.epochSeconds - 60)
-            }
-            assertFailsWith<SparkError.SendRefused> { sut.earlierLightningSend("lnbc1280n1send", "hash") }
-        }
-
-    @Test
-    fun `a pre-restore invoice spark's list lacks is refused over the node while operators can't be asked`() = test {
-        val restoredAt = now.epochSeconds - 60
-        val cache = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
-        val store = CacheStore(InMemoryDataStore(cache), clock)
-        whenever(sparkService.isConnected).thenReturn(true)
-        // Spark reports Synced while its payment-history sync failed, so its list lacks the pre-restore send.
-        whenever { sparkService.listPayments() }.thenReturn(emptyList())
-        val sut = createSut(store)
-        sut.start(0).getOrThrow()
-        val createdAt = restoredAt - 600
-
-        assertFailsWith<SparkError.RestoredInvoiceUnverified> {
-            sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
-        }
-        assertNull(store.data.first().sparkHistoryUnseededSince, "spark's own list still seeds the kept hashes")
-        assertFailsWith<SparkError.RestoredInvoiceUnverified> {
-            sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
-        }
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds))
-        assertNull(sut.earlierLightningSend("lnbc1280n1new", "new", now.epochSeconds, now.epochSeconds + 600))
-    }
-
-    @Test
-    fun `a pre-restore invoice that outlasts a week is still refused on both rails on day 8`() = test {
+    fun `a pre-restore invoice that outlasts a week is still refused on day 8`() = test {
         val restoredAt = now.epochSeconds - 8 * 24 * 60 * 60L
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkRestoredAt = restoredAt)), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -476,33 +406,12 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
 
-        assertTrue(sut.holdsRestoredInvoices())
-        assertFailsWith<SparkError.RestoredInvoiceUnverified> {
-            sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + expirySecs)
-        }
         assertIs<SparkError.RestoredInvoiceUnverified>(sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull())
         verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test
-    fun `an invoice created after the restore pays over the node while spark is unsynced`() = test {
-        cacheData.value = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds, sparkRestoredAt = now.epochSeconds)
-        whenever(sparkService.isConnected).thenReturn(false)
-
-        assertNull(createSut().earlierLightningSend("lnbc1280n1send", "hash", invoiceCreatedAt = now.epochSeconds + 60))
-    }
-
-    @Test
-    fun `an updated install that was never restored is never held while spark is unsynced`() = test {
-        whenever(sparkService.isConnected).thenReturn(false)
-        val sut = createSut()
-
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", invoiceCreatedAt = 1L))
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
-    @Test
-    fun `spark's synced list seeds the restored hashes and a later unsynced start still refuses older invoices`() =
+    fun `spark's synced list seeds the restored hashes`() =
         test {
             val restoredAt = now.epochSeconds
             val restored = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
@@ -514,14 +423,6 @@ class SparkRepoTest : BaseUnitTest() {
 
             assertEquals(listOf("hash"), store.data.first().sparkSendHashes)
             assertNull(store.data.first().sparkHistoryUnseededSince)
-
-            whenever(sparkService.isConnected).thenReturn(false)
-            val restarted = createSut(store)
-            assertEquals(EarlierSend.Pending("hash"), restarted.earlierLightningSend("lnbc1280n1send", "hash"))
-            assertFailsWith<SparkError.RestoredInvoiceUnverified> {
-                restarted.earlierLightningSend("lnbc1280n1other", "other", invoiceCreatedAt = 1L)
-            }
-            assertNull(restarted.earlierLightningSend("lnbc1280n1other", "other", invoiceCreatedAt = now.epochSeconds))
         }
 
     @Test
@@ -655,17 +556,17 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pre-restore invoice the operators show completed is refused on both rails`() = test {
-        assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.COMPLETED)
+    fun `a pre-restore invoice the operators show completed is refused`() = test {
+        assertRestoredInvoiceRefused(status = PaymentStatus.COMPLETED)
     }
 
     @Test
-    fun `a pre-restore invoice the operators show pending is refused on both rails`() = test {
-        assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.PENDING)
+    fun `a pre-restore invoice the operators show pending is refused`() = test {
+        assertRestoredInvoiceRefused(status = PaymentStatus.PENDING)
     }
 
     @Test
-    fun `a pre-restore invoice retries on both rails after its spark send failed`() = test {
+    fun `a pre-restore invoice retries after its spark send failed`() = test {
         val sut = restoredSparkForPreRestoreInvoice(status = null, stubStatus = true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(failed, sentPayment(fees = 0))
@@ -673,39 +574,44 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
         // The operators show a send failed once every attempt at its hash was returned.
         sendStatus = { PaymentStatus.FAILED }
-        val createdAt = now.epochSeconds - 660
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + 3_600))
         sut.payInvoice("lnbc1280n1send", 128uL).getOrThrow()
         verify(sparkService, times(2)).send(any(), anyOrNull())
     }
 
     @Test
-    fun `a pre-restore invoice the operators show unsent pays on both rails when spark isn't preferred`() = test {
+    fun `a pre-restore invoice the operators show unsent pays when spark isn't preferred`() = test {
         whenever(sparkService.prefersSpark).thenReturn(false)
         whenever(sparkService.carriesSparkAddress(any())).thenReturn(true)
-        assertRestoredInvoicePaysOnBothRails()
+        assertRestoredInvoicePays()
     }
 
     @Test
-    fun `a pre-restore invoice the operators show unsent pays on both rails when it carries no spark address`() =
+    fun `a pre-restore invoice the operators show unsent pays when it carries no spark address`() =
         test {
             whenever(sparkService.prefersSpark).thenReturn(true)
             whenever(sparkService.carriesSparkAddress(any())).thenReturn(false)
-            assertRestoredInvoicePaysOnBothRails()
+            assertRestoredInvoicePays()
         }
 
     @Test
     fun `a spark-addressed pre-restore invoice the operators show unsent is refused while spark is preferred`() = test {
         whenever(sparkService.prefersSpark).thenReturn(true)
         whenever(sparkService.carriesSparkAddress(any())).thenReturn(true)
-        assertRestoredInvoiceRefusedOnBothRails(status = null)
+        assertRestoredInvoiceRefused(status = null)
     }
 
     @Test
-    fun `a pre-restore invoice is refused on both rails when the operators can't be asked`() = test {
+    fun `a pre-restore invoice is refused when the operators can't be asked`() = test {
         // setUp's status fetch fails, as when the operators are unreachable.
-        assertRestoredInvoiceRefusedOnBothRails(status = null, stubStatus = false)
+        assertRestoredInvoiceRefused(status = null, stubStatus = false)
+    }
+
+    /** Whether another send of [hash] waits for this one. While Spark can't list its payments, the kept hash tells. */
+    private suspend fun SparkRepo.holds(hash: String): Boolean = when (val send = lightningSend(hash)) {
+        is SparkLightningSend.Found -> send.status == PaymentStatus.PENDING
+        SparkLightningSend.NotFound -> false
+        SparkLightningSend.Unavailable -> hash in cacheData.value.sparkSendHashes
     }
 
     private suspend fun restoredSparkForPreRestoreInvoice(status: PaymentStatus?, stubStatus: Boolean): SparkRepo {
@@ -719,22 +625,16 @@ class SparkRepoTest : BaseUnitTest() {
         return createSut(CacheStore(InMemoryDataStore(cache), clock)).also { it.start(0).getOrThrow() }
     }
 
-    private suspend fun assertRestoredInvoiceRefusedOnBothRails(status: PaymentStatus?, stubStatus: Boolean = true) {
+    private suspend fun assertRestoredInvoiceRefused(status: PaymentStatus?, stubStatus: Boolean = true) {
         val sut = restoredSparkForPreRestoreInvoice(status, stubStatus)
-        val createdAt = now.epochSeconds - 660
 
-        assertFailsWith<SparkError.RestoredInvoiceUnverified> {
-            sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + 3_600)
-        }
         assertIs<SparkError.RestoredInvoiceUnverified>(sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull())
         verify(sparkService, never()).send(any(), anyOrNull())
     }
 
-    private suspend fun assertRestoredInvoicePaysOnBothRails() {
+    private suspend fun assertRestoredInvoicePays() {
         val sut = restoredSparkForPreRestoreInvoice(status = null, stubStatus = true)
-        val createdAt = now.epochSeconds - 660
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + 3_600))
         sut.payInvoice("lnbc1280n1send", 128uL).getOrThrow()
         verify(sparkService).send(any(), anyOrNull())
     }
@@ -799,7 +699,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a spark retry recorded while an older list is read holds the node off the invoice`() = test {
+    fun `a spark retry recorded while an older list is read holds the invoice`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
         whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
@@ -810,7 +710,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         var isRetried = false
-        // Spark retries the invoice the node is about to pay, and its send returns, while this list is read.
+        // Spark retries the invoice, and its send returns, while this list is read.
         whenever { sparkService.listPayments() }.doSuspendableAnswer {
             if (!isRetried) {
                 isRetried = true
@@ -819,7 +719,7 @@ class SparkRepoTest : BaseUnitTest() {
             listOf(failed)
         }
 
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -849,7 +749,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a readable history without a live attempt lets the node pay a recorded invoice`() = test {
+    fun `a readable history without a live attempt holds a recorded invoice no longer`() = test {
         cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.listPayments() }
@@ -857,7 +757,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -877,7 +777,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a send spark failed is not held from the node while spark is disconnected`() = test {
+    fun `a send spark failed is not held while spark is disconnected`() = test {
         cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
         whenever { cacheStore.removeSparkSendHash(any()) }.thenAnswer { call ->
             cacheData.update { it.copy(sparkSendHashes = it.sparkSendHashes - call.getArgument<String>(0)) }
@@ -889,7 +789,7 @@ class SparkRepoTest : BaseUnitTest() {
         sparkEvents.emit(SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
         whenever(sparkService.isConnected).thenReturn(false)
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -906,11 +806,11 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         whenever(sparkService.isConnected).thenReturn(false)
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
-    fun `a spark send with no row holds the node after a restart until its invoice expires`() = test {
+    fun `a spark send with no row holds its invoice after a restart until its invoice expires`() = test {
         cacheData.value = AppCacheData(
             sparkSendHashes = listOf("hash", "expired"),
             sparkSendExpiries = mapOf("hash" to now.epochSeconds + 3_600, "expired" to now.epochSeconds - 1),
@@ -920,18 +820,14 @@ class SparkRepoTest : BaseUnitTest() {
 
         sut.start(0).getOrThrow()
 
-        assertEquals(
-            EarlierSend.Pending("hash"),
-            sut.earlierLightningSend("lnbc1280n1send", "hash"),
-            "The node may pay an invoice whose Spark send a later sync can still resume",
-        )
+        assertTrue(sut.holds("hash"), "A send of the invoice is not held although a later sync can still resume one")
         assertEquals(PaymentStatus.PENDING, sut.lightningSendStatuses()?.get("hash"))
         assertEquals(setOf("hash"), sut.attemptedLightningPaymentHashes())
-        assertNull(sut.earlierLightningSend("lnbc1280n1expired", "expired"))
+        assertFalse(sut.holds("expired"))
     }
 
     @Test
-    fun `a paid send whose invoice is unexpired still holds the node behind the cap while spark cant list`() = test {
+    fun `a paid send whose invoice is unexpired still holds its invoice behind the cap while spark cant list`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         store.addSparkSendHash("hash", expiresAt = now.epochSeconds + 3_600)
         val newer = (1..MAX_SPARK_SEND_HASHES).map { sentPayment(fees = 2).copy(id = "send$it").withHash("newer$it") }
@@ -942,9 +838,7 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         whenever { sparkService.listPayments() }.thenThrow(IllegalStateException("list failed"))
 
-        val earlier = sut.earlierLightningSend("lnbc1280n1other", "hash")
-
-        assertEquals(EarlierSend.Pending("hash"), earlier, "The node may pay an unexpired invoice Spark already paid")
+        assertTrue(sut.holds("hash"), "An unexpired invoice Spark already paid may be paid again")
     }
 
     @Test
@@ -1099,7 +993,7 @@ class SparkRepoTest : BaseUnitTest() {
         sparkEvents.emit(SdkEvent.PaymentFailed(failed))
         whenever(sparkService.isConnected).thenReturn(false)
 
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -1129,7 +1023,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an uncertain send spark never recorded is no longer held from the node`() = test {
+    fun `an uncertain send spark never recorded is no longer held`() = test {
         cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
         whenever { cacheStore.removeSparkSendHash(any()) }.thenAnswer { call ->
             cacheData.update { it.copy(sparkSendHashes = it.sparkSendHashes - call.getArgument<String>(0)) }
@@ -1147,7 +1041,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
         whenever(sparkService.isConnected).thenReturn(false)
 
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -3842,7 +3736,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an invoice that expired inside the spark send no longer holds the node`() = test {
+    fun `an invoice that expired inside the spark send is no longer held`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -4070,39 +3964,6 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
     }
 
-    @Test
-    fun `the node does not pay an invoice the paired watch has an open send of`() = test {
-        watchGuards.sends = listOf(open("hash-0", paymentHash = "HASH"))
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.listPayments() }.thenReturn(emptyList())
-        val sut = createSut()
-        sut.start(0).getOrThrow()
-
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
-
-        // Spark lists another attempt failed, and its list may be unreadable: the watch's send still holds.
-        val failed = sentPayment(fees = 0).copy(id = "other-0", status = PaymentStatus.FAILED)
-        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
-        whenever(sparkService.isConnected).thenReturn(false)
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
-    @Test
-    fun `the node pays an invoice whose watch send spark lists failed, or that the watch is not paying`() = test {
-        whenever(sparkService.isConnected).thenReturn(true)
-        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
-        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
-        val sut = createSut()
-        sut.start(0).getOrThrow()
-
-        watchGuards.sends = listOf(open("hash-0"))
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
-
-        watchGuards.sends = listOf(open("other-0", paymentHash = "other"))
-        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
-    }
-
     private fun open(key: String, paymentHash: String = "hash") =
         OpenSend(key, paymentHash = paymentHash, startedAtSecs = now.epochSeconds)
 
@@ -4292,7 +4153,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an uncertain spark send keeps holding the node off while spark can't resync`() = test {
+    fun `an uncertain spark send keeps holding its invoice while spark can't resync`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
@@ -4306,7 +4167,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
 
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -4496,7 +4357,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(events.none { it is PaymentEvent.Failed }, "an older failure ended a send Spark may finish")
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -4562,7 +4423,7 @@ class SparkRepoTest : BaseUnitTest() {
         sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
 
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
         assertTrue(events.none { it is PaymentEvent.Failed }, "a send Spark may still finish was reported failed")
@@ -4597,7 +4458,7 @@ class SparkRepoTest : BaseUnitTest() {
         verify(activityRepo, never()).upsertActivity(
             argThat { this is Activity.Lightning && v1.status == PaymentState.FAILED }
         )
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -4630,7 +4491,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertTrue(events.none { it is PaymentEvent.Failed }, "another attempt's failure reached the retry's screen")
 
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
     }
@@ -4698,7 +4559,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
         send.cancel()
         advanceUntilIdle()
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
 
         // Spark never lists the send, and syncs after its invoice expired.
         now += 2.hours
@@ -4707,7 +4568,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse("hash" in store.data.first().sparkUncertainSends, "a cancelled send stayed held past expiry")
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -4762,7 +4623,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertTrue(inFlightAtClear.isNotEmpty() && inFlightAtClear.all { it }, "a sync could take back the hold")
         assertFalse(sut.isSendInFlight("hash"))
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -5057,7 +4918,7 @@ class SparkRepoTest : BaseUnitTest() {
         verify(activityRepo).upsertActivity(
             argThat { this is Activity.Lightning && v1.id == "hash" && v1.status == PaymentState.FAILED }
         )
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"))
+        assertFalse(sut.holds("hash"))
         val sent = sentPayment(fees = 0)
         whenever(sparkService.send(any(), anyOrNull())).thenReturn(sent)
         sut.payInvoice("lnbc1", 100uL)
@@ -5091,7 +4952,7 @@ class SparkRepoTest : BaseUnitTest() {
             argThat { this is Activity.Lightning && v1.id == "hash" && v1.status == PaymentState.FAILED }
         )
         assertEquals("hash", assertIs<PaymentEvent.Failed>(events.single()).paymentHash)
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"))
+        assertFalse(sut.holds("hash"))
     }
 
     @Test
@@ -5103,7 +4964,6 @@ class SparkRepoTest : BaseUnitTest() {
             sparkEvents.emit(SdkEvent.Synced)
             advanceUntilIdle()
 
-            assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
             assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
             assertTrue(events.none { it is PaymentEvent.Failed }, "An earlier attempt's failure ended the retry")
             verify(activityRepo, never()).upsertActivity(
@@ -5285,7 +5145,6 @@ class SparkRepoTest : BaseUnitTest() {
         )
         assertTrue("hash" in store.data.first().sparkSendHashes, "A restart released a retry Spark may resume")
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), after.lightningSend("hash"))
-        assertEquals(EarlierSend.Pending("hash"), after.earlierLightningSend("lnbc1", "hash"))
     }
 
     @Test
@@ -5327,7 +5186,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         val cache = store.data.first()
         assertFalse("hash" in cache.sparkUncertainSends, "A restart kept the hold of a send Spark listed as failed")
-        assertFalse("hash" in cache.sparkSendHashes, "A restart kept a failed send's invoice from the node")
+        assertFalse("hash" in cache.sparkSendHashes, "A restart kept a failed send's invoice held")
     }
 
     @Test
@@ -5352,11 +5211,6 @@ class SparkRepoTest : BaseUnitTest() {
             val after = createSut(store)
             after.start(0).getOrThrow()
 
-            assertEquals(
-                EarlierSend.Pending("hash"),
-                after.earlierLightningSend("lnbc1", "hash"),
-                "A restart released a retry Spark may resume to the node",
-            )
             assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), after.lightningSend("hash"))
         }
 
@@ -5377,11 +5231,6 @@ class SparkRepoTest : BaseUnitTest() {
         sending.cancel()
         runCurrent()
 
-        assertEquals(
-            EarlierSend.Pending("hash"),
-            sut.earlierLightningSend("lnbc1", "hash"),
-            "A cancelled send released a retry Spark may resume to the node",
-        )
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
     }
 
@@ -5457,7 +5306,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a spark send that fails after its polling stopped no longer holds the node off`() = test {
+    fun `a spark send that fails after its polling stopped no longer holds its invoice`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
@@ -5481,7 +5330,7 @@ class SparkRepoTest : BaseUnitTest() {
         sparkEvents.emit(SdkEvent.PaymentFailed(failed))
         advanceUntilIdle()
 
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"), "a failed send still held the node's retry")
+        assertFalse(sut.holds("hash"), "a failed send still held its retry")
     }
 
     @Test
@@ -5513,7 +5362,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(events.none { it is PaymentEvent.Failed }, "a send Spark may still finish was reported failed")
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     private fun info(balanceSats: ULong) = GetInfoResponse(
@@ -5610,7 +5459,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertTrue(events.any { it is PaymentEvent.Failed }, "the send's own failure never reached the send screen")
         assertFalse("hash" in store.data.first().sparkUncertainSends, "the failed send kept its hold")
-        assertNull(sut.earlierLightningSend("lnbc1", "hash"), "the failed send still refuses a retry")
+        assertFalse(sut.holds("hash"), "the failed send still refuses a retry")
     }
 
     @Test
@@ -6001,7 +5850,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
         assertEquals("hash-0", sentKey())
-        assertTrue("hash" in store.data.first().sparkSendHashes, "the node could pay the invoice again")
+        assertTrue("hash" in store.data.first().sparkSendHashes, "the invoice could be paid again")
         assertTrue("hash" in store.data.first().sparkUncertainSends)
     }
 
@@ -6105,7 +5954,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a spark send held after a leaf failure keeps the node off its invoice after a sync`() = test {
+    fun `a spark send held after a leaf failure keeps holding its invoice after a sync`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
@@ -6116,14 +5965,14 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertTrue(sut.holds("hash"))
 
         // The SDK may have selected leaves again after a committed transfer, which can stay unlisted after a sync.
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1u))
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         sut.start(0).getOrThrow()
         advanceUntilIdle()
-        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertTrue(sut.holds("hash"))
     }
 
     @Test
@@ -6194,7 +6043,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
-        assertTrue("hash" in store.data.first().sparkSendHashes, "the node could pay the invoice again")
+        assertTrue("hash" in store.data.first().sparkSendHashes, "the invoice could be paid again")
         assertTrue("hash" in store.data.first().sparkUncertainSends)
     }
 
@@ -6438,7 +6287,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a held spark send restored at launch reports its outcome once the node path asks for it again`() = test {
+    fun `a held spark send restored at launch reports its outcome once its invoice is paid again`() = test {
         val sentAt = now.epochSeconds
         val store = CacheStore(
             InMemoryDataStore(
@@ -6462,8 +6311,10 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         advanceUntilIdle()
 
-        // After the relaunch the channels can pay, so the node path asks for the invoice and waits on Spark's send.
-        assertIs<EarlierSend.Pending>(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        // After the relaunch the invoice is paid again, which waits on the send Spark still has.
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull())
         whenever(sparkService.listPayments()).thenReturn(listOf(pending.copy(status = PaymentStatus.COMPLETED)))
         now += 1.minutes
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))

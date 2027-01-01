@@ -3872,7 +3872,7 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a restore without a metadata backup still holds older invoices on both rails`() = test {
+    fun `a restore without a metadata backup still holds older invoices`() = test {
         whenever { cacheStore.update(any()) }.thenAnswer {
             cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
         }
@@ -3880,12 +3880,11 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertNotNull(cacheData.value.sparkHistoryUnseededSince)
-        assertNotNull(cacheData.value.ldkHistoryUnseededSince)
         assertNotNull(cacheData.value.sparkRestoredAt)
     }
 
     @Test
-    fun `a metadata restore holds older invoices until the node lists its own sends`() = test {
+    fun `a metadata restore brings back the kept node sends`() = test {
         val publicAddress = "bcrt1qpublic"
         stubPublicAddressRestore(publicAddress)
         stubMetadataRestore(
@@ -3894,7 +3893,6 @@ class BackupRepoTest : BaseUnitTest() {
                 cache = AppCacheData(
                     onchainAddress = publicAddress,
                     ldkSendHashes = listOf("hash"),
-                    ldkSendHashesSeeded = true,
                 ),
             ),
         )
@@ -3902,8 +3900,6 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertEquals(listOf("hash"), cacheData.value.ldkSendHashes)
-        assertTrue(cacheData.value.ldkSendHashesSeeded)
-        assertNotNull(cacheData.value.ldkHistoryUnseededSince)
     }
 
     @Test

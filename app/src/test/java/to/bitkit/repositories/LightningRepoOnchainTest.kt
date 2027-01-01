@@ -239,6 +239,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             electrumProbeService = mock { onBlocking { probe(any(), any()) } doReturn Result.success(Unit) },
             profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
             sparkRepo = idleSparkRepo(),
+            storedPayments = mock(),
             onchainStarter = { starter },
             nodeStopWork = mock(),
         )

@@ -22,9 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.R
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddressWait
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
@@ -95,7 +93,6 @@ class ReceiveQrScreenTest {
             AppThemeSurface {
                 ReceiveQrScreen(
                     walletState = WalletState(onchainAddress = address),
-                    lightningState = LightningState(),
                     onClickEditInvoice = {},
                     onShowOnchainAddress = { shown += it },
                 )
@@ -120,7 +117,6 @@ class ReceiveQrScreenTest {
             AppThemeSurface {
                 ReceiveQrScreen(
                     walletState = walletState,
-                    lightningState = LightningState(nodeLifecycleState = NodeLifecycleState.Running),
                     onClickEditInvoice = {},
                     initialTab = tab,
                     canReceiveWithSpark = canReceiveWithSpark,

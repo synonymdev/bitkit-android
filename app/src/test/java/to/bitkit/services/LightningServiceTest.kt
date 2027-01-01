@@ -146,17 +146,6 @@ class LightningServiceTest : BaseUnitTest() {
         ).also { it.node = node }
 
     @Test
-    fun `canReceive returns false when channel is ready but not usable`() {
-        val readyButNotUsable = createChannelDetails().copy(
-            isChannelReady = true,
-            isUsable = false,
-        )
-        whenever(node.listChannels()).thenReturn(listOf(readyButNotUsable))
-
-        assertFalse(sut.canReceive())
-    }
-
-    @Test
     fun `graph check passes without reading the graph when the node has no channel`() {
         whenever(node.listChannels()).thenReturn(emptyList())
 
@@ -219,17 +208,6 @@ class LightningServiceTest : BaseUnitTest() {
         sut.wipeStorage(0)
 
         assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
-    }
-
-    @Test
-    fun `canReceive returns true when channel is usable`() {
-        val usableChannel = createChannelDetails().copy(
-            isChannelReady = true,
-            isUsable = true,
-        )
-        whenever(node.listChannels()).thenReturn(listOf(usableChannel))
-
-        assertTrue(sut.canReceive())
     }
 
     @Test

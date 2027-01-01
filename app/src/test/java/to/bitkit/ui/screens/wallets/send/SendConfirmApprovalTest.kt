@@ -141,7 +141,6 @@ class SendConfirmApprovalTest {
     fun `a swipe pays the send it was made on when another opens right after it`() {
         releaseSwipe()
         composeRule.mainClock.advanceTimeUntil { isLocked }
-        assertEquals(emptyList(), events)
 
         composeRule.runOnUiThread { shown = opened }
         composeRule.mainClock.autoAdvance = true

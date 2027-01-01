@@ -34,7 +34,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,7 +58,6 @@ import com.synonym.bitkitcore.NetworkType
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.DatePattern
 import to.bitkit.ext.commentAllowed
@@ -119,7 +117,6 @@ import to.bitkit.viewmodels.SendRefusal
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.canSwipeToPay
 import java.time.Instant
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private val EXPIRY_REFRESH_INTERVAL = 60.seconds
@@ -164,7 +161,6 @@ fun SendConfirmScreen(
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
 ) {
-    val scope = rememberCoroutineScope()
     var isLoading by rememberSaveable { mutableStateOf(false) }
     var showBiometrics by remember(uiState.session) { mutableStateOf(false) }
     var isSwipeReleased by remember { mutableStateOf(false) }
@@ -268,10 +264,7 @@ fun SendConfirmScreen(
         onSwipeToConfirm = {
             isLoading = true
             isSwipeReleased = false
-            scope.launch {
-                delay(300.milliseconds)
-                onEvent(SendEvent.SwipeToPay(uiState.session))
-            }
+            onEvent(SendEvent.SwipeToPay(uiState.session))
         },
         onBiometricsSuccess = {
             isLoading = true

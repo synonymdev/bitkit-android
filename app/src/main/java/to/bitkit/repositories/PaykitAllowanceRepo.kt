@@ -699,7 +699,7 @@ class PaykitAllowanceRepo @Inject constructor(
         val nodeCanPay = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
         if (nodeCanPay) return covered
-        return covered.filter { request -> request.allowanceSats()?.let { lightningRepo.canSendWithSpark(it) } == true }
+        return covered.filter { request -> request.allowanceSats()?.let { lightningRepo.canSend(it) } == true }
     }
 
     /** While the node cannot pay, a request that fits no allowance must not wait for channels: it asks at once. */

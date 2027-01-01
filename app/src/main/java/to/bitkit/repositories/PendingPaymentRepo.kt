@@ -52,7 +52,8 @@ data class PendingPaymentsState(
     val activeHash: String? = null,
 )
 
-class PaymentPendingException(val paymentHash: String) : AppError("Payment pending")
+/** @property paymentHash Null for an invoice that could not be read, whose hash is not known here. */
+class PaymentPendingException(val paymentHash: String?) : AppError("Payment pending")
 
 sealed interface PendingPaymentResolution {
     val paymentHash: String

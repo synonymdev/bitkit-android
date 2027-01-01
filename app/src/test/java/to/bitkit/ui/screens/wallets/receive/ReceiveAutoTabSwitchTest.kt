@@ -23,7 +23,7 @@ class ReceiveAutoTabSwitchTest {
 
     @Test
     fun `does not switch when lightning invoice cannot be created`() {
-        assertFalse(decide(canCreateLightningInvoice = false))
+        assertFalse(decide(canReceiveWithSpark = false))
     }
 
     @Test
@@ -34,12 +34,12 @@ class ReceiveAutoTabSwitchTest {
     private fun decide(
         selectedTab: ReceiveTab = ReceiveTab.SAVINGS,
         hasUserSelectedTab: Boolean = false,
-        canCreateLightningInvoice: Boolean = true,
+        canReceiveWithSpark: Boolean = true,
         initialTab: ReceiveTab? = null,
     ) = shouldAutoSwitchToAuto(
         selectedTab = selectedTab,
         hasUserSelectedTab = hasUserSelectedTab,
-        canCreateLightningInvoice = canCreateLightningInvoice,
+        canReceiveWithSpark = canReceiveWithSpark,
         initialTab = initialTab,
     )
 }

@@ -2111,14 +2111,13 @@ class BackupRepo @Inject constructor(
                 }
                 connectionSession.replay()
                 prepareUsdtRecoveryRestore()
-                // Armed before any category, so a restore whose metadata is missing or unreadable holds each rail off
-                // invoices from before it too: Spark until the node lists its own sends, and both rails off one Spark
-                // hasn't listed, until the Spark operators show it unsent or it expires.
+                // Armed before any category, so a restore whose metadata is missing or unreadable also refuses an
+                // invoice from before it that Spark hasn't listed, until the Spark operators show it unsent or it
+                // expires.
                 val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
                 cacheStore.update {
                     it.copy(
                         sparkHistoryUnseededSince = restoredAt,
-                        ldkHistoryUnseededSince = restoredAt,
                         sparkRestoredAt = restoredAt,
                     )
                 }
@@ -2293,7 +2292,7 @@ class BackupRepo @Inject constructor(
         val parsed = decodeBackup<MetadataBackupV1>(migration.json)
         val cleanCache = parsed.cache.resetBip21().withoutDeviceOnlyFields() // Force address rotation
         val restoredIndexKeys = cleanCache.sparkExitNextFundingIndexes.keys
-        // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
+        // The backed-up send hashes can predate Spark's latest sends, so Spark's own list seeds them again.
         val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
         cacheStore.update {
             // The stored copy holds the restored tag rows, so the first write that leaves one out backs up activities.
@@ -2304,7 +2303,6 @@ class BackupRepo @Inject constructor(
                 // The rates this install already fetched, so fiat shows until the next poll.
                 cachedRates = it.cachedRates,
                 sparkHistoryUnseededSince = restoredAt,
-                ldkHistoryUnseededSince = restoredAt,
                 sparkRestoredAt = restoredAt,
                 // A deposit's claim is followed by the install that sent it, never started again from a backup.
                 sparkSentDeposits = it.sparkSentDeposits,

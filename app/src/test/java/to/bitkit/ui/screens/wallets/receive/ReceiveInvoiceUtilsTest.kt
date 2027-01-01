@@ -50,11 +50,10 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `a spark invoice shows while the node is stopped and a cached node invoice waits`() {
-        assertTrue(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = true, isBolt11OnSpark = true))
-        assertFalse(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = true, isBolt11OnSpark = false))
-        assertFalse(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = false, isBolt11OnSpark = true))
-        assertTrue(canShowBolt11(isNodeRunning = true, canReceiveWithSpark = false, isBolt11OnSpark = false))
+    fun `a spark invoice shows while spark receives and a cached node invoice never does`() {
+        assertTrue(canShowBolt11(canReceiveWithSpark = true, isBolt11OnSpark = true))
+        assertFalse(canShowBolt11(canReceiveWithSpark = true, isBolt11OnSpark = false))
+        assertFalse(canShowBolt11(canReceiveWithSpark = false, isBolt11OnSpark = true))
     }
 
     @Test
@@ -295,8 +294,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            canShowBolt11 = true,
-            canCreateLightningInvoice = false,
+            canShowBolt11 = false,
             onchainAddress = testAddress
         )
 
@@ -341,8 +339,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            canShowBolt11 = true,
-            canCreateLightningInvoice = false,
+            canShowBolt11 = false,
             onchainAddress = testAddress
         )
 

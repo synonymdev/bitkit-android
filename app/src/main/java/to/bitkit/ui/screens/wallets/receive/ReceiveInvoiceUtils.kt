@@ -32,9 +32,9 @@ internal fun isOnchainAddressShown(
     else -> false
 }
 
-/** A cached node invoice waits for the node, while one Spark made can be paid without it. */
-internal fun canShowBolt11(isNodeRunning: Boolean, canReceiveWithSpark: Boolean, isBolt11OnSpark: Boolean): Boolean =
-    isNodeRunning || canReceiveWithSpark && isBolt11OnSpark
+/** Only an invoice Spark made is shown. A cached one of the node of an earlier version waits for its replacement. */
+internal fun canShowBolt11(canReceiveWithSpark: Boolean, isBolt11OnSpark: Boolean): Boolean =
+    canReceiveWithSpark && isBolt11OnSpark
 
 internal fun getReceiveInvoiceDisplayMode(
     tab: ReceiveTab,
@@ -60,7 +60,7 @@ internal fun getReceiveInvoiceDisplayMode(
  * @param tab The selected receive tab
  * @param bip21 Full BIP21 invoice (onchain + lightning)
  * @param bolt11 Lightning invoice
- * @param canShowBolt11 Whether [bolt11] can be paid now: the node runs, or Spark made it
+ * @param canShowBolt11 Whether [bolt11] can be paid now: Spark made it and can receive
  * @param onchainAddress Pure Bitcoin address (fallback)
  * @param isWaitingForAddress Whether there is no on-chain address yet
  * @return The invoice string to display/encode in QR
@@ -70,7 +70,6 @@ fun getInvoiceForTab(
     bip21: String,
     bolt11: String,
     canShowBolt11: Boolean,
-    canCreateLightningInvoice: Boolean = true,
     onchainAddress: String,
     hardwareAddress: String = "",
     hardwareAmountSats: ULong? = null,
@@ -91,8 +90,8 @@ fun getInvoiceForTab(
         ReceiveTab.AUTO -> {
             if (isWaitingForAddress) {
                 // Many wallets cannot read a BIP21 without an address, so the invoice stands alone
-                bolt11.takeIf { canShowBolt11 && canCreateLightningInvoice }.orEmpty()
-            } else if (canShowBolt11 && canCreateLightningInvoice) {
+                bolt11.takeIf { canShowBolt11 }.orEmpty()
+            } else if (canShowBolt11) {
                 bip21.takeIf { containsLightningParameter(it) }.orEmpty()
             } else {
                 removeLightningFromBip21(bip21, onchainAddress)
@@ -101,7 +100,7 @@ fun getInvoiceForTab(
 
         ReceiveTab.SPENDING -> {
             // Lightning only: empty while it can't be paid
-            bolt11.takeIf { canShowBolt11 && canCreateLightningInvoice }.orEmpty()
+            bolt11.takeIf { canShowBolt11 }.orEmpty()
         }
 
         ReceiveTab.USDT -> ""
