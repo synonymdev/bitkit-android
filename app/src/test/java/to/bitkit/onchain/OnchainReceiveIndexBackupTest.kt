@@ -79,9 +79,15 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
                 OnchainLdkRevealIndex(suffix, nodeIndex.takeIf { suffix == "native_segwit" })
             }
         }
-        // The payments a scan finds are listed as "paid-<index>"
+        // The payments a scan finds are listed as "paid-<index>", and a send of the coin of one as "spent-<index>"
         whenever { pump.storedTransaction(any()) }.thenAnswer {
-            val index = it.getArgument<String>(0).substringAfter("paid-").toUInt()
+            val txid = it.getArgument<String>(0)
+            if (txid.startsWith("spent-")) {
+                val coin = OnchainOutpoint("paid-${txid.substringAfter("spent-")}", 0u)
+                val payee = OnchainSpender.Output("payee", 900uL)
+                return@thenAnswer OnchainStoredTransaction(listOf(coin), listOf(payee))
+            }
+            val index = txid.substringAfter("paid-").toUInt()
             val output = OnchainSpender.Output(FakeWallet.watchedAddress(index), 1_000uL)
             OnchainStoredTransaction(emptyList(), listOf(output)).takeIf { hasDetails }
         }
@@ -280,6 +286,23 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         verifyBlocking(wallet.mock, never()) {
             addressInfosForAccount(any(), any(), eq(OnchainKeychainKind.INTERNAL), any(), any())
         }
+    }
+
+    @Test
+    fun `the paid index stays when its coin is spent, also for a wallet that finds both at once`() = test {
+        restore()
+        wallet.paid = 8u
+        syncAndScan()
+        wallet.payments["spent-8"] = 0u
+        sut.sync()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
+
+        restore()
+        wallet.paid = 8u
+        wallet.payments["spent-8"] = 0u
+        assertEquals(emptyMap(), record().paidReceiveIndexes())
+        syncAndScan()
+        assertEquals(mapOf(AddressType.P2WPKH to 8u), record().paidReceiveIndexes())
     }
 
     @Test
