@@ -1449,8 +1449,6 @@
     <string name="hardware__verify_address">Verificar no dispositivo</string>
     <string name="hardware__verify_address_error">Falha na verificação do endereço. Verifique o endereço no seu dispositivo e tente novamente.</string>
     <string name="hardware__wallet_mismatch">Este dispositivo contém uma carteira diferente da que emparelhou. Ligue a carteira emparelhada ou adicione esta como nova carteira de hardware.</string>
-    <string name="lightning__connection_closed__description">Os fundos do seu saldo de gastos foram transferidos para a sua poupança.</string>
-    <string name="lightning__connection_closed__title">Ligação fechada</string>
     <string name="lightning__savings_confirm__amount_too_low">O montante é demasiado baixo para transferir para a poupança.</string>
     <string name="lightning__savings_confirm__spark_fee">Taxa do Spark</string>
     <string name="lightning__savings_spark_failed">O seu saldo com tecnologia Spark não pôde ser movido para a poupança e continua no saldo de gastos.</string>

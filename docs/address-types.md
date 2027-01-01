@@ -1,36 +1,35 @@
 # Multi-Address Types
 
-Users can select and monitor different Bitcoin address formats (Legacy/P2PKH, Nested SegWit/P2SH-P2WPKH, Native SegWit/P2WPKH, Taproot/P2TR). The implementation affects receive addresses, balance aggregation, channel funding, and channel closure.
+Users can select and monitor different Bitcoin address formats (Legacy/P2PKH, Nested SegWit/P2SH-P2WPKH, Native SegWit/P2WPKH, Taproot/P2TR). The implementation affects receive addresses and balance aggregation.
 
 ## Features
 
 - **Primary address type**: The address format used when generating new receive addresses (Legacy, Nested SegWit, Native SegWit, Taproot).
-- **Monitoring**: Which address types to include in balance and channel funding. Legacy is excluded from channel funding per design.
+- **Monitoring**: Which address types to include in the balance.
 
 ## Settings
 
 Stored in `SettingsStore`:
 
 - `selectedAddressType`: Primary receive address type (`"legacy"`, `"nestedSegwit"`, `"nativeSegwit"`, `"taproot"`).
-- `addressTypesToMonitor`: List of address types to include in balance aggregation and channel funding.
+- `addressTypesToMonitor`: List of address types to include in balance aggregation.
 
-## Balance and Channel Funding
+## Balance
 
-- **Channel fundable balance**: Sum of spendable sats for selected + monitored types, excluding legacy. Used in FundingScreen for the "Transfer" button availability.
-- **Total onchain balance**: Aggregate across all monitored types (from ldk-node when available).
-- When per-type balance API is unavailable, channel fundable balance falls back to aggregate spendable.
+- **Total onchain balance**: what bitkit-core's wallet reports over all monitored types.
 
 ## Address Type Preference Screen
 
-- **Primary selection**: Radio list of address types. Change triggers node restart with rollback on failure.
-- **Monitoring toggles**: Enable/disable monitoring per type. Disabling requires balance to be zero; balance check must succeed.
-- **Loading**: 60s timeout with toast on timeout or failure.
+- **Primary selection**: Radio list of address types. Receive gives addresses of the new type from then on.
+- **Monitoring toggles**: Enable/disable monitoring per type. Disabling requires the wallet's history to be complete, a
+  balance of zero and no unconfirmed payment that uses coins of the type.
 
-## Restart and Recovery
+## Changes and failures
 
-- Changing address type or monitoring requires node restart.
-- **Rollback on failure**: Previous settings restored if restart fails.
-- **Mutual exclusion**: Only one address type change in progress at a time.
+- A change adds the type to the open wallet and then saves the setting; nothing restarts.
+- If the change or the save fails, the settings stay as they were. A type that stayed loaded costs sync time only, and
+  the next open loads what the settings name.
+- Only one address type change runs at a time.
 
 ## Testing Matrix
 
@@ -38,8 +37,6 @@ Stored in `SettingsStore`:
 | ------------- | ------ | ------------- | ------------- | --------------------------- |
 | Receive       | ✓      | ✓             | ✓             | ✓                           |
 | Send          | ✓      | ✓             | ✓             | ✓                           |
-| Channel open  | -      | ✓             | ✓             | ✓                           |
-| Channel close | -      | Native SegWit | Native SegWit | Taproot if selected at open |
 | CPFP/RBF      | ✓      | ✓             | ✓             | ✓                           |
 
 Manual verification recommended for each address type and combinations.

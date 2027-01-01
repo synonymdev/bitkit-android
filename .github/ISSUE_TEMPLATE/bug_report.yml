@@ -73,7 +73,6 @@ body:
         Any other context about the problem, e.g.:
         - New wallet / Restored from backup / Migrated from RN
         - Lightning or on-chain related
-        - Specific channel state
         - Environment (Mainnet / Regtest / Local)
     validations:
       required: false

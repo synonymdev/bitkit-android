@@ -18,12 +18,12 @@ import org.mockito.kotlin.whenever
 import to.bitkit.models.Toast
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
-import to.bitkit.utils.ServiceError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -146,7 +146,7 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `loadUtxos sets load error without another attempt or a toast`() = test {
-        val error = ServiceError.NodeNotSetup()
+        val error = OnchainWalletNotOpen()
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(error))
         val toasts = mutableListOf<Toast>()
         val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
@@ -166,7 +166,7 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
 
     @Test
     fun `loadUtxos does not retry fee calculation failure`() = test {
-        val error = ServiceError.NodeNotSetup()
+        val error = OnchainWalletNotOpen()
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(LARGE_UTXO)))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.failure(error))

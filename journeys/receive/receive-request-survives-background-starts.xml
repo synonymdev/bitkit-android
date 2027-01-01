@@ -7,8 +7,8 @@
     The saved request is read from the app's cache file, because opening Receive starts a new request and
     ends the tags of the old one. Do not open Receive between the steps.
 
-    Precondition: onboarded dev build (`to.bitkit.dev`, debuggable, for `run-as`) with Spark connected, no
-    Lightning channels, background payments off (Settings, Notifications), so that the app can be killed in
+    Precondition: onboarded dev build (`to.bitkit.dev`, debuggable, for `run-as`) with Spark
+    connected, background payments off (Settings, Notifications), so that the app can be killed in
     the background, and the APK that is installed at hand. Installing it again sends the app its update
     broadcast, which starts a process with no screen. Not run yet.
   </description>

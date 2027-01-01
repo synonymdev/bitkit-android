@@ -33,7 +33,6 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainTransferContext
 import to.bitkit.repositories.PaykitPaymentRequestId
-import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import java.io.File
 import java.io.FileOutputStream
@@ -64,7 +63,6 @@ class OnchainSendJournalTest : BaseUnitTest() {
     val tempFolder = TemporaryFolder()
 
     private val keychain = mock<Keychain>()
-    private val lightningService = mock<LightningService>()
     private val wallet = FakeCoreWallet()
     private var isOpen = true
     private val coreSend by lazy {
@@ -77,10 +75,10 @@ class OnchainSendJournalTest : BaseUnitTest() {
     }
 
     private fun setWalletIndex(index: Int) {
-        whenever(lightningService.currentWalletIndex).thenReturn(index)
+        whenever(keychain.currentWalletIndex()).thenReturn(index)
     }
 
-    private fun store() = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, Clock.System)
+    private fun store() = OnchainSendAttemptStore(testDispatcher, keychain, Clock.System)
 
     private class Journal(
         val store: OnchainSendAttemptStore,

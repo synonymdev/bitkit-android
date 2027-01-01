@@ -357,7 +357,7 @@ investigate, not a bug report on its own.
 - **Architecture**: MVVM with Hilt dependency injection
 - **Database**: Room
 - **Networking**: Ktor
-- **Bitcoin/Lightning**: LDK Node, bitkitcore library, Breez Spark SDK (the Spending balance; see `docs/spark.md`)
+- **Bitcoin/Lightning**: bitkitcore library (the Savings balance), Breez Spark SDK (the Spending balance; see `docs/spark.md`)
 - **State Management**: StateFlow, SharedFlow
 - **Navigation**: Compose Navigation with strongly typed routes
 - **Push Notifications**: Firebase
@@ -374,7 +374,7 @@ investigate, not a bug report on its own.
     - **theme/**: Material3 theme configuration
   - **viewmodels/**: Shared ViewModels for business logic
   - **repositories/**: Data access layer
-  - **services/**: Core services (Lightning, Currency, etc.)
+  - **services/**: Core services (Spark, Currency, etc.)
   - **data/**: Data layer: database, DTOs, and data stores
   - **di/**: Dependency Injection: Hilt modules
   - **models/**: Domain models
@@ -386,7 +386,7 @@ investigate, not a bug report on its own.
 
 1. **Single Activity Architecture**: MainActivity hosts all screens via Compose Navigation
 2. **Repository Pattern**: Repositories abstract data sources from ViewModels
-3. **Service Layer**: Core business logic in services (LightningService, WalletService)
+3. **Service Layer**: Core business logic in services (OnchainWalletService, SparkService)
 4. **Reactive State Management**: ViewModels expose UI state via StateFlow
 5. **Coroutine-based Async**: All async operations use Kotlin coroutines
 
@@ -426,7 +426,8 @@ suspend fun getData() = withContext(Dispatchers.IO) { }
 
 - **Main Activity**: `app/src/main/java/to/bitkit/ui/MainActivity.kt`
 - **Navigation**: `app/src/main/java/to/bitkit/ui/ContentView.kt`
-- **Lightning Service**: `app/src/main/java/to/bitkit/services/LightningService.kt`
+- **On-chain Wallet Service**: `app/src/main/java/to/bitkit/onchain/OnchainWalletService.kt`
+- **Lightning Repo**: `app/src/main/java/to/bitkit/repositories/LightningRepo.kt`
 - **Spark Service**: `app/src/main/java/to/bitkit/services/SparkService.kt`
 - **Spark Repo**: `app/src/main/java/to/bitkit/repositories/SparkRepo.kt`
 - **App ViewModel**: `app/src/main/java/to/bitkit/viewmodels/AppViewModel.kt`
@@ -560,7 +561,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS prefer `sealed interface` over `sealed class` when no shared state or constructor is needed
 - NEVER duplicate error logging in `.onFailure {}` if the called method already logs the same error internally
 - ALWAYS use `ImmutableList`/`ImmutableMap`/`ImmutableSet` instead of `List`/`Map`/`Set` for composable function parameters and UiState data class fields
-- ALWAYS annotate UiState data classes with `@Immutable`; use `@Stable` instead when any field holds a non-immutable type (e.g. `Throwable`, external library types from `bitkitcore`/`ldknode`/`vssclient`, or types containing plain `List`/`Map`/`Set`)
+- ALWAYS annotate UiState data classes with `@Immutable`; use `@Stable` instead when any field holds a non-immutable type (e.g. `Throwable`, external library types from `bitkitcore`/`vssclient`, or types containing plain `List`/`Map`/`Set`)
 - ALWAYS use `.toImmutableList()`, `.toImmutableMap()`, `.toImmutableSet()` when producing collections for UI state
 - ALWAYS use `persistentListOf()`, `persistentMapOf()`, `persistentSetOf()` for default values in UiState fields
 
@@ -582,7 +583,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - App files root: `files/` (relative, inside `run-as` context)
 - Key paths:
   - `files/logs/` — app log files (e.g. `bitkit_2026-02-09_21-04-16.log`)
-  - `files/bitcoin/wallet0/ldk/` — LDK node storage (graph cache, dumps)
+  - `files/bitcoin/wallet0/ldk/` — what ldk-node of 3.2.x left; a file there says that the wallet was updated, so only the wipe touches it
   - `files/bitcoin/wallet0/core/` — bitkit-core storage
   - `files/datastore/` — DataStore preferences and JSON stores
 - To read a file: `adb shell "run-as to.bitkit.dev cat files/logs/bitkit_YYYY-MM-DD_HH-MM-SS.log"`
@@ -600,11 +601,11 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 
 ### Architecture Guidelines
 
-- Use `LightningService` to wrap node's RUST APIs and manage the inner lifecycle of the node
-- Use `LightningRepo` to defining the business logic for the node operations, usually delegating to `LightningService`
-- Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic; `LightningRepo` decides per payment whether Spark or the node pays or receives (`docs/spark.md`)
+- Use `OnchainWalletService` to wrap bitkit-core's on-chain wallet and manage its lifecycle
+- Use `LightningRepo` to define the business logic of payments: on-chain goes to the on-chain wallet, Lightning to Spark
+- Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic (`docs/spark.md`)
 - Use `SparkExitRepo` to run the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`docs/spark-exit.md`)
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
-- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after the on-chain wallet opened, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

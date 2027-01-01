@@ -71,7 +71,6 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.env.Env
-import to.bitkit.ext.amountSats
 import to.bitkit.ext.create
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.rawId

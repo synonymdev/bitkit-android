@@ -77,7 +77,6 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `settings-hardware-wallets.xml` | Payments count row, Hardware Wallets screen list, rename sheet, Add button sheet/back dismiss, per-row delete confirm + re-pair |
 | `detail-overview.xml` | Detail screen overview, Transfer placeholder when funded, activity, Remove confirm + forget |
 | `transfer-to-spending.xml` | Happy-path transfer into Spark plus one scoped hardware Transfer activity |
-| `transfer-to-spending-node-warmup.xml` | Transfer started during app/node warm-up; verifies loading recovers into the sign screen |
 | `send-onchain.xml` | Normal Send flow funded by Trezor: source selection, guarded preparation, device signing, broadcast, success, and activity |
 | `send-from-wallet-detail.xml` | Send opened from the detail screen: address Continue without a sync wait, Amount on the cached estimate, AVAILABLE follows the exact maximum into the review, Back keeps the recipient; stops before paying |
 | `scan-onchain-amount-over-spendable.xml` | Scanned on-chain amount the Trezor balance covers but not after fees: Insufficient Savings toast instead of a locked Amount screen |

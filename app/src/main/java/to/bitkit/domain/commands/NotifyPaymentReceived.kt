@@ -1,7 +1,6 @@
 package to.bitkit.domain.commands
 
 import to.bitkit.models.NewTransactionSheetDetails
-import to.bitkit.models.NodeEvent
 import to.bitkit.models.NotificationDetails
 import to.bitkit.models.PaymentEvent
 
@@ -26,7 +25,7 @@ sealed interface NotifyPaymentReceived {
         ) : Command
 
         companion object {
-            fun from(event: NodeEvent, includeNotification: Boolean = false): Command? =
+            fun from(event: PaymentEvent, includeNotification: Boolean = false): Command? =
                 when (event) {
                     is PaymentEvent.Received -> Lightning(
                         event = event,

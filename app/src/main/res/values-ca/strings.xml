@@ -92,7 +92,6 @@
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__close_error">Transferència fallida</string>
     <string name="lightning__conn_button_export_logs">Exportar Registres</string>
-    <string name="lightning__connection_closed__title">Connexió tancada</string>
     <string name="lightning__error_logs">Exportació del registre ha fallat</string>
     <string name="lightning__error_logs_description">Bitkit no va poder exportar els registres.</string>
     <string name="lightning__export_logs">Exportar registres de Lightning</string>
@@ -1476,7 +1475,6 @@
     <string name="hardware__verify_address">Verificar al dispositiu</string>
     <string name="hardware__verify_address_error">Ha fallat la verificació de l\'adreça. Comprova l\'adreça al teu dispositiu i torna-ho a provar.</string>
     <string name="hardware__wallet_mismatch">Aquest dispositiu conté una cartera diferent de la que has vinculat. Connecta la cartera vinculada o afegeix aquesta com a nova cartera de maquinari.</string>
-    <string name="lightning__connection_closed__description">Els fons del teu saldo de despesa s\'han transferit als teus estalvis.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'import és massa baix per transferir-lo a estalvis.</string>
     <string name="lightning__savings_confirm__spark_fee">Tarifa de Spark</string>
     <string name="lightning__savings_spark_failed">El teu saldo amb tecnologia de Spark no s\'ha pogut moure als estalvis i es queda al teu saldo de despesa.</string>

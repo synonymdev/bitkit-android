@@ -4,7 +4,6 @@ import android.content.Context
 import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.OnchainWalletException
 import org.junit.Test
-import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
@@ -12,7 +11,6 @@ import to.bitkit.models.PaymentFailureReason
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.isUnsentWithoutServer
 import to.bitkit.services.SparkError
-import to.bitkit.utils.LdkError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -57,7 +55,7 @@ class PaymentFailureReasonExtTest {
         assertEquals(message, Exception("  ").toSendFailureMessage(context))
         assertEquals(
             message,
-            LdkError(NodeException.DuplicatePayment("Duplicate payment.")).toSendFailureMessage(context),
+            Exception("DuplicatePayment").toSendFailureMessage(context),
         )
     }
 
@@ -89,14 +87,14 @@ class PaymentFailureReasonExtTest {
     }
 
     @Test
-    fun `compact failure types use android ldk error classes`() {
+    fun `compact failure types join the words of a message`() {
         assertEquals(
             "DuplicatePayment",
-            LdkError(NodeException.DuplicatePayment("Duplicate payment.")).toCompactFailureType(),
+            Exception("Duplicate payment.").toCompactFailureType(),
         )
         assertEquals(
-            "InvalidCustomTlvs",
-            LdkError(NodeException.InvalidCustomTlvs("Invalid custom TLVs")).toCompactFailureType(),
+            "TheServerRefused",
+            Exception("The server refused (code 5)").toCompactFailureType(),
         )
     }
 

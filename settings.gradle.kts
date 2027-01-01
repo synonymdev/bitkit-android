@@ -39,14 +39,13 @@ dependencyResolutionManagement {
         // Opt in per library to test locally published builds; release coordinates otherwise
         // resolve from GitHub Packages, so native libraries match their published debug symbols.
         val localModules = mapOf(
-            "ldk-node" to "ldk-node-android",
             "vss" to "vss-client-android",
             "bitkit-core" to "bitkit-core-android",
             "paykit" to "paykit-android",
         )
         val selectedLocalLibraries = when (val value = providers.gradleProperty("useMavenLocal").orNull?.trim()) {
             null, "", "false" -> emptyList()
-            "true" -> listOf("ldk-node", "vss")
+            "true" -> listOf("vss")
             else -> value.split(",").map { it.trim() }.distinct()
         }
         require(selectedLocalLibraries.all { it in localModules }) {
@@ -73,14 +72,6 @@ dependencyResolutionManagement {
         }
         maven {
             url = uri("https://maven.pkg.github.com/synonymdev/vss-rust-client-ffi")
-            credentials {
-                val (user, pass) = getGithubCredentials()
-                username = user
-                password = pass
-            }
-        }
-        maven {
-            url = uri("https://maven.pkg.github.com/synonymdev/ldk-node")
             credentials {
                 val (user, pass) = getGithubCredentials()
                 username = user

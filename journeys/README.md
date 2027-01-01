@@ -127,8 +127,7 @@ journey PR, which is what made this file conflict on every merge.
 | Controlled USDT quotes, provider history, funded submission and recovery | an explicitly configured local USDT gateway/RPC/bundler fixture with owned test accounts and funds; absent from the standard journey environment. Report these steps as blocked unless that setup and transfer authorization are supplied — [USDT QA](../docs/usdt-qa.md) |
 | On-chain funds and blocks on regtest | `./lsp` deposit and mine against the staging LSP — [Backend preconditions](#backend-preconditions) |
 | Several separate on-chain UTXOs to choose between | three or more `./lsp` deposits, each mined, so manual coin selection has inputs to list — [Backend preconditions](#backend-preconditions) |
-| Lightning channels | Bitkit opens none, so a new wallet has no channel. Open one with an older build that still has Manual Setup (v3.2.1 or earlier), to the staging LSP node or to bitkit-docker's LND with an `E2E=true` build, then install the build under test over it — [Backend preconditions](#backend-preconditions) |
-| A private inbound Lightning channel, receipt and amountless invoice from local LND | The pinned local-regtest [Send2 fixture](amount-limits/README.md#spending-immediately-after-a-lightning-receipt) starts Bitcoin, Electrum and LND; the channel itself comes from an older build, as above. |
+| A Lightning node outside the wallet, to pay it and to be paid | Alice of bitkit-docker's local `./spark` stack, built and forwarded as [spark-regtest](../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says: `./spark pay <invoice> [sats]` pays the wallet, `./spark invoice <sats>` makes an invoice to pay. Bitkit has no Lightning channels of its own. |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker` over the Bridge transport, with the USB attach intent injected by `adb`; USB enumeration, permission grants, the OS picker and BLE are not simulated — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | An incoming Payment Request from a linked issuer | the fixture issuer, saved as a contact and linked as identities — [payment-requests](payment-requests/README.md) |
@@ -136,7 +135,6 @@ journey PR, which is what made this file conflict on every merge.
 | A Pubky identity and a two-wallet marketplace purchase | the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, with the app started by `just run docker`, which builds with `E2E=true` and forwards its ports over `adb reverse`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint — [lnurl](lnurl) |
 | Spark connected (App Status Spark row, spending through Spark) | a dev build, which connects Spark to its hosted regtest with no key, or, which the transfer needs, bitkit-docker's local `./spark` stack, built and forwarded as [spark-regtest](../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
-| The Lightning node held down while Spark connects | an onboarded dev build that has opened Receive once with the node running, so an address is cached; then force-stop the app and set `electrumServer` in `files/datastore/settings.json` to `tcp://127.0.0.1:1` through `adb shell run-as to.bitkit.dev`, so the next launch's node start fails while Spark connects to its hosted regtest. Restore the server the same way afterwards — [receive](receive/receive-spark-invoice-without-node.xml) |
 | A fingerprint to enrol, accept and reject | an emulator with a device PIN (`adb shell locksettings set-pin <pin>`) and the enrolment screen (`adb shell am start -a android.settings.FINGERPRINT_ENROLL`); enrolment asks for that PIN and needs `adb emu finger touch 1` repeated until it reports the fingerprint added. Afterwards `adb emu finger touch 1` is the enrolled finger and `adb emu finger touch 2` a wrong one — [security](security) |
 | Deep links, addresses and invoices handed to the app | `adb shell am start -a android.intent.action.VIEW -d "<uri>"`; `bitkit://` screen and sheet routes sit behind the dev-mode gate — [Running a journey](#running-a-journey), [deeplinks](deeplinks) |
 | A watch to run the Wear OS app on | a Wear OS watch emulator (`Wear_Large_Round_API37`, `Wear_Small_Round_API34`), or a physical watch over Wi-Fi debugging — [wear](wear/README.md) |
@@ -174,12 +172,11 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `payment-requests/paid-request-receipt.xml` | same file, journey name and actions; both platforms show the receipt line (`PaykitReceiptStatus`, `PaykitReceiptRetry`) on the received sheet and the activity row. |
 | `payment-requests/minimum-onchain-amount.xml` | shared — minimum amount feedback, preparation cleanup, and manual retry use the same journey and `PaymentRequestAmountTooLowToast` identifier on both platforms. |
 | No matching intermediate return route | `amount-limits/custom-fee-wallet-switch.xml` is iOS-only: Custom returns through the fee picker before confirmation. Android's `setTransactionSpeed` returns directly to confirmation. |
-| `amount-limits/send-spending-after-receive.xml` | Android-only regression for stale outbound channel capacity immediately after a receipt. The shared Send2 E2E case already checks over-limit rejection on iOS. |
 | `restore-wallet/paste-seed-fragment.xml` | not ported — the iOS Restore screen still has the 12/24-only paste guard, so the behaviour does not exist there yet |
 | `send/own-invoice-guard.xml` | not ported — iOS has no own-invoice guard |
 | `send/recovery-pin-system-back.xml` | not ported — iOS has no system Back button, and `SendPinScreen` already answers cancel in `onDisappear` |
 | `send/retry-original-dialog-style.xml` | not ported — iOS shows the two Retry original payment steps as native alerts |
-| `send/onchain-connecting-view.xml` | ported with another route — iOS holds the node down with a launch argument, since returning from the background leaves it running there. On both, a payment from Savings must not show the connecting view |
+| `send/onchain-connecting-view.xml` | ported with another route — iOS keeps the Electrum server away with a launch argument, since returning from the background leaves the wallet open there. On both, a payment from Savings must not show the connecting view |
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
 | `settings/electrum-server-error-toasts.xml` | not ported — iOS still shows one generic message for every manual Electrum connect failure |
 | `onchain-receive/*` | same files and journey names; both platforms take received payments from the on-chain wallet of bitkit-core. |
@@ -254,7 +251,7 @@ complement `payment-requests/fixed-quoted-confirmation.xml`. iOS keeps confirmat
 exact amount, quote and validity window are unchanged and still valid; changed or expired terms
 return to Amount. Verify the selected method and exact payable amount on both platforms, and close
 without signing. The optional Savings/Spending confirmation check requires existing Bitcoin
-regtest funds and a usable Lightning channel.
+regtest funds in Savings and Spending.
 
 ### USDT full-balance errors
 

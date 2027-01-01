@@ -44,7 +44,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -88,7 +87,6 @@ import to.bitkit.ui.screens.wallets.send.HwSendRequest
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import java.io.FileOutputStream
@@ -594,7 +592,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
         whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
         whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-        val attempts = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val attempts = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val repo = paymentProofRepo()
         repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
         var admitted = attempts.admit(
@@ -624,7 +622,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             false
         )
         assertFalse(attempts.releaseInterruptedShopPreparation { error("live prepared receipt must not be cleared") })
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         whenever(lightningRepo.currentOnchainSendAttempt()).doSuspendableAnswer { reopened.current() }
         whenever(lightningRepo.releaseInterruptedShopPreparation(any())).doSuspendableAnswer {
             reopened.releaseInterruptedShopPreparation(it.getArgument(0))
@@ -1380,9 +1378,6 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `uncertain lightning submission preserves proof until settlement`() = test {
         val errors = listOf(
-            NodeException.PersistenceFailed("io"),
-            LdkError(NodeException.PersistenceFailed("io")),
-            NodeException.DuplicatePayment("pending"),
             AppError("payment outcome unknown"),
             SdkException.Generic("spark send timed out"),
         )
@@ -1427,13 +1422,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `definite lightning submission failure clears proof`() = test {
         val errors = listOf(
-            ServiceError.NodeNotSetup(),
-            ServiceError.NodeNotStarted(),
             to.bitkit.utils.AppError(ServiceError.PaymentDeadlineExpired()),
-            NodeException.NotRunning("stopped"),
-            NodeException.InvalidInvoice("invalid"),
-            NodeException.InvalidAmount("invalid"),
-            LdkError(NodeException.PaymentSendingFailed("no route")),
             SparkError.SendRefused("Spark fee over the limit"),
             to.bitkit.utils.AppError(SparkError.SendRefused("Spark could not prepare the payment")),
             ServiceError.PaymentStoppedAtSubmission(),

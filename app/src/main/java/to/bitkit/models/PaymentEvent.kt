@@ -4,12 +4,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.utils.jsonLogOf
 
-/** An event [to.bitkit.repositories.LightningRepo] reports to the app, in the order it happened. */
-sealed interface NodeEvent
-
-/** The outcome of a Lightning payment, whichever rail it went over. */
+/** The outcome of a Lightning payment, reported by [to.bitkit.repositories.LightningRepo]. */
 @Serializable
-sealed interface PaymentEvent : NodeEvent {
+sealed interface PaymentEvent {
     @Serializable
     @SerialName("PaymentReceived")
     data class Received(
@@ -50,6 +47,4 @@ enum class PaymentFailureReason {
     BLINDED_PATH_CREATION_FAILED,
 }
 
-fun NodeEvent.toLogText(): String = when (this) {
-    is PaymentEvent -> jsonLogOf<PaymentEvent>(this)
-}
+fun PaymentEvent.toLogText(): String = jsonLogOf<PaymentEvent>(this)

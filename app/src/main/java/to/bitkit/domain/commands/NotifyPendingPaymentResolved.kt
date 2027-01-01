@@ -1,6 +1,5 @@
 package to.bitkit.domain.commands
 
-import to.bitkit.models.NodeEvent
 import to.bitkit.models.NotificationDetails
 import to.bitkit.models.PaymentEvent
 
@@ -13,7 +12,7 @@ sealed interface NotifyPendingPaymentResolved {
         data class Failure(override val paymentHash: String) : Command
 
         companion object {
-            fun from(event: NodeEvent): Command? = when (event) {
+            fun from(event: PaymentEvent): Command? = when (event) {
                 is PaymentEvent.Successful -> Success(event.paymentHash)
                 is PaymentEvent.Failed -> event.paymentHash?.let { Failure(it) }
                 else -> null

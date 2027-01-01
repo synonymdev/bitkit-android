@@ -103,8 +103,6 @@
     <string name="lightning__balance">Баланс</string>
     <string name="lightning__close_error">Перевод Не Удался</string>
     <string name="lightning__conn_button_export_logs">Экспортировать Логи</string>
-    <string name="lightning__connection_closed__description">Средства на вашем балансе расходов были переведены в ваши сбережения.</string>
-    <string name="lightning__connection_closed__title">Соединение Закрыто</string>
     <string name="lightning__error_logs">Ошибка Экспорта Логов</string>
     <string name="lightning__error_logs_description">Bitkit не удалось экспортировать логи.</string>
     <string name="lightning__export_logs">Экспортировать Логи Lightning</string>

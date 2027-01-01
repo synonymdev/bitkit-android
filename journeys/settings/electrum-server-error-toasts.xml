@@ -2,7 +2,7 @@
   <description>
     Verifies that a rejected custom Electrum server shows a warning toast whose description names the
     cause: a wrong-network server and a TLS handshake against a plain TCP port get their own messages,
-    and an unreachable host keeps the generic one. The server is probed before the node stops, so a
+    and an unreachable host keeps the generic one. The server is probed before the wallet changes to it, so a
     rejected server is never persisted and the wallet stays on its current server.
 
     Precondition: onboarded dev wallet on the default staging regtest server (Settings shows Electrum

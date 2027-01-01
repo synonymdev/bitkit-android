@@ -98,7 +98,6 @@ import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.usecases.WipeIncomplete
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.AppError
-import to.bitkit.utils.ServiceError
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.UUID
@@ -173,7 +172,7 @@ class WalletRepoTest : BaseUnitTest() {
         onchainReadiness.update { it.copy(isScanRunning = true) }
         whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
         whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(MutableSharedFlow())
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
         whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), anyOrNull(), any()))
             .thenReturn(Result.success(SATS))
@@ -1362,8 +1361,8 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.setOnchainAddress(any(), any())).doSuspendableAnswer { invocation ->
             cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
         }
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         val validationStarted = CompletableDeferred<Unit>()
         val finishValidation = CompletableDeferred<Unit>()
@@ -1501,8 +1500,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `buffered unrelated event cannot delay hiding a matched settled invoice`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>(extraBufferCapacity = 64)
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
@@ -1513,9 +1512,9 @@ class WalletRepoTest : BaseUnitTest() {
             false
         }
         val maintenance = launch { sut.refreshReusableReceiveAddress() }
-        events.emit(NodeEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)))
+        events.emit(PaymentEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)))
         events.emit(
-            NodeEventUpdate(
+            PaymentEventUpdate(
                 PaymentEvent.Received("received", "hash", 1000uL),
                 settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
             ),
@@ -1619,8 +1618,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `a settled invoice whose refresh fails leaves none and reports an error`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(sparkRepo.canReceive()).thenReturn(true)
         sut = createSut()
@@ -1634,7 +1633,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals("", sut.walletState.value.bolt11)
     }
 
-    private fun settledUpdate(bolt11: String) = NodeEventUpdate(
+    private fun settledUpdate(bolt11: String) = PaymentEventUpdate(
         event = PaymentEvent.Received("payment", "hash", 1000uL),
         settledReceiveInvoice = SettledReceiveInvoice(bolt11),
     )
@@ -1679,14 +1678,14 @@ class WalletRepoTest : BaseUnitTest() {
     fun `irrelevant payment events queued behind address maintenance keep invoice available`() = test {
         val received = PaymentEvent.Received("payment", "hash", 1000uL)
         val updates = listOf(
-            NodeEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)),
-            NodeEventUpdate(received),
-            NodeEventUpdate(received, settledReceiveInvoice = SettledReceiveInvoice(INVOICE_REPLACEMENT)),
+            PaymentEventUpdate(PaymentEvent.Successful("payment", "hash", "preimage", 10uL)),
+            PaymentEventUpdate(received),
+            PaymentEventUpdate(received, settledReceiveInvoice = SettledReceiveInvoice(INVOICE_REPLACEMENT)),
         )
         val pendingStates = mutableListOf<Boolean>()
         for (update in updates) {
-            val events = MutableSharedFlow<NodeEventUpdate>()
-            whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+            val events = MutableSharedFlow<PaymentEventUpdate>()
+            whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
             whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
             sut = createSut()
             sut.setOnchainAddress(ADDRESS)
@@ -1715,8 +1714,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `matched lightning settlement queued behind address maintenance stays pending`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(sparkRepo.canReceive()).thenReturn(true)
         sut = createSut()
@@ -1732,7 +1731,7 @@ class WalletRepoTest : BaseUnitTest() {
         val maintenance = launch { sut.refreshReusableReceiveAddress() }
         val settlement = launch {
             events.emit(
-                NodeEventUpdate(
+                PaymentEventUpdate(
                     PaymentEvent.Received("payment", "hash", 1000uL),
                     settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
                 ),
@@ -1754,8 +1753,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `onchain settlement address rotation keeps the spending invoice available`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
@@ -2241,8 +2240,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `a failed refresh does not end the receive event collector`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
@@ -2259,8 +2258,8 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `a failed cache write does not end the receive event collector`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val events = MutableSharedFlow<PaymentEventUpdate>()
+        whenever(lightningRepo.paymentEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
@@ -3790,7 +3789,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `getAddresses should derive addresses from mnemonic when ldk address infos are unavailable`() = test {
         whenever { lightningRepo.addressInfosForType(any(), any(), any(), any()) }
-            .thenReturn(Result.failure(ServiceError.NodeNotStarted()))
+            .thenReturn(Result.failure(OnchainWalletNotOpen()))
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
         whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(null)
         whenever(

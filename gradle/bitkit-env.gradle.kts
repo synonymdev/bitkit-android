@@ -98,7 +98,6 @@ extra["bitkitEnvFlag"] = { key: String, default: Boolean -> envFlag(key, default
 // BuildConfig fields by name, each a Java type and a Java literal, for the variant of [flavorName].
 fun sparkBuildConfig(flavorName: String?): Map<String, Pair<String, Provider<String>>> = mapOf(
     "BREEZ_API_KEY" to ("String" to breezApiKey().javaString()),
-    "ESPLORA_URL" to ("String" to localProp("ESPLORA_URL").orElse("").javaString()),
     "E2E" to ("boolean" to e2eEnv),
     "E2E_BACKEND" to ("String" to e2eBackendEnv.javaString()),
     "SPARK_LOCAL_CONFIG_B64" to ("String" to sparkLocalConfigEnv.javaString()),

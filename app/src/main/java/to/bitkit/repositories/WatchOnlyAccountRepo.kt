@@ -5,11 +5,13 @@ import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -27,7 +29,6 @@ import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.redacted
 import to.bitkit.onchain.trackedWatchOnlyAccounts
-import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.utils.AppError
@@ -60,7 +61,7 @@ class WatchOnlyAccountAuthorizationStartError(
 class WatchOnlyAccountRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val store: WatchOnlyAccountStore,
-    private val lightningService: LightningService,
+    private val keychain: Keychain,
     private val lifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
     private val xpubSerializer: WatchOnlyAccountXpubSerializer,
     private val xpubDeriver: WatchOnlyAccountXpubDeriver,
@@ -69,8 +70,8 @@ class WatchOnlyAccountRepo @Inject constructor(
 ) {
     val accounts: Flow<List<WatchOnlyAccountRecord>> = store.data.map { it.accounts }
     val currentWalletAccounts: Flow<List<WatchOnlyAccountRecord>> = accounts.map { accounts ->
-        accounts.filter { it.walletIndex == lightningService.currentWalletIndex }
-    }
+        accounts.filter { it.walletIndex == keychain.currentWalletIndex() }
+    }.flowOn(bgDispatcher)
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
     /**
@@ -84,7 +85,7 @@ class WatchOnlyAccountRepo @Inject constructor(
     ): PreparedWatchOnlyAccountClaim =
         withContext(bgDispatcher) {
             lifecycleCoordinator.withLock {
-                val walletIndex = lightningService.currentWalletIndex
+                val walletIndex = keychain.currentWalletIndex()
                 val fingerprint = requestFingerprint(authUrl)
                 val current = store.load()
                 val incomplete = current.incompleteSetup(walletIndex, fingerprint)
@@ -230,12 +231,12 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
 
     /** Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet. */
-    suspend fun trackReusedAccount(id: String) = withContext(NonCancellable) {
+    suspend fun trackReusedAccount(id: String) = withContext(bgDispatcher + NonCancellable) {
         lifecycleCoordinator.withLock {
             val current = store.load()
             val account = current.firstOrNull {
                 it.id == id &&
-                    it.walletIndex == lightningService.currentWalletIndex &&
+                    it.walletIndex == keychain.currentWalletIndex() &&
                     it.setupState == WatchOnlyAccountSetupState.Active
             } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
             // The store can say tracked while the node lost the account, so the node is always asked to track it.
@@ -363,7 +364,7 @@ class WatchOnlyAccountRepo @Inject constructor(
 
     /** Whether this request already has an account whose setup has not finished; approving it resumes that account. */
     suspend fun hasIncompleteSetup(authUrl: String): Boolean = withContext(bgDispatcher) {
-        store.load().incompleteSetup(lightningService.currentWalletIndex, requestFingerprint(authUrl)) != null
+        store.load().incompleteSetup(keychain.currentWalletIndex(), requestFingerprint(authUrl)) != null
     }
 
     private fun List<WatchOnlyAccountRecord>.incompleteSetup(walletIndex: Int, fingerprint: String) = firstOrNull {

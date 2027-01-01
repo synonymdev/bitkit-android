@@ -35,8 +35,6 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PaymentId
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -98,7 +96,6 @@ import to.bitkit.services.BlocktankService
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.services.ElectrumProbeService
-import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
@@ -107,7 +104,6 @@ import to.bitkit.test.idleOnchainStarter
 import to.bitkit.test.idleSparkRepo
 import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
@@ -128,7 +124,6 @@ class LightningRepoTest : BaseUnitTest() {
 
     private lateinit var sut: LightningRepo
 
-    private val lightningService = mock<LightningService>()
     private val sendPreparer = mock<SendPreparer>()
     private val onchainBackend = mock<OnchainBackend>()
     private val onchainReader = mock<OnchainReader>()
@@ -161,7 +156,6 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(blocktank.info(any())).thenReturn(null)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
-            lightningService = lightningService,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = onchainReadiness,
@@ -202,7 +196,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `a fee that can't be priced falls back to a placeholder only when allowed`() = test {
         val rates = FeeRates(fast = 7u, mid = 4u, slow = 1u)
         whenever(onchainBackend.totalFee(any(), any(), any(), anyOrNull()))
-            .doSuspendableAnswer { throw NodeException.InsufficientFunds("insufficient funds") }
+            .doSuspendableAnswer { throw OnchainWalletException.InsufficientFunds() }
 
         val placeholder = sut.calculateTotalFee(20_000uL, "bcrt1qfunding", TransactionSpeed.Fast, feeRates = rates)
         val strict = sut.calculateTotalFee(
@@ -435,7 +429,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(cacheStore.invalidateReceiveLightningInvoice(bolt11)).thenReturn(true)
         runCurrent()
         val event = PaymentEvent.Received("payment-id", "010203", 1_000uL)
-        val publishedUpdate = async { sut.nodeEventUpdates.first() }
+        val publishedUpdate = async { sut.paymentEventUpdates.first() }
 
         sparkEvent(event)
 
@@ -458,7 +452,7 @@ class LightningRepoTest : BaseUnitTest() {
         runCurrent()
         val event = PaymentEvent.Received("payment-id", "different-payment-hash", 1_000uL)
 
-        val publishedUpdate = async { sut.nodeEventUpdates.first() }
+        val publishedUpdate = async { sut.paymentEventUpdates.first() }
 
         sparkEvent(event)
 
@@ -495,7 +489,7 @@ class LightningRepoTest : BaseUnitTest() {
         )
         runCurrent()
         val event = PaymentEvent.Received("payment-id", "010203", 1_000uL)
-        val publishedUpdate = async { sut.nodeEventUpdates.first() }
+        val publishedUpdate = async { sut.paymentEventUpdates.first() }
 
         sparkEvent(event)
 
@@ -609,7 +603,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         var sends = 0
         var isOverlapped = false
-        var overlapping: Result<PaymentId>? = null
+        var overlapping: Result<String>? = null
         // A second send of the same invoice passes its checks while the first is being sent.
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
@@ -1363,7 +1357,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `preparation errors release an admitted send without dispatch`() = test {
         val attempt = pendingSendAttempt()
         val repo = prepareGuardedSend(attempt)
-        var sendError: Throwable = NodeException.InvalidAddress("invalid address")
+        var sendError: Throwable = OnchainWalletException.InvalidAddress()
         whenever(
             sendPreparer.prepare(
                 any(),
@@ -1379,7 +1373,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(repo.sendOnChain("address", 1_000uL).exceptionOrNull() is OnchainSendNotDispatchedError)
         verify(onchainSendAttemptStore).releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
 
-        sendError = LdkError(NodeException.PersistenceFailed("workflow storage failure"))
+        sendError = AppError(OnchainWalletException.Persistence("workflow storage failure"))
         assertTrue(repo.sendOnChain("address", 1_000uL).exceptionOrNull() is OnchainSendNotDispatchedError)
         verify(onchainSendAttemptStore, times(2)).releaseBeforeDispatch(any(), any())
     }
@@ -1460,7 +1454,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
             .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted, txid = txid))
         val result = repo.sendOnChain("address", 1_000uL, onBroadcast = {
-            throw NodeException.PersistenceFailed("callback storage failure")
+            throw OnchainWalletException.Persistence("callback storage failure")
         })
         assertEquals(accepted, result.getOrThrow())
         verify(onchainSendAttemptStore, never()).releaseBeforeDispatch(any(), any())
@@ -1518,10 +1512,9 @@ class LightningRepoTest : BaseUnitTest() {
             saved = null
             Unit
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
-            lightningService = lightningService,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = readyOnchainReadiness(),
@@ -1543,7 +1536,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         val prepared = PreparedOnchainSend(
             OnchainPreparedReceipt(txid, listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", 1_000uL),
-        ) { throw to.bitkit.utils.ServiceError.NodeNotSetup() }
+        ) { throw OnchainWalletNotOpen() }
         whenever(sendPreparer.prepare(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
             .thenReturn(prepared)
         val repo = spy(sut).also { doReturn(Result.success(1uL)).whenever(it).getFeeRateForSpeed(any(), anyOrNull()) }
@@ -1626,7 +1619,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, Clock.System)
         val repo = spy(repoWithJournal(store))
             .also { doReturn(Result.success(1uL)).whenever(it).getFeeRateForSpeed(any(), anyOrNull()) }
 
@@ -1654,7 +1647,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<OnchainSendBlockedError>(repo.sendOnChain("address", 1_000uL).exceptionOrNull(), "$moment")
 
         // The app was killed meanwhile: only the journal is left
-        val restarted = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, Clock.System)
+        val restarted = OnchainSendAttemptStore(testDispatcher, keychain, Clock.System)
         val restartedRepo = repoWithJournal(restarted)
         assertTrue(assertNotNull(restarted.current(), "$moment").blocksNextSend, "$moment")
         isClosed = false
@@ -1669,7 +1662,6 @@ class LightningRepoTest : BaseUnitTest() {
 
     private fun repoWithJournal(store: OnchainSendAttemptStore) = LightningRepo(
         bgDispatcher = testDispatcher,
-        lightningService = lightningService,
         onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
         onchainReader = onchainReader,
         onchainReadiness = readyOnchainReadiness(),
@@ -2113,10 +2105,9 @@ class LightningRepoTest : BaseUnitTest() {
             saved = null
             Unit
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
-            lightningService = lightningService,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = readyOnchainReadiness(),
@@ -2513,9 +2504,9 @@ class LightningRepoTest : BaseUnitTest() {
             if (writes == 4) error("transient accepted write failure")
             saved = it.getArgument(1)
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         sut = LightningRepo(
-            bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            bgDispatcher = testDispatcher, settingsStore = settingsStore,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = readyOnchainReadiness(),
@@ -2559,7 +2550,6 @@ class LightningRepoTest : BaseUnitTest() {
         val reopened = OnchainSendAttemptStore(
             testDispatcher,
             keychain,
-            lightningService,
             kotlin.time.Clock.System
         ).current()
         assertEquals(txid, reopened?.txid)
@@ -2588,9 +2578,9 @@ class LightningRepoTest : BaseUnitTest() {
             if (writes >= 4) error("transient accepted write failure")
             saved = it.getArgument(1)
         }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         sut = LightningRepo(
-            bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            bgDispatcher = testDispatcher, settingsStore = settingsStore,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = readyOnchainReadiness(),
@@ -2634,7 +2624,6 @@ class LightningRepoTest : BaseUnitTest() {
         val reopened = OnchainSendAttemptStore(
             testDispatcher,
             keychain,
-            lightningService,
             kotlin.time.Clock.System
         ).current()
         assertEquals(txid, reopened?.txid)
@@ -2663,7 +2652,7 @@ class LightningRepoTest : BaseUnitTest() {
             if (writes >= 4) error("transient accepted write failure")
             saved = it.getArgument(1)
         }
-        val durableStore = OnchainSendAttemptStore(testDispatcher, keychain, lightningService, kotlin.time.Clock.System)
+        val durableStore = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         val store = spy(durableStore)
         doSuspendableAnswer {
             durableStore.broadcastPreparedCandidate(
@@ -2676,7 +2665,7 @@ class LightningRepoTest : BaseUnitTest() {
             error("broadcast result unavailable")
         }.whenever(store).broadcastPreparedCandidate(any(), any(), any(), any())
         sut = LightningRepo(
-            bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
+            bgDispatcher = testDispatcher, settingsStore = settingsStore,
             onchainBackend = PreparingBackend(onchainBackend, sendPreparer),
             onchainReader = onchainReader,
             onchainReadiness = readyOnchainReadiness(),
@@ -2720,7 +2709,6 @@ class LightningRepoTest : BaseUnitTest() {
         val reopened = OnchainSendAttemptStore(
             testDispatcher,
             keychain,
-            lightningService,
             kotlin.time.Clock.System
         ).current()
         assertEquals(txid, reopened?.txid)

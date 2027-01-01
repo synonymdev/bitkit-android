@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -47,7 +46,6 @@ import to.bitkit.onchain.redacted
 import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
-import to.bitkit.utils.asNodeException
 import to.bitkit.utils.isStoppedAtSubmission
 import to.bitkit.wearlink.LinkGuards
 import java.io.IOException
@@ -610,13 +608,11 @@ class QuickPayRepo @Inject constructor(
         error: Throwable,
     ) {
         val invoiceHash = op.invoiceHash
-        when (val kind = classifyDispatchError(error)) {
+        when (classifyDispatchError(error)) {
             QuickPayDispatchClass.PRE_DISPATCH_REJECTION -> {
                 mutex.withLock { settleRefusalLocked(op, error) }
             }
-            QuickPayDispatchClass.DUPLICATE_PAYMENT,
-            QuickPayDispatchClass.AMBIGUOUS,
-            -> {
+            QuickPayDispatchClass.AMBIGUOUS -> {
                 val rows = loadPaymentRows()
                 val isEarlierSendTracked = mutex.withLock {
                     if (isSupersededLocked(op)) return@withLock false
@@ -625,7 +621,6 @@ class QuickPayRepo @Inject constructor(
                         paymentRequest = paymentRequest,
                         error = error,
                         rows = rows,
-                        duplicate = kind == QuickPayDispatchClass.DUPLICATE_PAYMENT,
                     )
                 }
                 if (isEarlierSendTracked) resolveSettledEarlierSend(invoiceHash)
@@ -684,10 +679,9 @@ class QuickPayRepo @Inject constructor(
         paymentRequest: String,
         error: Throwable,
         rows: List<QuickPayReconcileRow>?,
-        duplicate: Boolean,
     ): Boolean {
         val op = opsByKey[invoiceHash]
-        if (!duplicate && op != null && !op.dispatched) {
+        if (op != null && !op.dispatched) {
             spend.release(invoiceHash)
             removeOpLocked(op)
             if (error !is PaymentPendingException) {
@@ -705,7 +699,7 @@ class QuickPayRepo @Inject constructor(
         }
         val record = spend.matching(invoiceHash)
         val applied = if (record != null && rows != null) {
-            applyAmbiguousLookupLocked(record, rows, duplicate)
+            applyAmbiguousLookupLocked(record, rows)
         } else {
             AmbiguousApply.UNCHANGED
         }
@@ -718,7 +712,6 @@ class QuickPayRepo @Inject constructor(
         if (op == null) return false
         when (applied) {
             AmbiguousApply.SUCCEEDED -> emitSuccessLocked(op, feePaidMsat = null)
-            AmbiguousApply.ALREADY_PAID -> emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
             AmbiguousApply.FAILED,
             AmbiguousApply.UNCHANGED,
             -> emitErrorLocked(op, error, paymentRequest)
@@ -781,7 +774,7 @@ class QuickPayRepo @Inject constructor(
         val record = ledger.records[index]
         if (unsentRefunds[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
         val op = opsByKey[record.invoicePaymentHash] ?: record.paymentId?.let { opsByKey[it] }
-        if (!success && isFailureContradictedByLdk(record, rows)) {
+        if (!success && isFailureContradictedByRows(record, rows)) {
             return QuickPayCompletionOutcome.None
         }
         if (!success && !isAttributedFailure(record, op, paymentId, paymentHash)) {
@@ -826,12 +819,12 @@ class QuickPayRepo @Inject constructor(
         )
     }
 
-    private fun isFailureContradictedByLdk(
+    private fun isFailureContradictedByRows(
         record: QuickPayLedgerRecord,
         rows: List<QuickPayReconcileRow>?,
     ): Boolean {
-        // ldk-node keys outbound bolt11 payments by invoice hash, so a delayed failure event from an
-        // older same-hash attempt is indistinguishable by payload. Trust the current LDK row instead:
+        // Sends are known by their invoice hash, so a delayed failure event from an
+        // older same-hash attempt is indistinguishable by payload. Trust the current row instead:
         // if it is pending or succeeded, this failure signal is stale and must not settle the record.
         val match = rows?.let { pickLedgerMatch(record, it) } ?: return false
         return match.status != QuickPayReconcileRow.Status.FAILED
@@ -862,22 +855,13 @@ class QuickPayRepo @Inject constructor(
     private suspend fun applyAmbiguousLookupLocked(
         record: QuickPayLedgerRecord,
         rows: List<QuickPayReconcileRow>,
-        duplicate: Boolean,
     ): AmbiguousApply {
         val match = pickLedgerMatch(record, rows) ?: return AmbiguousApply.UNCHANGED
         return when (match.status) {
             QuickPayReconcileRow.Status.PENDING -> AmbiguousApply.UNCHANGED
             QuickPayReconcileRow.Status.SUCCEEDED -> {
-                val isFreshDuplicate = duplicate &&
-                    record.phase == QuickPayRecordPhase.SUBMITTING &&
-                    record.paymentId == null
-                if (isFreshDuplicate) {
-                    spend.release(record.invoicePaymentHash)
-                    AmbiguousApply.ALREADY_PAID
-                } else {
-                    spend.drop(record.invoicePaymentHash)
-                    AmbiguousApply.SUCCEEDED
-                }
+                spend.drop(record.invoicePaymentHash)
+                AmbiguousApply.SUCCEEDED
             }
             QuickPayReconcileRow.Status.FAILED -> {
                 val attributed = isAttributedFailure(
@@ -889,9 +873,7 @@ class QuickPayRepo @Inject constructor(
                 if (!attributed) {
                     return AmbiguousApply.UNCHANGED
                 }
-                // ldk-node inserts the row as FAILED and returns PaymentSendingFailed without
-                // enqueueing a public PaymentFailed event, so release right away: no follow-up
-                // event will ever settle this record.
+                // The row is the last word on this payment: an event for it may never come, so release right away.
                 spend.release(record.invoicePaymentHash)
                 AmbiguousApply.FAILED
             }
@@ -1088,7 +1070,7 @@ class QuickPayRepo @Inject constructor(
 
     private enum class PreparePayResult { LIVE, RECOVERED, FRESH, REJECTED }
 
-    private enum class AmbiguousApply { UNCHANGED, SUCCEEDED, ALREADY_PAID, FAILED }
+    private enum class AmbiguousApply { UNCHANGED, SUCCEEDED, FAILED }
 
     private sealed interface SettingsCommand {
         data class Request(val change: QuickPayChange, val result: CompletableDeferred<Result<Unit>>) : SettingsCommand
@@ -1213,26 +1195,16 @@ internal data class SpendSnapshot(
     val ledger: QuickPayLedger?,
 )
 
-internal fun classifyDispatchError(error: Throwable): QuickPayDispatchClass {
-    // Spark refuses only before anything leaves the wallet, as PaykitPaymentProofRepo reads it.
-    if (generateSequence(error) { it.cause }.any { it is SparkError.SendRefused }) {
-        return QuickPayDispatchClass.PRE_DISPATCH_REJECTION
-    }
-    return when (error.asNodeException()) {
-        is NodeException.InvalidInvoice,
-        is NodeException.InvalidAmount,
-        is NodeException.InvalidPaymentHash,
-        is NodeException.InvalidPaymentId,
-        is NodeException.InvalidNetwork,
-        -> QuickPayDispatchClass.PRE_DISPATCH_REJECTION
-        is NodeException.DuplicatePayment -> QuickPayDispatchClass.DUPLICATE_PAYMENT
-        else -> QuickPayDispatchClass.AMBIGUOUS
-    }
+/** Spark refuses only before anything leaves the wallet, as [PaykitPaymentProofRepo] reads it. */
+internal fun classifyDispatchError(error: Throwable): QuickPayDispatchClass = when {
+    generateSequence(error) { it.cause }.any { it is SparkError.SendRefused } ->
+        QuickPayDispatchClass.PRE_DISPATCH_REJECTION
+
+    else -> QuickPayDispatchClass.AMBIGUOUS
 }
 
 enum class QuickPayDispatchClass {
     PRE_DISPATCH_REJECTION,
-    DUPLICATE_PAYMENT,
     AMBIGUOUS,
 }
 

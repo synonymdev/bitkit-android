@@ -13,8 +13,8 @@
     not know Spark's chain, so the deposit's page keeps waiting for the transaction; the journey checks only
     that the explorer opens at the deposit's txid.
 
-    Precondition: dev build on regtest with Spark connected on its regtest (journeys/README.md capabilities),
-    no Lightning channel, and a claimed Spark deposit: send from Lightspark's regtest faucet (https://app.lightspark.com/regtest-faucet)
+    Precondition: dev build on regtest with Spark connected on its regtest (journeys/README.md capabilities)
+    and a claimed Spark deposit: send from Lightspark's regtest faucet (https://app.lightspark.com/regtest-faucet)
     to the deposit address the Spark connection screen shows (testTag "SparkDepositAddress") and wait for 3
     confirmations. Start on the wallet home screen.
   </description>

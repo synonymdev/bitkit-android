@@ -43,7 +43,7 @@ class DevToolsProvider : ContentProvider() {
             // Needs no wallet, so it does not wait behind wallet work.
             if (method == OverrideNfc.METHOD) return@runCatching OverrideNfc.execute(arg)
             val command = requireNotNull(DevCommand.parse(method, arg)) { "Unknown command: '$method'" }
-            ServiceQueue.LDK.blocking { command.execute(deps) }
+            ServiceQueue.CORE.blocking { command.execute(deps) }
         }.getOrElse {
             Logger.error("Failed to execute command '$method'", it, context = TAG)
             DevResult.Error(it.message)

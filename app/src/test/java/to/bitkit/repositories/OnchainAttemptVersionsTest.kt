@@ -28,7 +28,7 @@ class OnchainAttemptVersionsTest : BaseUnitTest() {
     private val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
     private val keychain = mock<Keychain>()
     private var saved: String? = null
-    private val store by lazy { OnchainSendAttemptStore(testDispatcher, keychain, mock(), Clock.System) }
+    private val store by lazy { OnchainSendAttemptStore(testDispatcher, keychain, Clock.System) }
 
     private val coinA = OnchainOutpoint("11".repeat(32), 0u)
     private val coinB = OnchainOutpoint("22".repeat(32), 1u)

@@ -7,7 +7,7 @@
     allowance journeys start from the Active state this one ends in.
   </description>
   <actions>
-    <action>Launch the E2E Bitkit app with Paykit UI enabled on both instances, each with the other saved as a linked contact, the payer holding a spendable balance above 50,000 sats with a usable Lightning channel</action>
+    <action>Launch the E2E Bitkit app with Paykit UI enabled on both instances, each with the other saved as a linked contact, the payer holding a spending balance above 50,000 sats</action>
     <action>On the payer instance, open the drawer menu and tap Subscriptions</action>
     <action>Tap the Allowances tab (testTag "Tab-allowances")</action>
     <action>Verify the empty state (testTag "AllowancesEmpty") reads "Set up allowances" over the group illustration, with the footer button "Add Allowance"</action>

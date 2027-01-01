@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import android.app.Application
 import androidx.datastore.core.DataStore
 import app.cash.turbine.test
+import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -22,7 +23,6 @@ import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
@@ -49,7 +49,6 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.QuickPayDoc
@@ -486,7 +485,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `acknowledge during delivery clears the unacked failure`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         val session = QuickPaySession()
         val flushed = mutableListOf<Throwable>()
         val flushJob = launch { sut.unhandledFailures.collect { flushed += it } }
@@ -799,9 +798,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `lookup throw on duplicate still emits pending`() = test {
+    fun `lookup throw after a failed dispatch still emits pending`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         val sut = repo(paymentLookup = { error("uniffi") })
         val session = QuickPaySession()
         sut.attach(session).test {
@@ -860,34 +859,16 @@ class QuickPayRepoTest : BaseUnitTest() {
             classifyDispatchError(SparkError.SendRefused("Spark balance can't cover the payment")),
         )
         assertEquals(QuickPayDispatchClass.PRE_DISPATCH_REJECTION, classifyDispatchError(SparkError.InvoiceExpired()))
+        assertEquals(
+            QuickPayDispatchClass.PRE_DISPATCH_REJECTION,
+            classifyDispatchError(AppError(SparkError.SendRefused("Spark could not prepare the payment"))),
+        )
     }
 
     @Test
-    fun `classifies wrapped and unwrapped ldk errors`() {
-        assertEquals(
-            QuickPayDispatchClass.PRE_DISPATCH_REJECTION,
-            classifyDispatchError(NodeException.InvalidInvoice("bad")),
-        )
-        assertEquals(
-            QuickPayDispatchClass.PRE_DISPATCH_REJECTION,
-            classifyDispatchError(LdkError(NodeException.InvalidInvoice("bad"))),
-        )
-        assertEquals(
-            QuickPayDispatchClass.DUPLICATE_PAYMENT,
-            classifyDispatchError(NodeException.DuplicatePayment("dup")),
-        )
-        assertEquals(
-            QuickPayDispatchClass.DUPLICATE_PAYMENT,
-            classifyDispatchError(LdkError(NodeException.DuplicatePayment("dup"))),
-        )
-        assertEquals(
-            QuickPayDispatchClass.AMBIGUOUS,
-            classifyDispatchError(NodeException.PersistenceFailed("io")),
-        )
-        assertEquals(
-            QuickPayDispatchClass.AMBIGUOUS,
-            classifyDispatchError(LdkError(NodeException.PaymentSendingFailed("send"))),
-        )
+    fun `any other error leaves the payment open`() {
+        assertEquals(QuickPayDispatchClass.AMBIGUOUS, classifyDispatchError(AppError("io")))
+        assertEquals(QuickPayDispatchClass.AMBIGUOUS, classifyDispatchError(SdkException.Generic("timed out")))
     }
 
     @Test
@@ -900,9 +881,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `duplicate payment with pending ldk does not refund`() = test {
+    fun `an open payment of the invoice is not refunded`() = test {
         val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(pendingRow(hash))
         val session = QuickPaySession()
 
@@ -913,23 +894,6 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
         assertEquals(250L, spentCents())
         assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
-    }
-
-    @Test
-    fun `duplicate payment with succeeded ldk refunds a fresh reserve and emits already paid`() = test {
-        val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
-        paymentRows = listOf(succeededRow(hash))
-        val session = QuickPaySession()
-
-        sut.attach(session).test {
-            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
-            val error = assertIs<QuickPaySessionEvent.Error>(awaitItem())
-            assertIs<QuickPayAlreadyPaidError>(error.error)
-            assertEquals(bolt11, error.paymentRequest)
-        }
-        assertEquals(0L, spentCents())
-        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
     }
 
     @Test
@@ -1139,8 +1103,10 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
         sut.signalCompletion(paymentId = null, paymentHash = hash, success = true)
         assertEquals(250L, spentCents())
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
-        paymentRows = listOf(succeededRow(hash))
+        // An earlier send of the invoice paid it
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { Result.success(hash) }
         val session = QuickPaySession()
 
         sut.attach(session).test {
@@ -1155,7 +1121,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `ambiguous pending emits pending and keeps spend`() = test {
         val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.PaymentSendingFailed("send"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(pendingRow(hash))
         val session = QuickPaySession()
 
@@ -1169,9 +1135,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sync dispatch failure with failed ldk row refunds immediately`() = test {
+    fun `sync dispatch failure with a failed row refunds immediately`() = test {
         val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.PaymentSendingFailed("send"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(failedRow(hash))
         val session = QuickPaySession()
 
@@ -1182,7 +1148,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(0L, spentCents())
         assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
 
-        // ldk-node never enqueues an event for this row; a late duplicate signal must be a no-op
+        // A late duplicate signal must be a no-op
         val late = sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = false)
         assertEquals(QuickPayCompletionKind.NONE, late.kind)
         assertEquals(0L, spentCents())
@@ -1228,7 +1194,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `rescan of a pending hash replays pending to a new session`() = test {
         val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(pendingRow(hash))
         val first = QuickPaySession()
         val second = QuickPaySession()
@@ -1249,7 +1215,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `rescan pending then success settles once`() = test {
         val (bolt11, hash) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(pendingRow(hash))
         val first = QuickPaySession()
         val second = QuickPaySession()
@@ -1307,7 +1273,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         val first = QuickPaySession()
         sut.attach(first)
         sut.detachAll()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         val second = QuickPaySession()
         sut.attach(second).test {
             sut.payNow(second, QuickPayPayRequest.Bolt11(bolt11 = testInvoice().first, amountSats = 500u))
@@ -1319,7 +1285,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun `hasOpen is true for a live op or recovered row`() = test {
         val (bolt11, hash) = testInvoice()
         assertFalse(sut.hasOpen(hash))
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         paymentRows = listOf(pendingRow(hash))
         val session = QuickPaySession()
         sut.attach(session)
@@ -1394,7 +1360,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `a replay whose payment already ended falls back to confirm without waiting for the node`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("node not running"))
+        stubPayInvoiceFailure(SparkError.SendRefused("node not running"))
         val session = QuickPaySession()
 
         sut.attach(session).test {
@@ -1408,7 +1374,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `a code whose address an earlier payment may reach falls back to confirm, an unknown one does not`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         val request = QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u, onchainAddress = "bcrt1qearlier")
         val earlier = OnchainOpenPayment("aa", listOf("aa"), OnchainOpenPayment.State.DROPPED)
         whenever(openPayments.openPaymentConflict(OnchainPaymentEvidence("bcrt1qearlier")))
@@ -1464,7 +1430,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `disabled quickpay falls back to confirm and does not pay`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         settingsData.value = settingsData.value.copy(isQuickPayEnabled = false)
         val session = QuickPaySession()
 
@@ -1489,7 +1455,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         paymentRows = listOf(failedRow(hash))
         reloaded.reconcile()
         assertFalse(reloaded.hasOpen(hash))
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         val session = QuickPaySession()
 
         reloaded.attach(session).test {
@@ -1551,7 +1517,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         paymentRows = listOf(succeededRow(hash))
         reloaded.reconcile()
         assertFalse(reloaded.hasOpen(hash))
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         val session = QuickPaySession()
 
         reloaded.attach(session).test {
@@ -1769,7 +1735,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertEquals(250L, spentCents())
             assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
             if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
-            Result.failure(LdkError(NodeException.InvalidInvoice("done")))
+            Result.failure(SparkError.SendRefused("done"))
         }
         val session = QuickPaySession()
         sut.attach(session)
@@ -2101,7 +2067,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     @Test
     fun `pre-dispatch rejection refunds after dispatch`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
+        stubPayInvoiceFailure(SparkError.SendRefused("bad"))
         val session = QuickPaySession()
         sut.attach(session).test {
             sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
@@ -2173,9 +2139,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `null payment rows mutate nothing on duplicate`() = test {
+    fun `null payment rows mutate nothing after a failed dispatch`() = test {
         val (bolt11, _) = testInvoice()
-        stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
+        stubPayInvoiceFailure(AppError("send"))
         val session = QuickPaySession()
         sut.attach(session).test {
             sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
@@ -2235,13 +2201,13 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
     }
 
-    private suspend fun stubPayInvoiceFailure(error: NodeException) {
+    private suspend fun stubPayInvoiceFailure(error: Throwable) {
         whenever {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         }.doSuspendableAnswer { invocation ->
             val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
             if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
-            Result.failure(LdkError(error))
+            Result.failure(AppError(error))
         }
     }
 

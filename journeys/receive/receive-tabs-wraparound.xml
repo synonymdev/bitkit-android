@@ -6,9 +6,9 @@
     the Receive sheet, also when it is released above the sheet, and a tap on a QR still copies it.
 
     Precondition: onboarded dev wallet with USDT enabled (introductory sheet or Settings, General,
-    Payments), a usable Spark wallet (or a usable channel) and no hardware wallet paired, so the
+    Payments), a usable Spark wallet and no hardware wallet paired, so the
     tabs are Savings, Auto, Spending and USDT; without a way to receive over Lightning the Auto and
-    Spending tabs are hidden. Start on the wallet home screen with the Lightning node running. The USDT address loads without funding; wait for the QR before swiping.
+    Spending tabs are hidden. Start on the wallet home screen with Spark connected. The USDT address loads without funding; wait for the QR before swiping.
 
     Swipe with `adb shell input swipe` across the middle of the QR, about 60% of its width, in
     300 ms (`adb shell input swipe 220 1176 860 1176 300` to the right on a 1080 px wide screen). A

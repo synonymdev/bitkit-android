@@ -1,6 +1,6 @@
 <journey name="minimum onchain payment request amount">
   <description>
-    Requires a linked fixture issuer that can send fixed BTC requests with fresh on-chain endpoints. Fund the payer with at least 100,000 spendable sats and leave it without Lightning channels. Checks minimum amount feedback, preparation cleanup, manual retry, and another payable request. Report this journey as blocked if the issuer fixture is unavailable.
+    Requires a linked fixture issuer that can send fixed BTC requests with fresh on-chain endpoints. Fund the payer with at least 100,000 spendable sats in Savings and leave Spending empty. Checks minimum amount feedback, preparation cleanup, manual retry, and another payable request. Report this journey as blocked if the issuer fixture is unavailable.
   </description>
   <actions>
     <action>Launch the E2E Bitkit app with Paykit UI enabled and the fixture issuer saved as a contact and linked as identities</action>

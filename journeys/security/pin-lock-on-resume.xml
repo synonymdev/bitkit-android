@@ -17,7 +17,7 @@
     changes: the deferred scan closes the open sheet on unlock. The Add Tag sheet earlier in the
     journey is local state inside ActivityDetailScreen and is not a tracked sheet, so it does not
     exercise it. The second fix, suppressing QuickPay for a scan deferred by the lock, is left out
-    here: it needs a fresh under-threshold lightning invoice per run plus a funded channel and
+    here: it needs a fresh under-threshold lightning invoice per run plus a spending balance and
     QuickPay enabled, and it asserts the Send confirm screen rather than an observable payment.
     AppViewModelSendFlowTest.kt covers both paths.
   </description>

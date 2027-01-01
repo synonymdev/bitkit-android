@@ -22,8 +22,8 @@ Run Bitkit against regtest with Paykit UI enabled on two instances that have eac
 contacts and linked over Paykit, exactly as for
 [`../subscriptions/README.md`](../subscriptions/README.md). One instance plays the payer (the one
 that sets the allowance), the other the payee (the one that sends requests). Automatic payments go
-over Lightning only, so the payer needs a spending balance above 50,000 sats with a usable channel,
-and the payee needs receiving capacity; fund both through the staging LSP.
+over Lightning only, so the payer needs a spending balance above 50,000 sats and the payee a connected Spark wallet. Fund the payer
+on Spark's regtest, as [spark-regtest](../../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says.
 
 Grant both instances notification permission first (`adb shell pm grant to.bitkit.dev
 android.permission.POST_NOTIFICATIONS`): the payer's "Payment Executed" and "Limit Reached" events and
@@ -46,7 +46,7 @@ The source run drove every journey on 2026-09-24 across two Android 16 emulators
 staging regtest LSP, with Paykit built from pubky/paykit-rs#161. A $2 and a $4 request were paid
 about two seconds after arriving, a $20 request asked, the third $4 request on a $10 monthly cap
 raised Limit Reached, ending the allowance from either side stopped automatic payments, and a payer
-killed right after handing the payment to the node never paid twice after relaunch.
+killed right after handing the payment to the Lightning node, which the app still had then, never paid twice after relaunch.
 
 ## Identifiers used
 

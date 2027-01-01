@@ -94,8 +94,6 @@
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__close_error">Transferencia fallida</string>
     <string name="lightning__conn_button_export_logs">Exportar logs</string>
-    <string name="lightning__connection_closed__description">Los fondos de su saldo de gastos se han transferido a sus ahorros.</string>
-    <string name="lightning__connection_closed__title">Conexión cerrada</string>
     <string name="lightning__error_logs">Fallo la exportación de logs</string>
     <string name="lightning__error_logs_description">Bitkit no pudo exportar los logs.</string>
     <string name="lightning__export_logs">Exportar logs de Lightning</string>

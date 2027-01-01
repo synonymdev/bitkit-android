@@ -239,8 +239,7 @@ androidComponents {
             "buildFeatures.buildConfig must stay enabled for '${variant.name}'."
         }
         val isMainnetOn = isWearMainnetEnabled && variant.flavorName == "mainnet"
-        // The watch runs no on-chain wallet, so it reads no Esplora URL.
-        sparkBuildConfig(variant.flavorName).filterKeys { it != "ESPLORA_URL" }.forEach { (name, field) ->
+        sparkBuildConfig(variant.flavorName).forEach { (name, field) ->
             // Regtest needs no Breez API key, so the key stays out of every build but a mainnet one with mainnet on.
             val value = if (name == "BREEZ_API_KEY" && !isMainnetOn) provider { "\"\"" } else field.second
             buildConfigFields.put(name, value.map { BuildConfigField(type = field.first, value = it, comment = null) })

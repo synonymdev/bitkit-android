@@ -24,7 +24,6 @@ import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainTxidFollower
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.PreparedOnchainSendRefused
-import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -44,19 +43,18 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         var failWrite = false
         var walletIndex = 0
         val keychain = mock<Keychain>()
-        val service = mock<LightningService>()
         val wallet = FakeOnchainSendWallet()
         val store: OnchainSendAttemptStore
 
         init {
-            whenever(service.currentWalletIndex).thenAnswer { walletIndex }
+            whenever(keychain.currentWalletIndex()).thenAnswer { walletIndex }
             whenever(keychain.loadString(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any())).thenAnswer { saved }
             whenever { keychain.upsertString(eq(Keychain.Key.ONCHAIN_SEND_ATTEMPT.name), any(), any()) }
                 .doSuspendableAnswer {
                     if (failWrite) error("storage unavailable")
                     saved = it.getArgument(1)
                 }
-            store = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
+            store = OnchainSendAttemptStore(testDispatcher, keychain, kotlin.time.Clock.System)
         }
 
         suspend fun admit(isMax: Boolean = false): OnchainSendAttempt = store.admit(
@@ -194,7 +192,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         val result = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
             .retryOriginal(original.attemptId, original.walletId, 2uL) {}
         assertTrue(result.exceptionOrNull() is OnchainSendPendingError)
-        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertTrue(restarted.current()?.blocksNextSend == true)
         assertTrue(restarted.current()?.hasPositiveEvidence == false)
         assertEquals(listOf(firstTxid, nextTxid), restarted.current()?.candidateTxids)
@@ -270,7 +268,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 error("not requested")
         }
         assertTrue(OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher).sendInitial(attempt).isSuccess)
-        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertEquals(listOf(firstTxid), reopened.current()?.candidateTxids)
         assertEquals(listOf(input), reopened.current()?.originalInputs)
         assertEquals(mapOf(firstTxid to 50uL), reopened.current()?.candidateMiningFees)
@@ -593,7 +591,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertEquals(original.orderId, retained?.orderId)
         assertEquals(original.originalInputs, retained?.originalInputs)
         assertEquals(original.evidence, retained?.evidence)
-        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertEquals(retained, restarted.current())
         assertFailsWith<OnchainSendBlockedError> { f.admit() }
     }
@@ -657,7 +655,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertEquals(OnchainSendEvidence.Observed, retained.evidence)
         f.failWrite = false
         f.store.markLocalFollowupComplete(attempt.attemptId, 0)
-        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertEquals(firstTxid, reopened.current()?.txid)
         assertTrue(reopened.current()?.localFollowupComplete == true)
     }
@@ -691,7 +689,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         assertEquals(OnchainSendEvidence.Observed, f.store.current()?.evidence)
         f.failWrite = false
         f.store.markLocalFollowupComplete(original.attemptId, 0)
-        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertEquals(firstTxid, restarted.current()?.txid)
         assertTrue(restarted.current()?.localFollowupComplete == true)
     }
@@ -766,7 +764,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         }
         val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         coordinator.retryOriginal(original.attemptId, original.walletId, 3uL) {}.getOrThrow()
-        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
+        val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, kotlin.time.Clock.System)
         assertEquals(3uL, reopened.current()?.knownWinningFeeRate)
         reopened.observeForTest(firstTxid)
         assertEquals(1uL, reopened.current()?.knownWinningFeeRate)

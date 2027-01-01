@@ -2,11 +2,11 @@
   <description>
     Use a disposable test-network recovery fixture with synthetic funds and a complete wallet backup
     containing an unresolved payment attempt and private address reservation ceilings. A VSS control
-    must fail or delay wallet download/import without preventing node sync, and a separate control
+    must fail or delay wallet download/import without preventing wallet sync, and a separate control
     must fail Pubky profile caching after wallet restoration succeeds. These full-app fault controls
     are not currently provisioned; repository tests and Compose component tests are separate evidence.
     iOS already keeps its normal startup behind the durable restore gate and presents retry-only
-    recovery failure. Android keeps node sync and reservation reveal available because restore needs them.
+    recovery failure. Android keeps wallet sync and reservation reveal available because restore needs them.
     Never reset a real wallet or use live funds.
   </description>
   <actions>

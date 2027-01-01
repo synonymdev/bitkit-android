@@ -188,12 +188,10 @@ class OnchainLdkIndexReaderTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the directory asked about is the one the app gives ldk-node`() {
+    fun `the directory asked about is the one released versions gave ldk-node`() {
         whenever(context.filesDir).thenReturn(files.root)
-        Env.initAppStoragePath(files.root.absolutePath)
 
-        val used = File(Env.ldkStoragePath(3))
-        assertFalse(used.exists(), "asking for the path creates nothing")
+        val used = File(files.root, "${Env.network.name.lowercase()}/wallet3/ldk")
         assertFalse(sut.ldkNodeRan(3))
         assertTrue(used.mkdirs())
         assertTrue(File(used, "network_graph_cache").createNewFile())

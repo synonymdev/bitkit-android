@@ -1473,8 +1473,6 @@
     <string name="hardware__verify_address">Verifiëren op apparaat</string>
     <string name="hardware__verify_address_error">Adresverificatie mislukt. Controleer het adres op uw apparaat en probeer het opnieuw.</string>
     <string name="hardware__wallet_mismatch">Dit apparaat bevat een andere wallet dan de wallet die u hebt gekoppeld. Verbind de gekoppelde wallet, of voeg deze toe als nieuwe hardwarewallet.</string>
-    <string name="lightning__connection_closed__description">Het geld op uw bestedingssaldo is overgemaakt naar uw spaargeld.</string>
-    <string name="lightning__connection_closed__title">Verbinding Gesloten</string>
     <string name="lightning__savings_confirm__amount_too_low">Bedrag is te laag om naar spaargeld over te boeken.</string>
     <string name="lightning__savings_confirm__spark_fee">Spark-vergoeding</string>
     <string name="lightning__savings_spark_failed">Je saldo via Spark kon niet naar spaargeld en blijft in je bestedingssaldo.</string>

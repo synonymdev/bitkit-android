@@ -15,4 +15,4 @@ Restart Claude Code once. The `spark-regtest:spark-regtest` skill is then availa
 
 ## Usage
 
-The skill triggers on things like "spark regtest", "fund spark", "spark faucet", "ESPLORA_URL" or "./spark".
+The skill triggers on things like "spark regtest", "fund spark", "spark faucet" or "./spark".

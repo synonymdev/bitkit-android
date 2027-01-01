@@ -27,7 +27,7 @@ output="app/build/outputs/native-debug-symbols/$variant/native-debug-symbols-$bu
 output_dir=$(dirname "$output")
 dependency_symbols_dir="app/build/intermediates/native-debug-symbol-artifacts"
 shipped_dir="app/build/outputs/bitkit/$variant"
-required_libs="libbitkitcore.so libldk_node.so libpaykit.so libvss_rust_client_ffi.so"
+required_libs="libbitkitcore.so libpaykit.so libvss_rust_client_ffi.so"
 archive_symbol_suffixes=".dbg .sym"
 
 tmp_dirs=""

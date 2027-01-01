@@ -282,8 +282,6 @@
     <string name="lightning__export_logs">Exporter le journal Lightning</string>
     <string name="lightning__error_logs">Échec de l\'exportation des logs</string>
     <string name="lightning__error_logs_description">Bitkit n\'a pas pu exporter les logs.</string>
-    <string name="lightning__connection_closed__description">Les fonds de votre solde Dépenses ont été transférés vers votre épargne.</string>
-    <string name="lightning__connection_closed__title">Connexion fermée</string>
     <string name="lightning__status">Statut</string>
     <string name="lightning__balance">Solde</string>
     <string name="lightning__no_funds__description">Avant de pouvoir transférer des fonds depuis votre solde d\'épargne, vous devez envoyer des bitcoins à votre portefeuille Bitkit.</string>

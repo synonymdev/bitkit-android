@@ -2,10 +2,7 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.OnchainWalletException
 import org.junit.Test
-import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
-import to.bitkit.utils.ServiceError
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -34,16 +31,13 @@ class OnchainErrorTest {
     }
 
     @Test
-    fun `the node's errors and the wrappers around them give the same cases`() {
-        val funds = NodeException.InsufficientFunds("funds")
-        assertEquals(OnchainError.InsufficientFunds, OnchainError.of(funds))
-        assertEquals(OnchainError.InsufficientFunds, OnchainError.of(LdkError(funds)))
-        assertEquals(OnchainError.InsufficientFunds, OnchainError.of(AppError(cause = LdkError(funds))))
+    fun `the wrappers around the wallet's errors give the same cases`() {
+        val funds = OnchainWalletException.InsufficientFunds()
+        assertEquals(OnchainError.InsufficientFunds, OnchainError.of(AppError(cause = AppError(cause = funds))))
         assertEquals(
             OnchainError.InsufficientFunds,
-            OnchainError.of(PreparedOnchainSendRefused(OnchainWalletException.InsufficientFunds())),
+            OnchainError.of(PreparedOnchainSendRefused(funds)),
         )
-        assertEquals(OnchainError.NotReady, OnchainError.of(ServiceError.NodeNotSetup()))
         assertEquals(OnchainError.NotReady, OnchainError.of(OnchainWalletNotOpen()))
         assertEquals(OnchainError.NotReady, OnchainError.of(OnchainReservedIndexesUnreadable(IOException("disk"))))
         assertEquals(OnchainError.Refused("conflict"), OnchainError.of(OnchainSendRefusedByServer("conflict")))

@@ -2,7 +2,7 @@
   <description>
     A payer stopped right after an automatic payment leaves the wallet, then wiped and restored from its
     recovery phrase, still counts that payment. The app asks for a wallet backup as soon as it hands the
-    payment to the node, so the backup holds the spend even though the app never ran again before the
+    payment to Spark, so the backup holds the spend even though the app never ran again before the
     wipe. Unlike restore-keeps-history.xml, this journey does not wait for a backup after the payment.
     Requires the Active allowance from set-and-accept.xml. The journey wipes the payer, so do not run it
     against a wallet whose funds matter.

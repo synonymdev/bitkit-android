@@ -30,7 +30,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import org.lightningdevkit.ldknode.NodeException
 import to.bitkit.async.appScope
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
@@ -56,7 +55,6 @@ import to.bitkit.usecases.OnchainSendAgain
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
-import to.bitkit.utils.asNodeException
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -1207,27 +1205,11 @@ class PaykitPaymentProofRepo @Inject constructor(
     }
 
     /** Whether [submissionError] proves the payment never left. */
-    fun submissionSentNothing(submissionError: Throwable): Boolean {
-        val error = generateSequence(submissionError) { it.cause }
-            .firstOrNull {
-                it is ServiceError.PaymentDeadlineExpired || it is SparkError.SendRefused ||
-                    it is ServiceError.PaymentStoppedAtSubmission || it is PaymentAbortedBeforeSend
-            }
-            ?: submissionError.asNodeException() ?: submissionError
-        return when (error) {
-            is SparkError.SendRefused,
-            is ServiceError.PaymentStoppedAtSubmission,
-            is PaymentAbortedBeforeSend,
-            is ServiceError.NodeNotSetup,
-            is ServiceError.NodeNotStarted,
-            is ServiceError.PaymentDeadlineExpired,
-            is NodeException.NotRunning,
-            is NodeException.InvalidInvoice,
-            is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed -> true
-            else -> false
+    fun submissionSentNothing(submissionError: Throwable): Boolean =
+        generateSequence(submissionError) { it.cause }.any {
+            it is ServiceError.PaymentDeadlineExpired || it is SparkError.SendRefused ||
+                it is ServiceError.PaymentStoppedAtSubmission || it is PaymentAbortedBeforeSend
         }
-    }
 
     suspend fun retainHardwareOnchainCandidate(
         requestId: PaykitPaymentRequestId,

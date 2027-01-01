@@ -93,7 +93,6 @@
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__close_error">Trasferimento non riuscito</string>
     <string name="lightning__conn_button_export_logs">Esporta Log</string>
-    <string name="lightning__connection_closed__title">Connessione chiusa</string>
     <string name="lightning__error_logs">Esportazione log non riuscita</string>
     <string name="lightning__error_logs_description">Bitkit non è stato in grado di esportare i logs.</string>
     <string name="lightning__export_logs">Esporta Log Lightning</string>
@@ -1479,7 +1478,6 @@
     <string name="hardware__verify_address">Verifica sul Dispositivo</string>
     <string name="hardware__verify_address_error">Verifica dell\'indirizzo non riuscita. Controlla l\'indirizzo sul tuo dispositivo e riprova.</string>
     <string name="hardware__wallet_mismatch">Questo dispositivo contiene un wallet diverso da quello associato. Connetti il wallet associato o aggiungi questo come nuovo hardware wallet.</string>
-    <string name="lightning__connection_closed__description">I fondi sul tuo saldo di spesa sono stati trasferiti ai tuoi risparmi.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'importo è troppo basso per essere trasferito ai risparmi.</string>
     <string name="lightning__savings_confirm__spark_fee">Commissione Spark</string>
     <string name="lightning__savings_spark_failed">Il tuo saldo basato su Spark non ha potuto spostarsi nei risparmi e resta nel tuo saldo di spesa.</string>

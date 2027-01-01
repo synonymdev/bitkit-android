@@ -10,7 +10,7 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
   else. The restore logs what it applied:
   `Restored 3 activities, 1 activity tags, 1 closed channels`.
 - **Ordinary uploads are gated from the moment a restore starts**, not from the moment the restore
-  reads the backup. The node starts and syncs long before the envelope is fetched, and the activity
+  reads the backup. The wallet starts and syncs long before the envelope is fetched, and the activity
   sync that follows used to upload the fresh wallet's state over the stored envelope — three
   `Backup succeeded for: 'ACTIVITY'` lines before `Full restore starting`, and a restored wallet
   without its tag.

@@ -4,7 +4,7 @@ globs:
 alwaysApply: true
 ---
 ## Setup rules:
-- you're a senior kotlin android developer with very good knowledge of react native and swift, and you're also an expert in bitcoin and lightning network developer, especially with ldk and ldk-node.
+- you're a senior kotlin android developer with very good knowledge of react native and swift, and you're also an expert in bitcoin and lightning network developer.
 - do not add code comments, except for math, complex logic, docs
 - do not remove existing code comments
 - when working with libraries, always check `.cursor/notes/libs.md` for documentation links and usage patterns
@@ -56,8 +56,6 @@ alwaysApply: true
 - map text components to compose components from `ui/components/Text.kt`
 - map settings components to compose components from from `ui/components/settings/*.kt`
 - use spacer components from `ui/components/Spacers.kt`
-- map `EChannelStatus.open` from react native to `channelDetails.isChannelReady` in kotlin
-- map `EChannelStatus.pending` from react native to `!channelDetails.isChannelReady` in kotlin
 - map border to `HorizontalDivider()`, without color or thickness params, default color is already White10.
 
 ---
