@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -23,8 +24,11 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletGate
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.services.AppForeground
 import to.bitkit.test.BaseUnitTest
@@ -154,6 +158,28 @@ class WalletStartTest : BaseUnitTest() {
             advanceUntilIdle()
             verifyStarts(index + 1)
         }
+    }
+
+    @Test
+    fun `a start refused while the gate is open opens nothing, and the next foreground tries again`() = test {
+        var hasWords = false
+        val keychain = mock<Keychain> {
+            on { exists(Keychain.Key.BIP39_MNEMONIC.name) } doAnswer { hasWords }
+        }
+        val refusing = WalletGate(keychain, ProfileRemovalStore.inMemoryForTesting())
+        val refused = WalletStart(
+            testDispatcher, refusing, foreground, connectivityRepo, recovery, starter,
+            { walletRepo }, { lightningRepo }, { sparkRepo }, { swaps },
+        )
+        assertTrue(refusing.state.value.isOpen)
+        refused.begin()
+        advanceUntilIdle()
+        verifyStarts(0)
+
+        hasWords = true
+        leaveAndReturn()
+        advanceUntilIdle()
+        verifyStarts(1)
     }
 
     @Test
