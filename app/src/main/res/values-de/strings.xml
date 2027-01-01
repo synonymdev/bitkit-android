@@ -1032,6 +1032,7 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit konnte sich nicht mit dem Netzwerk synchronisieren. Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_retry_not_sent">Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf andere Weise zahlst.</string>
+    <string name="wallet__send_retry_smaller_amount">Bei dieser Gebühr erhält der Empfänger {amount} statt {previous}.</string>
     <string name="wallet__send_to">An</string>
     <string name="wallet__send_unknown_prompt_text">Du hast {amount} an {recipient} gesendet und Bitkit weiß noch nicht, ob die Zahlung das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und Bitkit weiß noch nicht, ob sie das Netzwerk erreicht hat. Warte darauf, statt ein zweites Mal zu zahlen.</string>
@@ -1087,8 +1088,11 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Du hast eine frühere Zahlung an {recipient} gesendet und das Netzwerk hat sie nicht mehr. Sie kann noch ankommen. Diese Zahlung verwendet dieselben Coins, daher kann nur eine der beiden ankommen.</string>
     <string name="wallet__send_retry_address_dropped">Eine frühere Zahlung an diese Adresse wurde vom Netzwerk verworfen. Sende zuerst diese erneut.</string>
     <string name="wallet__send_retry_address_unsettled">Eine frühere Zahlung an diese Adresse ist noch nicht abgeschlossen. Versuche es in ein paar Minuten erneut.</string>
+    <string name="wallet__send_retry_amount_fixed">Diese Zahlung hat alle ihre Coins gesendet und ihr Betrag steht fest. Die Gebühr lässt sich erhöhen, sobald du andere bestätigte Coins hast.</string>
+    <string name="wallet__send_retry_checking">Bitkit prüft diese Zahlung noch. Versuche in ein paar Minuten eine andere Gebühr.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit kann die Gebühr dieser Zahlung nicht ändern. Sende sie mit derselben Gebühr erneut oder warte, bis sie bestätigt ist.</string>
     <string name="wallet__send_retry_fee_minimum">Dieser neue Versuch braucht mindestens {rate} sat/vB. Die erste Zahlung kann noch ankommen.</string>
+    <string name="wallet__send_retry_higher_fee">Ein früherer Versuch zahlte {rate} sat/vB. Ein neuer Versuch braucht eine höhere Gebühr, um ihn zu ersetzen.</string>
     <string name="wallet__send_error_tx_failed">Transaktion fehlgeschlagen</string>
     <string name="wallet__send_error_unconfirmed_chain">Vor diesen Coins stehen zu viele unbestätigte Transaktionen. Warte auf eine Bestätigung und versuche es erneut.</string>
     <string name="wallet__send_error_create_tx">Die Transaktion konnte nicht gesendet werden. Bitte versuche es erneut.</string>
@@ -1879,6 +1883,10 @@
     <string name="wallet__send_from">Von</string>
     <string name="wallet__send_held_request_note">Du hast am {date} {amount} gesendet, vielleicht für dasselbe.</string>
     <string name="wallet__send_pending__blocked_new_send">Die neue Zahlung wurde nicht gesendet. Schließe die vorherige Zahlung ab, bevor du es erneut versuchst.</string>
+    <string name="wallet__send_pending__cancel_left">Zahlung abbrechen</string>
+    <string name="wallet__send_pending__cancel_left_note">Einige Coins dieser Zahlung fehlen. Bitkit prüft zuerst das Netzwerk und sendet dann die übrigen zurück in deine Wallet. Die erste Zahlung kann noch ankommen, bis der Abbruch bestätigt ist. Das kostet eine Netzwerkgebühr.</string>
+    <string name="wallet__send_pending__cancel_lost">Die erste Zahlung ist angekommen, sie wurde also nicht abgebrochen.</string>
+    <string name="wallet__send_pending__cancel_waiting">Der Abbruch wurde gesendet. Die erste Zahlung kann noch ankommen, bis der Abbruch bestätigt ist. Bis dahin kannst du nichts vom Sparkonto senden.</string>
     <string name="wallet__send_pending__onchain_description">Das Ergebnis der Transaktion ist ungeklärt. Überprüfe ihren Status, bevor du es erneut versuchst. Andere Zahlungen bleiben blockiert. Falls verfügbar, nutze „Ursprüngliche Zahlung wiederholen“, um eine Gebühr für dieselbe Zahlung zu autorisieren.</string>
     <string name="wallet__send_pending__refusal">Übertragung verweigert: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Wiederholung autorisieren</string>

@@ -78,6 +78,14 @@ data class OnchainReadinessState(
     val isFirstSyncOver: Boolean
         get() = !isOpening && (syncedOnce || isLastSyncFailed || phase is OnchainWalletPhase.Unavailable)
 
+    /** A sync of this run of the app succeeded, and none failed since. */
+    val isViewFresh: Boolean
+        get() = phase == OnchainWalletPhase.Ready && lastSyncAt != null && !isLastSyncFailed
+
+    /** What the wallet lists is complete, so what it does not list is not on the network as far as the server knows. */
+    val isViewComplete: Boolean
+        get() = isViewFresh && !scanOwed && !importOwed && !syncOwed && !isScanRunning
+
     /**
      * Every address that was ever used is known, so an address type without a balance is really empty. Only an open
      * wallet that synced can say so. An import that is owed comes with a scan, and after the scan it adds nothing here.

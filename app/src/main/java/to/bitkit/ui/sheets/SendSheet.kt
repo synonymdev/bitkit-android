@@ -216,9 +216,13 @@ internal fun waitsForSavingsSync(
 ): Boolean =
     isConfirmStep && awaitsSavingsSync && !isContactPayment && !canSwitchFundingSource
 
-/** Whether the sheet shows a payment's wait for savings. A request that is prepared has its own progress at first. */
-internal fun showsSavingsWait(wait: SavingsWait, isPreparingRequest: Boolean, isPastSubmission: Boolean): Boolean =
-    !isPastSubmission && (wait == SavingsWait.LONG || wait == SavingsWait.STARTED && !isPreparingRequest)
+/**
+ * Whether the sheet shows a payment's wait for savings. A request that is prepared has its own progress at first. The
+ * wait is always one of a payment that is still to be reviewed, so it also shows over the result of an earlier one, and
+ * only a payment that is being sent keeps its progress.
+ */
+internal fun showsSavingsWait(wait: SavingsWait, isPreparingRequest: Boolean, isSending: Boolean): Boolean =
+    !isSending && (wait == SavingsWait.LONG || wait == SavingsWait.STARTED && !isPreparingRequest)
 
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
@@ -512,7 +516,7 @@ fun SendSheet(
     val showsSavingsWait = showsSavingsWait(
         wait = savingsWait,
         isPreparingRequest = preparingRequest != null,
-        isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
+        isSending = isSendSwipeRunning || entry?.destination?.hasRoute<SendRoute.QuickPay>() == true,
     )
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
         SyncNodeVariant.LIGHTNING
@@ -939,6 +943,8 @@ fun SendSheet(
                         )
                         appViewModel.applyRetainedSendStatus(walletId, uiState.address, uiState.amount, status)
                     }
+
+                    LaunchedEffect(uiState.session, uiState.payMethod) { appViewModel.leaveReviewIfBlocked() }
 
                     val isSavingsScanOwed by appViewModel.isSavingsScanOwed.collectAsStateWithLifecycle()
                     // Leaving the review of a prepared fee cancels that send instead of editing it

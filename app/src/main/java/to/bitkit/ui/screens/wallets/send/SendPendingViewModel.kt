@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -89,6 +90,7 @@ class SendPendingViewModel @Inject constructor(
     private var recoveryPinJob: Job? = null
     private var isNextApprovalDeclined = false
     private var isInitialized = false
+    private var requestEndJob: Job? = null
     private var scanHold: AutoCloseable? = null
 
     /** What was known when another payment refused the last retry. */
@@ -215,7 +217,10 @@ class SendPendingViewModel @Inject constructor(
                             it.copy(
                                 recoveredTxid = current.txid.takeUnless { current.isTransfer },
                                 recoveredTransfer = current.takeIf { current.isTransfer },
+                                amount = current.paidSats.toLong(),
                                 currentTxid = current.txid,
+                                // Only when the cancel was out, not when it was refused or dropped
+                                isCancelLost = it.isCancelLost || it.isCancelWaiting,
                                 recoveryAttempt = null,
                                 recoveryError = null,
                             )
@@ -307,6 +312,7 @@ class SendPendingViewModel @Inject constructor(
                         it.copy(
                             recoveredTxid = completed?.txid.takeUnless { original.isTransfer },
                             recoveredTransfer = completed?.takeIf { original.isTransfer },
+                            amount = completed?.paidSats?.toLong() ?: it.amount,
                             recoveryAttempt = if (completed != null) null else it.recoveryAttempt,
                             recoveryError = refusedFor,
                             coreRefusal = refusedFor?.let { reason -> OnchainError.Refused(reason).refusalOnRetry() },
@@ -354,11 +360,21 @@ class SendPendingViewModel @Inject constructor(
 
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
-        offerEndIfSpentElsewhere(attempt)
-        if (!attempt.canBeAbandoned) return
-        // Only a Spark exit's funding is released among ordinary sends.
-        if (attempt.mayFundSparkExit && !_uiState.value.isSparkExitFunding) return
-        viewModelScope.launch {
+        followOffer(attempt)
+        offerWhenRequestEnds(attempt)
+    }
+
+    // Only a Spark exit's funding is released among ordinary sends.
+    private fun offersRelease(attempt: OnchainSendAttempt) =
+        attempt.canBeAbandoned && (!attempt.mayFundSparkExit || _uiState.value.isSparkExitFunding)
+
+    private suspend fun hasRequestEnded(attempt: OnchainSendAttempt) = offersRelease(attempt) &&
+        runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(attempt) }.getOrDefault(false)
+
+    private fun offerWhenRequestEnds(attempt: OnchainSendAttempt) {
+        requestEndJob?.cancel()
+        if (!offersRelease(attempt)) return
+        requestEndJob = viewModelScope.launch {
             // Transfers do not come back once unavailable, so one check decides a Blocktank funding.
             if (attempt.isBlocktankFunding) {
                 val hasEnded = runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(attempt) }
@@ -373,8 +389,8 @@ class SendPendingViewModel @Inject constructor(
                 // A retry from this screen can add a candidate; offer the attempt as it is stored now.
                 current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
                     ?.takeIf { it.attemptId == attempt.attemptId } ?: current
-                val hasEnded = current.canBeAbandoned &&
-                    runSuspendCatching { paykitPaymentProofRepo.onchainRequestHasEnded(current) }.getOrDefault(false)
+                val hasEnded = hasRequestEnded(current)
+                if (_uiState.value.isCancelWaiting) return@launch
                 if (hasEnded) {
                     _uiState.update { it.copy(abandonableAttempt = current) }
                     return@launch
@@ -384,30 +400,136 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
-    // Looked for once when the screen loads the attempt: a confirmed transaction that spent one of the payment's
-    // coins without paying its address ends it, for every kind of send.
-    private fun offerEndIfSpentElsewhere(attempt: OnchainSendAttempt) {
+    // Looked for when the screen loads the attempt, and again when the wallet or the attempt changes
+    private fun followOffer(attempt: OnchainSendAttempt) {
         if (!attempt.isUnresolved) return
         viewModelScope.launch {
-            val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
-                .getOrDefault(false)
-            if (!isSpent) return@launch
-            _uiState.update {
-                if (it.recoveryAttempt?.attemptId != attempt.attemptId) return@update it
-                it.copy(abandonableAttempt = attempt, isSpentElsewhere = true)
-            }
+            combine(
+                onchainReadiness.state.map { it.lastSyncAt to it.isViewComplete },
+                openPayments.openPayments,
+                lightningRepo.onchainSendAttemptUpdates,
+                uiState.map { it.isWorking || it.isAskingCancel },
+            ) { sync, payments, updates, isBusy -> listOf(sync, payments, updates, isBusy) }
+                .distinctUntilChanged()
+                .first { isOfferFinal(attempt) }
         }
     }
+
+    // A confirmed transaction that spent one of the payment's coins without paying its address ends it, for every kind
+    // of send.
+    private suspend fun isOfferFinal(shown: OnchainSendAttempt): Boolean {
+        val state = _uiState.value
+        if (state.recoveryAttempt?.attemptId != shown.attemptId || state.isCancelWaiting) return true
+        // Its own work holds coins of the attempt
+        if (state.isWorking || state.isAskingCancel) return false
+        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        if (!attempt.isUnresolved) return true
+        val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
+            .getOrDefault(false)
+        // The cancel this phone sent is in a block: nothing is left to ask
+        if (isSpent && attempt.releaseWaitsForBlock) {
+            runSuspendCatching { paykitPaymentProofRepo.endConfirmedCancel() }
+                .onSuccess { isEnded -> if (isEnded) showCancelled() }
+            return true
+        }
+        if (isSpent) {
+            if (isUserDeciding) return false
+            offerEnd(attempt) { it.copy(isSpentElsewhere = true) }
+            return true
+        }
+        // An incomplete view does not tell that the coins are back
+        if (state.isSpentElsewhere && onchainReadiness.state.value.isViewComplete) {
+            if (isUserDeciding) return false
+            _uiState.update { it.copy(isSpentElsewhere = false, abandonableAttempt = null) }
+            offerWhenRequestEnds(attempt)
+        }
+        val isWaiting = runSuspendCatching {
+            paykitPaymentProofRepo.isCancelWaiting(attempt, lightningRepo.onchainSendWallet)
+        }.getOrDefault(false)
+        if (isWaiting) {
+            waitForCancel(attempt)
+            return true
+        }
+        updateCoinOffer(attempt)
+        return false
+    }
+
+    // What the open dialog asks stays as it is. Closing it, or agreeing, reads the offer again
+    private val isUserDeciding: Boolean get() = _uiState.value.let { it.isAskingCancel && !it.isAbandoning }
+
+    /** Offers the cancel with the coins that are left while some are missing. True when that changed. */
+    private suspend fun updateCoinOffer(attempt: OnchainSendAttempt): Boolean {
+        val isMissing = paykitPaymentProofRepo.canCancelWithRemainingCoins(attempt)
+        if (isUserDeciding) return false
+        val wasMissing = _uiState.value.isCoinMissing
+        if (isMissing) {
+            offerEnd(attempt) { it.copy(isCoinMissing = true) }
+            return !wasMissing
+        }
+        // An incomplete view does not tell that the coins are back
+        if (!wasMissing || !onchainReadiness.state.value.isViewComplete) return false
+        val hasEnded = hasRequestEnded(attempt)
+        if (isUserDeciding) return false
+        _uiState.update { it.copy(isCoinMissing = false, abandonableAttempt = attempt.takeIf { hasEnded }) }
+        if (!hasEnded) offerWhenRequestEnds(attempt)
+        return true
+    }
+
+    private fun offerEnd(attempt: OnchainSendAttempt, mark: (SendPendingUiState) -> SendPendingUiState) =
+        _uiState.update {
+            if (it.recoveryAttempt?.attemptId != attempt.attemptId) return@update it
+            mark(it.copy(abandonableAttempt = attempt))
+        }
+
+    private fun showCancelled() = _uiState.update {
+        it.copy(
+            isAbandoning = false,
+            isAskingCancel = false,
+            abandoned = true,
+            isCancelWaiting = false,
+            abandonableAttempt = null,
+            recoveryAttempt = null,
+        )
+    }
+
+    // Until the cancel or the payment is in a block, which a sync tells while the screen may stay open
+    private suspend fun waitForCancel(attempt: OnchainSendAttempt) {
+        _uiState.update {
+            it.copy(
+                isAbandoning = false,
+                isAskingCancel = false,
+                isCancelWaiting = true,
+                isCoinMissing = false,
+                abandonableAttempt = null,
+                recoveryAttempt = attempt,
+            )
+        }
+        lightningRepo.onchainSendAttemptUpdates.first {
+            val current = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }
+                .getOrElse { return@first false }
+            when {
+                current?.attemptId != attempt.attemptId -> showCancelled()
+                current.hasPositiveEvidence -> _uiState.update { it.copy(isCancelWaiting = false, isCancelLost = true) }
+                else -> return@first false
+            }
+            true
+        }
+    }
+
+    fun askCancel() = _uiState.update { it.copy(isAskingCancel = it.abandonableAttempt != null) }
+
+    fun dismissCancel() = _uiState.update { it.copy(isAskingCancel = false) }
 
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
         val wait = onchainReadiness.waitForUser()
         if (wait != null && !_uiState.value.isSpentElsewhere) {
-            _uiState.update { it.copy(abandonError = wait.toAbandonError()) }
+            _uiState.update { it.copy(isAskingCancel = false, abandonError = wait.toAbandonError()) }
             return
         }
-        _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
+        _uiState.update { it.copy(isAbandoning = true, isAskingCancel = false, abandonError = null) }
         isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
@@ -422,6 +544,18 @@ class SendPendingViewModel @Inject constructor(
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
+        // The user agreed to another cancel than the one that would be sent now
+        if (!_uiState.value.isSpentElsewhere && updateCoinOffer(attempt)) {
+            _uiState.update {
+                val isOffered = it.abandonableAttempt != null
+                it.copy(
+                    isAbandoning = false,
+                    isAskingCancel = isOffered,
+                    abandonError = AbandonError.MayStillConfirm.takeUnless { isOffered },
+                )
+            }
+            return
+        }
         paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(attempt, lightningRepo.onchainSendWallet) { receipt ->
             withContext(Dispatchers.Main.immediate) {
                 requestRecoveryApproval(RecoveryApproval.Release(receipt))
@@ -430,10 +564,16 @@ class SendPendingViewModel @Inject constructor(
                 }
             }
         }.onSuccess {
-            _uiState.update {
-                it.copy(isAbandoning = false, abandoned = true, abandonableAttempt = null, recoveryAttempt = null)
-            }
+            // A cancel with the coins that were left ends nothing before it is in a block
+            val waiting = waitingCancelOf(attempt)
+            if (waiting == null) showCancelled() else viewModelScope.launch { waitForCancel(waiting) }
         }.onFailure { error ->
+            // Its outcome is not known: it can win, so nothing else is offered until that is read
+            val waiting = if (error is OnchainSendAbandonPendingError) waitingCancelOf(attempt) else null
+            if (waiting != null) {
+                viewModelScope.launch { waitForCancel(waiting) }
+                return@onFailure
+            }
             Logger.warn("Could not release on-chain payment", error, context = TAG)
             _uiState.update {
                 it.copy(
@@ -449,8 +589,14 @@ class SendPendingViewModel @Inject constructor(
                     },
                 )
             }
+            // After a reorg the coins can be back, which the next look tells
+            if (_uiState.value.isSpentElsewhere) followOffer(attempt)
         }
     }
+
+    private suspend fun waitingCancelOf(attempt: OnchainSendAttempt): OnchainSendAttempt? =
+        runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.attemptId == attempt.attemptId && it.releaseWaitsForBlock }
 
     suspend fun approveRecoveryFee(
         receipt: OnchainPreparedReceipt,
@@ -580,6 +726,14 @@ data class SendPendingUiState(
     val isSparkExitFunding: Boolean = false,
     /** Another confirmed transaction spent the payment's coins: ending it sends nothing and costs no fee. */
     val isSpentElsewhere: Boolean = false,
+    /** Some of the payment's coins are missing: the others can cancel it, for any kind of send. */
+    val isCoinMissing: Boolean = false,
+    /** The dialog that asks before the cancel is open. Asked again when the cancel changed after the user agreed. */
+    val isAskingCancel: Boolean = false,
+    /** Such a cancel was sent and is in no block yet, so the payment can still go through. */
+    val isCancelWaiting: Boolean = false,
+    /** The payment went through although a cancel was sent. */
+    val isCancelLost: Boolean = false,
     /** The highest rate a retry from this screen went out at, 0 without one. [recoveryAttempt] can be older. */
     val sentFeeRate: ULong = 0uL,
     /** The lowest rate the wallet named for a retry, 0 when it named none. */
@@ -589,23 +743,39 @@ data class SendPendingUiState(
     /** The wallet is asked for the rate a retry starts from. */
     val isFindingRate: Boolean = false,
 ) {
+    /** The screen's own work holds coins of the payment, also while the wallet is asked for a rate. */
+    val isWorking: Boolean get() = isAbandoning || isRecovering || isFindingRate
+
     /**
      * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every
      * transaction of the payment, and at least what the wallet named. A payment of everything has no coins left for a
-     * higher fee, so it starts from its own rate. One that was dropped is sent again as it is, at the rate it has.
+     * higher fee, so it starts from its own rate until a later version, which pays less, went out at a higher one. One
+     * that was dropped is sent again as it is, at the rate it has.
      */
     val retryFeeRate: ULong?
         get() {
             val attempt = recoveryAttempt ?: return null
             val own = attempt.feeRateSatsPerVByte
-            val highest = maxOf(own, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL, sentFeeRate)
-            val next = droppedFeeRate ?: if (attempt.isMaxAmount) own else highest + 1uL
+            val highest = highestFeeRate(attempt)
+            val next = droppedFeeRate ?: if (attempt.isMaxAmount && highest == own) own else highest + 1uL
             return maxOf(next, namedFeeRate).coerceAtMost(OnchainRecoveryFeeRate.maximum)
         }
+
+    /** The highest rate of the earlier tries, when a retry starts above it, else null. */
+    val raisedFeeRate: ULong?
+        get() {
+            val attempt = recoveryAttempt ?: return null
+            val earlier = droppedFeeRate ?: highestFeeRate(attempt)
+            return earlier.takeIf { (retryFeeRate ?: 0uL) > earlier }
+        }
+
+    private fun highestFeeRate(attempt: OnchainSendAttempt): ULong =
+        maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL, sentFeeRate)
 
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
+            if (isCancelWaiting || isSpentElsewhere) return false
             // It fails again until the other payment is dealt with
             if (coreRefusal?.earlierTxid != null && !isRefusingOver) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))

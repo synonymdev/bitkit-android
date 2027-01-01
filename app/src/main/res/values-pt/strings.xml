@@ -892,6 +892,7 @@
     <string name="wallet__send_pending__abandon_sync">A Bitkit não conseguiu sincronizar com a rede. Verifique a ligação e tente novamente.</string>
     <string name="wallet__send_pending__abandon_transfer_note">As transferências para o saldo de gastos já não estão disponíveis. A Bitkit verifica primeiro a rede e depois devolve as moedas desta transferência à sua carteira, para que a transferência original nunca seja confirmada. Isto tem uma taxa de rede.</string>
     <string name="wallet__send_retry_not_sent">Esta tentativa não foi enviada. O seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.</string>
+    <string name="wallet__send_retry_smaller_amount">Com esta taxa, o destinatário recebe {amount} em vez de {previous}.</string>
     <string name="wallet__send_to">Para</string>
     <string name="wallet__send_unknown_prompt_text">Enviou {amount} para {recipient} e o Bitkit ainda não sabe se o pagamento chegou à rede. Aguarde em vez de pagar uma segunda vez.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Enviou um pagamento anterior para {recipient} e o Bitkit ainda não sabe se chegou à rede. Aguarde em vez de pagar uma segunda vez.</string>
@@ -944,8 +945,11 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Enviou um pagamento anterior para {recipient} e a rede já não o tem. Ainda pode ser concluído. Este pagamento usará as mesmas moedas, por isso só um dos dois pode ser concluído.</string>
     <string name="wallet__send_retry_address_dropped">Um pagamento anterior para este endereço foi descartado pela rede. Envie primeiro esse novamente.</string>
     <string name="wallet__send_retry_address_unsettled">Um pagamento anterior para este endereço ainda não está concluído. Tente novamente dentro de alguns minutos.</string>
+    <string name="wallet__send_retry_amount_fixed">Este pagamento enviou todas as suas moedas e o montante é fixo. A taxa poderá ser aumentada quando tiver outras moedas confirmadas.</string>
+    <string name="wallet__send_retry_checking">O Bitkit ainda está a verificar este pagamento. Tente outra taxa dentro de alguns minutos.</string>
     <string name="wallet__send_retry_fee_fixed">O Bitkit não pode alterar a taxa deste pagamento. Envie-o novamente com a mesma taxa ou aguarde a confirmação.</string>
     <string name="wallet__send_retry_fee_minimum">Esta nova tentativa precisa de pelo menos {rate} sat/vB. O primeiro pagamento ainda pode ser concluído.</string>
+    <string name="wallet__send_retry_higher_fee">Uma tentativa anterior pagou {rate} sat/vB. Uma nova tentativa precisa de uma taxa mais alta para a substituir.</string>
     <string name="wallet__send_error_tx_failed">Falha na Transação</string>
     <string name="wallet__send_error_unconfirmed_chain">Há demasiadas transações não confirmadas antes destas moedas. Aguarde uma confirmação e tente novamente.</string>
     <string name="wallet__send_error_create_tx">Não foi possível transmitir a transação. Por favor, tente novamente.</string>
@@ -1877,6 +1881,10 @@
     <string name="wallet__send_from">De</string>
     <string name="wallet__send_held_request_note">Enviou {amount} em {date}, talvez pela mesma coisa.</string>
     <string name="wallet__send_pending__blocked_new_send">O novo pagamento não foi enviado. Conclua o pagamento anterior antes de tentar novamente.</string>
+    <string name="wallet__send_pending__cancel_left">Cancelar pagamento</string>
+    <string name="wallet__send_pending__cancel_left_note">Faltam algumas moedas deste pagamento. O Bitkit verifica primeiro a rede e depois envia as outras de volta para a sua carteira. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Isto custa uma taxa de rede.</string>
+    <string name="wallet__send_pending__cancel_lost">O primeiro pagamento foi concluído, por isso não foi cancelado.</string>
+    <string name="wallet__send_pending__cancel_waiting">O cancelamento foi enviado. O primeiro pagamento ainda pode ser concluído até o cancelamento ser confirmado. Até lá não pode enviar a partir da Poupança.</string>
     <string name="wallet__send_pending__description">Este pagamento está a demorar um pouco mais do que o previsto. Pode continuar a usar a Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Pagamento pendente</string>
     <string name="wallet__send_pending__onchain_description">O resultado da transação não está resolvido. Verifique o estado antes de tentar novamente. Os outros pagamentos continuam bloqueados. Se disponível, use Repetir pagamento original para autorizar uma taxa para o mesmo pagamento.</string>

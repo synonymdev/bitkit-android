@@ -5090,7 +5090,8 @@ class AppViewModel @Inject constructor(
         _sendUiState.update {
             val isWalletOnchain = it.payMethod == SendMethod.ONCHAIN && it.hardwareWalletId == null
             it.copy(
-                isMaxAmount = isWalletOnchain && it.amount == amount,
+                // An amount from a code is never a payment of everything: a retry could make that one smaller
+                isMaxAmount = isWalletOnchain && it.isAmountEditable && it.amount == amount,
                 isHardwareMax = it.hardwareWalletId != null && it.amount == amount,
             )
         }
@@ -7588,6 +7589,7 @@ class AppViewModel @Inject constructor(
                 if (review == null && !prepareCoinSelection(session)) return@whileSendSwipeRuns
                 val amount = _sendUiState.value.amount
 
+                if (blockingSend(session)?.let { openBlockingSend(it) } != null) return@whileSendSwipeRuns
                 // Asked before a send is prepared; one under fee review passed it at its first swipe. The question
                 // comes first: its answer decides whether the fee has to pay for a replacement
                 if (review == null && (asksAboutEarlierPayment(session) || asksForHigherFee(session))) {
@@ -7727,6 +7729,48 @@ class AppViewModel @Inject constructor(
     private fun onDismissEarlierPayment() {
         _sendUiState.update { it.copy(earlierPaymentQuestion = null) }
         setSendEffect(SendEffect.ReviewAgain)
+    }
+
+    /**
+     * To be called when the review opens, and cancelled when it closes: an open earlier send that blocks this one opens
+     * Payment Pending at once. With another way to pay than Savings the user can still switch to it, so then only a
+     * swipe looks. The send itself checks again.
+     */
+    suspend fun leaveReviewIfBlocked() {
+        val session = sendSession
+        if (availableFundingSources(_sendUiState.value).any { it != SendFundingSource.Savings }) return
+        val attempt = blockingSend(session) ?: return
+        // A swipe that began meanwhile looks for itself
+        if (_isSendSwipeRunning.value || _sendUiState.value.shouldConfirmPay) return
+        openBlockingSend(attempt)
+    }
+
+    /** The open send that blocks the one of [session] from Savings. Null too when that cannot be told in time. */
+    private suspend fun blockingSend(session: Long): OnchainSendAttempt? {
+        fun canBeBlocked() = session == sendSession && preparedFeeReview == null &&
+            activeIncomingPaymentRequest() == null && newPayment(_sendUiState.value).isFromSavings
+        if (!canBeBlocked()) return null
+        // Goes on when the wait ends: it writes what the wallet tells
+        val settled = viewModelScope.async {
+            runSuspendCatching { lightningRepo.settleOnchainSend() }
+                .onFailure { Logger.warn("Failed to look for an open send: ${redacted(it)}", context = TAG) }
+                .getOrNull()
+        }
+        return withTimeoutOrNull(BLOCKING_SEND_TIMEOUT) { settled.await() }
+            ?.takeIf { it.isUnresolved && canBeBlocked() }
+    }
+
+    private fun openBlockingSend(attempt: OnchainSendAttempt) {
+        Logger.info("Opened an earlier send that blocks the one under review", context = TAG)
+        clearCancelledContactContext(currentContactPaymentContext())
+        followEarlierSend(attempt.requestId, attempt.paidSats)
+        _sendUiState.update { it.copy(address = attempt.address) }
+        showUnresolvedOnchainSend(
+            attempt.txid,
+            attempt.paidSats,
+            requestId = attempt.requestId,
+            refusalReason = attempt.refusalReason,
+        )
     }
 
     private fun onViewEarlierPayment() {
@@ -8240,12 +8284,12 @@ class AppViewModel @Inject constructor(
                     type = NewTransactionSheetType.ONCHAIN,
                     direction = NewTransactionSheetDirection.SENT,
                     paymentHashOrTxId = txid,
-                    sats = previous.amountSats.toLong(),
+                    sats = previous.paidSats.toLong(),
                     isLoadingDetails = false,
                 )
             )
         } else {
-            showUnresolvedOnchainSend(txid, previous.amountSats, requestId = previous.requestId)
+            showUnresolvedOnchainSend(txid, previous.paidSats, requestId = previous.requestId)
         }
         return true
     }
@@ -8496,7 +8540,7 @@ class AppViewModel @Inject constructor(
                         type = NewTransactionSheetType.ONCHAIN,
                         direction = NewTransactionSheetDirection.SENT,
                         paymentHashOrTxId = txid,
-                        sats = priorAccepted.amountSats.toLong(),
+                        sats = priorAccepted.paidSats.toLong(),
                         isLoadingDetails = false,
                     ),
                     contactPaymentContext = contactPaymentContext,
@@ -8527,7 +8571,7 @@ class AppViewModel @Inject constructor(
             }
             val unresolvedRequestId = if (previous != null) previous.requestId else incomingPaymentRequest?.id
             if (previous != null && session == sendSession) {
-                followEarlierSend(unresolvedRequestId, previous.amountSats)
+                followEarlierSend(unresolvedRequestId, previous.paidSats)
                 _sendUiState.update { it.copy(address = previous.address) }
             }
             uncertainOnchainPaymentRequestId = unresolvedRequestId
@@ -8542,7 +8586,7 @@ class AppViewModel @Inject constructor(
                 }
             showUnresolvedOnchainSend(
                 txid = (error as? OnchainSendPendingError)?.txid ?: previous?.txid,
-                amount = previous?.amountSats ?: amount,
+                amount = previous?.paidSats ?: amount,
                 requestId = unresolvedRequestId,
                 refusalReason = previous?.refusalReason,
             )
@@ -8741,17 +8785,21 @@ class AppViewModel @Inject constructor(
                 IllegalStateException(context.getString(R.string.lightning__transfer_unavailable__nav_title))
             )
         }
+        // A Spark exit needs the amount it asked for, and one that cannot be read may be the one that is paid
+        val isExitFunding = runSuspendCatching { paykitPaymentProofRepo.isSparkExitFunding(original) }
+            .getOrDefault(true)
         val result = lightningRepo.retryOriginalOnchainSend(
             original.attemptId,
             original.walletId,
             feeRateSatsPerVByte,
             paymentDeadlineAt = paymentDeadline,
+            mayPayLess = !isExitFunding,
             approvePrepared = { receipt ->
                 val fee = requireNotNull(receipt.miningFeeSats)
                 check(fee <= Long.MAX_VALUE.toULong())
                 val feeInUsd = currencyRepo.convertSatsToFiat(fee.toLong(), USD).getOrNull()
                 val warnings = buildList {
-                    if (fee > original.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
+                    if (fee > receipt.amountSats / 2uL) add(SanityWarning.FEE_OVER_HALF_VALUE)
                     if (feeInUsd != null && feeInUsd.value > BigDecimal(TEN_USD)) add(SanityWarning.FEE_OVER_10_USD)
                 }
                 approvePrepared(receipt, warnings)
@@ -8809,7 +8857,7 @@ class AppViewModel @Inject constructor(
             Sheet.Send(
                 SendRoute.Pending(
                     paymentHash = attempt.txid.orEmpty(),
-                    amount = attempt.amountSats.toLong(),
+                    amount = attempt.paidSats.toLong(),
                     observeResolution = false,
                     isOnchain = true,
                     walletId = attempt.walletId,
@@ -12853,6 +12901,7 @@ private class PreparedFeeReviewCancelledError(val isNotified: Boolean = false, v
  * reading the fee, answering a warning and entering a PIN take.
  */
 private val PREPARED_FEE_REVIEW_TIMEOUT = 2.minutes
+private val BLOCKING_SEND_TIMEOUT = 2.seconds
 
 private data class SwapRoutedPayment(
     val payment: PubkySwapRoutePayment,

@@ -25,6 +25,8 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoreSend
 import to.bitkit.onchain.OnchainOpenWallet
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainRetryAmountFixed
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
@@ -36,6 +38,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -102,6 +105,12 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         override suspend fun prepareCancel(attempt: OnchainSendAttempt) =
             send.prepareCancel(open, attempt) { "bcrt1qown" }
 
+        override suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt) =
+            send.prepareCancel(open, attempt, onlyRemaining = true) { "bcrt1qown" }
+
+        override suspend fun missingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean) =
+            send.missingCoins(core, attempt)
+
         override suspend fun broadcastStatus(txids: List<String>) = send.broadcastStatus(core, txids)
 
         override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt) =
@@ -109,6 +118,8 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
         override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>) =
             send.confirmedSpender(core, coins, notIn)
+
+        override suspend fun isCoinGone(attempt: OnchainSendAttempt) = send.isCoinGone(core, attempt)
     }
 
     private inner class Fixture(val kind: Kind, val state: State, cancelWorthFee: Boolean = true) {
@@ -158,9 +169,14 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                 if (kind == Kind.SEND_MAX && kwu > STORED_RATE * 250uL) throw OnchainWalletException.InsufficientFunds()
                 corePrepared(SECOND, listOf(COIN), feeSats = 235uL)
             }
-            core.sendAll = { _, kwu, _ ->
-                if (!cancelWorthFee) throw OnchainWalletException.UneconomicalOutputs()
-                corePrepared(CANCEL, listOf(COIN), 500uL, feeSats = (kwu * 440uL + 999uL) / 1_000uL, weight = 440uL)
+            core.sendAll = { address, kwu, _ ->
+                val isRetry = address == ADDRESS
+                if (!isRetry && !cancelWorthFee) throw OnchainWalletException.UneconomicalOutputs()
+                if (isRetry) {
+                    corePrepared(SECOND, listOf(COIN), 800uL, feeSats = 341uL)
+                } else {
+                    corePrepared(CANCEL, listOf(COIN), 500uL, feeSats = (kwu * 440uL + 999uL) / 1_000uL, weight = 440uL)
+                }
             }
         }
 
@@ -235,7 +251,14 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
     private suspend fun retries(kind: Kind, state: State): Boolean {
         val f = Fixture(kind, state)
-        val result = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {
+        // As the screens ask: only the retry of a Spark exit may never pay less
+        val mayPayLess = kind != Kind.EXIT_NEEDED && kind != Kind.EXIT_NOT_NEEDED
+        val result = f.coordinator.retryOriginal(
+            f.attempt.attemptId,
+            f.attempt.walletId,
+            RETRY_RATE,
+            mayPayLess = mayPayLess,
+        ) {
             f.authorizeRetry()
         }
         val current = requireNotNull(f.reread())
@@ -244,6 +267,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
             assertTrue(current.hasPositiveEvidence)
             assertEquals(listOf(FIRST, SECOND), current.candidateTxids)
             assertEquals(f.attempt.amountSats, current.amountSats)
+            assertEquals(if (kind == Kind.SEND_MAX) 800uL else f.attempt.amountSats, current.paidSats)
             return true
         }
         // A retry that sent nothing leaves the attempt as it found it.
@@ -279,8 +303,9 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
     /** Columns U, D, N, R. Null: the cell is not reachable, since no order is funded through this wallet. */
     private val expected: Map<Kind, List<Set<Way>?>> = mapOf(
         Kind.ORDINARY to listOf(settlesOrRetries, retry, retry, retry),
-        // No change output to bump from, and the stored amount no longer fits its coins at a higher rate.
-        Kind.SEND_MAX to listOf(settlesOnly, none, none, none),
+        // No change output to bump from, and the stored amount no longer fits its coins at a higher rate. A smaller
+        // amount does, once the payment is known to be off the network.
+        Kind.SEND_MAX to listOf(settlesOnly, retry, retry, retry),
         Kind.REQUEST to listOf(settlesOrRetries, retry, retry, retry),
         Kind.REQUEST_WITH_PROOF to listOf(settlesOnly, none, none, none),
         Kind.REQUEST_ENDED to listOf(settlesOnly, cancel, cancel, cancel),
@@ -292,9 +317,6 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
     /** The cells without a way out, each a known case with what ends it. Any other blocked cell fails the test. */
     private val knownBlocked: Map<Pair<Kind, State>, String> = mapOf(
-        (Kind.SEND_MAX to State.D) to "needs the send-all fallback of the retry, which is not in this change",
-        (Kind.SEND_MAX to State.N) to "needs the send-all fallback of the retry, which is not in this change",
-        (Kind.SEND_MAX to State.R) to "needs the send-all fallback of the retry, which is not in this change",
         (Kind.REQUEST_WITH_PROOF to State.D) to "the cancel, once the request's deadline has passed",
         (Kind.REQUEST_WITH_PROOF to State.N) to "the cancel, once the request's deadline has passed",
         (Kind.REQUEST_WITH_PROOF to State.R) to "the cancel, once the request's deadline has passed",
@@ -333,6 +355,41 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         val result = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, STORED_RATE) {}
         assertEquals(OnchainSendOutcome.Accepted(SECOND), result.getOrThrow())
         assertEquals(listOf("send $ADDRESS 1000 750 1"), f.core.built)
+    }
+
+    @Test
+    fun `a payment of everything gets smaller only for a caller that may pay less, who approves both amounts`() = test {
+        val f = Fixture(Kind.SEND_MAX, State.N)
+        val refused = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {}
+        assertTrue(refused.exceptionOrNull() is OnchainRetryAmountFixed)
+        assertEquals(f.attempt, f.reread())
+
+        val approved = mutableListOf<Pair<ULong, ULong?>>()
+        f.coordinator.retryOriginal(
+            f.attempt.attemptId,
+            f.attempt.walletId,
+            RETRY_RATE,
+            mayPayLess = true,
+            approvePrepared = { approved += it.amountSats to it.insteadOfSats },
+        ) {}.getOrThrow()
+        assertEquals(listOf<Pair<ULong, ULong?>>(800uL to 1_000uL), approved)
+    }
+
+    @Test
+    fun `a retry names the whole amount as new when nothing tells what the newest version pays`() = test {
+        val f = Fixture(Kind.SEND_MAX, State.N)
+        f.saved = Json.encodeToString(f.attempt.copy(candidateAmounts = emptyMap()))
+        val approved = mutableListOf<OnchainPreparedReceipt>()
+        f.coordinator.retryOriginal(
+            f.attempt.attemptId,
+            f.attempt.walletId,
+            STORED_RATE,
+            mayPayLess = true,
+            approvePrepared = { approved += it },
+        ) {}.getOrThrow()
+        assertEquals(1_000uL, approved.single().amountSats)
+        assertTrue(approved.single().isAmountUnchecked)
+        assertNull(approved.single().insteadOfSats)
     }
 
     @Test
@@ -477,6 +534,66 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         // An accepted attempt is not read again.
         coordinator.settle()
         assertEquals(1, fake.statusReads.size)
+    }
+
+    @Test
+    fun `an attempt whose cancel waits for a block ends only by a transaction in a block`() = test {
+        val f = Fixture(Kind.ORDINARY, State.N)
+        val fake = FakeOnchainSendWallet()
+        val coordinator = OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(fake), fake, testDispatcher)
+        val waiting = requireNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true))
+        var excluded = emptyList<String>()
+        fake.spender = { _, notIn ->
+            excluded = notIn
+            null
+        }
+
+        // Another server took the payment, and the cancel can still win
+        fake.status = { OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+        assertEquals(waiting, coordinator.settle())
+        assertEquals(waiting, f.reread())
+        // Its own cancel is looked for among the confirmed transactions, unlike one that ended with its broadcast
+        coordinator.confirmedSpender(waiting)
+        assertEquals(listOf(FIRST), excluded)
+        coordinator.confirmedSpender(waiting.copy(releaseWaitsForBlock = false))
+        assertEquals(listOf(FIRST, CANCEL), excluded)
+
+        fake.status = { OnchainBroadcastStatus.Accepted(FIRST, 141uL, isConfirmed = true) }
+        assertEquals(OnchainSendEvidence.Observed, coordinator.settle()?.evidence)
+    }
+
+    @Test
+    fun `an attempt whose cancel was dropped or never went out settles as usual`() = test {
+        for (release in listOf(OnchainBroadcastStatus.Dropped, OnchainBroadcastStatus.Unlisted)) {
+            val f = Fixture(Kind.ORDINARY, State.N)
+            val fake = FakeOnchainSendWallet()
+            val coordinator = OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(fake), fake, testDispatcher)
+            val waiting = requireNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true))
+            fake.status = { if (CANCEL in it) error("unreadable") else OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+            assertEquals(waiting, coordinator.settle())
+
+            fake.status = { if (CANCEL in it) release else OnchainBroadcastStatus.Accepted(FIRST, 141uL) }
+            assertEquals(OnchainSendEvidence.Observed, coordinator.settle()?.evidence, "$release")
+        }
+    }
+
+    @Test
+    fun `a cancel that waits for a block is kept for every kind of send, and never after a restore`() = test {
+        for (kind in Kind.entries) {
+            val f = Fixture(kind, State.N)
+            assertNull(f.store.recordRelease(f.attempt, FIRST, waitsForBlock = true), "$kind")
+            val waiting = assertNotNull(f.store.recordRelease(f.attempt, CANCEL, waitsForBlock = true), "$kind")
+            assertTrue(waiting.releaseWaitsForBlock)
+            assertEquals(CANCEL, waiting.releaseTxid)
+            assertEquals(waiting, f.reread())
+            // It is this phone's own knowledge
+            val wire = Json.encodeToString(ActiveOnchainAttemptBackup.from(waiting, "regtest", "11".repeat(32)))
+            assertFalse(CANCEL in wire || "release" in wire, "$kind")
+        }
+        val f = Fixture(Kind.ORDINARY, State.N)
+        val restored = f.attempt.copy(restoredFromBackup = true)
+        f.saved = Json.encodeToString(restored)
+        assertNull(f.store.recordRelease(restored, CANCEL, waitsForBlock = true))
     }
 
     @Test
@@ -658,12 +775,13 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
 
     @Test
     fun `every state the store can hold goes into a backup every version reads, and settles again`() = test {
-        // The keys a released version writes and reads; it knows no other.
+        // The keys a released version reads; it ignores the ones after them.
         val releasedKeys = setOf(
             "version", "wallet", "attemptId", "requestId", "orderId", "payerIdentity", "address", "amountSats",
             "isMaxAmount", "status", "txid", "rejectionReason", "originalInputs", "candidateTxids",
             "feeRateSatsPerVByte", "candidateFeeRates", "candidateMiningFees", "followup", "transfer", "sparkFunding",
         )
+        val laterKeys = setOf("isAmountFixed", "candidateAmounts", "candidateInputs")
         val binding = "11".repeat(32)
         for (kind in Kind.entries) {
             for (state in State.entries) {
@@ -675,7 +793,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
                         .getOrElse { throw AssertionError("$name: the snapshot threw", it) }
 
                     val json = Json.encodeToJsonElement(wire).jsonObject
-                    assertTrue(releasedKeys.containsAll(json.keys), "$name: ${json.keys - releasedKeys}")
+                    assertTrue((releasedKeys + laterKeys).containsAll(json.keys), "$name: ${json.keys - releasedKeys}")
                     val restored = Json.decodeFromJsonElement<ActiveOnchainAttemptBackup>(json)
                         .restored("regtest", binding, WalletScope.default, 0)
                     // A released reader refuses a later transaction without a rate, and an amount its proof does

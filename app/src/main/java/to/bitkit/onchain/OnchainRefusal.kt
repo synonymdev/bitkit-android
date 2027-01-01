@@ -40,6 +40,8 @@ fun OnchainError.refusalOnRetry(): OnchainRefusal? = when (this) {
     is OnchainError.DroppedPayment -> OnchainRefusal(R.string.wallet__send_retry_address_dropped, null, txid)
     is OnchainError.ParentDropped -> OnchainRefusal(R.string.wallet__send_error_parent_dropped, null, txid)
     OnchainError.TooManyUnconfirmed -> OnchainRefusal(R.string.wallet__send_error_unconfirmed_chain)
+    OnchainError.AmountFixed -> OnchainRefusal(R.string.wallet__send_retry_amount_fixed)
+    OnchainError.StillChecking -> OnchainRefusal(R.string.wallet__send_retry_checking)
     OnchainError.MayFundChannel -> OnchainRefusal(R.string.wallet__send_retry_fee_fixed)
     OnchainError.CoinsNotWorthFee -> OnchainRefusal(R.string.wallet__send_error_coins_not_worth_fee)
     is OnchainError.Refused -> OnchainRefusal(R.string.wallet__send_again_refused)

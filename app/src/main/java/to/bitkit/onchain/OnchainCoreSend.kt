@@ -18,8 +18,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.repositories.OnchainSendAbandonRefusedError
 import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.releaseOutbids
+import to.bitkit.repositories.conflictsWithEvery
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -45,6 +46,12 @@ data class OnchainCpfpLinks(val live: List<Pair<String, String>>, val dropped: L
 
 /** No cancel of the original coins pays more than the payment it must replace. */
 class OnchainCancelCannotOutbid : AppError("The cancel cannot pay more than the payment it replaces")
+
+/** A smaller amount for a payment the wallet may still find on the network has to wait until that is known. */
+class OnchainRetryStillChecking : AppError("The payment is still being checked")
+
+/** The payment sent all of its coins, so a higher fee needs a smaller amount, and its amount is fixed. */
+class OnchainRetryAmountFixed : AppError("The amount of the payment cannot get smaller")
 
 /** The payment was found again while its second copy waited for approval, so there is nothing to send again. */
 class OnchainPaymentNoLongerDropped : AppError("The payment is no longer dropped")
@@ -204,8 +211,11 @@ internal class OnchainCoreSend(
     /**
      * A fee bump of the newest transaction of [attempt] the wallet tracks, by a broadcast record or its list. One that
      * was dropped is sent again unchanged at its own rate, and a lower rate is refused with that rate. When it tracks
-     * none, the same amount from exactly the original coins, which conflicts with every earlier one. Coins
-     * the wallet does not list are refused as they are: it waits for no sync, and the attempt stays.
+     * none, the amount of the newest version from exactly the original coins, which conflicts with every earlier one.
+     * Coins the wallet does not list are refused as they are: it waits for no sync, and the attempt stays.
+     *
+     * A payment of everything has nothing left for a higher fee. When its amount is not fixed, it is then built anew
+     * with a smaller one ([prepareSmaller]).
      */
     suspend fun prepareRetry(
         open: OnchainOpenWallet,
@@ -225,17 +235,68 @@ internal class OnchainCoreSend(
                 }
                 return sendAgain(open, attempt, dropped, deadline)
             }
-            val bump = open.wallet.prepareBumpFeeByRbf(tracked, satsPerVByte.toFeeRate())
-            return wrap(open, bump, attempt.address, deadline)
         }
-        val coins = requireNotNull(attempt.originalInputs).map { it.toCore() }
-        val prepared = open.wallet.prepareSendToAddress(
+        val versions = view.withReplacements(attempt.candidateTxids).map { inputsOf(attempt, it) }
+        // A bump keeps the amount of what it bumps, and the user approved the newest amount last
+        val last = attempt.candidateTxids.lastOrNull()
+        val newestAmount = attempt.newestAmountSats ?: last?.let { amountOf(attempt, it) }
+        val bumped = tracked?.takeIf { it == last || (newestAmount != null && amountOf(attempt, it) == newestAmount) }
+        val prepared = runSuspendCatching {
+            if (bumped != null) {
+                open.wallet.prepareBumpFeeByRbf(bumped, satsPerVByte.toFeeRate())
+            } else {
+                open.wallet.prepareSendToAddress(
+                    address = attempt.address,
+                    // The user agrees to the whole amount anew when nothing tells what was approved last
+                    amountSats = newestAmount ?: attempt.amountSats,
+                    feeRate = satsPerVByte.toFeeRate(),
+                    utxosToSpend = requireNotNull(attempt.originalInputs).map { it.toCore() },
+                )
+            }
+        }.getOrElse { error ->
+            val hasNothingLeft = error is OnchainWalletException.NoChangeOutput ||
+                error is OnchainWalletException.InsufficientFunds
+            if (!attempt.isMaxAmount || !hasNothingLeft) throw error
+            if (attempt.hasFixedAmount) throw OnchainRetryAmountFixed()
+            // Its coins count as spent until it is known to be off the network
+            if (tracked != null && !view.isDropped(tracked)) throw OnchainRetryStillChecking()
+            // Without it nothing tells whether the amount would get smaller
+            if (newestAmount == null) throw OnchainRetryStillChecking()
+            return prepareSmaller(open, attempt, versions, satsPerVByte, newestAmount, deadline)
+        }
+        val (candidate, freeNow) = wrapWithFree(open, prepared, attempt.address, deadline)
+        if (!conflictsWithEvery(versions, candidate.receipt.inputs, attempt)) {
+            freeNow()
+            error("A retry must share a coin with every version")
+        }
+        return candidate
+    }
+
+    /**
+     * Everything the original coins hold to the same address, so the recipient gets less than from the newest version.
+     * It spends no other coin and shares one with every version. The wallet leaves out coins that are not worth their
+     * fee; when that takes the shared one, the rate is too high for these coins.
+     */
+    private suspend fun prepareSmaller(
+        open: OnchainOpenWallet,
+        attempt: OnchainSendAttempt,
+        versions: List<Set<OnchainOutpoint>?>,
+        satsPerVByte: ULong,
+        newestAmountSats: ULong,
+        deadline: Instant?,
+    ): PreparedOnchainSend {
+        val original = requireNotNull(attempt.originalInputs)
+        val prepared = open.wallet.prepareSendAllToAddress(
             address = attempt.address,
-            amountSats = attempt.amountSats,
             feeRate = satsPerVByte.toFeeRate(),
-            utxosToSpend = coins,
+            utxosToSpend = original.map { it.toCore() },
         )
-        return wrap(open, prepared, attempt.address, deadline)
+        val (candidate, freeNow) = wrapWithFree(open, prepared, attempt.address, deadline)
+        val inputs = candidate.receipt.inputs
+        val isSafe = original.containsAll(inputs) && conflictsWithEvery(versions, inputs, attempt)
+        if (isSafe && candidate.receipt.amountSats < newestAmountSats) return candidate
+        freeNow()
+        throw OnchainWalletException.UneconomicalOutputs()
     }
 
     /**
@@ -251,9 +312,9 @@ internal class OnchainCoreSend(
         val txid = entry.txid.lowercase()
         val receipt = OnchainPreparedReceipt(
             txid = txid,
-            inputs = runSuspendCatching { stored(txid) }.getOrNull()?.inputs ?: requireNotNull(attempt.originalInputs),
+            inputs = inputsOf(attempt, txid)?.toList() ?: requireNotNull(attempt.originalInputs),
             address = attempt.address,
-            amountSats = attempt.amountSats,
+            amountSats = amountOf(attempt, txid) ?: throw OnchainRetryStillChecking(),
             miningFeeSats = entry.feeSats,
         )
         return PreparedOnchainSend(receipt, isCurrent = open.isOpen) { beforeDispatch ->
@@ -303,13 +364,24 @@ internal class OnchainCoreSend(
      * replaces what a node may still hold, the cancel is built again at that rate; when the coins are not worth the
      * fee, once more at the lowest rate that still pays more. The rounds are bounded, and a rate that was not worth
      * the fee is never asked for again.
+     *
+     * It must share a coin with every version, those of the journal and those bitkit-core made of them. When it does
+     * not, or when nothing tells what a version spends, the cancel is refused: that version could confirm beside it.
+     * With [onlyRemaining] it spends those of the original coins that can be spent now ([missingCoins]).
      */
     suspend fun prepareCancel(
         open: OnchainOpenWallet,
         attempt: OnchainSendAttempt,
+        onlyRemaining: Boolean = false,
         newAddress: suspend () -> String,
     ): PreparedOnchainSend {
-        val original = requireNotNull(attempt.originalInputs).toSet()
+        val all = requireNotNull(attempt.originalInputs).toSet()
+        val original = if (onlyRemaining) all intersect spendable(open.wallet) else all
+        if (original.isEmpty()) throw OnchainWalletException.UtxoNotSpendable()
+        val view = WalletView.read(open.wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        val spentByVersions = versions.map { inputsOf(attempt, it) ?: throw OnchainSendAbandonRefusedError(false) }
+        val highestFee = maxOf(attempt.highestCandidateFee, versions.maxOfOrNull { view.feeOf(it) ?: 0uL } ?: 0uL)
         // A wallet has one open attempt: the address of an earlier one is not kept.
         cancelAddresses.keys.retainAll(setOf(attempt.attemptId))
         // Two cancels at once may each take an address; both use the one that was stored first.
@@ -353,20 +425,33 @@ internal class OnchainCoreSend(
             }
             val (candidate, freeNow) = wrapWithFree(open, prepared, address, deadline = null)
             val spendsOnlyOriginals = candidate.receipt.inputs.all { it in original }
-            if (spendsOnlyOriginals && releaseOutbids(candidate.receipt, attempt)) return candidate
+            val conflicts = conflictsWithEvery(spentByVersions, candidate.receipt.inputs, attempt)
+            if (spendsOnlyOriginals && conflicts && prepared.miningFeeSats() > highestFee) return candidate
             // The next build names the same coins: bitkit-core refuses them until this one is freed.
             freeNow()
             check(spendsOnlyOriginals) { "A cancel may only spend the original coins" }
+            // A higher rate only leaves out more coins
+            if (!conflicts) throw OnchainSendAbandonRefusedError(requestOpen = false)
             lastError = OnchainCancelCannotOutbid()
             // The lowest rate at which this transaction pays one sat more than the highest fee paid so far.
             val weight = prepared.weightUnits().coerceAtLeast(1uL)
-            val next = ((attempt.highestCandidateFee + 1uL) * KWU + weight - 1uL) / weight
+            val next = ((highestFee + 1uL) * KWU + weight - 1uL) / weight
             if (next <= rate) throw lastError
             notWorthFee?.let { (refused, coinsError) -> if (next >= refused) throw coinsError }
             rate = next
         }
         throw lastError
     }
+
+    /** What the version [txid] of [attempt] spends, or null when neither the journal nor the wallet tells it. */
+    private suspend fun inputsOf(attempt: OnchainSendAttempt, txid: String): Set<OnchainOutpoint>? =
+        attempt.inputsOf(txid, runSuspendCatching { stored(txid) }.getOrNull()?.inputs)
+
+    /** What the version [txid] pays, from the journal or else the stored details; null when neither tells. */
+    private suspend fun amountOf(attempt: OnchainSendAttempt, txid: String): ULong? = attempt.amountOf(txid)
+        ?: runSuspendCatching { stored(txid) }.getOrNull()?.let { details ->
+            OnchainSpender(txid, feeSats = null, details.outputs).paidSats(attempt.address)
+        }
 
     /**
      * An address of the wallet that nobody else was given to pay to, as far as there is one: a new one, else the one
@@ -407,8 +492,11 @@ internal class OnchainCoreSend(
             row?.state == OnchainBroadcastState.ACCEPTED || (row == null && it in view.listed)
         }
         return when {
-            winner != null ->
-                OnchainBroadcastStatus.Accepted(winner, view.rows[winner]?.feeSats ?: view.listed[winner]?.feeSats)
+            winner != null -> OnchainBroadcastStatus.Accepted(
+                winner,
+                view.rows[winner]?.feeSats ?: view.listed[winner]?.feeSats,
+                isConfirmed = confirmed != null,
+            )
 
             candidates.any { view.rows[it]?.state == OnchainBroadcastState.UNKNOWN } -> OnchainBroadcastStatus.Unknown
             only == null && candidates.any { view.isLive(it) } -> OnchainBroadcastStatus.Unknown
@@ -442,8 +530,7 @@ internal class OnchainCoreSend(
     ): OnchainSpender? {
         val wanted = coins.toSet()
         if (wanted.isEmpty()) return null
-        val spendable = wallet.listSpendableOutputs().map { OnchainOutpoint(it.txid, it.vout) }.toSet()
-        if (spendable.containsAll(wanted)) return null
+        if (spendable(wallet).containsAll(wanted)) return null
         val listed = wallet.listTransactions()
         // A confirmed transaction whose height is not told counts as the newest: it is read whatever the bound.
         val heights = listed.filter { it.isConfirmed }.map { it to (it.confirmationHeight ?: UInt.MAX_VALUE) }
@@ -467,6 +554,62 @@ internal class OnchainCoreSend(
         unrelated = wanted to (known + read)
         return spender
     }
+
+    /** See [OnchainSendWallet.missingCoins]. A coin that a transaction of this wallet spends is not missing. */
+    suspend fun missingCoins(wallet: OnchainWalletInterface, attempt: OnchainSendAttempt): Set<OnchainOutpoint>? {
+        val original = attempt.originalInputs.orEmpty().toSet()
+        if (!attempt.canCancelWithRemainingCoins) return null
+        val view = WalletView.read(wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        // One the wallet dropped can be sent again as it is, which is the way out then
+        if (versions.any { view.isTracked(it) }) return null
+        val spent = versions.map { inputsOf(attempt, it) ?: return null }
+        val left = original intersect spendable(wallet)
+        val missing = original - left
+        if (left.isEmpty() || missing.isEmpty() || spent.any { (it intersect left).isEmpty() }) return null
+        // What cannot be read may be what spends the coin, so it is waited for too
+        val isHeld = view.live().any { txid -> storedInputs(txid)?.any { it in missing } ?: true }
+        return missing.takeUnless { isHeld }
+    }
+
+    /**
+     * Looks one level behind the coins of [attempt]: at the transaction that paid a missing one. When another
+     * transaction spent a coin of that parent, the parent cannot confirm any more and its coin does not come back.
+     * That ends the attempt only when every version spends the coin, those bitkit-core made included, and when nothing
+     * is left open: not for one restored from a backup, for which another phone can have made a version without the
+     * coin, nor with a version whose coins are unknown. The other transaction must be [GONE_DEPTH] blocks deep, since
+     * nothing is sent here that would exclude the payment after a reorg.
+     */
+    suspend fun isCoinGone(wallet: OnchainWalletInterface, attempt: OnchainSendAttempt): Boolean {
+        val original = attempt.originalInputs.orEmpty().toSet()
+        if (attempt.restoredFromBackup || original.isEmpty() || attempt.candidateTxids.isEmpty()) return false
+        val tip = wallet.status()
+        val view = WalletView.read(wallet)
+        val versions = view.withReplacements(attempt.candidateTxids)
+        if (versions.any { view.isLive(it) }) return false
+        val spent = versions.map { inputsOf(attempt, it) ?: return false }
+        val missing = spent.reduce { shared, coins -> shared intersect coins } - spendable(wallet)
+        val isGone = missing.any { coin -> view.hasLost(coin.txid.lowercase(), versions, tip.tipHeight) }
+        // The heights are compared with the tip they were read with, or not at all
+        return isGone && wallet.status().tipHash == tip.tipHash
+    }
+
+    // Whether a transaction that is none of the versions spent a coin of the parent, and is deep enough below the tip
+    private suspend fun WalletView.hasLost(parent: String, versions: List<String>, tip: UInt): Boolean {
+        if (listed[parent]?.isConfirmed == true) return false
+        val coins = storedInputs(parent) ?: return false
+        return listed.any { (txid, transaction) ->
+            val height = transaction.confirmationHeight?.takeIf { transaction.isConfirmed && it > 0u && it <= tip }
+            txid != parent && txid !in versions && height != null && tip - height + 1u >= GONE_DEPTH &&
+                storedInputs(txid).orEmpty().any { it in coins }
+        }
+    }
+
+    private suspend fun storedInputs(txid: String): Set<OnchainOutpoint>? =
+        runSuspendCatching { stored(txid) }.getOrNull()?.inputs?.toSet()?.takeIf { it.isNotEmpty() }
+
+    private suspend fun spendable(wallet: OnchainWalletInterface): Set<OnchainOutpoint> =
+        wallet.listSpendableOutputs().map { OnchainOutpoint(it.txid, it.vout) }.toSet()
 
     /**
      * The received transactions a child transaction of the wallet pays for, as (parent, child), read from the child's
@@ -498,6 +641,14 @@ internal class OnchainCoreSend(
             it in listed || rows[it]?.state?.let { state -> state != OnchainBroadcastState.DROPPED } == true
         }
 
+        /** Every transaction that has an outcome to wait for: not confirmed and not dropped. */
+        fun live(): List<String> =
+            (rows.keys + listed.keys).filter { isLive(it) && listed[it]?.isConfirmed != true }
+
+        fun isDropped(txid: String) = rows[txid.lowercase()]?.state == OnchainBroadcastState.DROPPED
+
+        fun feeOf(txid: String): ULong? = txid.lowercase().let { rows[it]?.feeSats ?: listed[it]?.feeSats }
+
         /** [txids] and every record that replaces one of them, or one of those. */
         fun withReplacements(txids: List<String>): List<String> {
             val all = txids.map { it.lowercase() }.distinct().toMutableList()
@@ -521,6 +672,9 @@ internal class OnchainCoreSend(
         const val CANCEL_ROUNDS = 5
         const val CANCEL_RATE_STEP = 2uL
         const val KWU = 1_000uL
+
+        /** As deep as bitkit-core asks before it forgets a transaction that lost. */
+        const val GONE_DEPTH = 6u
     }
 }
 

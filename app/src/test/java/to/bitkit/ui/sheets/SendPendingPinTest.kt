@@ -79,7 +79,10 @@ class SendPendingPinTest {
     private val node = mock<LightningService> { on { currentWalletIndex } doReturn 0 }
     private val store = OnchainSendAttemptStore(Dispatchers.Unconfined, keychain, node, Clock.System)
     private val coordinator = OnchainSendCoordinator(store, Sender(), FakeOnchainSendWallet(), Dispatchers.Unconfined)
-    private val lightningRepo = mock<LightningRepo> { on { onchainSendAttemptUpdates } doReturn MutableStateFlow(0L) }
+    private val lightningRepo = mock<LightningRepo> {
+        on { onchainSendAttemptUpdates } doReturn MutableStateFlow(0L)
+        on { onchainSendWallet } doReturn FakeOnchainSendWallet()
+    }
     private val activityRepo = mock<ActivityRepo>()
     private val proofRepo = mock<PaykitPaymentProofRepo>()
     private val settings = mock<SettingsViewModel> {
@@ -100,6 +103,8 @@ class SendPendingPinTest {
         whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer { store.current() }
         whenever { proofRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever { proofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
+        whenever { proofRepo.isCancelWaiting(any(), any()) }.thenReturn(false)
+        whenever { proofRepo.canCancelWithRemainingCoins(any()) }.thenReturn(false)
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))

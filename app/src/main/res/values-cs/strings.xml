@@ -1226,9 +1226,13 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Odeslali jste předchozí platbu na {recipient} a síť ji už nemá. Stále může projít. Tato platba použije stejné mince, takže projít může jen jedna z nich.</string>
     <string name="wallet__send_retry_address_dropped">Předchozí platbu na tuto adresu síť zahodila. Nejdříve odešlete znovu tu.</string>
     <string name="wallet__send_retry_address_unsettled">Předchozí platba na tuto adresu ještě není vyřízena. Zkuste to znovu za několik minut.</string>
+    <string name="wallet__send_retry_amount_fixed">Tato platba odeslala všechny své mince a její částka je pevná. Poplatek půjde zvýšit, až budete mít další potvrzené mince.</string>
+    <string name="wallet__send_retry_checking">Bitkit tuto platbu stále ověřuje. Zkuste jiný poplatek za několik minut.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit nemůže změnit poplatek této platby. Odešlete ji znovu se stejným poplatkem nebo počkejte na potvrzení.</string>
     <string name="wallet__send_retry_fee_minimum">Tento nový pokus potřebuje alespoň {rate} sat/vB. První platba stále může projít.</string>
+    <string name="wallet__send_retry_higher_fee">Dřívější pokus zaplatil {rate} sat/vB. Nový pokus potřebuje vyšší poplatek, aby ho nahradil.</string>
     <string name="wallet__send_retry_not_sent">Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jiným způsobem, zkontrolujte to znovu.</string>
+    <string name="wallet__send_retry_smaller_amount">Při tomto poplatku dostane příjemce {amount} místo {previous}.</string>
     <string name="wallet__send_review">Potvrdit</string>
     <string name="wallet__send_sent">bitcoin odeslán</string>
     <string name="wallet__send_swap_route">Trasa</string>
@@ -1884,6 +1888,10 @@
     <string name="wallet__send_from">Z</string>
     <string name="wallet__send_held_request_note">Dne {date} jste odeslali {amount}, možná za totéž.</string>
     <string name="wallet__send_pending__blocked_new_send">Nová platba nebyla odeslána. Před dalším pokusem dokončete předchozí platbu.</string>
+    <string name="wallet__send_pending__cancel_left">Zrušit platbu</string>
+    <string name="wallet__send_pending__cancel_left_note">Některé mince této platby chybí. Bitkit nejprve zkontroluje síť a poté pošle ostatní zpět do vaší peněženky. První platba může stále projít, dokud nebude zrušení potvrzeno. Stojí to síťový poplatek.</string>
+    <string name="wallet__send_pending__cancel_lost">První platba prošla, takže nebyla zrušena.</string>
+    <string name="wallet__send_pending__cancel_waiting">Zrušení bylo odesláno. První platba může stále projít, dokud nebude zrušení potvrzeno. Do té doby nemůžete odesílat z úspor.</string>
     <string name="wallet__send_pending__onchain_description">Výsledek transakce není vyřešen. Před dalším pokusem zkontrolujte její stav. Ostatní platby zůstávají zablokované. Je-li k dispozici, použijte Zopakovat původní platbu a autorizujte poplatek pro stejnou platbu.</string>
     <string name="wallet__send_pending__refusal">Odeslání do sítě odmítnuto: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Autorizovat opakování</string>

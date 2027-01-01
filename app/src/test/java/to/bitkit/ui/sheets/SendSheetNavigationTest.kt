@@ -1,6 +1,7 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -46,24 +47,30 @@ class SendSheetNavigationTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    @Test
-    fun `back from a withdrawal with nothing before it closes the sheet`() {
-        val app = mock<AppViewModel> {
+    private val wallet = mock<WalletViewModel> {
+        on { lightningState } doReturn MutableStateFlow(LightningState())
+        on { sparkState } doReturn MutableStateFlow(SparkState())
+        on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+    }
+    private val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+
+    private fun appViewModel(savingsWait: MutableStateFlow<SavingsWait> = MutableStateFlow(SavingsWait.NONE)) =
+        mock<AppViewModel> {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { hasSavingsHistory } doReturn MutableStateFlow(true)
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
-            on { savingsWait } doReturn MutableStateFlow(SavingsWait.NONE)
+            on { this.savingsWait } doReturn savingsWait
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { isRetryingInitialSubscriptionPayment } doReturn MutableStateFlow(false)
             on { pubkyContacts } doReturn MutableStateFlow(emptyList())
             on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
             on { sendEffect } doReturn MutableSharedFlow()
         }
-        val wallet = mock<WalletViewModel> {
-            on { lightningState } doReturn MutableStateFlow(LightningState())
-            on { sparkState } doReturn MutableStateFlow(SparkState())
-        }
-        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+
+    @Test
+    fun `back from a withdrawal with nothing before it closes the sheet`() {
+        val app = appViewModel()
         composeRule.setContent {
             AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.WithdrawConfirm) }
         }
@@ -74,6 +81,24 @@ class SendSheetNavigationTest {
         composeRule.waitForIdle()
 
         verify(app).hideSheet()
+    }
+
+    @Test
+    fun `a link that waits for savings shows its wait over the result of an earlier payment`() {
+        val savingsWait = MutableStateFlow(SavingsWait.NONE)
+        val app = appViewModel(savingsWait)
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.Error()) }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("SavingsWait").assertDoesNotExist()
+
+        // Its picture moves without an end
+        composeRule.mainClock.autoAdvance = false
+        savingsWait.value = SavingsWait.LONG
+        composeRule.mainClock.advanceTimeBy(1_000)
+
+        composeRule.onNodeWithTag("SavingsWait").assertIsDisplayed()
     }
 
     @Test

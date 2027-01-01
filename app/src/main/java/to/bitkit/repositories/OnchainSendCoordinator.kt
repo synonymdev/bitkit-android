@@ -28,7 +28,7 @@ object OnchainRecoveryFeeRate {
     fun parse(input: String): ULong? = input.toULongOrNull()?.takeIf(::isValid)
 }
 
-/** Recovery always uses the original actual recipient amount and exact inputs, including an initial Max send. */
+/** Recovery pays the same recipient, never more than the newest version, and shares a coin with every version. */
 interface OnchainPreparedSender {
     suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend
     suspend fun prepareRecovery(
@@ -106,8 +106,12 @@ class OnchainSendCoordinator(
         val status = runSuspendCatching { wallet.broadcastStatus(txids) }
             .getOrElse { return@withContext attempt }
         when (status) {
-            is OnchainBroadcastStatus.Accepted ->
+            // A cancel is out too, and either can win until one is in a block
+            is OnchainBroadcastStatus.Accepted -> if (!status.isConfirmed && isReleaseWaiting(attempt)) {
+                attempt
+            } else {
                 store.settleAccepted(attempt, status.txid, status.feeSats) ?: store.current()
+            }
 
             OnchainBroadcastStatus.Unknown,
             OnchainBroadcastStatus.Dropped -> settleSpender(store.settleUnknown(attempt) ?: attempt)
@@ -115,6 +119,10 @@ class OnchainSendCoordinator(
             OnchainBroadcastStatus.Unlisted -> settleSpender(attempt)
         }
     }
+
+    // One that cannot be read counts as out
+    private suspend fun isReleaseWaiting(attempt: OnchainSendAttempt): Boolean =
+        runSuspendCatching { wallet.isReleaseWaiting(attempt) }.getOrDefault(true)
 
     private suspend fun settleSpender(attempt: OnchainSendAttempt): OnchainSendAttempt? {
         val spender = confirmedSpender(attempt) ?: return attempt
@@ -124,13 +132,15 @@ class OnchainSendCoordinator(
 
     /**
      * The confirmed transaction, none of the attempt's own and not its cancel, that spent one of its coins. Null
-     * when none can be named: a coin that is only missing from the spendable coins proves nothing.
+     * when none can be named: a coin that is only missing from the spendable coins proves nothing. A cancel that
+     * waits for its block is named: that block is what it waits for.
      */
     suspend fun confirmedSpender(attempt: OnchainSendAttempt): OnchainSpender? {
         val coins = attempt.originalInputs.orEmpty()
         if (coins.isEmpty()) return null
         return runSuspendCatching {
-            wallet.confirmedSpender(coins, attempt.candidateTxids + listOfNotNull(attempt.releaseTxid))
+            val release = attempt.releaseTxid.takeUnless { attempt.releaseWaitsForBlock }
+            wallet.confirmedSpender(coins, attempt.candidateTxids + listOfNotNull(release))
         }.getOrNull()
     }
 
@@ -194,6 +204,7 @@ class OnchainSendCoordinator(
         walletId: String,
         feeRateSatsPerVByte: ULong,
         paymentDeadlineAt: Instant? = null,
+        mayPayLess: Boolean = false,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
@@ -208,6 +219,7 @@ class OnchainSendCoordinator(
                         walletId,
                         feeRateSatsPerVByte,
                         paymentDeadlineAt,
+                        mayPayLess,
                         approvePrepared,
                         authorizeOriginal,
                     )
@@ -238,6 +250,7 @@ class OnchainSendCoordinator(
         walletId: String,
         feeRateSatsPerVByte: ULong,
         paymentDeadlineAt: Instant?,
+        mayPayLess: Boolean,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit,
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): OnchainSendOutcome {
@@ -250,9 +263,18 @@ class OnchainSendCoordinator(
             throw OnchainSendBlockedError(attempt)
         }
         require(OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte))
-        val prepared = sender.prepareRecovery(attempt, feeRateSatsPerVByte, paymentDeadlineAt)
+        // The sender reads from the attempt whether its amount is fixed
+        val asked = if (mayPayLess || attempt.hasFixedAmount) attempt else attempt.copy(isAmountFixed = true)
+        val prepared = sender.prepareRecovery(asked, feeRateSatsPerVByte, paymentDeadlineAt)
         try {
-            approvePrepared(prepared.receipt.copy(feeRateSatsPerVByte = feeRateSatsPerVByte))
+            val newestAmount = attempt.newestAmountSats
+            approvePrepared(
+                prepared.receipt.copy(
+                    feeRateSatsPerVByte = feeRateSatsPerVByte,
+                    insteadOfSats = newestAmount?.takeIf { it != prepared.receipt.amountSats },
+                    isAmountUnchecked = newestAmount == null,
+                )
+            )
             // The approval can take long. A payment the wallet holds by now is not paid again: the retry ends
             // here, and the settle after it records that payment.
             if (isPaidByNow(attempt)) throw OnchainSendBlockedError(attempt)
@@ -333,5 +355,14 @@ class OnchainSendCoordinator(
         } else {
             outcome
         }
+    }
+}
+
+/** Whether the cancel of [attempt] that waits for a block is out. One that was refused or dropped holds nothing. */
+suspend fun OnchainSendWallet.isReleaseWaiting(attempt: OnchainSendAttempt): Boolean {
+    val release = attempt.releaseTxid?.takeIf { attempt.isUnresolved && attempt.releaseWaitsForBlock } ?: return false
+    return when (broadcastStatus(listOf(release))) {
+        is OnchainBroadcastStatus.Accepted, OnchainBroadcastStatus.Unknown -> true
+        OnchainBroadcastStatus.Dropped, OnchainBroadcastStatus.Unlisted -> false
     }
 }

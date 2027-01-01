@@ -104,6 +104,7 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
             calls += "receipts"
             Result.success(Unit)
         }
+        whenever { proofRepo.endConfirmedCancel() }.thenReturn(false)
         whenever { proofRepo.reconcile() }.doSuspendableAnswer { calls += "proofs" }
         whenever { content.build(any()) }.thenReturn(NOTIFICATION)
         foreground.set(true)
@@ -188,6 +189,14 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
         val notices = collectNotices()
         runCurrent()
         assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.AddressTypeOn("tx1", AddressType.P2TR)), notices)
+    }
+
+    @Test
+    fun `each sync asks whether a cancel that waits is in a block`() = test {
+        runCurrent()
+        rounds.emit(Unit)
+        finish()
+        verify(proofRepo).endConfirmedCancel()
     }
 
     @Test

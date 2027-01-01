@@ -49,6 +49,8 @@ import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -854,21 +856,24 @@ class PaykitPaymentProofRepo @Inject constructor(
 
     /**
      * Whether a confirmed transaction that is none of [attempt]'s own spent one of its coins without paying its
-     * address, so that none of its transactions can confirm. For every kind of send. False when no such transaction
-     * can be named: a coin that is only missing from the spendable coins proves nothing.
+     * address, or a coin all of them spend is gone for good, so that none of its transactions can confirm. For every
+     * kind of send. False when nothing proves it: a coin that is only missing from the spendable coins does not.
      */
     suspend fun isSpentWithoutPayment(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
         if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty()) return@withContext false
-        val spender = lightningRepo.confirmedOnchainSpender(attempt) ?: return@withContext false
+        val spender = lightningRepo.confirmedOnchainSpender(attempt)
+            ?: return@withContext lightningRepo.isOnchainCoinGone(attempt)
         spender.paidSats(attempt.address) == null
     }
 
     /**
      * Cancels an unresolved payment. A confirmed transaction that spent one of its coins decides first: one that
      * pays the address is the payment, which is settled and never cancelled; one that does not ends the attempt
-     * without a transaction, for every kind of send. Otherwise the request must have ended and [wallet] must show
-     * that none of the attempt's transactions reached the mempool or the chain; then its coins are sent back to the
-     * wallet. The original proof is removed so the request stays unpaid.
+     * without a transaction, for every kind of send, and so does a coin that is gone for good. Otherwise the request
+     * must have ended and [wallet] must show that none of the attempt's transactions reached the mempool or the chain;
+     * then its coins are sent back to the wallet. The original proof is removed so the request stays unpaid.
+     *
+     * When a coin is missing, the coins that are left are sent back, see [cancelWithRemainingCoins].
      */
     suspend fun abandonUnbroadcastOnchainPayment(
         attempt: OnchainSendAttempt,
@@ -882,6 +887,15 @@ class PaykitPaymentProofRepo @Inject constructor(
                 lightningRepo.settleOnchainSend()
                 throw OnchainSendAbandonRefusedError(requestOpen = false)
             }
+            if (attempt.isUnresolved && lightningRepo.isOnchainCoinGone(attempt)) {
+                return@runSuspendCatching finishSpentElsewhere(attempt)
+            }
+            if (isCancelWaiting(attempt, wallet)) throw OnchainSendAbandonPendingError()
+            if (canCancelWithRemainingCoins(attempt)) {
+                return@runSuspendCatching OnchainSendWork.run {
+                    cancelWithRemainingCoins(attempt, wallet, approveRelease)
+                }
+            }
             if (!onchainRequestHasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
             // The cancel is work on the attempt: until it ends, nothing the wallet tells is written, so the
             // transaction it replaces is never taken for the payment.
@@ -894,12 +908,72 @@ class PaykitPaymentProofRepo @Inject constructor(
         }
     }
 
+    /** Whether the coins that are left can cancel [attempt], see [LightningRepo.canCancelWithRemainingCoins]. */
+    suspend fun canCancelWithRemainingCoins(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
+        attempt.canCancelWithRemainingCoins &&
+            runSuspendCatching { lightningRepo.canCancelWithRemainingCoins(attempt) }.getOrDefault(false)
+    }
+
+    /** Whether a cancel with the coins that were left is out and not in a block yet, so either payment can win. */
+    suspend fun isCancelWaiting(attempt: OnchainSendAttempt, wallet: OnchainSendWallet): Boolean =
+        withContext(ioDispatcher) { wallet.isReleaseWaiting(attempt) }
+
+    /**
+     * Ends the open attempt once its cancel with the remaining coins is in a block, or another transaction that does
+     * not pay its address is. Asked after each sync. Any other attempt is left to the user.
+     */
+    suspend fun endConfirmedCancel(): Boolean = withContext(ioDispatcher) {
+        val attempt = lightningRepo.currentOnchainSendAttempt()?.takeIf { it.releaseWaitsForBlock }
+        if (attempt == null || !isSpentWithoutPayment(attempt)) return@withContext false
+        finishSpentElsewhere(attempt)
+        true
+    }
+
+    /**
+     * Sends the coins that are left back to the wallet, for a payment of any kind, also while its request is open. The
+     * attempt and its proof stay until this cancel or the payment is in a block: a node that kept a version can still
+     * mine it, and a request without its proof could be paid a second time before that.
+     */
+    private suspend fun cancelWithRemainingCoins(
+        attempt: OnchainSendAttempt,
+        wallet: OnchainSendWallet,
+        approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
+    ) {
+        if (!lightningRepo.canCancelWithRemainingCoins(attempt, syncsFirst = true)) {
+            throw OnchainSendAbandonRefusedError(requestOpen = false)
+        }
+        val prepared = wallet.prepareCancelWithRemainingCoins(attempt)
+        val outcome = try {
+            check(releaseOutbids(prepared.receipt, attempt))
+            approveRelease(prepared.receipt)
+            val recorded = lightningRepo.recordOnchainRelease(attempt, prepared.receipt.txid, waitsForBlock = true)
+                ?: throw OnchainSendBlockedError(attempt)
+            broadcastRelease(prepared, recorded)
+        } finally {
+            prepared.release()
+        }
+        when (outcome) {
+            is OnchainSendOutcome.Accepted -> Unit
+            is OnchainSendOutcome.Rejected -> throw OnchainSendAbandonRefusedError(requestOpen = false)
+            is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
+        }
+    }
+
+    /** Nothing waits for a cancel that was not sent, so its record goes. */
+    private suspend fun broadcastRelease(
+        prepared: PreparedOnchainSend,
+        recorded: OnchainSendAttempt,
+    ): OnchainSendOutcome = runSuspendCatching { prepared.broadcast() }
+        .onSuccess { if (it is OnchainSendOutcome.Rejected) lightningRepo.forgetOnchainRelease(recorded) }
+        .onFailure { if (it is PreparedOnchainSendRefused) lightningRepo.forgetOnchainRelease(recorded) }
+        .getOrThrow()
+
     private suspend fun releaseCoins(
         attempt: OnchainSendAttempt,
         wallet: OnchainSendWallet,
         approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
     ) {
-        val pendingRelease = attempt.releaseTxid
+        val pendingRelease = attempt.releaseTxid.takeUnless { attempt.releaseWaitsForBlock }
         if (pendingRelease != null &&
             wallet.broadcastStatus(listOf(pendingRelease)) is OnchainBroadcastStatus.Accepted
         ) {

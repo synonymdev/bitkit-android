@@ -1030,6 +1030,7 @@
     <string name="wallet__send_pending__abandon_sync">Bitkit no ha podido sincronizarse con la red. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_retry_not_sent">Este intento no se envió. Tu primer pago todavía puede completarse. Compruébalo de nuevo antes de pagar de otra forma.</string>
+    <string name="wallet__send_retry_smaller_amount">Con esta comisión, el destinatario recibe {amount} en lugar de {previous}.</string>
     <string name="wallet__send_to">Para</string>
     <string name="wallet__send_unknown_prompt_text">Enviaste {amount} a {recipient} y Bitkit aún no sabe si el pago llegó a la red. Espera en lugar de pagar por segunda vez.</string>
     <string name="wallet__send_unknown_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y Bitkit aún no sabe si llegó a la red. Espera en lugar de pagar por segunda vez.</string>
@@ -1073,8 +1074,11 @@
     <string name="wallet__send_replace_prompt_text_no_amount">Enviaste un pago anterior a {recipient} y la red ya no lo tiene. Todavía puede completarse. Este pago usará las mismas monedas, así que solo uno de los dos puede completarse.</string>
     <string name="wallet__send_retry_address_dropped">La red descartó un pago anterior a esta dirección. Envía primero ese de nuevo.</string>
     <string name="wallet__send_retry_address_unsettled">Un pago anterior a esta dirección aún no está resuelto. Inténtalo de nuevo en unos minutos.</string>
+    <string name="wallet__send_retry_amount_fixed">Este pago envió todas sus monedas y su importe es fijo. Podrás subir la comisión cuando tengas otras monedas confirmadas.</string>
+    <string name="wallet__send_retry_checking">Bitkit todavía está comprobando este pago. Prueba otra comisión en unos minutos.</string>
     <string name="wallet__send_retry_fee_fixed">Bitkit no puede cambiar la comisión de este pago. Envíalo de nuevo con la misma comisión o espera a que se confirme.</string>
     <string name="wallet__send_retry_fee_minimum">Este reintento necesita al menos {rate} sat/vB. El primer pago todavía puede completarse.</string>
+    <string name="wallet__send_retry_higher_fee">Un intento anterior pagó {rate} sat/vB. Un reintento necesita una comisión más alta para reemplazarlo.</string>
     <string name="wallet__send_max_spending__description">La cantidad máxima gastable es un poco menor debido a un saldo de reserva requerido.</string>
     <string name="wallet__send_max_spending__title">Saldo de Reserva</string>
     <string name="wallet__send_address_placeholder">Introduce una factura, dirección o clave de perfil</string>
@@ -1878,6 +1882,10 @@
     <string name="wallet__send_from">Desde</string>
     <string name="wallet__send_held_request_note">Enviaste {amount} el {date}, quizá por lo mismo.</string>
     <string name="wallet__send_pending__blocked_new_send">El nuevo pago no se envió. Finalice el pago anterior antes de volver a intentarlo.</string>
+    <string name="wallet__send_pending__cancel_left">Cancelar pago</string>
+    <string name="wallet__send_pending__cancel_left_note">Faltan algunas monedas de este pago. Bitkit primero comprueba la red y después devuelve las demás a tu monedero. El primer pago todavía puede completarse hasta que se confirme la cancelación. Esto cuesta una comisión de red.</string>
+    <string name="wallet__send_pending__cancel_lost">El primer pago se completó, así que no se canceló.</string>
+    <string name="wallet__send_pending__cancel_waiting">Se envió la cancelación. El primer pago todavía puede completarse hasta que se confirme la cancelación. Hasta entonces no puedes enviar desde Ahorros.</string>
     <string name="wallet__send_pending__description">Este pago está tardando un poco más de lo esperado. Puede seguir usando Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Pago pendiente</string>
     <string name="wallet__send_pending__onchain_description">El resultado de la transacción está sin resolver. Compruebe su estado antes de volver a intentarlo. Los demás pagos siguen bloqueados. Si está disponible, use Reintentar el pago original para autorizar una comisión para el mismo pago.</string>

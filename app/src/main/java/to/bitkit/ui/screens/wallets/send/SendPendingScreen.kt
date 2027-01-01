@@ -46,8 +46,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.withPaymentReview
+import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
+import to.bitkit.models.formatToModernDisplay
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.refusalText
@@ -129,29 +131,27 @@ fun SendPendingScreen(
         }
     }
 
-    var showAbandonConfirmation by remember { mutableStateOf(false) }
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,
-        note = if (uiState.isSpentElsewhere) {
-            R.string.wallet__send_pending__abandon_spent_note
-        } else {
-            uiState.abandonableAttempt.abandonNote()
+        title = uiState.abandonTitle,
+        note = when {
+            uiState.isSpentElsewhere -> R.string.wallet__send_pending__abandon_spent_note
+            uiState.isCoinMissing -> R.string.wallet__send_pending__cancel_left_note
+            else -> uiState.abandonableAttempt.abandonNote()
         },
         doneText = if (uiState.isSpentElsewhere) {
             R.string.wallet__send_pending__abandon_spent_done
         } else {
             R.string.wallet__send_pending__abandon_done
         },
-        showConfirmation = showAbandonConfirmation,
-        onConfirm = { requiresPin, useBiometrics ->
-            showAbandonConfirmation = false
-            viewModel.abandonExpired(requiresPin, useBiometrics)
-        },
-        onDismiss = { showAbandonConfirmation = false },
+        showConfirmation = uiState.isAskingCancel,
+        onConfirm = viewModel::abandonExpired,
+        onDismiss = viewModel::dismissCancel,
         onClose = onClose,
     )
 
+    CancelLostToast(uiState.isCancelLost)
     uiState.recoveredTxid?.let { winner ->
         LaunchedEffect(winner) { onRecovered(winner, uiState.amount) }
     }
@@ -164,7 +164,6 @@ fun SendPendingScreen(
         onNavigateToPin,
         viewModel,
         beginPaymentReview,
-        showAbandonConfirmation,
         { rate, approve -> viewModel.retryOriginal(rate) { attempt, fee -> retryOriginal(attempt, fee, approve) } },
     ) { onRetry ->
         SendPendingContent(
@@ -182,10 +181,28 @@ fun SendPendingScreen(
             onViewEarlier = uiState.refusingActivityId?.takeIf { uiState.coreRefusal?.earlierTxid != null }
                 ?.let { activityId -> { onViewDetails(activityId) } },
             canAbandon = uiState.abandonableAttempt != null,
+            abandonTitle = uiState.abandonTitle,
+            isCancelWaiting = uiState.isCancelWaiting,
             isAbandoning = uiState.isAbandoning,
-            onAbandon = { showAbandonConfirmation = true },
+            onAbandon = viewModel::askCancel,
             modifier = if (uiState.asksToKeepOpen) Modifier.keepScreenOn() else Modifier,
         )
+    }
+}
+
+@get:StringRes
+private val SendPendingUiState.abandonTitle: Int
+    get() = if (isCoinMissing) {
+        R.string.wallet__send_pending__cancel_left
+    } else {
+        R.string.wallet__send_pending__abandon
+    }
+
+@Composable
+private fun CancelLostToast(isCancelLost: Boolean) {
+    val text = stringResource(R.string.wallet__send_pending__cancel_lost)
+    LaunchedEffect(isCancelLost) {
+        if (isCancelLost) ToastEventBus.send(type = Toast.ToastType.INFO, title = text)
     }
 }
 
@@ -193,6 +210,7 @@ fun SendPendingScreen(
 private fun AbandonExpiredPayment(
     abandonError: String?,
     isAbandoned: Boolean,
+    @StringRes title: Int,
     @StringRes note: Int,
     @StringRes doneText: Int,
     showConfirmation: Boolean,
@@ -219,7 +237,7 @@ private fun AbandonExpiredPayment(
     }
     if (showConfirmation) {
         AppAlertDialog(
-            title = stringResource(R.string.wallet__send_pending__abandon),
+            title = stringResource(title),
             text = stringResource(note),
             confirmText = stringResource(R.string.common__continue),
             dismissText = stringResource(R.string.common__cancel),
@@ -273,7 +291,6 @@ private fun RecoveryAuthorization(
     onNavigateToPin: () -> Unit,
     viewModel: SendPendingViewModel,
     beginPaymentReview: () -> (() -> Unit),
-    showAbandonConfirmation: Boolean,
     retryOriginal: (ULong, suspend (OnchainPreparedReceipt, List<SanityWarning>) -> Unit) -> Unit,
     content: @Composable (() -> Unit) -> Unit,
 ) {
@@ -288,7 +305,7 @@ private fun RecoveryAuthorization(
     val isBiometrySupported = rememberBiometricAuthSupported()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reviewing = (showFeeApproval && uiState.recoveryAttempt != null) ||
-        showAbandonConfirmation || uiState.recoveryApproval != null
+        uiState.isAskingCancel || uiState.recoveryApproval != null
     LaunchedEffect(reviewing, lifecycle, beginPaymentReview) {
         if (!reviewing) return@LaunchedEffect
         lifecycle.withPaymentReview(beginPaymentReview)
@@ -308,6 +325,24 @@ private fun RecoveryAuthorization(
         ) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 RecoveryRecipient(approval.receipt.address, approval.receipt.amountSats.toLong())
+                approval.receipt.insteadOfSats?.let { insteadOf ->
+                    val amount = approval.receipt.amountSats.formatToModernDisplay()
+                    val previous = insteadOf.formatToModernDisplay()
+                    VerticalSpacer(16.dp)
+                    BodyM(
+                        stringResource(R.string.wallet__send_retry_smaller_amount)
+                            .replace("{amount}", "$BITCOIN_SYMBOL $amount")
+                            .replace("{previous}", "$BITCOIN_SYMBOL $previous"),
+                        modifier = Modifier.testTag("RetryOtherAmount")
+                    )
+                }
+                if (approval.receipt.isAmountUnchecked) {
+                    VerticalSpacer(16.dp)
+                    BodyM(
+                        stringResource(R.string.wallet__send_amount_changed_title),
+                        modifier = Modifier.testTag("RetryUncheckedAmount")
+                    )
+                }
                 VerticalSpacer(16.dp)
                 Caption13Up(stringResource(R.string.wallet__send_fee_and_speed), color = Colors.White64)
                 VerticalSpacer(8.dp)
@@ -322,7 +357,7 @@ private fun RecoveryAuthorization(
             }
         }
         is RecoveryApproval.Release -> AppAlertDialog(
-            title = stringResource(R.string.wallet__send_pending__abandon),
+            title = stringResource(uiState.abandonTitle),
             text = stringResource(R.string.wallet__send_pending__abandon_release)
                 .replace("{fee}", requireNotNull(approval.receipt.miningFeeSats).toString()),
             confirmText = stringResource(R.string.wallet__send_yes),
@@ -346,7 +381,14 @@ private fun RecoveryAuthorization(
     }
     if (showFeeApproval) {
         uiState.recoveryAttempt?.let { original ->
-            RecoveryFeeDialog(original, feeInput, { feeInput = it }, { showFeeApproval = false }) { rate ->
+            RecoveryFeeDialog(
+                original = original,
+                canPayLess = original.isMaxAmount && !original.hasFixedAmount && !uiState.isSparkExitFunding,
+                raisedFeeRate = uiState.raisedFeeRate,
+                feeInput = feeInput,
+                onFeeChange = { feeInput = it },
+                onClose = { showFeeApproval = false },
+            ) { rate ->
                 showFeeApproval = false
                 retryOriginal(rate) { receipt, warnings ->
                     viewModel.approveRecoveryFee(
@@ -370,6 +412,8 @@ private fun RecoveryAuthorization(
 @Composable
 private fun RecoveryFeeDialog(
     original: OnchainSendAttempt,
+    canPayLess: Boolean,
+    raisedFeeRate: ULong?,
     feeInput: String,
     onFeeChange: (String) -> Unit,
     onClose: () -> Unit,
@@ -389,7 +433,7 @@ private fun RecoveryFeeDialog(
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             BodyM(
                 stringResource(
-                    if (original.isMaxAmount) {
+                    if (canPayLess) {
                         R.string.wallet__send_pending__retry_description_max
                     } else {
                         R.string.wallet__send_pending__retry_description
@@ -397,8 +441,15 @@ private fun RecoveryFeeDialog(
                 ),
                 color = Colors.White64,
             )
+            raisedFeeRate?.let {
+                VerticalSpacer(8.dp)
+                BodyM(
+                    stringResource(R.string.wallet__send_retry_higher_fee).replace("{rate}", it.toString()),
+                    color = Colors.White64,
+                )
+            }
             VerticalSpacer(16.dp)
-            RecoveryRecipient(original.address, original.amountSats.toLong())
+            RecoveryRecipient(original.address, original.paidSats.toLong())
             VerticalSpacer(16.dp)
             Caption13Up(stringResource(R.string.wallet__send_fee_custom), color = Colors.White64)
             VerticalSpacer(8.dp)
@@ -443,6 +494,8 @@ internal fun SendPendingContent(
     onRetry: () -> Unit = {},
     onViewEarlier: (() -> Unit)? = null,
     canAbandon: Boolean = false,
+    @StringRes abandonTitle: Int = R.string.wallet__send_pending__abandon,
+    isCancelWaiting: Boolean = false,
     isAbandoning: Boolean = false,
     onAbandon: () -> Unit = {},
 ) {
@@ -475,13 +528,14 @@ internal fun SendPendingContent(
                 VerticalSpacer(32.dp)
                 BodyM(
                     stringResource(
-                        if (isOnchain) {
-                            R.string.wallet__send_pending__onchain_description
-                        } else {
-                            R.string.wallet__send_pending__description
+                        when {
+                            isCancelWaiting -> R.string.wallet__send_pending__cancel_waiting
+                            isOnchain -> R.string.wallet__send_pending__onchain_description
+                            else -> R.string.wallet__send_pending__description
                         },
                     ),
                     color = Colors.White64,
+                    modifier = Modifier.testTag(if (isCancelWaiting) "CancelWaiting" else "PendingDescription"),
                 )
 
                 if (isOnchain) {
@@ -523,7 +577,7 @@ internal fun SendPendingContent(
             }
             if (canAbandon) {
                 SecondaryButton(
-                    text = stringResource(R.string.wallet__send_pending__abandon),
+                    text = stringResource(abandonTitle),
                     enabled = !isAbandoning && !isRecovering,
                     onClick = onAbandon,
                     modifier = Modifier

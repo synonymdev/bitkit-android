@@ -76,8 +76,12 @@ sealed interface OnchainRebroadcastOutcome {
 
 /** What the wallet tells of an attempt's transactions. No value says that nothing was sent. */
 sealed interface OnchainBroadcastStatus {
-    /** [txid] is the payment; [feeSats] is null when the wallet cannot tell its fee. */
-    data class Accepted(val txid: String, val feeSats: ULong?) : OnchainBroadcastStatus
+    /** [txid] is the payment, in a block when [isConfirmed]; [feeSats] is null when the wallet cannot tell its fee. */
+    data class Accepted(
+        val txid: String,
+        val feeSats: ULong?,
+        val isConfirmed: Boolean = false,
+    ) : OnchainBroadcastStatus
 
     /** A transaction was handed over and has no outcome yet. */
     data object Unknown : OnchainBroadcastStatus
@@ -124,6 +128,10 @@ data class OnchainPreparedReceipt(
     val amountSats: ULong,
     val feeRateSatsPerVByte: ULong? = null,
     val miningFeeSats: ULong? = null,
+    /** On a retry that pays another amount than the newest version of the payment: what that one pays. */
+    val insteadOfSats: ULong? = null,
+    /** On a retry of a payment whose newest version pays an amount nothing tells: this one has to be agreed to anew. */
+    val isAmountUnchecked: Boolean = false,
 )
 
 /**
@@ -216,6 +224,16 @@ interface OnchainSendWallet {
     /** Spends the attempt's original coins back to the wallet, so none of its transactions can confirm. */
     suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend
 
+    /** The same with the original coins that can still be spent, and no other. At most one of the two can confirm. */
+    suspend fun prepareCancelWithRemainingCoins(attempt: OnchainSendAttempt): PreparedOnchainSend
+
+    /**
+     * The original coins that are missing, when the ones that are left can cancel the attempt, else null: the wallet
+     * knows none of its transactions, knows what each of them spends, and each shares a coin with those that are left.
+     * With [syncsFirst] it answers from a fresh view, and fails when it cannot sync.
+     */
+    suspend fun missingCoins(attempt: OnchainSendAttempt, syncsFirst: Boolean): Set<OnchainOutpoint>?
+
     suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus
 
     /** After a sync: the wallet lists none of the attempt's transactions and still knows its coins' parents. */
@@ -226,6 +244,12 @@ interface OnchainSendWallet {
      * outputs cannot be read. A coin that is only missing from the spendable coins names none.
      */
     suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender?
+
+    /**
+     * Whether a coin that every transaction of the attempt spends can never come back, because the transaction that
+     * paid it lost its own coin to another one that is six blocks deep. Then none of the attempt's can confirm.
+     */
+    suspend fun isCoinGone(attempt: OnchainSendAttempt): Boolean
 }
 
 /**
