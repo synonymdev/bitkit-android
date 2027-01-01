@@ -114,7 +114,9 @@ import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
 import to.bitkit.models.tagRowIds
 import to.bitkit.models.toNetwork
+import to.bitkit.models.toSettingsString
 import to.bitkit.onchain.OnchainRevealFloorStore
+import to.bitkit.onchain.OnchainWalletFloors
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.receiveIndexesOfBackup
 import to.bitkit.onchain.toBackupField
@@ -643,7 +645,7 @@ class BackupRepo @Inject constructor(
         observeBackupChanges(owner, paykitSdkService.backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitPaymentProofStore.backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET)
-        observeBackupChanges(owner, onchainRevealFloorStore.receiveIndexes, BackupCategory.WALLET)
+        observeBackupChanges(owner, onchainRevealFloorStore.backupChanges, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.WALLET)
         observeBackupChanges(owner, paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.USDT_RECOVERY)
         observeBackupChanges(
@@ -2017,10 +2019,16 @@ class BackupRepo @Inject constructor(
             validateActiveProof(wire, snapshotProofs)
             wire
         }
+        val floors = floorsForBackup(walletIndex)
+        // Released versions look for no address above this index after a restore, and would miss the coins on it. Only
+        // a paid one is named: no device shows it for long, so two that merge their backups come to rest.
+        val paidIndexes = floors?.paidReceiveIndexes().orEmpty()
+            .entries.associate { (type, index) -> type.toSettingsString() to index.toInt() }
         val payload = WalletBackupV1(
             createdAt = currentTimeMillis(),
             transfers = transfers,
-            privatePaykitHighestReservedReceiveIndexByAddressType = privateReservations,
+            privatePaykitHighestReservedReceiveIndexByAddressType =
+            privateReservations.orEmpty().raisedTo(paidIndexes).ifEmpty { null },
             publicPaykitLegacyAddresses = reservationRepo
                 .quarantinedPublicAddressesSnapshot().toList().takeIf { it.isNotEmpty() },
             paykitSdkBackupState = paykitSdkBackupState.state,
@@ -2038,7 +2046,7 @@ class BackupRepo @Inject constructor(
                     .ifEmpty { null },
                 sentReceipts = paykitOutboundDeliveryStore.backupSnapshot().ifEmpty { null },
             ),
-            onchainReceiveIndexes = receiveIndexesForBackup(walletIndex),
+            onchainReceiveIndexes = floors?.receiveIndexes()?.toBackupField(),
         )
 
         check(paykitSdkService.runtimeGeneration == sdkGeneration) {
@@ -2054,8 +2062,8 @@ class BackupRepo @Inject constructor(
     }
 
     // Left out when the record cannot be read: a guess could be lower than what was handed out
-    private suspend fun receiveIndexesForBackup(walletIndex: Int): JsonObject? =
-        runSuspendCatching { onchainRevealFloorStore.load(walletIndex)?.receiveIndexes()?.toBackupField() }
+    private suspend fun floorsForBackup(walletIndex: Int): OnchainWalletFloors? =
+        runSuspendCatching { onchainRevealFloorStore.load(walletIndex) }
             .onFailure { Logger.warn("Left the receive indexes out of the wallet backup", it, context = TAG) }
             .getOrNull()
 
