@@ -1495,7 +1495,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals("Recreated", sut.profile.value?.name)
         assertEquals(photo, sut.profile.value?.imageUrl)
-        assertEquals(listOf("btc"), sut.profile.value?.tags)
+        assertEquals(emptyList(), sut.profile.value?.tags)
         assertTrue(VALID_SELF_KEY in stored.value.pubkyAppAvatarPending)
         verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
         verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
@@ -1595,11 +1595,22 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `reconnect rediscovery marks null Bitkit copy tags as unread so a later edit merges another phone's tags`() =
+        checkTagsSavedElsewhereAreKept(copyAtReconnect = null)
+
+    @Test
+    fun `reconnect rediscovery marks a former profile's tags as unread so a later edit keeps another phone's tags`() =
+        checkTagsSavedElsewhereAreKept(PubkyProfileData(name = "Old", bio = "", tags = listOf("old")))
+
+    @Test
+    fun `reconnect rediscovery marks tags as unread though a former profile was the same otherwise`() =
+        checkTagsSavedElsewhereAreKept(PubkyProfileData(name = "Recreated", bio = "", tags = listOf("old")))
+
+    private fun checkTagsSavedElsewhereAreKept(copyAtReconnect: PubkyProfileData?) =
         test {
             stubStoredPubky()
             profileSetupPending.value = true
             var mode = "offline"
-            var remoteCopy: PubkyProfileData? = null
+            var remoteCopy = copyAtReconnect
             var savedCopy: PubkyProfileData? = null
             whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
             whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
@@ -1619,7 +1630,7 @@ class PubkyRepoTest : BaseUnitTest() {
             sut = createSut()
             advanceUntilIdle()
 
-            // Profile recreated elsewhere before the other phone finishes writing Bitkit's copy (remoteCopy == null).
+            // Profile recreated elsewhere before the other phone finishes writing Bitkit's copy.
             mode = "recreated"
             assertFalse(sut.restoreSessionIfNeeded())
             advanceUntilIdle()
@@ -1627,6 +1638,7 @@ class PubkyRepoTest : BaseUnitTest() {
             assertEquals("Recreated", sut.profile.value?.name)
             val editBase = sut.profileEditBase()
             assertTrue(editBase.tagsUnread)
+            assertEquals(emptyList(), editBase.profile?.tags)
 
             // The other phone's Bitkit copy lands with tags before a name-only edit on this phone.
             remoteCopy = PubkyProfileData(name = "Recreated", bio = "", tags = listOf("other-phone"))
@@ -1692,6 +1704,46 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(VALID_SELF_KEY in stored.value.pubkyAppProfileOwners)
         assertEquals(VALID_SELF_KEY, deletedProfile.value)
         assertTrue(profileSetupPending.value)
+    }
+
+    @Test
+    fun `reconnect rediscovery never installs a profile whose deletion is under way`() = test {
+        val stored = stubStoredPubky()
+        stubContacts()
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            throw PubkyException.Transport("offline")
+        }
+        sut = createSut()
+        advanceUntilIdle()
+
+        val probeEntered = CompletableDeferred<Unit>()
+        val releaseProbe = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            probeEntered.complete(Unit)
+            releaseProbe.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Going"))
+        }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+        val withdrawalEntered = CompletableDeferred<Unit>()
+        val releaseWithdrawal = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            withdrawalEntered.complete(Unit)
+            releaseWithdrawal.await()
+        }
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        probeEntered.await()
+        val deletion = async { sut.deleteProfile() }
+        withdrawalEntered.await()
+        releaseProbe.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.profile.value)
+        assertNull(stored.value.cachedName)
+        releaseWithdrawal.complete(Unit)
+        deletion.await()
     }
 
     @Test

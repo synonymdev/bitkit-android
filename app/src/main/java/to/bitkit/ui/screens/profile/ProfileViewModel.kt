@@ -170,7 +170,7 @@ class ProfileViewModel @Inject constructor(
     private fun loadProfileAfterInFlightLoad() = launchProfileLoad {
         pubkyRepo.isLoadingProfile.first { !it }
         val publicKey = pubkyRepo.publicKey.value ?: return@launchProfileLoad
-        if (pubkyRepo.profile.value?.publicKey != publicKey) pubkyRepo.loadProfile()
+        if (pubkyRepo.profile.value?.publicKey != publicKey || pubkyRepo.isMissingTags) pubkyRepo.loadProfile()
     }
 
     private fun launchProfileLoad(load: suspend () -> Unit) {

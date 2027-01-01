@@ -433,6 +433,9 @@ class PubkyRepo @Inject constructor(
     @Volatile
     private var tagsUnavailable = false
 
+    /** Whether the own profile is shown without all its tags, so it has to be loaded again. */
+    val isMissingTags: Boolean get() = tagsUnavailable
+
     // Moved on each time a load sets tagsUnavailable, so a save clears it only if no load set it since the save began.
     private val tagsReadEpoch = AtomicLong(0L)
 
@@ -1883,7 +1886,7 @@ class PubkyRepo @Inject constructor(
             }
             val writeGeneration = profileWriteGeneration.get()
             val deletionAtStart = profileDeletionGeneration(signIn)
-            if (deletionAtStart % 2 != 0L) return@withLock
+            if (signIn in profileDeletions.value || deletionAtStart % 2 != 0L) return@withLock
             val fullLoadCompleted = completedProfileLoadVersion.get() != loadVersion &&
                 completedProfileSignInGeneration == signIn.generation &&
                 completedProfileWriteGeneration == writeGeneration
@@ -1893,6 +1896,7 @@ class PubkyRepo @Inject constructor(
             if (fullLoadCompleted || retryCompleted) return@withLock
             val isCurrentLoad = {
                 isCurrent(signIn) &&
+                    signIn !in profileDeletions.value &&
                     profileWriteGeneration.get() == writeGeneration &&
                     deletionAtStart % 2 == 0L &&
                     profileDeletionGeneration(signIn) == deletionAtStart
@@ -1903,29 +1907,18 @@ class PubkyRepo @Inject constructor(
                     withContext(ioDispatcher) {
                         val fetched = pubkyService.fetchPubkyProfileWithRevision(signIn.publicKey)
                             ?: return@withContext null
-                        val writes = profileWrites(signIn.publicKey)
-                        var missingCopy = writes.missingCopy
-                        val copyToCome = copyToCome(signIn.publicKey)
-                        var paykitRead = readCopyForLoad(signIn.publicKey)
-                        if (copyToCome != null && copyToCome(signIn.publicKey) == null && writes.missingCopy != null) {
-                            missingCopy = writes.missingCopy
-                            paykitRead = readCopyForLoad(signIn.publicKey)
-                        }
-                        val paykitData = paykitRead.getOrNull()
                         val avatarPending = signIn.publicKey in pubkyStore.data.first().pubkyAppAvatarPending
-                        val pendingAvatar = paykitData?.image?.takeIf { avatarPending && it.isPaykitStorage() }
-                        val profile = PubkyProfile.fromPubkyProfile(signIn.publicKey, fetched.profile).let {
-                            it.copy(
-                                tags = paykitData?.tags.orEmpty(),
-                                imageUrl = it.imageUrl ?: pendingAvatar,
-                            )
+                        val pendingAvatar = if (avatarPending) {
+                            readCopyForLoad(signIn.publicKey).getOrNull()?.image?.takeIf { it.isPaykitStorage() }
+                        } else {
+                            null
                         }
-                        val missing = missingCopy?.takeIf { it.profile === paykitData }
-                        LoadedProfile(
-                            profile,
-                            fetched.revision,
-                            tagsUnread = paykitRead.isFailure || missing != null || paykitData == null,
-                        )
+                        val profile = PubkyProfile.fromPubkyProfile(signIn.publicKey, fetched.profile).let {
+                            it.copy(imageUrl = it.imageUrl ?: pendingAvatar)
+                        }
+                        // Bitkit's copy can still be a former profile's, so its tags wait for the ordinary load, and a
+                        // save before that reads them itself.
+                        LoadedProfile(profile, fetched.revision, tagsUnread = true)
                     }
                 }.onSuccess { loaded ->
                     if (loaded == null) {

@@ -120,12 +120,14 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `init loads once more only when the in-flight load fails`() = test {
+    fun `init loads once more only when the in-flight load fails or lacks tags`() = test {
         listOf(
             Triple("succeeds", createProfile(), 0),
             Triple("fails", null, 1),
+            Triple(LACKS_TAGS, createProfile(tags = emptyList()), 1),
         ).forEachCase({ it.first }) { (case, loaded, loads) ->
             clearInvocations(pubkyRepo)
+            whenever(pubkyRepo.isMissingTags).thenReturn(case == LACKS_TAGS)
             val profileFlow = MutableStateFlow<PubkyProfile?>(null)
             val isLoadingFlow = MutableStateFlow(true)
             createSut(
@@ -610,6 +612,8 @@ class ProfileViewModelTest : BaseUnitTest() {
         status = null,
     )
 }
+
+private const val LACKS_TAGS = "lacks tags"
 
 private class InitLoadCase(val name: String, val profile: PubkyProfile?, val isLoading: Boolean, val loads: Int)
 
