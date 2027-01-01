@@ -132,7 +132,6 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val requests = mock<PaykitWalletRequests> {
         on { receivedRead(any()) } doAnswer { PaykitReceivedRead(listed, hasAllRequests) }
         on { triedRequests() } doReturn emptySet()
-        on { listedKeys() } doAnswer { allKeys() }
     }
 
     private val stored = mutableMapOf<String, String>()
@@ -446,17 +445,15 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertTrue(sut(WAKE).isFailure)
         assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
 
-        // The record can be read by the time the keys are asked for, but these requests lack it.
-        whenever(requests.listedKeys()).thenReturn(setOf(request(1).key, request(3).key))
+        // Only the same read can say whether a one-time request is missing.
         listed = listOf(request(1).copy(isUnread = true))
         assertTrue(sut(WAKE).isFailure)
         assertEquals(1, notifications.size())
 
         hasAllRequests = true
         listed = listOf(request(1), request(2))
-        whenever(requests.listedKeys()).doSuspendableAnswer { awaitCancellation() }
-        assertTrue(sut(WAKE).isFailure)
-        assertEquals(PaykitWakeRead.REST_TIMEOUT, testScheduler.currentTime.milliseconds)
+        assertTrue(sut(WAKE).isSuccess)
+        verifyBlocking(requests, never()) { listedKeys() }
         assertEquals(listed.map { it.key }.toSet(), notifiedRequests.load(ALICE))
     }
 
@@ -701,6 +698,67 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fresh read after shutdown removes new alerts for settled or now covered requests`() = test {
+        openWallet = mock()
+        listed = listOf(request(1), request(2))
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            assertEquals(listed.map { it.key }.toSet(), notifications.allNotifications.map(::tapped).toSet())
+            openWallet = null
+            listed = listOf(request(2))
+            throw WalletException.Closed()
+        }
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            if (it.getArgument<suspend () -> Boolean>(2)()) {
+                found().copy(requests = listOf(request(2).copy(awaitsAutomaticPayment = true)))
+            } else {
+                null
+            }
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        verify(walletService).readAfterShutdown(any(), eq(7L), any())
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertEquals(setOf(request(2).key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `uncertain coverage after shutdown keeps existing alerts without repeating dismissed ones`() = test {
+        openWallet = mock()
+        val waiting = request(1)
+        val dismissed = request(2)
+        val covered = request(3)
+        val shown = request(4)
+        listed = listOf(waiting, dismissed, covered, shown)
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            assertEquals(4, notifications.size())
+            val alert = notificationManager.activeNotifications.single { tapped(it.notification) == dismissed.key }
+            notificationManager.cancel(alert.tag, alert.id)
+            shownRequests.save(ALICE, setOf(shown.key))
+            openWallet = null
+            unsure = setOf(waiting.key, dismissed.key, shown.key)
+            throw WalletException.Closed()
+        }
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            if (it.getArgument<suspend () -> Boolean>(2)()) {
+                val read = found()
+                read.copy(requests = read.requests.map { it.copy(awaitsAutomaticPayment = true) })
+            } else {
+                null
+            }
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(setOf(waiting.key, shown.key), notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(listed.map { it.key }.toSet(), notifiedRequests.load(ALICE))
+        notificationManager.cancelAll()
+        unsure = emptySet()
+        assertTrue(check()(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
     fun `a wake caught by sign-out never opens the next wallet even under the same identity`() = test {
         openWallet = mock()
         var session = 7L
@@ -928,22 +986,91 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
-    fun `offers that take too long cost no request its notification`() = test {
+    fun `a checked request is posted and remembered before a slow offer read, even when that read times out`() = test {
         openWallet = mock()
-        whenever(walletService.offersOnWake(any())).doSuspendableAnswer { awaitCancellation() }
+        var postedAtOfferStartMs: Long? = null
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            val key = listed.single().key
+            if (key in notifications.allNotifications.map(::tapped) && key in notifiedRequests.load(ALICE)) {
+                postedAtOfferStartMs = testScheduler.currentTime
+            }
+            awaitCancellation()
+        }
         for ((seed, readTakes) in listOf(1 to 0.seconds, 2 to PaykitWakeRead.TIMEOUT - 1.seconds)) {
             whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(readTakes) }
             listed = listOf(request(seed))
             val startedAtMs = testScheduler.currentTime
 
             assertTrue(sut(WAKE).isFailure)
+            assertEquals(startedAtMs + readTakes.inWholeMilliseconds, postedAtOfferStartMs)
 
-            // They have a time of their own.
+            // The offer read still has its own time and leaves the check open for another try.
             val takes = readTakes + PaykitWakeRead.REST_TIMEOUT * 3
             assertEquals(takes, (testScheduler.currentTime - startedAtMs).milliseconds)
             assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
             assertTrue(request(seed).key in notifiedRequests.load(ALICE))
         }
+    }
+
+    @Test
+    fun `a wake cancelled during offers tells them on retry and withdraws requests now covered`() = test {
+        openWallet = mock()
+        val dismissed = request(1)
+        val covered = request(2)
+        val uncertain = request(3)
+        listed = listOf(dismissed, covered, uncertain)
+        val offer = subscription("a")
+        offers = listOf(offer)
+        val waiting = CompletableDeferred<Unit>()
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            waiting.await()
+            foundOffers()
+        }
+        val result = launch { sut(WAKE) }
+        runCurrent()
+        assertEquals(listed.map { it.key }.toSet(), notifications.allNotifications.map(::tapped).toSet())
+        val alert = notificationManager.activeNotifications.single { tapped(it.notification) == dismissed.key }
+        notificationManager.cancel(alert.tag, alert.id)
+        result.cancel()
+        result.join()
+
+        waiting.complete(Unit)
+        listed = listOf(dismissed, covered.copy(awaitsAutomaticPayment = true), uncertain)
+        unsure = setOf(dismissed.key, uncertain.key)
+        repeat(3) {
+            assertTrue(check()(WAKE).isFailure)
+            assertEquals(setOf(offer.key, uncertain.key), notifications.allNotifications.map(::tapped).toSet())
+            assertEquals(setOf(dismissed.key, covered.key, uncertain.key, offer.key), notifiedRequests.load(ALICE))
+        }
+
+        notificationManager.cancelAll()
+        unsure = emptySet()
+        assertTrue(check()(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `a failed request save is retried after reading offers without posting again`() = test {
+        openWallet = mock()
+        var writes = 0
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            writes++
+            if (writes == 1) error("save failed")
+            stored[it.getArgument(0)] = it.getArgument(1)
+        }
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            assertEquals(request(1).key, tapped(notifications.allNotifications.single()))
+            notificationManager.cancelAll()
+            foundOffers()
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(2, writes)
+        assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+        assertTrue(notifications.allNotifications.isEmpty())
+        openWallet = null
+        assertTrue(check()(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
     }
 
     @Test
@@ -1048,6 +1175,20 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
         assertTrue(sut(WAKE).isSuccess)
 
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(stored.isEmpty())
+    }
+
+    @Test
+    fun `a sign-out before the first open wallet alert skips the remaining reads and posts`() = test {
+        openWallet = mock()
+        whenever(requests.receivedRead(any())).thenAnswer {
+            alerts.clear()
+            PaykitReceivedRead(listed, hasAllRequests)
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        verify(walletService, never()).offersOnWake(any())
         assertTrue(notifications.allNotifications.isEmpty())
         assertTrue(stored.isEmpty())
     }
@@ -1192,11 +1333,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         ),
     )
 
-    private fun allKeys(): Set<String>? = listed.map { it.key }.toSet().takeIf { hasAllRequests }
-
     private fun unpaid(read: PaykitWakeRead) = read.copy(
         requests = read.requests.map { if (it.key in unsure) it.copy(awaitsAutomaticPayment = true) else it },
-        isSure = read.requests.none { it.key in unsure },
+        mayBeCovered = read.requests.map { it.key }.intersect(unsure),
     )
 
     private fun foundOffers() = offers?.let { waiting ->
