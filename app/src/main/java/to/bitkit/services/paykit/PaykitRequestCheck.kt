@@ -184,11 +184,14 @@ class PaykitRequestCheck @Inject constructor(
             // They can be off since the read. Then none waits.
             val allowances = offers?.allowances?.takeIf { settingsStore.areAllowancesEnabled.first() }
                 ?: PaykitOfferList(PaykitOffer.Kind.ALLOWANCE)
+            val isPinEnabled = read.isEarly && settingsStore.data.first().isPinEnabled
             if (requests.isWalletPaused) return
             // Wiped, signed out or switched meanwhile: these are not the user's any more.
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
             // Locked since the early read: the next check tells it, as if there had been no early one.
-            check(!read.isEarly || !isLocked()) { "The phone was locked during an early check" }
+            check(!read.isEarly || (!isPinEnabled && !context.isScreenLocked)) {
+                "The phone was locked during an early check"
+            }
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
             // Without what was reviewed before none is new for sure.
@@ -228,14 +231,14 @@ class PaykitRequestCheck @Inject constructor(
             backup.presentedAllowances(key).map { PaykitOffer.key(PaykitOffer.Kind.ALLOWANCE, it) }
     }.onFailure { Logger.warn("Failed to read the shown proposals", it, context = TAG) }.getOrNull()
 
-    private suspend fun isLocked(): Boolean = settingsStore.data.first().isPinEnabled || context.isScreenLocked
-
     private suspend fun canReadAfterShutdown(identity: String, session: Int, started: Int): Boolean {
+        if (!walletService.canOpen()) return false
         val settings = settingsStore.data.first()
-        return settings.notificationsGranted && context.areNotificationsEnabled() && !isLocked() &&
-            walletService.canOpen() && !isOnScreen && !requests.isWalletPaused &&
+        if (!settings.notificationsGranted || settings.isPinEnabled) return false
+        if (notifyMutex.withLock { generation != started }) return false
+        return context.areNotificationsEnabled() && !isOnScreen && !requests.isWalletPaused &&
             notifications.generation == session && pubkyRepo.publicKey.value == identity &&
-            notifyMutex.withLock { generation == started }
+            !context.isScreenLocked
     }
 
     // An open wallet, as while the node runs in the background, reads its feed again for this. A closed one opens for

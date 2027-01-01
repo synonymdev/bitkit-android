@@ -112,6 +112,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -16683,6 +16684,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wake, never()) { receive() }
         verifyBlocking(wake) { shutdown() }
+    }
+
+    @Test
+    fun `isClosingForBackground stays true when shutdown's caller is cancelled while shutdown runs`() = test {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        withContext(dispatcher) {
+            val sut = createSut(dispatcher)
+            val wallet = openWallet()
+            val shutdownEntered = CompletableDeferred<Unit>()
+            val releaseShutdown = CompletableDeferred<Unit>()
+            whenever(wallet.shutdown()).doSuspendableAnswer {
+                shutdownEntered.complete(Unit)
+                releaseShutdown.await()
+            }
+            sut.runIfCurrent(wallet, isCurrent = true)
+            sut.isInUse = false
+
+            val caller = launch { sut.shutdown() }
+            shutdownEntered.await()
+            assertTrue(sut.isClosingForBackground)
+
+            caller.cancelAndJoin()
+            assertTrue(sut.isClosingForBackground)
+
+            releaseShutdown.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.isClosingForBackground)
+        }
     }
 
     @Test

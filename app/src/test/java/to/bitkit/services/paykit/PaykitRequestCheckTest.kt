@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.SystemClock
@@ -25,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -166,6 +168,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     @After
     fun leaveScreen() {
         App.currentActivity = null
+        shadowOf(context.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)
     }
 
     @Test
@@ -765,6 +768,97 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         verify(walletService).openForWake()
         assertEquals(offer.key, tapped(notifications.allNotifications.single()))
         assertEquals(setOf(offer.key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a phone locked via KeyguardManager after an early read is told once by the next check`() = test {
+        openWallet = mock()
+        val offer = subscription("d")
+        val keyguard = shadowOf(context.getSystemService(KeyguardManager::class.java))
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            keyguard.setKeyguardLocked(true)
+            found().copy(isEarly = true)
+        }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            openWallet = null
+            listed = emptyList()
+            offers = listOf(offer)
+            throw WalletException.Closed()
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(notifiedRequests.load(ALICE).isEmpty())
+
+        assertTrue(sut(WAKE).isSuccess)
+        verify(walletService).openForWake()
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+        assertEquals(setOf(offer.key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a screen lock while canOpen waits stops an early read after shutdown`() = test {
+        openWallet = mock()
+        val keyguard = shadowOf(context.getSystemService(KeyguardManager::class.java))
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        var lockOnCanOpen = false
+        whenever(walletService.canOpen()).doSuspendableAnswer {
+            if (lockOnCanOpen) keyguard.setKeyguardLocked(true)
+            true
+        }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            openWallet = null
+            throw WalletException.Closed()
+        }
+        var allowed: Boolean? = null
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            lockOnCanOpen = true
+            allowed = it.getArgument<suspend () -> Boolean>(2)()
+            null
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(false, allowed)
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(notifiedRequests.load(ALICE).isEmpty())
+    }
+
+    @Test
+    fun `an activity starting during the final PIN read of an early check notifies nothing`() = test {
+        openWallet = mock()
+        val offer = subscription("e")
+        val screen = CurrentActivity()
+        App.currentActivity = screen
+        val activity = mock<Activity>()
+        var readCount = 0
+        var startActivityOnNextSettingsRead = false
+        whenever(settingsStore.data).thenReturn(
+            flow {
+                readCount++
+                if (startActivityOnNextSettingsRead && readCount >= 3) {
+                    startActivityOnNextSettingsRead = false
+                    screen.onActivityStarted(activity)
+                }
+                emit(settings.value)
+            },
+        )
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            startActivityOnNextSettingsRead = true
+            found().copy(isEarly = true)
+        }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            openWallet = null
+            listed = emptyList()
+            offers = listOf(offer)
+            throw WalletException.Closed()
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(3, readCount)
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(notifiedRequests.load(ALICE).isEmpty())
     }
 
     @Test
