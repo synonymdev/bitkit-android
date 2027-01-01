@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -198,12 +199,14 @@ data object PubkySignInEndedError : AppError("Pubky Ring has to approve Bitkit a
  * The profile an edit starts from and the pubky.app revision it was read at; null when none exists yet. [tagsUnread] is
  * set when Bitkit's profile copy could not be read, so the profile's tags are not the stored ones and a save keeps
  * those. [signIn] is the sign-in it was read under, which its save belongs to; none when nobody was signed in.
+ * [keepsDeletion] is set for a save that never creates a profile again whose deletion is still open, as for a tag.
  */
 data class ProfileEditBase(
     val profile: PubkyProfile?,
     val revision: String?,
     val tagsUnread: Boolean = false,
     val signIn: PubkySignIn? = null,
+    val keepsDeletion: Boolean = false,
 )
 
 /** The pubky.app profile changed since Bitkit loaded it, so the save was not applied. */
@@ -470,9 +473,16 @@ class PubkyRepo @Inject constructor(
     /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
     val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
 
-    /** Whether a deletion of the signed-in profile began and no live profile was read or saved since. */
+    /**
+     * Whether a deletion of the signed-in profile began and no live profile was read or saved since; also true while
+     * that can't be read.
+     */
     val isProfileDeletionOpen: Flow<Boolean>
         get() = combine(publicKey, settingsStore.deletedPubkyProfile) { key, deleted -> key != null && key == deleted }
+            .catch {
+                Logger.warn("Failed to read whether a profile deletion is open", it, context = TAG)
+                emit(true)
+            }
             .distinctUntilChanged()
 
     // The sign-in whose new profile lacks its photo or Bitkit's copy, or whose Paykit v0.1 endpoints nobody tried to
@@ -2265,6 +2275,7 @@ class PubkyRepo @Inject constructor(
                         expectedRevision = editBase.revision,
                         tagsUnread = editBase.tagsUnread,
                         signIn = signIn,
+                        keepsDeletion = editBase.keepsDeletion && editBase.revision == null,
                     )
                 }.getOrElse {
                     if (!it.isPubkyConcurrentUpdate()) throw it
@@ -2696,6 +2707,7 @@ class PubkyRepo @Inject constructor(
         expectedRevision: String?,
         tagsUnread: Boolean = false,
         signIn: PubkySignIn? = null,
+        keepsDeletion: Boolean = false,
     ): SavedProfile {
         profileSaveEpoch.incrementAndGet()
         profileSavesRunning.incrementAndGet()
@@ -2713,6 +2725,7 @@ class PubkyRepo @Inject constructor(
                 tagsUnread,
                 signIn,
                 deletionAtStart,
+                keepsDeletion,
             )
             // Signing up has no sign-in yet: its identity creation clears the record as it finishes.
             signIn?.let { markDeletion(DeletionMark.Live(it, deletionAtStart)) }
@@ -2735,6 +2748,7 @@ class PubkyRepo @Inject constructor(
         tagsUnread: Boolean,
         signIn: PubkySignIn?,
         generation: Long,
+        keepsDeletion: Boolean,
     ): SavedProfile {
         val readEpoch = tagsReadEpoch.get()
         // Unread when the edit began or now: either way the form's tags are not the stored ones.
@@ -2764,6 +2778,7 @@ class PubkyRepo @Inject constructor(
                 ?.map { CorePubkyProfileLink(title = it.label, url = it.url) },
         )
         val snapshot = profileWrite(publicKey, generation, signIn) {
+            requireDeletionKept(keepsDeletion, publicKey)
             withPubkyAppScope(signIn) { pubkyService.publishPubkyProfile(update, expectedRevision, publicKey) }
         }
         // A save whose sign-in ended meanwhile writes nothing more: the store and revision are the next session's.
@@ -3136,6 +3151,12 @@ class PubkyRepo @Inject constructor(
         // teardown runs beside it.
         signIn?.let { requireCurrent(it) }
         block()
+    }
+
+    /** Run under [profileWrite]'s lock, which a deletion holds from before its record until it ends. */
+    private suspend fun requireDeletionKept(keepsDeletion: Boolean, publicKey: String) {
+        if (!keepsDeletion) return
+        check(settingsStore.deletedPubkyProfile.first() != publicKey) { "The profile's deletion is still open" }
     }
 
     private suspend fun <T> withPubkyAppScope(

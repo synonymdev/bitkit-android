@@ -1838,6 +1838,37 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tag never creates a profile again whose deletion began meanwhile`() = test {
+        listOf(null, "revision").forEachCase({ "revision: $it" }) { revision ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+                .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            val base = sut.profileEditBase().copy(revision = revision, keepsDeletion = true)
+            deletedProfile.value = VALID_SELF_KEY
+            clearInvocations(pubkyService, paykitWalletService)
+
+            val saved = sut.saveProfile("Test", "", emptyList(), listOf("friend"), null, base)
+
+            // With a revision the save only ever changes a profile that is still there.
+            assertEquals(revision != null, saved.isSuccess)
+            verifyBlocking(pubkyService, times(if (revision == null) 0 else 1)) {
+                publishPubkyProfile(any(), anyOrNull(), any())
+            }
+            assertEquals(VALID_SELF_KEY.takeIf { revision == null }, deletedProfile.value)
+        }
+    }
+
+    @Test
+    fun `a profile deletion counts as open while its record can't be read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertFalse(sut.isProfileDeletionOpen.first())
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(flow { throw TestAppError("storage") })
+
+        assertTrue(sut.isProfileDeletionOpen.first())
+    }
+
+    @Test
     fun `saving the surviving copy of a deleted profile creates the profile again`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         deletedProfile.value = VALID_SELF_KEY

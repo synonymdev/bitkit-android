@@ -298,11 +298,10 @@ class ProfileViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             tagUpdateMutex.withLock {
-                val editBase = pubkyRepo.profileEditBase()
+                // A tag alone never creates a profile again that the user wanted deleted.
+                val editBase = pubkyRepo.profileEditBase().copy(keepsDeletion = true)
                 // Another identity's profile, or none signed in: the change was for the identity shown before.
                 if (signIn == null || editBase.signIn != signIn) return@withLock
-                // A tag alone never creates a profile again that the user wanted deleted.
-                if (editBase.revision == null && pubkyRepo.isProfileDeletionOpen.first()) return@withLock
                 val profile = editBase.profile ?: return@withLock
                 val tags = transform(profile.tags)
                 if (tags == profile.tags) {

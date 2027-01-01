@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -369,18 +370,13 @@ class ProfileViewModelTest : BaseUnitTest() {
                 assertTrue(it.canEdit)
                 assertFalse(it.canEditTags)
             }
-            sut.showAddTagSheet()
-            sut.addTag("Bitcoin")
-            sut.removeTag(profile.tags.first())
-            advanceUntilIdle()
-            verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), any(), any())
-
             isDeletionOpen.value = false
             advanceUntilIdle()
             assertTrue(expectMostRecentItem().canEditTags)
-            sut.addTag("Bitcoin")
+            sut.removeTag(profile.tags.first())
             advanceUntilIdle()
-            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), any())
+            // The save itself refuses once a deletion is open, also from a sheet opened before it began.
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), any(), argThat { keepsDeletion })
             cancelAndIgnoreRemainingEvents()
         }
     }
