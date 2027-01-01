@@ -9386,13 +9386,14 @@ class AppViewModel @Inject constructor(
                 val pendingHash = (error as? PaymentPendingException)?.paymentHash ?: paymentHash
                 proofRequest = null
                 Logger.info("Lightning payment pending", context = TAG)
-                pendingPaymentRepo.track(pendingHash)
-                preserveContactPaymentContext(pendingHash, contactPaymentContext)
-                if (incomingPaymentRequest != null) refreshIncomingPaykitPaymentRequests()
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
                 val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
                 val pending = SendEffect.NavigateToPending(pendingHash, pendingSats.toLong())
+                // Marked before it is tracked, so its failure always finds the mark to clear
                 sentSend = SentSend(session, pending, key = pendingHash)
+                pendingPaymentRepo.track(pendingHash)
+                preserveContactPaymentContext(pendingHash, contactPaymentContext)
+                if (incomingPaymentRequest != null) refreshIncomingPaykitPaymentRequests()
                 setSendEffect(pending)
                 lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
                 resolveSettledPendingSend(pendingHash)

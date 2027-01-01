@@ -28776,6 +28776,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that fails while its pending screen is prepared gives the swipe back`() = test {
+        val bolt11 = "lnbcrt1failsearly"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        val failed = PaymentEvent.Failed(paymentHash, paymentHash, PaymentFailureReason.ROUTE_NOT_FOUND)
+        val tracked = mutableSetOf<String>()
+        whenever(pendingPaymentRepo.track(any())).thenAnswer {
+            tracked += it.getArgument<String>(0)
+            Unit
+        }
+        whenever(pendingPaymentRepo.isPending(any())).thenAnswer { it.getArgument<String>(0) in tracked }
+        whenever(pendingPaymentRepo.resolve(any())).doSuspendableAnswer {
+            tracked -= it.getArgument<PendingPaymentResolution>(0).paymentHash
+        }
+        var payments = 0
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).doSuspendableAnswer {
+            payments++
+            Result.failure(PaymentPendingException(paymentHash))
+        }
+        var hasFailed = false
+        whenever(activityRepo.getActivity(paymentHash)).doSuspendableAnswer {
+            if (payments == 1 && !hasFailed) {
+                hasFailed = true
+                whenever(lightningRepo.settledSparkSendEvent(paymentHash)).thenReturn(failed)
+                emitNodeEvent(failed)
+                yield()
+            }
+            Result.success(null)
+        }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = invoice,
+            )
+        )
+        confirmCurrentPayment()
+        assertTrue(hasFailed)
+        assertEquals(1, payments)
+        assertEquals(emptySet(), tracked)
+
+        confirmCurrentPayment()
+        assertEquals(2, payments)
+    }
+
+    @Test
     fun `a swipe works again after a question was dismissed and after a payment failed`() = test {
         val bolt11 = "lnbcrt1failedswipe"
         val payments = mutableListOf<String>()
