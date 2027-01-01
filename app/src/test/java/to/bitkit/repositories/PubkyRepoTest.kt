@@ -523,6 +523,189 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a missing profile stops showing its saved name and picture until it returns`() = test {
+        val stored = stubStoredPubky()
+        sut = createSut()
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        stored.value = stored.value.copy(cachedImageUri = "pubky://old")
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+
+        sut.loadProfile()
+        runCurrent()
+
+        assertTrue(profileSetupPending.value)
+        assertNull(sut.profile.value)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertNull(sut.cachedProfile.value)
+        assertEquals("Old", stored.value.cachedName)
+        assertEquals("pubky://old", stored.value.cachedImageUri)
+
+        stored.value = stored.value.copy(cachedProfileOwner = VALID_CONTACT_KEY_A)
+        runCurrent()
+        assertEquals(VALID_CONTACT_KEY_A, sut.cachedProfile.value?.publicKey)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+
+        stubProfileRead(VALID_SELF_KEY, "New", image = "pubky://new")
+        sut.loadProfile()
+        runCurrent()
+        assertEquals("New", sut.displayName.value)
+        assertEquals("pubky://new", sut.displayImageUri.value)
+        assertEquals("New", sut.cachedProfile.value?.name)
+    }
+
+    @Test
+    fun `switching owners never shows the previous owner's cached name or image under the next owner`() = test {
+        val stored = stubStoredPubky()
+        sut = createSut()
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A, profileName = "Previous")
+        stored.value = stored.value.copy(cachedImageUri = "pubky://previous")
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        // Simulate a failed store reset during sign-out so A's cached profile survives the switch to B.
+        doAnswer { throw TestAppError("disk busy") }.whenever(pubkyStore).reset()
+        assertTrue(sut.signOut().isSuccess)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
+        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
+        runCurrent()
+
+        // While B has no profile, A's cache stays stored and exposed under A's own key, never as B's display fields.
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(profileSetupPending.value)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertEquals(VALID_CONTACT_KEY_A, sut.cachedProfile.value?.publicKey)
+        assertEquals("Previous", stored.value.cachedName)
+        assertEquals("pubky://previous", stored.value.cachedImageUri)
+
+        // Store updates (such as a contact edit setting ownerPublicKey = B while preserving cachedProfileOwner = A)
+        // still keep A's cached name and image off B's display flows.
+        stored.value = stored.value.copy(ownerPublicKey = VALID_SELF_KEY)
+        runCurrent()
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertEquals(VALID_CONTACT_KEY_A, sut.cachedProfile.value?.publicKey)
+
+        // When B loads its own profile without an avatar, B's name shows and cached avatars never leak.
+        stubProfileRead(VALID_SELF_KEY, "Next", image = null)
+        sut.loadProfile()
+        runCurrent()
+        assertEquals("Next", sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+
+        // Even if a stale cached image URI remains in storage, a live avatarless profile keeps displayImageUri null.
+        stored.value = stored.value.copy(cachedImageUri = "pubky://stale")
+        runCurrent()
+        assertNull(sut.displayImageUri.value)
+    }
+
+    @Test
+    fun `a missing profile check keeps the preview when the copy could not be read`() = test {
+        val stored = stubStoredPubky()
+        stored.value = PubkyStoreData(
+            ownerPublicKey = VALID_SELF_KEY,
+            cachedProfileOwner = VALID_SELF_KEY,
+            cachedName = "Old",
+            cachedImageUri = "pubky://old",
+        )
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+        whenever { pubkyService.importSession("session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut = createSut()
+
+        sut.initialize()
+        runCurrent()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(profileSetupPending.value)
+        assertEquals("Old", sut.displayName.value)
+        assertEquals("pubky://old", sut.displayImageUri.value)
+        assertEquals(VALID_SELF_KEY, sut.cachedProfile.value?.publicKey)
+        assertEquals("Old", stored.value.cachedName)
+    }
+
+    @Test
+    fun `a missing profile stays hidden across restart while offline until it returns`() = test {
+        val stored = stubStoredPubky()
+        stored.value = PubkyStoreData(
+            ownerPublicKey = VALID_SELF_KEY,
+            cachedProfileOwner = VALID_SELF_KEY,
+            cachedName = "Old",
+            cachedImageUri = "pubky://old",
+        )
+        profileSetupPending.value = true
+        var offline = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+        whenever { pubkyService.importSession("session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            if (offline) throw TestAppError("offline")
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New", image = "pubky://new"))
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (offline) throw TestAppError("offline")
+            null
+        }
+        sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(profileSetupPending.value)
+        assertNull(sut.profile.value)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertNull(sut.cachedProfile.value)
+        assertEquals("Old", stored.value.cachedName)
+        assertEquals("pubky://old", stored.value.cachedImageUri)
+
+        offline = false
+        sut.loadProfile()
+        advanceUntilIdle()
+
+        assertFalse(profileSetupPending.value)
+        assertEquals("New", sut.displayName.value)
+        assertEquals("pubky://new", sut.displayImageUri.value)
+        assertEquals("New", sut.cachedProfile.value?.name)
+    }
+
+    @Test
+    fun `a legacy unowned cache hides after confirmed absence and stays hidden across offline restart`() = test {
+        val stored = stubStoredPubky()
+        stored.value = PubkyStoreData(cachedName = "Legacy", cachedImageUri = "pubky://legacy")
+        var offline = false
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+        whenever { pubkyService.importSession("session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            if (offline) throw TestAppError("offline")
+            null
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (offline) throw TestAppError("offline")
+            null
+        }
+        sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(profileSetupPending.value)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertEquals("Legacy", stored.value.cachedName)
+
+        // Cold offline restart keeps the legacy unowned preview hidden after session restore.
+        offline = true
+        sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(profileSetupPending.value)
+        assertNull(sut.displayName.value)
+        assertNull(sut.displayImageUri.value)
+        assertEquals("Legacy", stored.value.cachedName)
+    }
+
+    @Test
     fun `snapshotSessionBackupState should prefer local seed over session secret`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session_secret")

@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -565,15 +566,40 @@ class PubkyRepo @Inject constructor(
             .getOrDefault(true)
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayName: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.name ?: cached.cachedName
+    // A confirmed absence ends this sign-in's preview, also across restarts while offline. A failed lookup without a
+    // confirmed absence leaves it available while offline.
+    private val missingProfile = MutableStateFlow<PubkySignIn?>(null)
+    private val isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.catch { emit(false) }
+    private val visibleProfileCache = combine(
+        pubkyStore.data,
+        signIn,
+        missingProfile,
+        isProfileSetupPending,
+    ) { data, current, missing, setupPending ->
+        val cacheOwner = data.cachedProfileOwner ?: data.ownerPublicKey
+        fun matchesOwner(key: String) = cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, key)
+        val confirmedMissing = missing != null && missing == current && matchesOwner(missing.publicKey)
+        val pendingMissing = setupPending && (current == null || matchesOwner(current.publicKey))
+        data.takeUnless { confirmedMissing || pendingMissing }
+    }
+
+    private val currentOwnerProfileCache = combine(visibleProfileCache, signIn) { data, current ->
+        data?.takeIf {
+            val activeOwner = current?.publicKey ?: it.ownerPublicKey
+            val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+            activeOwner == null || cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, activeOwner)
+        }
+    }
+
+    val displayName: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        profile?.name ?: cached?.cachedName
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayImageUri: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.imageUrl ?: cached.cachedImageUri
+    val displayImageUri: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        if (profile != null) profile.imageUrl else cached?.cachedImageUri
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val cachedProfile: StateFlow<PubkyCachedProfile?> = pubkyStore.data.map { it.cachedProfile() }
+    val cachedProfile: StateFlow<PubkyCachedProfile?> = visibleProfileCache.map { it?.cachedProfile() }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private enum class RefusedSignIn { Ended, ApprovedSince, Unknown }
@@ -1773,6 +1799,7 @@ class PubkyRepo @Inject constructor(
                     tagsReadEpoch.incrementAndGet()
                     tagsUnavailable = loaded.tagsUnread
                     _profile.value = loaded.profile
+                    missingProfile.value = null
                     true
                 }
                 if (!installed) {
@@ -1792,6 +1819,7 @@ class PubkyRepo @Inject constructor(
                         ownProfileRevision = null
                         tagsUnavailable = false
                         tagsReadEpoch.incrementAndGet()
+                        missingProfile.value = signIn
                         _profile.value = null
                         true
                     }
@@ -4842,6 +4870,7 @@ class PubkyRepo @Inject constructor(
             tagsUnavailable = false
         }
         _profile.value = profile
+        missingProfile.value = null
     }
 
     private fun installSavedProfile(
