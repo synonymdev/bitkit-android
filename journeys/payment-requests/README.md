@@ -45,9 +45,9 @@ in the foreground unless a step says otherwise.
   with PAYMENT REQUESTS for active requests and TODAY, THIS WEEK, THIS MONTH, THIS YEAR and EARLIER for
   the others. A row opens the request's details, where tags for its payment can be added. A request that
   expires before the user opened it shows a toast once.
-- A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
-  Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request paid without a
-  payment proof has no receipt.
+- The payment received sheet shows the amount without a receipt line. The matching Activity row
+  shows Sending receipt, Receipt sent or Receipt failed (`PaykitReceiptStatus`) for verified
+  Paykit payments, including USDT. A payment without a proof has no receipt.
 - USDT that arrived for a sent request is shown under the request's amount in the list and as the status in
   its details, as Payment verified, Received · Underpaid, Received · After expiry or Received · Before
   request, with the exact amount.
