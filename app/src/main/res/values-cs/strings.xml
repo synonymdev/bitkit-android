@@ -91,8 +91,6 @@
     <string name="fee__slow__title">Pomalu</string>
     <string name="hardware__passphrase_button">Passphrase - přístupová fráze</string>
     <string name="hardware__passphrase_title">Passphrase - přístupová fráze</string>
-    <string name="lightning__availability__text">Převod peněz na spořicí účet je obvykle okamžitý, ale za určitých síťových podmínek může vypořádání trvat až &lt;accent&gt;14 dní&lt;/accent&gt;.</string>
-    <string name="lightning__availability__title">Finanční prostředky\n&lt;accent&gt;dostupnost&lt;/accent&gt;</string>
     <string name="lightning__balance">Zůstatek</string>
     <string name="lightning__channel_opened_msg">Nyní můžete platit komukoli, kdekoli a okamžitě.</string>
     <string name="lightning__channel_opened_title">Disponibilní zůstatek připraven</string>
@@ -103,14 +101,6 @@
     <string name="lightning__error_logs">Export protokolu se nezdařil</string>
     <string name="lightning__error_logs_description">Bitkit se nepodařilo exportovat protokoly.</string>
     <string name="lightning__export_logs">Exportovat protokoly Lightning</string>
-    <string name="lightning__force_button">Vynutit převod</string>
-    <string name="lightning__force_failed_msg">Nelze převést vaše prostředky zpět do úspor. Zkuste to prosím znovu.</string>
-    <string name="lightning__force_failed_title">Vynucení převodu selhalo.</string>
-    <string name="lightning__force_init_msg">Vaše prostředky budou dostupné do ±14 dnů.</string>
-    <string name="lightning__force_init_title">Vynucení převodu zahájeno</string>
-    <string name="lightning__force_nav_title">Vynutit převod</string>
-    <string name="lightning__force_text">Nelze zahájit přenos. Chcete tento převod vynutit? Tyto prostředky nebudete moci použít po dobu ±14 dní (!)</string>
-    <string name="lightning__force_title">Vynutit\n&lt;accent&gt;Převod&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Převod z úspor</string>
     <string name="lightning__funding__button2">Použijte jinou peněženku</string>
     <string name="lightning__funding__button_hw">Převod z HW peněženky</string>
@@ -125,9 +115,6 @@
     <string name="lightning__receiving_label">Kapacita příjmu</string>
     <string name="lightning__savings">Úspory</string>
     <string name="lightning__savings_confirm__label">Převést do úspor</string>
-    <string name="lightning__savings_interrupted__nav_title">Převod\n&lt;accent&gt;přerušen&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Prostředky dosud nebyly převedeny. Bitkit se pokusí převod iniciovat během následujících &lt;accent&gt;30 minut&lt;/accent&gt;. Nechte prosím aplikaci otevřenou.</string>
-    <string name="lightning__savings_interrupted__title">Ponechte Bitkit\n&lt;accent&gt;otevřený&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Začít</string>
     <string name="lightning__savings_intro__text">Převeďte si disponibilní zůstatek na spoření, abyste si Bitcoiny uložili na delší dobu a zajistili si budoucnost.</string>
     <string name="lightning__savings_intro__title">Převést\n&lt;accent&gt;do úspor&lt;/accent&gt;</string>
@@ -1503,9 +1490,7 @@
     <string name="hardware__wallet_mismatch">Toto zařízení obsahuje jinou peněženku než tu, kterou jste spárovali. Připojte spárovanou peněženku, nebo tuto přidejte jako novou hardwarovou peněženku.</string>
     <string name="lightning__savings_confirm__amount_too_low">Částka je příliš nízká pro převod do úspor.</string>
     <string name="lightning__savings_confirm__spark_fee">Poplatek Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">Zůstatek Spark ještě není připraven k přesunu. Pokud převod provedete teď, zůstane ve vašem zůstatku na útratu.</string>
     <string name="lightning__savings_spark_failed">Váš zůstatek ve Spark se nepodařilo přesunout do úspor a zůstává ve výdajovém zůstatku.</string>
-    <string name="lightning__savings_spark_failed_channels">Prostředky z vašich kanálů se přesouvají do úspor, ale váš zůstatek ve Spark se nepodařilo přesunout a zůstává ve zůstatku pro výdaje.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Připojování&lt;/accent&gt;\nk síti</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Připojte prosím znovu své hardwarové zařízení, zdá se, že je od telefonu odpojené.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Znovu připojte hardwarové zařízení</string>
