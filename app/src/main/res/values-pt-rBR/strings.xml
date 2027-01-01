@@ -92,8 +92,6 @@
     <string name="fee__slow__title">Devagar</string>
     <string name="hardware__passphrase_button">Frase de Acesso</string>
     <string name="hardware__passphrase_title">Frase de Acesso</string>
-    <string name="lightning__availability__text">A transferência de fundos para a poupança geralmente é instantânea, mas pode levar até &lt;accent&gt;14 dias&lt;/accent&gt; em determinadas condições da rede.</string>
-    <string name="lightning__availability__title">Disponibilidade\n&lt;accent&gt;de fundos&lt;/accent&gt;</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__channel_opened_msg">Agora é possível pagar qualquer pessoa, em qualquer lugar, instantaneamente.</string>
     <string name="lightning__channel_opened_title">Saldo de Gastos Pronto</string>
@@ -104,14 +102,6 @@
     <string name="lightning__error_logs">Exportação de Logs Falhou</string>
     <string name="lightning__error_logs_description">Bitkit não foi capaz de exportar os Logs.</string>
     <string name="lightning__export_logs">Exportar Logs da Lightning</string>
-    <string name="lightning__force_button">Forçar Transferência</string>
-    <string name="lightning__force_failed_msg">Não foi possível transferir seus fundos de volta para sua poupança. Por favor, tente novamente.</string>
-    <string name="lightning__force_failed_title">Falha na transferência forçada</string>
-    <string name="lightning__force_init_msg">Seus fundos estarão disponíveis em ±14 dias.</string>
-    <string name="lightning__force_init_title">Transferência Forçada Iniciada</string>
-    <string name="lightning__force_nav_title">Forçar Transferência</string>
-    <string name="lightning__force_text">Não foi possível iniciar a transferência. Deseja forçar essa transferência? Vocè não poderá usar esses fundos por ±14 dias (!)</string>
-    <string name="lightning__force_title">Forçar\n&lt;accent&gt;Transferência&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Transferir do Saldo de Poupança</string>
     <string name="lightning__funding__button2">Transferir de outra carteira</string>
     <string name="lightning__funding__button_hw">Transferir da carteira HW</string>
@@ -126,9 +116,6 @@
     <string name="lightning__receiving_label">Capacidade de recebimento</string>
     <string name="lightning__savings">Poupança</string>
     <string name="lightning__savings_confirm__label">Transferência para poupança</string>
-    <string name="lightning__savings_interrupted__nav_title">Transferência\n&lt;accent&gt;interrompida&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Os fundos ainda não foram transferidos. A Bitkit tentará iniciar a transferência durante os próximos &lt;accent&gt;30 minutos&lt;/accent&gt;. Por favor, mantenha o aplicativo aberto.</string>
-    <string name="lightning__savings_interrupted__title">Mantenha a Bitkit\n&lt;accent&gt;aberta&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Começar</string>
     <string name="lightning__savings_intro__text">Transfira seu saldo de gastos para sua poupança para armazenar seu Bitcoin a longo prazo e garantir seu futuro.</string>
     <string name="lightning__savings_intro__title">Transferir\n&lt;accent&gt;para poupança&lt;/accent&gt;</string>
@@ -1503,9 +1490,7 @@
     <string name="hardware__wallet_mismatch">Este dispositivo contém uma carteira diferente da que você pareou. Conecte a carteira pareada ou adicione esta como uma nova carteira de hardware.</string>
     <string name="lightning__savings_confirm__amount_too_low">O valor é baixo demais para transferir para a poupança.</string>
     <string name="lightning__savings_confirm__spark_fee">Taxa do Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">Seu saldo Spark ainda não está pronto para ser movido. Se você transferir agora, ele continua no seu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed">Seu saldo com tecnologia Spark não pôde ser movido para a poupança e continua no saldo de gastos.</string>
-    <string name="lightning__savings_spark_failed_channels">Os fundos dos seus canais estão sendo movidos para a poupança, mas seu saldo Spark não pôde ser movido e fica no seu saldo de gastos.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\nà rede</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Reconecte seu dispositivo de hardware, ele parece estar desconectado do seu telefone.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Reconectar Dispositivo de Hardware</string>

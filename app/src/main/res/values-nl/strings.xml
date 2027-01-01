@@ -90,8 +90,6 @@
     <string name="fee__slow__title">Langzaam</string>
     <string name="hardware__passphrase_button">Wachtwoordzin</string>
     <string name="hardware__passphrase_title">Wachtwoordzin</string>
-    <string name="lightning__availability__text">Overboeking naar spaargeld is meestal direct, maar de afhandeling kan tot &lt;accent&gt;14 dagen&lt;/accent&gt; duren onder bepaalde netwerkomstandigheden.</string>
-    <string name="lightning__availability__title">Beschikbaarheid\n&lt;accent&gt;van geld&lt;/accent&gt;</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__channel_opened_msg">Je kunt nu overal, direct, iedereen betalen.</string>
     <string name="lightning__channel_opened_title">Bestedingssaldo gereed</string>
@@ -100,14 +98,6 @@
     <string name="lightning__error_logs">Log-export mislukt</string>
     <string name="lightning__error_logs_description">Bitkit kon de logs niet exporteren.</string>
     <string name="lightning__export_logs">Lightning-logs exporteren</string>
-    <string name="lightning__force_button">Forceer overboeking</string>
-    <string name="lightning__force_failed_msg">Kon het geld niet terugboeken naar spaargeld. Probeer het opnieuw.</string>
-    <string name="lightning__force_failed_title">Geforceerde overboeking mislukt</string>
-    <string name="lightning__force_init_msg">Je geld is beschikbaar in ±14 dagen.</string>
-    <string name="lightning__force_init_title">Geforceerde overboeking gestart</string>
-    <string name="lightning__force_nav_title">Forceer overboeking</string>
-    <string name="lightning__force_text">Kon overboeking niet starten. Wil je deze overboeking forceren? Je kunt dit geld ±14 dagen niet gebruiken (!)</string>
-    <string name="lightning__force_title">Forceer\n&lt;accent&gt;overboeking&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Overboeken van spaargeld</string>
     <string name="lightning__funding__button2">Andere wallet gebruiken</string>
     <string name="lightning__funding__button_hw">Overboeken van HW-wallet</string>
@@ -122,9 +112,6 @@
     <string name="lightning__receiving_label">Ontvangstcapaciteit</string>
     <string name="lightning__savings">Spaargeld</string>
     <string name="lightning__savings_confirm__label">Overboeken naar spaargeld</string>
-    <string name="lightning__savings_interrupted__nav_title">Overboeking\n&lt;accent&gt;onderbroken&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Geld is nog niet overgeboekt. Bitkit probeert de overboeking te starten gedurende de komende &lt;accent&gt;30 minuten&lt;/accent&gt;. Houd de app open.</string>
-    <string name="lightning__savings_interrupted__title">Houd Bitkit\n&lt;accent&gt;open&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Aan de slag</string>
     <string name="lightning__savings_intro__text">Boek je bestedingssaldo over naar spaargeld om je Bitcoin langdurig te bewaren en je toekomst veilig te stellen.</string>
     <string name="lightning__savings_intro__title">Overboeken\n&lt;accent&gt;naar spaargeld&lt;/accent&gt;</string>
@@ -1496,9 +1483,7 @@
     <string name="lightning__connection_closed__title">Verbinding Gesloten</string>
     <string name="lightning__savings_confirm__amount_too_low">Bedrag is te laag om naar spaargeld over te boeken.</string>
     <string name="lightning__savings_confirm__spark_fee">Spark-vergoeding</string>
-    <string name="lightning__savings_confirm__spark_pending">Je Spark-saldo kan nog niet worden verplaatst. Als je nu overboekt, blijft het in je bestedingssaldo.</string>
     <string name="lightning__savings_spark_failed">Je saldo via Spark kon niet naar spaargeld en blijft in je bestedingssaldo.</string>
-    <string name="lightning__savings_spark_failed_channels">Je kanaalfondsen worden naar spaargeld overgeboekt, maar je Spark-saldo kon niet worden verplaatst en blijft in je bestedingssaldo.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Verbinden&lt;/accent&gt;\nmet netwerk</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Verbind uw hardwareapparaat opnieuw, de verbinding met uw telefoon lijkt verbroken.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Hardwareapparaat opnieuw verbinden</string>

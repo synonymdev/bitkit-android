@@ -90,8 +90,6 @@
     <string name="fee__slow__duration">±1 ora</string>
     <string name="fee__slow__shortDescription">±1h</string>
     <string name="fee__slow__title">Lenta</string>
-    <string name="lightning__availability__text">Il trasferimento dei fondi al conto di risparmio è solitamente istantaneo, ma il pagamento potrebbe richiedere fino a &lt;accent&gt;14 giorni&lt;/accent&gt; in determinate condizioni di rete.</string>
-    <string name="lightning__availability__title">Disponibilita\'\n&lt;accent&gt;fondi&lt;/accent&gt;</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__channel_opened_msg">Ora puoi pagare chiunque, ovunque, istantaneamente.</string>
     <string name="lightning__channel_opened_title">Conto di spesa Pronto</string>
@@ -101,14 +99,6 @@
     <string name="lightning__error_logs">Esportazione log non riuscita</string>
     <string name="lightning__error_logs_description">Bitkit non è stato in grado di esportare i logs.</string>
     <string name="lightning__export_logs">Esporta Log Lightning</string>
-    <string name="lightning__force_button">Trasferimento Forzato</string>
-    <string name="lightning__force_failed_msg">Impossibile trasferire nuovamente i fondi nei risparmi. Per favore riprova.</string>
-    <string name="lightning__force_failed_title">Trasferimento Forzato Fallito</string>
-    <string name="lightning__force_init_msg">I tuoi fondi saranno accessibili in ±14 giorni.</string>
-    <string name="lightning__force_init_title">Trasferimento Forzato Avviato</string>
-    <string name="lightning__force_nav_title">Trasferimento Forzato</string>
-    <string name="lightning__force_text">Non è stato possibile avviare il trasferimento. Vuoi forzare questo trasferimento? Non postrai utilizzare questi fondi per ±14 giorni (!)</string>
-    <string name="lightning__force_title">Trasferimento\n&lt;accent&gt;forzoso&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Trasferisci dai Risparmi</string>
     <string name="lightning__funding__button2">Usa un altro portafoglio</string>
     <string name="lightning__funding__button_hw">Trasferimento da wallet HW</string>
@@ -123,9 +113,6 @@
     <string name="lightning__receiving_label">Capacità di ricezione</string>
     <string name="lightning__savings">Risparmi</string>
     <string name="lightning__savings_confirm__label">Trasferisci ai risparmi</string>
-    <string name="lightning__savings_interrupted__nav_title">Trasferimento\n&lt;accent&gt;interrotto&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">I fondi non sono stati ancora trasferiti. Bitkit tenterà di avviare il trasferimento durante i prossimi &lt;accent&gt;30 minuti&lt;/accent&gt;.  Per favore mantieni l\'app aperta.</string>
-    <string name="lightning__savings_interrupted__title">Tieni Bitkit\n&lt;accent&gt;aperto&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Inizia</string>
     <string name="lightning__savings_intro__text">Trasferisci il tuo conto di spesa ai tuoi risparmi per conservare i tuoi Bitcoin a lungo termine e proteggere il tuo futuro.</string>
     <string name="lightning__savings_intro__title">Trasferisci\n&lt;accent&gt;ai risparmi&lt;/accent&gt;</string>
@@ -1501,9 +1488,7 @@
     <string name="lightning__connection_closed__description">I fondi sul tuo saldo di spesa sono stati trasferiti ai tuoi risparmi.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'importo è troppo basso per essere trasferito ai risparmi.</string>
     <string name="lightning__savings_confirm__spark_fee">Commissione Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">Il tuo saldo Spark non è ancora pronto per essere spostato. Se trasferisci ora, resta nel tuo saldo di spesa.</string>
     <string name="lightning__savings_spark_failed">Il tuo saldo basato su Spark non ha potuto spostarsi nei risparmi e resta nel tuo saldo di spesa.</string>
-    <string name="lightning__savings_spark_failed_channels">I fondi del tuo canale vengono spostati nei risparmi, ma il tuo saldo Spark non è stato spostato e resta nel tuo saldo di spesa.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connessione&lt;/accent&gt;\nalla rete</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Ricollega il tuo dispositivo hardware, sembra essere disconnesso dal telefono.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Ricollega il Dispositivo Hardware</string>

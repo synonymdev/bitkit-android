@@ -86,8 +86,6 @@
     <string name="fee__slow__title">بطيء</string>
     <string name="hardware__passphrase_button">عبارة المرور</string>
     <string name="hardware__passphrase_title">عبارة المرور</string>
-    <string name="lightning__availability__text">عادةً ما يكون تحويل الأموال إلى المدخرات فوريًا، لكن قد تستغرق التسوية حتى &lt;accent&gt;14 يومًا&lt;/accent&gt; في ظروف شبكة معينة.</string>
-    <string name="lightning__availability__title">توفر\n&lt;accent&gt;الأموال&lt;/accent&gt;</string>
     <string name="lightning__balance">الرصيد</string>
     <string name="lightning__channel_opened_msg">يمكنك الآن الدفع لأي شخص، في أي مكان، فورًا.</string>
     <string name="lightning__channel_opened_title">رصيد الإنفاق جاهز</string>
@@ -96,14 +94,6 @@
     <string name="lightning__error_logs">فشل تصدير السجلات</string>
     <string name="lightning__error_logs_description">تعذر على Bitkit تصدير السجلات.</string>
     <string name="lightning__export_logs">تصدير سجلات Lightning</string>
-    <string name="lightning__force_button">تحويل إجباري</string>
-    <string name="lightning__force_failed_msg">تعذر تحويل أموالك إلى المدخرات. يرجى المحاولة مرة أخرى.</string>
-    <string name="lightning__force_failed_title">فشل التحويل الإجباري</string>
-    <string name="lightning__force_init_msg">ستكون أموالك متاحة خلال ±14 يومًا.</string>
-    <string name="lightning__force_init_title">بدأ التحويل الإجباري</string>
-    <string name="lightning__force_nav_title">تحويل إجباري</string>
-    <string name="lightning__force_text">تعذر بدء التحويل. هل تريد فرض هذا التحويل؟ لن تتمكن من استخدام هذه الأموال لمدة ±14 يومًا (!)</string>
-    <string name="lightning__force_title">تحويل\n&lt;accent&gt;إجباري&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">تحويل من المدخرات</string>
     <string name="lightning__funding__button2">استخدم محفظة أخرى</string>
     <string name="lightning__funding__button_hw">تحويل من محفظة الأجهزة</string>
@@ -118,9 +108,6 @@
     <string name="lightning__receiving_label">سعة الاستقبال</string>
     <string name="lightning__savings">المدخرات</string>
     <string name="lightning__savings_confirm__label">تحويل إلى المدخرات</string>
-    <string name="lightning__savings_interrupted__nav_title">التحويل\n&lt;accent&gt;متوقف&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">لم يتم تحويل الأموال بعد. سيحاول Bitkit بدء التحويل خلال الـ &lt;accent&gt;30 دقيقة&lt;/accent&gt; القادمة. يرجى إبقاء التطبيق مفتوحًا.</string>
-    <string name="lightning__savings_interrupted__title">أبقِ Bitkit\n&lt;accent&gt;مفتوحًا&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">ابدأ</string>
     <string name="lightning__savings_intro__text">حوّل رصيد الإنفاق إلى مدخراتك لتخزين Bitcoin على المدى الطويل وتأمين مستقبلك.</string>
     <string name="lightning__savings_intro__title">تحويل\n&lt;accent&gt;إلى المدخرات&lt;/accent&gt;</string>
@@ -1477,9 +1464,7 @@
     <string name="lightning__connection_closed__title">تم إغلاق الاتصال</string>
     <string name="lightning__savings_confirm__amount_too_low">المبلغ منخفض جدًا للتحويل إلى المدخرات.</string>
     <string name="lightning__savings_confirm__spark_fee">رسوم Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">رصيد Spark ليس جاهزًا للنقل بعد. إذا حوّلت الآن، فسيبقى في رصيد الإنفاق.</string>
     <string name="lightning__savings_spark_failed">تعذّر نقل رصيدك المدعوم بـ Spark إلى المدخرات ويبقى في رصيد الإنفاق.</string>
-    <string name="lightning__savings_spark_failed_channels">أموال قنواتك في طريقها إلى المدخرات، لكن رصيد Spark الخاص بك تعذّر نقله ويبقى في رصيد الإنفاق.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;جارٍ الاتصال&lt;/accent&gt;\nبالشبكة</string>
     <string name="lightning__transfer_hw__reconnect_error_description">يرجى إعادة توصيل جهازك، يبدو أنه غير متصل بهاتفك.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">إعادة توصيل الجهاز</string>
