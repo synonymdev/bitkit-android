@@ -29,7 +29,7 @@ fun OnchainReadinessState.addressWait(): OnchainAddressWait = when {
 
 // A scan finds what the import would have told, so after it an import that is still owed holds nothing back
 private val OnchainReadinessState.isViewKnown: Boolean
-    get() = canSend && syncedOnce && !(importOwed && scanOwed) && !syncOwed
+    get() = canSend && syncedOnce && !(importOwed && scanOwed) && !syncOwed && !isAddressUndecided
 
 /** Whether only the on-chain address is missing: receiving on Lightning and Spark goes on without one. */
 fun Throwable.isOnlyOnchainAddressMissing(): Boolean = generateSequence(this) { it.cause }.any {

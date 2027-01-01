@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.SettingsData
@@ -21,6 +22,10 @@ data class WalletBackupV1(
     val version: Int = 1,
     val createdAt: Long,
     val transfers: List<TransferEntity>,
+    /**
+     * Per address type the higher of the receive index reserved for contacts and the highest one that received coins.
+     * Shared with bitkit-ios.
+     */
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
     val publicPaykitLegacyAddresses: List<String>? = null,
     val paykitSdkBackupState: String? = null,
@@ -28,6 +33,11 @@ data class WalletBackupV1(
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
+    /**
+     * The highest receive index handed out per address type of the main account, contacts or not. A JSON element, so
+     * that a damaged one fails no restore. Null in envelopes written before this field. Shared with bitkit-ios.
+     */
+    val onchainReceiveIndexes: JsonElement? = null,
 )
 
 @Serializable

@@ -6,8 +6,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import com.synonym.bitkitcore.AddressType
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -69,6 +73,11 @@ class OnchainRevealFloorStore internal constructor(
      * not be read comes back as [lostOnchainWalletFloors].
      */
     suspend fun load(walletIndex: Int): OnchainWalletFloors? = store.data.first().recordOf(walletIndex.toString())
+
+    /** What the wallet backup holds of every record, each time some of it changed. */
+    val backupChanges: Flow<*> = store.data
+        .map { data -> data.wallets.mapValues { it.value.receiveIndexes() to it.value.paidReceiveIndexes() } }
+        .distinctUntilChanged()
 
     /** Replaces the record of [walletIndex] in one write and returns the new one. Null removes the record. */
     suspend fun update(
@@ -167,6 +176,12 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property offTypesLooked The one look at the address types that are off was taken, see [isTypeLookOwed]. Written
  * last, so that a look the app died in is taken again. A lost store owes it again.
  * @property typesToTell The address types that look turns on, until the user was told.
+ * @property backupIndexes The receive indexes a restored backup says were handed out, for the main accounts, until each
+ * became a floor or was dropped. An account in it hands out no address.
+ * @property backupIndexSyncs How many syncs since its scan left the index of an account in [backupIndexes] undecided.
+ * A lost store ends it.
+ * @property paidIndexes The highest receive index per main account that a transaction of this wallet pays.
+ * @property paidLook A hash of the accounts and transactions of the last look for [paidIndexes] that read them all.
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -198,6 +213,14 @@ data class OnchainWalletFloors(
     val offTypesLooked: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val typesToTell: Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val backupIndexes: Map<String, UInt> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val backupIndexSyncs: Map<String, Int> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val paidIndexes: Map<String, UInt> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val paidLook: String? = null,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -216,6 +239,7 @@ data class OnchainWalletFloors(
         earlyAddresses = emptyMap(),
         scanEventsUnread = false,
         offTypesLooked = false,
+        backupIndexSyncs = emptyMap(),
     ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
@@ -277,8 +301,63 @@ data class OnchainWalletFloors(
 
     /** Whether ldk-node handed out an address of [account], or may have. Index 0 is one address. */
     fun mayBeUsed(account: OnchainAccount): Boolean = account.floorKey().let {
-        it in floors || it in refusedIndex || it in unreadIndex || isImportOwed(account)
+        it in floors || it in refusedIndex || it in unreadIndex || it in backupIndexes || isImportOwed(account)
     }
+
+    /**
+     * The receive indexes of a restored backup, by address type. They are decided when the wallet is open. Only the
+     * record that a restore starts with takes them, not one of a wallet that was opened already.
+     */
+    fun withBackupIndexes(indexes: Map<AddressType, UInt>): OnchainWalletFloors {
+        if (!restored || isStoreCreated || walletTag != null) return this
+        return copy(
+            backupIndexes = indexes.mapKeys { OnchainAccount(it.key).floorKey() },
+            backupIndexSyncs = emptyMap(),
+        )
+    }
+
+    /** Whether it is not decided yet if the index the backup has for [account] becomes its floor. */
+    fun isBackupIndexOpen(account: OnchainAccount): Boolean = account.floorKey() in backupIndexes
+
+    /**
+     * Whether the index of the backup for [account] asks for a sync by itself: the scan left it open, and no sync was
+     * counted since. The later ones are the ordinary ones, so that what is missing gets time to come.
+     */
+    fun isBackupIndexSyncOwed(account: OnchainAccount): Boolean =
+        isBackupIndexOpen(account) && !isScanOwed(account) && account.floorKey() !in backupIndexSyncs
+
+    /** The index of the backup for [account] became its floor, or says nothing true. */
+    fun withoutBackupIndex(account: OnchainAccount): OnchainWalletFloors = copy(
+        backupIndexes = backupIndexes - account.floorKey(),
+        backupIndexSyncs = backupIndexSyncs - account.floorKey(),
+    )
+
+    /** One more sync left the index of the backup for [account] undecided. At [limit] of them it is dropped. */
+    fun backupIndexLeft(account: OnchainAccount, limit: Int): OnchainWalletFloors {
+        val syncs = (backupIndexSyncs[account.floorKey()] ?: 0) + 1
+        if (syncs >= limit) return withoutBackupIndex(account)
+        return copy(backupIndexSyncs = backupIndexSyncs + (account.floorKey() to syncs))
+    }
+
+    /**
+     * What a backup says was handed out: the floors of the main accounts. One of an earlier backup that is not decided
+     * yet stays in it, so that a backup written before the scan does not lose it.
+     */
+    fun receiveIndexes(): Map<AddressType, UInt> = ALL_ADDRESS_TYPES.mapNotNull { type ->
+        val key = OnchainAccount(type).floorKey()
+        listOfNotNull(floors[key], backupIndexes[key]).maxOrNull()?.let { type to it }
+    }.toMap()
+
+    fun paidIndexOf(account: OnchainAccount): UInt? = paidIndexes[account.floorKey()]
+
+    /** The receive address of [account] at [index] was paid. Never goes down. */
+    fun paid(account: OnchainAccount, index: UInt): OnchainWalletFloors =
+        copy(paidIndexes = paidIndexes + (account.floorKey() to maxOf(index, paidIndexOf(account) ?: 0u)))
+
+    /** The highest receive index of each main account that received coins. */
+    fun paidReceiveIndexes(): Map<AddressType, UInt> = ALL_ADDRESS_TYPES.mapNotNull { type ->
+        paidIndexOf(OnchainAccount(type))?.let { type to it }
+    }.toMap()
 
     /** True until a full scan with [requiredGap] has covered [account]. */
     fun isScanOwed(account: OnchainAccount): Boolean = requiredGap != null && account.floorKey() !in scanned
@@ -318,7 +397,7 @@ data class OnchainWalletFloors(
      * [count] the question is about that many addresses at once.
      */
     fun mayHandOut(account: OnchainAccount, count: UInt = 1u): Boolean = when {
-        isSyncOwed(account) -> false
+        isSyncOwed(account) || isBackupIndexOpen(account) -> false
         !isScanOwed(account) -> true
         account.floorKey() !in indexed -> false
         nodeIndexCurrent -> true

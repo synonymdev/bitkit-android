@@ -35,6 +35,7 @@ enum class OnchainUnavailableCause { UPDATE_REQUIRED, OTHER_WALLET, STORAGE, OTH
 /**
  * @property scanOwed A loaded account owes a full scan, so the balance can still grow and it hands out no address,
  * unless [handsOutBeforeScan].
+ * @property isAddressUndecided The primary account waits for the index of a restored backup to be decided.
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
  * @property isRestored The user restored the wallet on this phone.
  * @property isSyncSlow A sync has been running for [OnchainWalletStarter.SLOW_SYNC] or longer.
@@ -50,6 +51,7 @@ data class OnchainReadinessState(
     val isScanRunning: Boolean = false,
     val importOwed: Boolean = false,
     val syncOwed: Boolean = false,
+    val isAddressUndecided: Boolean = false,
     val handsOutBeforeScan: Boolean = false,
     val isRestored: Boolean = false,
     val syncedOnce: Boolean = true,
@@ -126,6 +128,7 @@ class OnchainReadiness @Inject constructor() {
             scanOwed = facts.scanOwed,
             importOwed = facts.importOwed,
             syncOwed = facts.syncOwed,
+            isAddressUndecided = facts.isAddressUndecided,
             handsOutBeforeScan = facts.handsOutBeforeScan,
             isRestored = facts.isRestored,
             syncedOnce = facts.syncedOnce,

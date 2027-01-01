@@ -51,6 +51,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.ensureDir
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.ALL_ADDRESS_TYPES
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
@@ -80,6 +81,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 /** The calls of bitkit-core that take no wallet object, behind a class so that a test can stand in for them. */
 @Singleton
@@ -228,6 +230,7 @@ data class OnchainWalletOpenResult(
  * @property scanOwed A loaded account owes a full scan, or the types that are off wait to be loaded for theirs.
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
  * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
+ * @property isAddressUndecided The primary account waits for the index of a restored backup to be decided.
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
  * @property isRestored The wallet was restored on this phone or imported from the React Native app.
  */
@@ -237,6 +240,7 @@ data class OnchainWalletFacts(
     val scanOwed: Boolean,
     val importOwed: Boolean,
     val syncOwed: Boolean,
+    val isAddressUndecided: Boolean = false,
     val handsOutBeforeScan: Boolean = false,
     val isRestored: Boolean = false,
 )
@@ -259,6 +263,9 @@ data class OnchainWalletFacts(
  *
  * Addresses can be reserved for contacts that this store never handed out, see [OnchainReservedIndexes]. Their indexes
  * become floors by themselves, see [applyReservedIndexes], so that no caller of [newAddress] gets one.
+ *
+ * A restored backup tells how far this app handed out addresses, see [OnchainWalletFloors.backupIndexes]. Such an index
+ * becomes a floor when it is plausible, and until that is known its account hands out no address.
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
@@ -289,6 +296,19 @@ class OnchainWalletService @Inject constructor(
         private const val WIDEST_STOP_GAP = ONCHAIN_RECOVERY_STOP_GAP
 
         private const val WALLET_TAG_BYTES = 16
+
+        /**
+         * How far above the floor, or above the highest paid address, the receive index of a restored backup may be:
+         * as far as the widest scan looks for a payment.
+         */
+        private const val BACKUP_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
+
+        /** How many unpaid receive addresses in a row the look for the highest paid one passes over. */
+        private const val PAID_INDEX_REACH = ONCHAIN_RECOVERY_STOP_GAP
+        private const val PAID_INDEX_BATCH = 100u
+
+        /** How many syncs after the scan may leave the receive index of a restored backup undecided. */
+        private const val BACKUP_INDEX_SYNCS = 3
 
         /** The highest index [revealReceiveAddresses] takes. bitkit-core scans at most this many per account. */
         private const val MAX_REVEAL_INDEX = 100_000u
@@ -559,6 +579,7 @@ class OnchainWalletService @Inject constructor(
             }
             // Also after a sync that failed: it may have stored events before it did, and earlier ones may be left
             drain(open)
+            if (synced.getOrNull()?.joined == false) countBackupIndexSync(open)
             synced
         }
         syncing.await().getOrThrow()
@@ -1004,6 +1025,7 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         val accounts = open.wallet.loadedAccounts()
         applyReservedIndexesLogged(open, accounts)
+        applyBackupIndexes(open)
         accounts.filter { it in open.belowFloor }.forEach { revealToFloor(open, it) }
     }
 
@@ -1041,14 +1063,118 @@ class OnchainWalletService @Inject constructor(
     }
 
     // The addresses the wallet's transactions pay. bitkit-core does not tell which addresses were used, so they come
-    // from the stored details, each transaction read once while the wallet is open.
-    private suspend fun paidAddresses(open: OpenedWallet): Set<String> = open.lookAheadTurn.withLock {
-        open.wallet.listTransactions().map { it.txid }.filter { it !in open.readForLookAhead }.forEach { txid ->
+    // from the stored details, each transaction read once while the wallet is open. The turn is not held during the
+    // reads, so that no caller waits for those of another one.
+    private suspend fun paidAddresses(open: OpenedWallet): Set<String> {
+        val listed = open.wallet.listTransactions().map { it.txid }
+        val unread = open.lookAheadTurn.withLock { listed.filter { it !in open.readForLookAhead } }
+        unread.forEach { txid ->
             val details = pump.storedTransaction(txid) ?: return@forEach
-            open.readForLookAhead += txid
-            open.paidAddresses += details.outputs.mapNotNull { it.address }
+            open.lookAheadTurn.withLock {
+                open.readForLookAhead += txid
+                open.paidAddresses += details.outputs.mapNotNull { it.address }
+            }
         }
-        open.paidAddresses.toSet()
+        return open.lookAheadTurn.withLock { open.paidAddresses.toSet() }
+    }
+
+    /**
+     * Records the highest paid receive index of each main account, for the wallet backup. To be called after a sync,
+     * with nothing waiting for it: it reads the details of every transaction and derives many addresses. It does
+     * neither while the transactions and accounts are those of the last look, also after an app start. A call made
+     * while one runs does nothing, and the next sync looks again at what it left out.
+     */
+    suspend fun recordPaidIndexes() {
+        val open = requireOpen()
+        if (!open.paidLookTurn.tryLock()) return
+        try {
+            lookForPaidIndexes(open)
+        } finally {
+            open.paidLookTurn.unlock()
+        }
+    }
+
+    private suspend fun lookForPaidIndexes(open: OpenedWallet) {
+        val start = TimeSource.Monotonic.markNow()
+        val txids = open.wallet.listTransactions().map { it.txid }
+        val accounts = open.wallet.loadedAccounts().filter { it.accountIndex == 0u }
+        val known = record(open)
+        val mark = paidLookMark(accounts, txids)
+        if (txids.isEmpty() || mark == known.paidLook) return
+        val paid = paidAddresses(open)
+        // One without details yet is read after a later sync, so this look does not count as the last one
+        val isComplete = open.lookAheadTurn.withLock { open.readForLookAhead.containsAll(txids) }
+        val look = paid.size to accounts
+        if (!isComplete && look == open.paidLook) return
+        val found = accounts.mapNotNull { account ->
+            highestPaidReceiveIndex(open, account, known, paid)?.let { account to it }
+        }
+        storeTurn.withLock {
+            if (opened !== open) return
+            updateRecord(open) {
+                val all = found.fold(it) { floors, (account, index) -> floors.paid(account, index) }
+                if (isComplete) all.copy(paidLook = mark) else all
+            }
+        }
+        open.paidLook = look
+        Logger.info(
+            "Looked for paid receive indexes in '${txids.size}' transactions in " +
+                "'${start.elapsedNow().inWholeMilliseconds}' ms",
+            context = TAG,
+        )
+    }
+
+    // Without the floors: each address shown would cost a whole look. So when one transaction pays two addresses, and
+    // one is out of reach until a floor rises, that one is found only after the next transaction.
+    private fun paidLookMark(accounts: List<OnchainAccount>, txids: List<String>): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest((accounts.map { it.floorKey() }.sorted() + txids.sorted()).joinToString("\n").encodeToByteArray())
+            .toHex()
+
+    // The highest one above the index that is known, or null. Looks PAID_INDEX_REACH past the floor and past each
+    // payment it finds.
+    private suspend fun highestPaidReceiveIndex(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        known: OnchainWalletFloors,
+        paid: Set<String>,
+    ): UInt? {
+        val start = known.paidIndexOf(account)?.plus(1u) ?: 0u
+        val addresses = open.receiveAddresses.getOrPut(account) { mutableListOf() }
+        var end = maxOf(start, minOf(known.floorOf(account) ?: 0u, MAX_REVEAL_INDEX)) + PAID_INDEX_REACH
+        while (true) {
+            deriveReceiveAddresses(open, account, addresses, start..end)
+            val highest = addresses.filter { it.address in paid }.maxOfOrNull { it.index }
+            if (highest == null || highest < start) return null
+            if (highest + PAID_INDEX_REACH <= end) return highest
+            end = highest + PAID_INDEX_REACH
+        }
+    }
+
+    // Continues the [addresses] of an earlier look, so that a payment costs the few that are new. In small parts,
+    // because bitkit-core holds the wallet for each call and a send would wait for it.
+    private suspend fun deriveReceiveAddresses(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        addresses: MutableList<OnchainAddressInfo>,
+        range: UIntRange,
+    ) {
+        var next = addresses.lastOrNull()?.index?.plus(1u) ?: range.first
+        while (next <= range.last) {
+            val count = minOf(PAID_INDEX_BATCH, range.last - next + 1u)
+            addresses += open.wallet.addressInfosForAccount(
+                addressType = account.addressType.toOnchainAddressType(),
+                accountIndex = account.accountIndex,
+                keychain = OnchainKeychainKind.EXTERNAL,
+                startIndex = next,
+                count = count,
+            )
+            next += count
+        }
+    }
+
+    private suspend fun isEveryPaymentRead(open: OpenedWallet): Boolean = open.lookAheadTurn.withLock {
+        open.wallet.listTransactions().all { it.txid in open.readForLookAhead }
     }
 
     // Looks only where a paid address would call for a raise: at the last addresses up to the floor, and past it as
@@ -1088,7 +1214,8 @@ class OnchainWalletService @Inject constructor(
             scanOwed = loaded.any(floors::isScanOwed) ||
                 (floors.isTypeLookOwed() && open.typeLook?.isLoaded != true),
             importOwed = loaded.any(floors::isImportOwed),
-            syncOwed = loaded.any(floors::isSyncOwed),
+            syncOwed = loaded.any { floors.isSyncOwed(it) || floors.isBackupIndexSyncOwed(it) },
+            isAddressUndecided = floors.isBackupIndexOpen(primary),
             handsOutBeforeScan = floors.isScanOwed(primary) && floors.mayHandOut(primary),
             isRestored = floors.restored,
         )
@@ -1408,6 +1535,7 @@ class OnchainWalletService @Inject constructor(
             val accounts = store.wallet.loadedAccounts()
             // Before the scan, so that one covers these addresses too
             applyReservedIndexesLogged(open, accounts)
+            applyBackupIndexes(open)
             // An account whose reveal fails does not keep the wallet closed. It hands out nothing until one works.
             accounts.forEach { revealToFloor(open, it) }
             currentCoroutineContext().ensureActive()
@@ -1628,6 +1756,98 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // Makes the receive indexes of a restored backup floors, as far as each is plausible by itself: at most
+    // BACKUP_INDEX_REACH above the floor. Another one stays for decideBackupIndexes. An account that is not loaded gets
+    // its floor alone, as in raiseFloor. The caller reveals up to the floors after it. Guarded by storeTurn.
+    private suspend fun applyBackupIndexes(open: OpenedWallet) {
+        val floors = record(open)
+        if (floors.backupIndexes.isEmpty()) return
+        val loaded = open.wallet.loadedAccounts()
+        OnchainLdkIndexImport.mainAccounts.forEach { account ->
+            val index = floors.backupIndexes[account.floorKey()] ?: return@forEach
+            if (floors.isNearFloor(account, index)) {
+                takeBackupIndex(open, account, index, isLoaded = account in loaded)
+            }
+        }
+    }
+
+    private fun OnchainWalletFloors.isNearFloor(account: OnchainAccount, index: UInt): Boolean =
+        index <= MAX_REVEAL_INDEX && index <= (floorOf(account) ?: 0u) + BACKUP_INDEX_REACH
+
+    private suspend fun takeBackupIndex(open: OpenedWallet, account: OnchainAccount, index: UInt, isLoaded: Boolean) {
+        if (record(open).floorOf(account)?.let { index <= it } == true) {
+            updateRecord(open) { it.withoutBackupIndex(account) }
+            return
+        }
+        open.floorRaises++
+        raiseMainFloor(open, account, index, isLoaded) { it.withoutBackupIndex(account) }
+    }
+
+    // Decides the receive indexes of a restored backup that applyBackupIndexes left, once a scan covered the account
+    // and its events were applied: one is taken when a payment to an address at most BACKUP_INDEX_REACH below it is
+    // known, and dropped for good when none is. A failure leaves it to the next sync. Takes storeTurn.
+    private suspend fun decideBackupIndexes(open: OpenedWallet, scansBefore: Int) = runSuspendCatching {
+        val floors = record(open)
+        val scanned = OnchainLdkIndexImport.mainAccounts
+            .filter { floors.isBackupIndexOpen(it) && !floors.isScanOwed(it) }
+        if (scanned.isEmpty() || floors.scanEventsUnread) return@runSuspendCatching
+        val paid = paidAddresses(open)
+        // One that cannot be read could be the payment an index needs, so nothing is decided without it
+        if (!isEveryPaymentRead(open)) {
+            Logger.warn("Left the backup's receive indexes open: a transaction has no details", context = TAG)
+            return@runSuspendCatching
+        }
+        scanned.forEach { account ->
+            val index = floors.backupIndexes.getValue(account.floorKey())
+            val isPaid = index <= MAX_REVEAL_INDEX && isPaidBelow(open, account, index, paid)
+            storeTurn.withLock {
+                if (opened !== open || open.scansRecorded != scansBefore) return@runSuspendCatching
+                if (record(open).backupIndexes[account.floorKey()] != index) return@withLock
+                if (isPaid || record(open).isNearFloor(account, index)) {
+                    val isLoaded = account in open.wallet.loadedAccounts()
+                    takeBackupIndex(open, account, index, isLoaded)
+                    if (isLoaded) revealToFloor(open, account)
+                } else {
+                    Logger.warn("Dropped the backup's receive index of '${account.floorKey()}'", context = TAG)
+                    updateRecord(open) { it.withoutBackupIndex(account) }
+                }
+                onFactsChanged()
+            }
+        }
+    }.onFailure { Logger.warn("Failed to decide the receive indexes of the backup: ${redacted(it)}", context = TAG) }
+
+    // Details that never come, or events that cannot be applied, would hold back the addresses for ever. So an index
+    // that a sync leaves undecided is dropped at the BACKUP_INDEX_SYNCS-th one after the scan.
+    private suspend fun countBackupIndexSync(open: OpenedWallet) = withContext(NonCancellable) {
+        runSuspendCatching {
+            storeTurn.withLock {
+                if (opened !== open) return@withLock
+                val floors = record(open)
+                val left = OnchainLdkIndexImport.mainAccounts
+                    .filter { floors.isBackupIndexOpen(it) && !floors.isScanOwed(it) }
+                if (left.isEmpty()) return@withLock
+                updateRecord(open) { known ->
+                    left.fold(known) { all, account -> all.backupIndexLeft(account, BACKUP_INDEX_SYNCS) }
+                }
+                val counted = record(open)
+                left.filterNot { counted.isBackupIndexOpen(it) }.forEach {
+                    Logger.warn("Gave up the backup's receive index of '${it.floorKey()}'", context = TAG)
+                    onFactsChanged()
+                }
+            }
+        }.onFailure { Logger.warn("Failed to count a sync for the backup: ${redacted(it)}", context = TAG) }
+    }
+
+    // A payment above `index` needs no look: the wallet is past `index` then, whatever is decided
+    private suspend fun isPaidBelow(open: OpenedWallet, account: OnchainAccount, index: UInt, paid: Set<String>) =
+        paid.isNotEmpty() && open.wallet.addressInfosForAccount(
+            addressType = account.addressType.toOnchainAddressType(),
+            accountIndex = account.accountIndex,
+            keychain = OnchainKeychainKind.EXTERNAL,
+            startIndex = index - minOf(index, BACKUP_INDEX_REACH),
+            count = BACKUP_INDEX_REACH + 1u,
+        ).any { it.address in paid }
+
     // One write, before the store reveals: a death in between leaves an account that hands out nothing, and a reveal
     // that keeps failing changes nothing further. The caller reveals up to the floor. Guarded by storeTurn.
     private suspend fun raiseMainFloor(
@@ -1709,6 +1929,9 @@ class OnchainWalletService @Inject constructor(
                 runSuspendCatching { applyImport(open, account, stored, isLoaded = account in loaded) }
                     .onFailure { firstError = firstError ?: it }
             }
+            // Above what was imported, so only now. A reveal that fails is tried again before the next sync.
+            applyBackupIndexes(open)
+            loaded.filter { it in open.belowFloor }.forEach { revealToFloor(open, it) }
             firstError?.let { throw it }
         }
         open.importRetryAtMs = null
@@ -1942,6 +2165,7 @@ class OnchainWalletService @Inject constructor(
         // whose floor rises stays covered and owes a sync after the scan.
         val before = storeTurn.withLock {
             applyReservedIndexesLogged(open, open.wallet.loadedAccounts())
+            applyBackupIndexes(open)
             // An account whose reveal failed is tried again first, so that this scan can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
             ViewBeforeScan(open.changes.toMap(), open.belowFloor.toSet(), open.atFloor(open.wallet.loadedAccounts()))
@@ -1987,8 +2211,10 @@ class OnchainWalletService @Inject constructor(
         val listingsBefore = open.listings.get()
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
-                open.appliedUpTo(listingsBefore)
                 scanEventsRead(open, scansBefore)
+                // Before a look can end: an account it turns off again is decided with it
+                decideBackupIndexes(open, scansBefore)
+                open.appliedUpTo(listingsBefore)
                 repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
@@ -2150,6 +2376,15 @@ private class OpenedWallet(
     val lookAheadTurn = Mutex()
     val readForLookAhead = mutableSetOf<String>()
     val paidAddresses = mutableSetOf<String>()
+
+    /** Held by the one look for paid indexes that runs. It guards the two below, and nobody waits for it. */
+    val paidLookTurn = Mutex()
+
+    /** How many paid addresses and which accounts that look had, for while a transaction has no details. */
+    var paidLook: Pair<Int, List<OnchainAccount>>? = null
+
+    /** The receive addresses that look derived, one after the other. */
+    val receiveAddresses = mutableMapOf<OnchainAccount, MutableList<OnchainAddressInfo>>()
 
     /** Set when an import failed: the syncs before this time do not try again. `importLdkIndexes` does. */
     @Volatile

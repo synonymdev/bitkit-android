@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "createdAt": 1798740000000,
+  "transfers": [],
+  "privatePaykitHighestReservedReceiveIndexByAddressType": {
+    "nativeSegwit": 12,
+    "taproot": 3
+  },
+  "onchainReceiveIndexes": "40"
+}
