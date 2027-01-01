@@ -6280,12 +6280,13 @@ class BackupRepoTest : BaseUnitTest() {
         // This phone's ceilings, which a merge raises as the reservation store does
         var ceilings = emptyMap<String, Int>()
         whenever { privatePaykitAddressReservationRepo.restoredCeilings() }.thenAnswer { ceilings }
-        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }.thenAnswer { Result.success(ceilings) }
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenAnswer {
+        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }
+            .doSuspendableAnswer { Result.success(ceilings) }
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.doSuspendableAnswer {
             ceilings = it.getArgument(0)
             Result.success(true)
         }
-        whenever { walletRepo.replaceReusableReceiveAddress() }.thenAnswer {
+        whenever { walletRepo.replaceReusableReceiveAddress() }.doSuspendableAnswer {
             shown++
             Result.success(Unit)
         }
