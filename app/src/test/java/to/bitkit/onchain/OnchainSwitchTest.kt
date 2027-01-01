@@ -328,6 +328,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         saveWalletSeed = saveWalletSeed,
         onchainReadiness = readyOnchainReadiness(),
         onchainStarter = { starter },
+        clock = Clock.System,
     )
 
     private fun wipeUseCase(onchainWallet: OnchainWalletService): WipeWalletUseCase {

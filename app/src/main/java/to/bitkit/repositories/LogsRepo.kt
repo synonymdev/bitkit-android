@@ -5,9 +5,11 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import to.bitkit.data.CacheStore
 import to.bitkit.data.ChatwootHttpClient
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
@@ -19,8 +21,11 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toBase64
 import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
+import to.bitkit.models.FirstSparkReading
+import to.bitkit.models.NodeChannels
 import to.bitkit.models.NodeLifecycleState
-import to.bitkit.onchain.OnchainBalanceReading
+import to.bitkit.models.NodeRecord
+import to.bitkit.onchain.OnchainBalance
 import to.bitkit.utils.BatterySettingsSnapshot
 import to.bitkit.utils.LogSource
 import to.bitkit.utils.Logger
@@ -44,6 +49,7 @@ class LogsRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val chatwootHttpClient: ChatwootHttpClient,
     private val lightningRepo: LightningRepo,
+    private val cacheStore: CacheStore,
 ) {
     suspend fun postQuestion(email: String, message: String): Result<Unit> = withContext(bgDispatcher) {
         runCatching {
@@ -147,16 +153,21 @@ class LogsRepo @Inject constructor(
             }
 
             // A node that stops meanwhile cannot say them, and the logs are wanted all the more then
-            val balances = runSuspendCatching { lightningRepo.getSupportBalances() }
-                .onFailure { Logger.warn("Could not read the balances for the support log", it, context = TAG) }
+            val balance = runSuspendCatching { lightningRepo.getSupportBalance() }
+                .onFailure { Logger.warn("Could not read the balance for the support log", it, context = TAG) }
                 .getOrNull()
-            return@runCatching createZipBase64(logsToZip, maxEncodedBytes) { createSupportSnapshot(balances) }
+            val nodeRecord = runSuspendCatching { cacheStore.data.first().nodeRecord }
+                .onFailure { Logger.warn("Could not read the node record for the support log", it, context = TAG) }
+                .getOrNull()
+            return@runCatching createZipBase64(logsToZip, maxEncodedBytes) {
+                createSupportSnapshot(balance, nodeRecord)
+            }
         }.onFailure {
             Logger.error("Failed to zip logs", it, context = TAG)
         }
     }
 
-    private fun createSupportSnapshot(balances: OnchainBalanceReading?): String {
+    private fun createSupportSnapshot(balance: OnchainBalance?, nodeRecord: NodeRecord?): String {
         val state = lightningRepo.lightningState.value
         val snapshot = SupportSnapshot(
             generatedAt = currentLogTimestamp(),
@@ -192,16 +203,13 @@ class LogsRepo @Inject constructor(
                     inboundCapacityMsat = it.inboundCapacityMsat.toString(),
                 )
             },
-            balances = balances?.let {
+            balances = balance?.let {
                 SupportBalanceSnapshot(
-                    totalOnchainBalanceSats = it.onchain?.totalSats.toString(),
-                    spendableOnchainBalanceSats = it.onchain?.spendableSats.toString(),
-                    totalAnchorChannelsReserveSats = it.node?.totalAnchorChannelsReserveSats.toString(),
-                    totalLightningBalanceSats = it.node?.totalLightningBalanceSats.toString(),
-                    lightningBalancesCount = it.node?.lightningBalances.orEmpty().size,
-                    pendingChannelClosureBalancesCount = it.node?.pendingBalancesFromChannelClosures.orEmpty().size,
+                    totalOnchainBalanceSats = it.totalSats.toString(),
+                    spendableOnchainBalanceSats = it.spendableSats.toString(),
                 )
             },
+            earlierNode = nodeRecord?.toSnapshot(),
         )
 
         return appJson.encodeToString(snapshot)
@@ -339,6 +347,7 @@ private data class SupportSnapshot(
     val peers: List<SupportPeerSnapshot>,
     val channels: List<SupportChannelSnapshot>,
     val balances: SupportBalanceSnapshot?,
+    val earlierNode: SupportNodeSnapshot?,
 )
 
 @Serializable
@@ -365,13 +374,38 @@ private data class SupportChannelSnapshot(
 private data class SupportBalanceSnapshot(
     val totalOnchainBalanceSats: String,
     val spendableOnchainBalanceSats: String,
-    val totalAnchorChannelsReserveSats: String,
-    val totalLightningBalanceSats: String,
-    val lightningBalancesCount: Int,
-    val pendingChannelClosureBalancesCount: Int,
+)
+
+/** What an earlier version's Lightning node may have left. A part that is null was not read yet. */
+@Serializable
+private data class SupportNodeSnapshot(
+    val savedSpendingSats: String?,
+    val savedSpendingFoundAt: Long?,
+    val firstSparkSats: String?,
+    val firstSparkReadAt: Long?,
+    val firstSparkReading: FirstSparkReading?,
+    val savedSparkSats: String?,
+    val estimatedNodeSats: String?,
+    val isEstimateAbove1000Sats: Boolean?,
+    val channels: NodeChannels?,
+    val paidOrdersWithoutChannelByLastStoredState: List<String>?,
+)
+
+private fun NodeRecord.toSnapshot() = SupportNodeSnapshot(
+    savedSpendingSats = spending?.totalSats?.toString(),
+    savedSpendingFoundAt = spending?.foundAt,
+    firstSparkSats = spending?.sparkSats?.toString(),
+    firstSparkReadAt = spending?.sparkReadAt,
+    firstSparkReading = spending?.sparkReading,
+    savedSparkSats = spending?.savedSparkSats?.toString(),
+    estimatedNodeSats = spending?.estimatedNodeSats?.toString(),
+    isEstimateAbove1000Sats = spending?.estimatedNodeSats?.let { it > NODE_MONEY_SIGN_SATS },
+    channels = channels,
+    paidOrdersWithoutChannelByLastStoredState = paidOrdersWithoutChannel,
 )
 
 private const val TAG = "LogsRepo"
+private const val NODE_MONEY_SIGN_SATS = 1_000uL
 private const val LOGS_ARCHIVE_PREFIX = "bitkit_logs"
 private const val MAX_SUPPORT_UPLOAD_BASE64_BYTES = 900 * 1024
 private const val SUPPORT_LOGS_ARCHIVE_PREFIX = "bitkit_support_logs"

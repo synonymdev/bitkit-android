@@ -36,7 +36,7 @@ class SavingsConfirmScreenTest {
 
     @Test
     fun `the spark fee row shows while the fee is being priced`() {
-        setContent(state(hasChannels = false, isPricing = true))
+        setContent(state(isPricing = true))
 
         composeRule.onNodeWithText("SPARK FEE", substring = true, ignoreCase = true).assertExists()
         composeRule.onNodeWithTag("SavingsSparkFeeRetry").assertDoesNotExist()
@@ -45,7 +45,7 @@ class SavingsConfirmScreenTest {
     @Test
     fun `an unpriced spark fee shows the quote error with a retry that prices it again`() {
         var retries = 0
-        setContent(state(hasChannels = false, hasQuoteFailed = true), onSparkFeeRetry = { retries++ })
+        setContent(state(), onSparkFeeRetry = { retries++ })
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
 
         composeRule.onNodeWithText("Bitkit couldn't get the fees", substring = true).assertExists()
@@ -56,54 +56,35 @@ class SavingsConfirmScreenTest {
 
     @Test
     fun `a spark amount too low to withdraw says so without a retry`() {
-        setContent(state(hasChannels = false, isSparkTooSmall = true))
+        setContent(state(isSparkTooSmall = true))
 
         composeRule.onNodeWithText("Amount is too low to transfer to savings.").assertExists()
         composeRule.onNodeWithTag("SavingsSparkFeeRetry").assertDoesNotExist()
     }
 
     @Test
-    fun `a failed quote with channels says spark stays, offers a retry and shows only the channel amount`() {
-        var retries = 0
-        setContent(state(hasQuoteFailed = true), onSparkFeeRetry = { retries++ })
-        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
-
-        composeRule.onNodeWithText("Bitkit couldn't get the fees", substring = true).assertExists()
-        composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
-        composeRule.onNodeWithText("stays in your spending balance", substring = true).assertExists()
-        composeRule.onNodeWithTag("SavingsSparkFeeRetry").performScrollTo().performClick()
-
-        assertEquals(1, retries)
-    }
-
-    @Test
-    fun `channels can be swiped alone while spark is priced, and spark alone waits for its fee`() {
+    fun `the transfer waits for its fee`() {
         val pending = state(isPricing = true)
-        assertEquals(0uL, pending.sparkAmount)
-        assertFalse(pending.isSparkFeePricing, "the swipe spins for spark's quote")
-        assertFalse(pending.isSparkUnpriced, "the channels waited for spark")
-        assertTrue(pending.isSparkStaying && pending.isSparkPending)
+        assertEquals(SPARK_SATS, pending.sparkAmount)
+        assertTrue(pending.isSparkFeePricing && pending.isSparkUnpriced)
 
         val priced = state(sparkFeeSats = SPARK_FEE)
         assertEquals(SPARK_SATS, priced.sparkAmount)
-        assertFalse(priced.isSparkUnpriced || priced.isSparkStaying)
+        assertFalse(priced.isSparkFeePricing || priced.isSparkUnpriced || priced.isNothingToMove)
 
-        val sparkAlone = state(hasChannels = false, isPricing = true)
-        assertEquals(SPARK_SATS, sparkAlone.sparkAmount)
-        assertTrue(sparkAlone.isSparkFeePricing && sparkAlone.isSparkUnpriced)
-
-        assertEquals(0uL, state(isSparkTooSmall = true).sparkAmount)
+        val tooSmall = state(isSparkTooSmall = true)
+        assertEquals(0uL, tooSmall.sparkAmount)
+        assertTrue(tooSmall.isNothingToMove)
     }
 
     @Test
     fun `a quote that lands after the swipe changes nothing on the screen`() {
-        val uiState = mutableStateOf(state(isPricing = true))
+        val uiState = mutableStateOf(state(sparkFeeSats = SPARK_FEE))
         val swipes = mutableListOf<Pair<ULong, ULong?>>()
         setContent(uiState) { sats, fee ->
             swipes.add(sats to fee)
             swipes.size > 1
         }
-        composeRule.onNodeWithText("ready to move yet", substring = true).assertExists()
 
         // The first commit is refused, and shows how long a swipe takes from its release to its commit.
         composeRule.mainClock.autoAdvance = false
@@ -124,22 +105,21 @@ class SavingsConfirmScreenTest {
         release()
         repeat(framesToCommit - 8) { composeRule.mainClock.advanceTimeByFrame() }
         assertEquals(1, swipes.size, "committed before the quote landed")
-        uiState.value = state(sparkFeeSats = SPARK_FEE)
+        uiState.value = state(isSparkTooSmall = true)
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.mainClock.advanceTimeByFrame()
-        composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
-        composeRule.onNodeWithText("SPARK FEE", substring = true, ignoreCase = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Amount is too low to transfer to savings.").assertDoesNotExist()
 
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
 
-        assertEquals(listOf<Pair<ULong, ULong?>>(0uL to null, 0uL to null), swipes)
-        composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
+        assertEquals(listOf<Pair<ULong, ULong?>>(SPARK_SATS to SPARK_FEE, SPARK_SATS to SPARK_FEE), swipes)
+        composeRule.onNodeWithText("Amount is too low to transfer to savings.").assertDoesNotExist()
     }
 
     @Test
-    fun `a drag under way when spark joins the transfer starts over`() {
-        val uiState = mutableStateOf(state(isPricing = true))
+    fun `a swipe approves the fee that is shown when it is released`() {
+        val uiState = mutableStateOf(state(sparkFeeSats = SPARK_FEE - 1uL))
         val swipes = mutableListOf<Pair<ULong, ULong?>>()
         setContent(uiState, onSwipeConfirm = { sats, fee -> swipes.add(sats to fee) })
 
@@ -149,11 +129,7 @@ class SavingsConfirmScreenTest {
         composeRule.waitForIdle()
         release()
         composeRule.waitForIdle()
-        assertEquals(emptyList(), swipes, "a swipe approved a fee shown after it began")
 
-        drag(steps = 15)
-        release()
-        composeRule.waitForIdle()
         assertEquals(listOf<Pair<ULong, ULong?>>(SPARK_SATS to SPARK_FEE), swipes)
     }
 
@@ -165,19 +141,14 @@ class SavingsConfirmScreenTest {
     private fun release() = composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
 
     private fun state(
-        hasChannels: Boolean = true,
         sparkFeeSats: ULong? = null,
         isSparkTooSmall: Boolean = false,
         isPricing: Boolean = false,
-        hasQuoteFailed: Boolean = false,
     ) = savingsConfirmUiState(
-        channelsAmount = if (hasChannels) 50_000uL else 0uL,
-        hasChannels = hasChannels,
         sparkSats = SPARK_SATS,
         sparkFeeSats = sparkFeeSats,
         isSparkTooSmall = isSparkTooSmall,
         isPricing = isPricing,
-        hasQuoteFailed = hasQuoteFailed,
     )
 
     private fun setContent(

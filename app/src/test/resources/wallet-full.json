@@ -1,0 +1,414 @@
+{
+  "version": 1,
+  "createdAt": 1798740000000,
+  "transfers": [
+    {
+      "id": "transfer-TO_SPENDING",
+      "type": "TO_SPENDING",
+      "amountSats": 1000,
+      "channelId": "channel-0",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-0",
+      "isSettled": false,
+      "createdAt": 1798730000,
+      "settledAt": 1798730100,
+      "claimableAtHeight": 900,
+      "txTotalSats": 1200,
+      "preTransferOnchainSats": 5000
+    },
+    {
+      "id": "transfer-TO_SAVINGS",
+      "type": "TO_SAVINGS",
+      "amountSats": 1001,
+      "channelId": "channel-1",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-1",
+      "isSettled": true,
+      "createdAt": 1798730001,
+      "settledAt": 1798730101,
+      "claimableAtHeight": 901,
+      "txTotalSats": 1201,
+      "preTransferOnchainSats": 5001
+    },
+    {
+      "id": "transfer-MANUAL_SETUP",
+      "type": "MANUAL_SETUP",
+      "amountSats": 1002,
+      "channelId": "channel-2",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-2",
+      "isSettled": false,
+      "createdAt": 1798730002,
+      "settledAt": 1798730102,
+      "claimableAtHeight": 902,
+      "txTotalSats": 1202,
+      "preTransferOnchainSats": 5002
+    },
+    {
+      "id": "transfer-FORCE_CLOSE",
+      "type": "FORCE_CLOSE",
+      "amountSats": 1003,
+      "channelId": "channel-3",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-3",
+      "isSettled": true,
+      "createdAt": 1798730003,
+      "settledAt": 1798730103,
+      "claimableAtHeight": 903,
+      "txTotalSats": 1203,
+      "preTransferOnchainSats": 5003
+    },
+    {
+      "id": "transfer-COOP_CLOSE",
+      "type": "COOP_CLOSE",
+      "amountSats": 1004,
+      "channelId": "channel-4",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-4",
+      "isSettled": false,
+      "createdAt": 1798730004,
+      "settledAt": 1798730104,
+      "claimableAtHeight": 904,
+      "txTotalSats": 1204,
+      "preTransferOnchainSats": 5004
+    },
+    {
+      "id": "transfer-SPARK_EXIT",
+      "type": "SPARK_EXIT",
+      "amountSats": 1005,
+      "channelId": "channel-5",
+      "fundingTxId": "abababababababababababababababababababababababababababababababab",
+      "lspOrderId": "order-5",
+      "isSettled": true,
+      "createdAt": 1798730005,
+      "settledAt": 1798730105,
+      "claimableAtHeight": 905,
+      "txTotalSats": 1205,
+      "preTransferOnchainSats": 5005
+    }
+  ],
+  "privatePaykitHighestReservedReceiveIndexByAddressType": {
+    "nativeSegwit": 12,
+    "taproot": 3
+  },
+  "publicPaykitLegacyAddresses": [
+    "legacy-address"
+  ],
+  "paykitSdkBackupState": "sdk-state",
+  "watchOnlyAccounts": [
+    {
+      "id": "account",
+      "walletIndex": 0,
+      "accountIndex": 1,
+      "addressType": "nativeSegwit",
+      "xpub": "xpub",
+      "requestFingerprint": "fingerprint",
+      "createdAt": 1798730000,
+      "name": "Shop",
+      "isTrackingEnabled": true,
+      "setupState": "pendingDelivery"
+    },
+    {
+      "id": "account",
+      "walletIndex": 0,
+      "accountIndex": 1,
+      "addressType": "nativeSegwit",
+      "xpub": "xpub",
+      "requestFingerprint": "fingerprint",
+      "createdAt": 1798730000,
+      "name": "Shop",
+      "isTrackingEnabled": true,
+      "setupState": "authorizing"
+    },
+    {
+      "id": "account",
+      "walletIndex": 0,
+      "accountIndex": 1,
+      "addressType": "nativeSegwit",
+      "xpub": "xpub",
+      "requestFingerprint": "fingerprint",
+      "createdAt": 1798730000,
+      "name": "Shop",
+      "isTrackingEnabled": true,
+      "setupState": "active"
+    }
+  ],
+  "watchOnlyAccountAllocationState": {
+    "highestAccountIndexByWallet": {
+      "0": 1
+    },
+    "pendingAccountIndexByRequest": {
+      "request": 2
+    }
+  },
+  "usdtWallet": "usdt-export",
+  "paykitPaymentState": {
+    "subscriptions": {
+      "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz": {
+        "acceptances": [
+          {
+            "id": {
+              "paymentRequestId": "subscription",
+              "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+            },
+            "acceptedAt": "2026-10-01T00:00:00Z"
+          }
+        ],
+        "presentedProposalIds": [
+          {
+            "paymentRequestId": "proposal",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+          }
+        ]
+      }
+    },
+    "pendingProofs": [
+      {
+        "identity": "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "requestId": {
+          "paymentRequestId": "request-1",
+          "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "billingPeriodStartsAt": "2026-10-01T00:00:00Z"
+        },
+        "paymentEndpointIdentifier": "btc-regtest-p2wpkh",
+        "paymentAppId": "bitkit",
+        "kind": "bitcoin-onchain-txid",
+        "paymentStarted": true,
+        "paymentIdentifier": "abababababababababababababababababababababababababababababababab",
+        "proofData": "abababababababababababababababababababababababababababababababab",
+        "conversionQuoteId": "quote",
+        "billingPeriod": {
+          "startsAt": "2026-10-01T00:00:00Z",
+          "endsAt": "2026-11-01T00:00:00Z"
+        },
+        "onchainAddress": "address",
+        "onchainAmountSats": 1234,
+        "onchainWalletId": "wallet0",
+        "onchainMatchingTransactionIdsBeforeAttempt": [
+          "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        ],
+        "onchainAcceptanceVerified": true,
+        "hardwareSignedTransaction": "00",
+        "hardwareMiningFeeSats": 150,
+        "hardwareFeeRate": 2,
+        "hardwareTotalSpent": 1384,
+        "hardwareDispatchAttempted": true,
+        "privatePaymentListVersion": 5,
+        "previousPrivatePaymentListVersion": 4,
+        "allowanceId": "allowance",
+        "sparkWithdrawal": false
+      }
+    ],
+    "activeOnchainAttempt": {
+      "version": 1,
+      "wallet": {
+        "kind": "software",
+        "network": "regtest",
+        "binding": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+        "sourceIndex": "0"
+      },
+      "attemptId": "550e8400-e29b-41d4-a716-446655440001",
+      "requestId": {
+        "paymentRequestId": "request-1",
+        "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "billingPeriodStartsAt": "2026-10-01T00:00:00Z"
+      },
+      "orderId": "order",
+      "payerIdentity": "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "address": "address",
+      "amountSats": "1234",
+      "isMaxAmount": false,
+      "status": "accepted",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "rejectionReason": "reason",
+      "originalInputs": [
+        {
+          "txid": "1212121212121212121212121212121212121212121212121212121212121212",
+          "vout": "1"
+        }
+      ],
+      "candidateTxids": [
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      ],
+      "feeRateSatsPerVByte": "2",
+      "candidateFeeRates": {
+        "abababababababababababababababababababababababababababababababab": "2",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "4"
+      },
+      "candidateMiningFees": {
+        "abababababababababababababababababababababababababababababababab": "150",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "300"
+      },
+      "followup": {
+        "feeSats": "150",
+        "tags": [
+          "tag"
+        ],
+        "contact": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "createdAtMillis": "1798730000000",
+        "channelId": "channel"
+      },
+      "transfer": {
+        "txTotalSats": "1384",
+        "preTransferOnchainSats": "5000",
+        "originalOrderClientBalanceSats": "1000",
+        "originalOrderFeeSats": "1234"
+      },
+      "sparkFunding": false,
+      "isAmountFixed": true,
+      "candidateAmounts": {
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": "1234"
+      },
+      "candidateInputs": {
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd": [
+          {
+            "txid": "1212121212121212121212121212121212121212121212121212121212121212",
+            "vout": "1"
+          }
+        ]
+      }
+    },
+    "usdt": {
+      "attempts": [
+        {
+          "quoteId": "quote",
+          "wallet": "wallet",
+          "identity": "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "contact": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "requestId": {
+            "paymentRequestId": "request-2",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "billingPeriodStartsAt": null
+          },
+          "binding": null,
+          "billingPeriod": {
+            "startsAt": "2026-10-01T00:00:00Z",
+            "endsAt": "2026-11-01T00:00:00Z"
+          },
+          "proof": {
+            "type": "erc20-transfer-eip712",
+            "chain_id": "1",
+            "transaction_hash": "0xabababababababababababababababababababababababababababababababab",
+            "receipt_log_index": "3",
+            "signature": "0x00"
+          },
+          "proofQueued": true,
+          "paymentStarted": true
+        }
+      ],
+      "receipts": [
+        {
+          "wallet": "wallet",
+          "identity": "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "requestId": {
+            "paymentRequestId": "request-3",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "billingPeriodStartsAt": null
+          },
+          "paymentId": "payment",
+          "proofEventId": "event",
+          "verified": true,
+          "transferId": "transfer",
+          "amountAtomic": 1000000,
+          "receivedAtMillis": 1798730000000,
+          "underpaid": false,
+          "afterExpiry": false,
+          "beforeRequest": false
+        }
+      ]
+    },
+    "acceptedOneTimeRequests": {
+      "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz": [
+        {
+          "paymentRequestId": "request-4",
+          "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "billingPeriodStartsAt": null
+        }
+      ]
+    },
+    "allowances": {
+      "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz": {
+        "groups": [
+          {
+            "id": "group",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "limits": {
+              "perPaymentUsd": "5",
+              "monthlyUsd": "50",
+              "perPaymentSats": 5000,
+              "monthlySats": 50000
+            },
+            "allowanceIds": [
+              "allowance"
+            ],
+            "createdAt": "2026-10-01T00:00:00.000Z"
+          }
+        ],
+        "journal": [
+          {
+            "attemptId": "attempt",
+            "isAutomatic": true,
+            "requestId": {
+              "paymentRequestId": "request-5",
+              "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "billingPeriodStartsAt": null
+            },
+            "allowanceId": "allowance",
+            "amountSats": 1000,
+            "paymentEndpointIdentifier": "btc-lightning-bolt11",
+            "paymentHash": "abababababababababababababababababababababababababababababababab",
+            "onchainAddress": "address",
+            "transactionId": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "stage": "submitted",
+            "createdAt": "2026-10-02T00:00:00.000Z",
+            "paymentListVersion": 3,
+            "previousPaymentListVersion": 2
+          }
+        ],
+        "autoPaidSatsByAllowance": {
+          "allowance": 1000
+        },
+        "autoPaidRequestIds": [
+          {
+            "paymentRequestId": "request-6",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "billingPeriodStartsAt": null
+          }
+        ],
+        "presentedProposalIds": [
+          "proposal"
+        ],
+        "unannouncedOfferIds": [
+          "offer"
+        ],
+        "notifiedRequestIds": [
+          "request"
+        ],
+        "lastTrustedTime": "2026-10-02T00:00:00.000Z",
+        "ledgerRevisionFloor": 7,
+        "automaticSpends": [
+          {
+            "attemptId": "attempt",
+            "counterparty": "pubkyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "allowanceId": "allowance",
+            "amountSats": 1000,
+            "admittedAt": "2026-10-02T00:00:00.000Z"
+          }
+        ],
+        "endedAllowanceIds": [
+          "ended"
+        ]
+      }
+    },
+    "sentReceipts": {
+      "pubkyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz": [
+        "receipt"
+      ]
+    }
+  },
+  "onchainReceiveIndexes": {
+    "nativeSegwit": 40,
+    "taproot": 0
+  }
+}

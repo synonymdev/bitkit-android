@@ -37,7 +37,6 @@ import to.bitkit.ui.screens.transfer.components.TransferAnimationView
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.phoneScreenWidth
-import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.ui.utils.withAccentBoldBright
 import to.bitkit.viewmodels.TransferViewModel
@@ -93,16 +92,13 @@ internal fun SavingsProgressContent(
     onContinueClick: () -> Unit = {},
 ) {
     val inProgress = progressState == SavingsProgressState.PROGRESS
-    val isSparkFailed = progressState.isSparkFailed
+    val isSparkFailed = progressState == SavingsProgressState.SPARK_FAILED
     ScreenColumn(
         modifier = modifier.testTag(
             when (progressState) {
                 SavingsProgressState.PROGRESS -> "TransferSettingUp"
-                SavingsProgressState.SPARK_FAILED,
-                SavingsProgressState.SPARK_FAILED_PARTIAL,
-                -> "SavingsSparkFailed"
-
-                else -> "TransferSuccess"
+                SavingsProgressState.SPARK_FAILED -> "SavingsSparkFailed"
+                SavingsProgressState.SUCCESS -> "TransferSuccess"
             }
         )
     ) {
@@ -110,12 +106,9 @@ internal fun SavingsProgressContent(
             titleText = when (progressState) {
                 SavingsProgressState.PROGRESS,
                 SavingsProgressState.SPARK_FAILED,
-                SavingsProgressState.SPARK_FAILED_PARTIAL,
                 -> stringResource(R.string.lightning__transfer__nav_title)
 
                 SavingsProgressState.SUCCESS -> stringResource(R.string.lightning__transfer_success__nav_title)
-                SavingsProgressState.INTERRUPTED -> stringResource(R.string.lightning__savings_interrupted__nav_title)
-                    .removeAccentTags().replace("\n", " ")
             },
             onBackClick = null,
             actions = {
@@ -192,14 +185,8 @@ private fun ProgressMessage(progressState: SavingsProgressState) {
         SavingsProgressState.SUCCESS ->
             R.string.lightning__transfer_success__title_savings to R.string.lightning__transfer_success__text_savings
 
-        SavingsProgressState.INTERRUPTED ->
-            R.string.lightning__savings_interrupted__title to R.string.lightning__savings_interrupted__text
-
         SavingsProgressState.SPARK_FAILED ->
             R.string.lightning__savings_spark_failed__title to R.string.lightning__savings_spark_failed
-
-        SavingsProgressState.SPARK_FAILED_PARTIAL ->
-            R.string.lightning__savings_spark_failed__title to R.string.lightning__savings_spark_failed_channels
     }
     Display(text = stringResource(titleRes).withAccent())
     VerticalSpacer(8.dp)
@@ -231,20 +218,10 @@ private fun PreviewSuccess() {
 
 @Preview(showSystemUi = true)
 @Composable
-private fun PreviewInterrupted() {
-    AppThemeSurface {
-        SavingsProgressContent(
-            progressState = SavingsProgressState.INTERRUPTED,
-        )
-    }
-}
-
-@Preview(showSystemUi = true)
-@Composable
 private fun PreviewSparkFailed() {
     AppThemeSurface {
         SavingsProgressContent(
-            progressState = SavingsProgressState.SPARK_FAILED_PARTIAL,
+            progressState = SavingsProgressState.SPARK_FAILED,
         )
     }
 }

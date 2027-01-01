@@ -168,6 +168,8 @@ class SparkRepoTest : BaseUnitTest() {
 
     /** The Spark operators' answer to a send status fetch; unreachable unless a test says otherwise. */
     private var sendStatus: () -> PaymentStatus? = { throw IllegalStateException("operators unreachable") }
+    private val connectivity = MutableStateFlow(ConnectivityState.CONNECTED)
+    private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn connectivity }
     private val clock = object : Clock {
         override fun now() = this@SparkRepoTest.now
     }
@@ -189,6 +191,7 @@ class SparkRepoTest : BaseUnitTest() {
         payoutChain = payoutChain,
         watchGuards = watchGuards,
         nodeServiceFgState = NodeServiceFgState(),
+        connectivityRepo = connectivityRepo,
     )
 
     @get:Rule
@@ -342,6 +345,63 @@ class SparkRepoTest : BaseUnitTest() {
         advanceTimeBy(1.minutes)
         settled.await().getOrThrow()
         verify(sparkService).syncWallet()
+    }
+
+    @Test
+    fun `only a start that failed online says that Spark gave no answer, and it stays so`() = test {
+        whenever { sparkService.connect(any(), any()) }
+            .thenAnswer { throw SparkError.ConnectFailed(IOException("no answer")) }
+        val sut = createSut()
+
+        for (state in listOf(ConnectivityState.DISCONNECTED, ConnectivityState.CONNECTING)) {
+            connectivity.value = state
+            assertTrue(sut.start(0).isFailure)
+            assertTrue(sut.state.value.hasStartFailed)
+            assertFalse(sut.state.value.hasFailedOnline, "$state")
+        }
+
+        connectivity.value = ConnectivityState.CONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
+
+        connectivity.value = ConnectivityState.DISCONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
+    }
+
+    @Test
+    fun `a start that failed on the phone before Spark was asked says nothing of Spark`() = test {
+        val busy = mock<CacheStore> { on { data } doReturn flow { error("store busy") } }
+        val sut = createSut(cacheStore = busy)
+        assertTrue(sut.start(0).isFailure)
+        verifyBlocking(sparkService, never()) { connect(any(), any()) }
+        assertTrue(sut.state.value.hasStartFailed)
+        assertFalse(sut.state.value.hasFailedOnline)
+
+        var refusal: Throwable = SparkError.WipeInProgress()
+        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw refusal }
+        for (error in listOf(SparkError.WipeInProgress(), ServiceError.MnemonicNotFound())) {
+            refusal = error
+            val refused = createSut()
+            assertTrue(refused.start(0).isFailure)
+            assertTrue(refused.state.value.hasStartFailed)
+            assertFalse(refused.state.value.hasFailedOnline, "$refusal")
+        }
+    }
+
+    @Test
+    fun `a first read that fails after the connect says that Spark gave no answer only while online`() = test {
+        whenever { sparkService.listUnclaimedDeposits() }.thenThrow(IllegalStateException("no answer"))
+        val sut = createSut()
+
+        connectivity.value = ConnectivityState.DISCONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertFalse(sut.state.value.hasFailedOnline)
+
+        connectivity.value = ConnectivityState.CONNECTED
+        assertTrue(sut.start(0).isFailure)
+        assertTrue(sut.state.value.hasFailedOnline)
+        assertFalse(sut.state.value.hasReadState)
     }
 
     @Test
@@ -1247,7 +1307,7 @@ class SparkRepoTest : BaseUnitTest() {
         arrivals: FakeEventActivities,
         told: MutableList<OnchainEventNotice>,
     ): OnchainEventPump {
-        val known = CoreOnchainEventActivities({ coreService }, { sut }, { mock() }, cacheStore)
+        val known = CoreOnchainEventActivities({ coreService }, { sut }, cacheStore)
         arrivals.before["sparkWithdrawalTxids"] = { arrivals.spark = known.sparkWithdrawalTxids() }
         val failures = OnchainEventFailureStore(testDispatcher) { File(tempFolder.root, "events/$it.json") }
         return OnchainEventPump(arrivals, failures, FakeShownAddresses(), clock, TestTimeSource())

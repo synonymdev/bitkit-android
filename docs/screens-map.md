@@ -123,10 +123,9 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | FundingScreen.kt | Lightning Onboarding From Suggestion Card › Fund Spending Balance / No Bitkit Savings |
-| SavingsAvailabilityScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Network Fee & Availability |
-| SavingsConfirmScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Review Transfer to Savings |
-| SavingsIntroScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Transfer to Savings Intro |
-| SavingsProgressScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Funds In Transfer |
+| SavingsConfirmScreen.kt | Transfer to Savings (Spark transfer) › Review Transfer to Savings |
+| SavingsIntroScreen.kt | Transfer to Savings (Spark transfer) › Transfer to Savings Intro |
+| SavingsProgressScreen.kt | Transfer to Savings (Spark transfer) › Funds In Transfer |
 | SettingUpScreen.kt | Funds In Transfer (spark) › Transfer - Processing Payment |
 | SpendingAmountScreen.kt | Transfer to Spending Balance From Savings (Spark) › Transfer to Spending / Transfer to Spending Balance From HW Device (spark) › Transfer to Spending |
 | SpendingConfirmScreen.kt | Transfer to Spending Balance From Savings (Spark) › Review |

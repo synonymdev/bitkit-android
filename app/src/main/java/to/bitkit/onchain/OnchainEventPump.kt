@@ -23,7 +23,6 @@ import to.bitkit.di.json
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.services.CoreService
 import to.bitkit.utils.Logger
@@ -283,10 +282,7 @@ interface OnchainEventActivities {
     /** The funding outputs of the closed channels on record, with their channel ids. */
     suspend fun closedChannelFundings(): Map<OnchainOutpoint, String>
 
-    /** The funding outputs of the open channels the node told of in this run. Whatever spends one closes it. */
-    suspend fun openChannelFundings(): Map<OnchainOutpoint, String> = emptyMap()
-
-    /** The sweeps of closed channels the app or the node knows, by txid, each with a channel it pays. */
+    /** The sweeps of closed channels an earlier version saved, by txid, each with a channel it pays. */
     suspend fun sweepChannels(): Map<String, String> = emptyMap()
 
     /** The newest received payments, for a look whether one closed a channel. */
@@ -310,7 +306,6 @@ interface OnchainEventActivities {
 class CoreOnchainEventActivities @Inject constructor(
     private val coreService: Provider<CoreService>,
     private val sparkRepo: Provider<SparkRepo>,
-    private val lightningRepo: Provider<LightningRepo>,
     private val cacheStore: CacheStore,
 ) : OnchainEventActivities {
     private val activity get() = coreService.get().activity
@@ -340,14 +335,10 @@ class CoreOnchainEventActivities @Inject constructor(
 
     override suspend fun closedChannelFundings() = activity.closedChannelFundings()
 
-    override suspend fun openChannelFundings() = lightningRepo.get().knownChannelFundings()
-
-    override suspend fun sweepChannels(): Map<String, String> {
-        // The saved ones are there without the node
-        val saved = cacheStore.data.first().balance?.closesToSavings.orEmpty()
+    override suspend fun sweepChannels(): Map<String, String> =
+        cacheStore.data.first().balance?.closesToSavings.orEmpty()
             .mapNotNull { (it.txid?.lowercase() ?: return@mapNotNull null) to (it.channelId ?: return@mapNotNull null) }
-        return lightningRepo.get().knownSweepChannels() + saved
-    }
+            .toMap()
 
     override suspend fun newestReceived() = activity.newestReceivedOnchain(walletId)
 
@@ -575,7 +566,7 @@ class OnchainEventPump internal constructor(
         if (fundings.isNotEmpty()) {
             activities.newestReceived().filter { !it.isTransfer && it.txId !in marks }.forEach { payment ->
                 val inputs = activities.storedTransaction(payment.txId)?.inputs.orEmpty()
-                inputs.firstNotNullOfOrNull { fundings[it] }?.let { marks[payment.txId] = it }
+                inputs.firstNotNullOfOrNull { fundings.channelOf(it) }?.let { marks[payment.txId] = it }
             }
         }
         val unmarked = if (marks.isEmpty()) {
@@ -741,8 +732,7 @@ class OnchainEventPump internal constructor(
             .onFailure { Logger.warn("Failed to read the channel sweeps: ${redacted(it)}", context = TAG) }
             .getOrDefault(emptyMap())
         val fundings = if (incoming.any { it.transaction.inputs.isNotEmpty() }) {
-            // An open channel too: its close can reach the wallet before the node tells it
-            runSuspendCatching { activities.openChannelFundings() + activities.closedChannelFundings() }
+            runSuspendCatching { activities.closedChannelFundings() }
                 .onFailure { Logger.warn("Failed to read the channels: ${redacted(it)}", context = TAG) }
                 .getOrDefault(emptyMap())
         } else {
@@ -753,7 +743,9 @@ class OnchainEventPump internal constructor(
             val txid = found.event.txid
             // A sweep spends the closing transaction, not the funding output
             val channelId = sweeps[txid]
-                ?: found.transaction.inputs.firstNotNullOfOrNull { fundings[OnchainOutpoint(it.txid, it.vout)] }
+                ?: found.transaction.inputs.firstNotNullOfOrNull {
+                    fundings.channelOf(OnchainOutpoint(it.txid, it.vout))
+                }
             if (txid in spark || channelId != null) marks[txid] = channelId
         }
         if (marks.isEmpty()) return emptySet()
@@ -761,6 +753,10 @@ class OnchainEventPump internal constructor(
             .onFailure { Logger.error("Failed to mark '${marks.size}' transfers: ${redacted(it)}", context = TAG) }
         return marks.keys.toSet()
     }
+
+    /** The channel in the closed channels by funding output, whose txids are in lower case. */
+    private fun Map<OnchainOutpoint, String>.channelOf(input: OnchainOutpoint): String? =
+        this[input.copy(txid = input.txid.lowercase())]
 
     private fun replacements(read: List<OnchainWalletEvent>): Map<String, List<String>> {
         val replaces = mutableMapOf<String, MutableList<String>>()

@@ -95,6 +95,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),
+        connectivityRepo = mock { on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED) },
     )
 
     @Before

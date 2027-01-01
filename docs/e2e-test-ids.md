@@ -582,7 +582,6 @@ Legend:
 | ActivitySpending              | ✅                              |
 | AddressContinue               | ✅                              |
 | AdvancedSettings              | ✅                              |
-| AvailabilityContinue          | ✅                              |
 | BoostButton                   | ✅                              |
 | BoostingIcon                  | ✅                              |
 | CPFPBoost                     | ✅                              |

@@ -45,14 +45,6 @@ class SavingsProgressScreenTest {
         composeRule.onNodeWithTag("SavingsSparkFailed-button").assertExists()
     }
 
-    @Test
-    fun `a spark failure while channels move says the channel funds still move`() {
-        setContent(SavingsProgressState.SPARK_FAILED_PARTIAL)
-
-        composeRule.onNodeWithText("Your channel funds are moving to savings", substring = true).assertExists()
-        composeRule.onNodeWithTag("SavingsSparkFailed-button").assertExists()
-    }
-
     @Config(sdk = [34], qualifiers = "w448dp-h997dp")
     @Test
     fun `the rings take the share of the screen width ios gives them`() {
@@ -85,7 +77,7 @@ class SavingsProgressScreenTest {
 
     @Test
     fun `a result is shown once and handed back`() {
-        val progress = MutableStateFlow<SavingsProgressState?>(SavingsProgressState.INTERRUPTED)
+        val progress = MutableStateFlow<SavingsProgressState?>(SavingsProgressState.SUCCESS)
         var exits = 0
         val transfer = mock<TransferViewModel> {
             on { savingsProgress } doReturn progress

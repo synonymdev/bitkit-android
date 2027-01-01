@@ -263,8 +263,6 @@
     <string name="hardware__verify_address">Verify on Device</string>
     <string name="hardware__verify_address_error">Address verification failed. Check the address on your device and try again.</string>
     <string name="hardware__wallet_mismatch">This device holds a different wallet than the one you paired. Connect the paired wallet, or add this one as a new hardware wallet.</string>
-    <string name="lightning__availability__text">Funds transfer to savings is usually instant, but settlement may take up to &lt;accent&gt;14 days&lt;/accent&gt; under certain network conditions.</string>
-    <string name="lightning__availability__title">Funds\n&lt;accent&gt;availability&lt;/accent&gt;</string>
     <string name="lightning__balance">Balance</string>
     <string name="lightning__channel_opened_msg">You can now pay anyone, anywhere, instantly.</string>
     <string name="lightning__channel_opened_title">Spending Balance Ready</string>
@@ -278,14 +276,6 @@
     <string name="lightning__error_logs">Log Export Failed</string>
     <string name="lightning__error_logs_description">Bitkit was not able to export the logs.</string>
     <string name="lightning__export_logs">Export Lightning Logs</string>
-    <string name="lightning__force_button">Force Transfer</string>
-    <string name="lightning__force_failed_msg">Unable to transfer your funds back to savings. Please try again.</string>
-    <string name="lightning__force_failed_title">Force Transfer Failed</string>
-    <string name="lightning__force_init_msg">Your funds will be accessible in ±14 days.</string>
-    <string name="lightning__force_init_title">Force Transfer Initiated</string>
-    <string name="lightning__force_nav_title">Force Transfer</string>
-    <string name="lightning__force_text">Could not initiate transfer. Do you want to force this transfer? You won’t be able to use these funds for ±14 days (!)</string>
-    <string name="lightning__force_title">Force\n&lt;accent&gt;Transfer&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Transfer from Savings</string>
     <string name="lightning__funding__button2">Use other wallet</string>
     <string name="lightning__funding__button_hw">Transfer from HW wallet</string>
@@ -302,10 +292,6 @@
     <string name="lightning__savings_confirm__amount_too_low">Amount is too low to transfer to savings.</string>
     <string name="lightning__savings_confirm__label">Transfer to savings</string>
     <string name="lightning__savings_confirm__spark_fee">Spark fee</string>
-    <string name="lightning__savings_confirm__spark_pending">Your Spark balance isn\'t ready to move yet. If you transfer now, it stays in your spending balance.</string>
-    <string name="lightning__savings_interrupted__nav_title">Transfer\n&lt;accent&gt;interrupted&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Funds were not transferred yet. Bitkit will try to initiate the transfer during the next &lt;accent&gt;30 minutes&lt;/accent&gt;. Please keep your app open.</string>
-    <string name="lightning__savings_interrupted__title">Keep Bitkit\n&lt;accent&gt;open&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Get Started</string>
     <string name="lightning__savings_intro__text">Transfer your spending balance to your savings to store your Bitcoin long-term and secure your future.</string>
     <string name="lightning__savings_intro__title">Transfer\n&lt;accent&gt;to savings&lt;/accent&gt;</string>
@@ -313,7 +299,6 @@
     <string name="lightning__savings_progress__title">Funds\n&lt;accent&gt;in transfer&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Your balance powered by Spark couldn\'t move to savings and stays in your spending balance.</string>
     <string name="lightning__savings_spark_failed__title">Transfer\n&lt;accent&gt;failed&lt;/accent&gt;</string>
-    <string name="lightning__savings_spark_failed_channels">Your channel funds are moving to savings, but your Spark balance could not move and stays in your spending balance.</string>
     <string name="lightning__savings_spark_failed_toast">Could not transfer to savings</string>
     <string name="lightning__setting_up__approve_button">Approve</string>
     <string name="lightning__setting_up__fee_changed_text">&lt;accent&gt;The fast transfer fee is now ₿ {amount}.&lt;/accent&gt; Approve to access your funds quickly, or wait ±30 min.</string>

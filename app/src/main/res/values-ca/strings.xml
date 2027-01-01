@@ -89,8 +89,6 @@
     <string name="fee__slow__title">Lent</string>
     <string name="hardware__passphrase_button">Frase de pas</string>
     <string name="hardware__passphrase_title">Frase de pas</string>
-    <string name="lightning__availability__text">La transferència de fons a estalvis sol ser instantània, però la liquidació pot trigar fins a &lt;accent&gt;14 dies&lt;/accent&gt; en certes condicions de xarxa.</string>
-    <string name="lightning__availability__title">Disponibilitat\n&lt;accent&gt;de fons&lt;/accent&gt;</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__channel_opened_msg">Ara pots pagar a qualsevol persona, en qualsevol lloc, instantàniament.</string>
     <string name="lightning__channel_opened_title">Saldo de despesa llest</string>
@@ -100,14 +98,6 @@
     <string name="lightning__error_logs">Exportació del registre ha fallat</string>
     <string name="lightning__error_logs_description">Bitkit no va poder exportar els registres.</string>
     <string name="lightning__export_logs">Exportar registres de Lightning</string>
-    <string name="lightning__force_button">Forçar transferència</string>
-    <string name="lightning__force_failed_msg">No es possible transferir els teus fons de tornada a estalvis. Si us plau, intenta-ho de nou.</string>
-    <string name="lightning__force_failed_title">Transferència forçada fallida</string>
-    <string name="lightning__force_init_msg">Els teus fons seran accessibles en ±14 dies.</string>
-    <string name="lightning__force_init_title">Transferència forçada iniciada</string>
-    <string name="lightning__force_nav_title">Forçar transferència</string>
-    <string name="lightning__force_text">No s\'ha pogut iniciar la transferència. Vols forçar aquesta transferència? No podràs utilitzar aquests fons durant ±14 dies (!)</string>
-    <string name="lightning__force_title">Forçar\n&lt;accent&gt;transferència&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Transferir des d\'estalvis</string>
     <string name="lightning__funding__button2">Utilitza un altre moneder</string>
     <string name="lightning__funding__button_hw">Transferir des del moneder HW</string>
@@ -122,9 +112,6 @@
     <string name="lightning__receiving_label">Capacitat de recepció</string>
     <string name="lightning__savings">Estalvis</string>
     <string name="lightning__savings_confirm__label">Transferir a estalvis</string>
-    <string name="lightning__savings_interrupted__nav_title">Transferència\n&lt;accent&gt;interrompuda&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Els fons encara no s\'han transferit. Bitkit intentarà iniciar la transferència durant els pròxims &lt;accent&gt;30 minuts&lt;/accent&gt;. Si us plau, manté l\'aplicació oberta.</string>
-    <string name="lightning__savings_interrupted__title">Manté Bitkit\n&lt;accent&gt;obert&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Començar</string>
     <string name="lightning__savings_intro__text">Transfereix el teu saldo de despesa als teus estalvis per emmagatzemar els teus Bitcoin a llarg termini i assegurar el teu futur.</string>
     <string name="lightning__savings_intro__title">Transferir\n&lt;accent&gt;a estalvis&lt;/accent&gt;</string>
@@ -1498,9 +1485,7 @@
     <string name="lightning__connection_closed__description">Els fons del teu saldo de despesa s\'han transferit als teus estalvis.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'import és massa baix per transferir-lo a estalvis.</string>
     <string name="lightning__savings_confirm__spark_fee">Tarifa de Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">El teu saldo Spark encara no està a punt per moure\'s. Si transfereixes ara, es queda al teu saldo de despesa.</string>
     <string name="lightning__savings_spark_failed">El teu saldo amb tecnologia de Spark no s\'ha pogut moure als estalvis i es queda al teu saldo de despesa.</string>
-    <string name="lightning__savings_spark_failed_channels">Els fons dels teus canals es mouen als estalvis, però el teu saldo de Spark no s\'ha pogut moure i es queda al teu saldo de despesa.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connectant&lt;/accent&gt;\na la xarxa</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Torna a connectar el teu dispositiu de maquinari; sembla que s\'ha desconnectat del telèfon.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Torna a connectar el dispositiu</string>

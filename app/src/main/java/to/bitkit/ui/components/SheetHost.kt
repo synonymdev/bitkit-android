@@ -95,7 +95,6 @@ sealed interface Sheet {
     data object ActivityDateRangeSelector : Sheet
     data object ActivityTagSelector : Sheet
     data class LnurlAuth(val domain: String, val lnurl: String, val k1: String) : Sheet
-    data object ForceTransfer : Sheet
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
 

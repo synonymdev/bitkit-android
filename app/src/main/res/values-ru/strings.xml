@@ -100,8 +100,6 @@
     <string name="fee__slow__title">Медленно</string>
     <string name="hardware__passphrase_button">Кодовая Фраза</string>
     <string name="hardware__passphrase_title">Кодовая Фраза</string>
-    <string name="lightning__availability__text">Перевод средств в сбережения обычно мгновенный, но расчёт может занять до &lt;accent&gt;14 дней&lt;/accent&gt; в определённых сетевых условиях.</string>
-    <string name="lightning__availability__title">Доступность\n&lt;accent&gt;Средств&lt;/accent&gt;</string>
     <string name="lightning__balance">Баланс</string>
     <string name="lightning__channel_opened_msg">Теперь вы можете платить кому угодно, где угодно, мгновенно.</string>
     <string name="lightning__channel_opened_title">Баланс Расходов Готов</string>
@@ -112,14 +110,6 @@
     <string name="lightning__error_logs">Ошибка Экспорта Логов</string>
     <string name="lightning__error_logs_description">Bitkit не удалось экспортировать логи.</string>
     <string name="lightning__export_logs">Экспортировать Логи Lightning</string>
-    <string name="lightning__force_button">Принудительный Перевод</string>
-    <string name="lightning__force_failed_msg">Не удалось перевести ваши средства обратно в сбережения. Пожалуйста, попробуйте снова.</string>
-    <string name="lightning__force_failed_title">Неудачный Принудительный Перевод</string>
-    <string name="lightning__force_init_msg">Ваши средства будут доступны через ±14 дней.</string>
-    <string name="lightning__force_init_title">Принудительный Перевод Инициирован</string>
-    <string name="lightning__force_nav_title">Принудительный Перевод</string>
-    <string name="lightning__force_text">Не удалось инициировать перевод. Хотите выполнить принудительный перевод? Вы не сможете использовать эти средства в течение ±14 дней (!)</string>
-    <string name="lightning__force_title">Принудительный\n&lt;accent&gt;Перевод&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Перевести из сбережений</string>
     <string name="lightning__funding__button2">Использовать другой кошелёк</string>
     <string name="lightning__funding__button_hw">Перевести с аппаратного кошелька</string>
@@ -134,9 +124,6 @@
     <string name="lightning__receiving_label">Входящая Ёмкость</string>
     <string name="lightning__savings">Сбережения</string>
     <string name="lightning__savings_confirm__label">Перевести в Сбережения</string>
-    <string name="lightning__savings_interrupted__nav_title">Перевод\n&lt;accent&gt;Прерван&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Средства ещё не переведены. Bitkit попытается инициировать перевод в течение следующих &lt;accent&gt;30 минут&lt;/accent&gt;. Пожалуйста, держите приложение открытым.</string>
-    <string name="lightning__savings_interrupted__title">Держите Bitkit\n&lt;accent&gt;Открытым&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Начать</string>
     <string name="lightning__savings_intro__text">Переведите свой баланс расходов в сбережения, чтобы хранить свой биткойн в долгосрочной перспективе и обеспечить своё будущее.</string>
     <string name="lightning__savings_intro__title">Перевод\n&lt;accent&gt;в Сбережения&lt;/accent&gt;</string>
@@ -1517,9 +1504,7 @@
     <string name="hardware__wallet_mismatch">На этом устройстве другой кошелёк, а не тот, который вы сопрягли. Подключите сопряжённый кошелёк или добавьте этот как новый аппаратный кошелёк.</string>
     <string name="lightning__savings_confirm__amount_too_low">Сумма слишком мала для перевода в сбережения.</string>
     <string name="lightning__savings_confirm__spark_fee">Комиссия Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">Баланс Spark ещё не готов к переводу. Если выполнить перевод сейчас, он останется на балансе расходов.</string>
     <string name="lightning__savings_spark_failed">Баланс на базе Spark не удалось перевести в сбережения, он остаётся в балансе расходов.</string>
-    <string name="lightning__savings_spark_failed_channels">Средства ваших каналов переводятся в сбережения, но баланс Spark перевести не удалось, он остаётся на балансе расходов.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Подключение&lt;/accent&gt;\nк сети</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Переподключите аппаратное устройство: похоже, оно отключилось от телефона.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Переподключите Аппаратное Устройство</string>

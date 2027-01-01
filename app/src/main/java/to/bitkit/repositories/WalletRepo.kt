@@ -31,8 +31,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.BalanceDetails
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
@@ -48,15 +46,17 @@ import to.bitkit.env.Env
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
-import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.AddressModel
 import to.bitkit.models.BalanceState
 import to.bitkit.models.Bolt11
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
+import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NodeEvent
+import to.bitkit.models.NodeRecord
 import to.bitkit.models.PaymentEvent
+import to.bitkit.models.SavedSpending
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
 import to.bitkit.models.toAccountDerivationPath
@@ -91,6 +91,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -121,6 +122,7 @@ class WalletRepo @Inject constructor(
     private val saveWalletSeed: SaveWalletSeedUseCase,
     private val onchainReadiness: OnchainReadiness,
     private val onchainStarter: Provider<OnchainWalletStarter>,
+    private val clock: Clock,
 ) {
     private val repoScope = appScope(bgDispatcher, TAG)
 
@@ -135,7 +137,6 @@ class WalletRepo @Inject constructor(
     /** Held for one reading, which can wait for the wallet. [balanceMutex] is not, so the saved balance shows. */
     private val balanceReadMutex = Mutex()
     private val balanceMutex = Mutex()
-    private val nodeBalanceMutex = Mutex()
 
     private val _savingsSyncedAt = MutableStateFlow<Instant?>(null)
 
@@ -247,7 +248,8 @@ class WalletRepo @Inject constructor(
             // exit's start or end changes what Spending counts with no balance change.
             val spark = sparkRepo.state
                 .map {
-                    (it.isReady to it.isExiting) to listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
+                    Triple(it.isReady, it.isExiting, it.hasFailedOnline) to
+                        listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
             // Funding reaching the exit changes what it brings to savings with no Spark balance change.
@@ -257,11 +259,9 @@ class WalletRepo @Inject constructor(
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.
             val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
-            // A wallet that sends from now on has a maximum, and a node that runs from now on tells its share
+            // A wallet that sends from now on has a maximum
             val canSend = onchainReadiness.state.map { it.canSend }.distinctUntilChanged()
-            val isNodeRunning = lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }
-                .distinctUntilChanged()
-            combine(spark, exit, hasWallet, canSend, isNodeRunning) { _, _, exists, _, _ -> exists }.collect { exists ->
+            combine(spark, exit, hasWallet, canSend) { _, _, exists, _ -> exists }.collect { exists ->
                 if (exists) coroutineScope { launch { syncBalances() } }
             }
         }
@@ -736,53 +736,41 @@ class WalletRepo @Inject constructor(
         if (spark.isReady) _balanceState.update { it.copy(maxSendLightningSats = spark.sendableSats) }
     }
 
-    /**
-     * Reads the balances and publishes them. Savings go first and wait for nothing: while the node starts or is
-     * stopped, its share of the numbers is the last one it told. Then the node is asked, when it runs now.
-     */
+    /** Reads the balances and publishes them. It waits for no sync. */
     suspend fun syncBalances() {
         vssClients.withWallet {
             // Read first, so that the time never names a sync whose balance is not out yet
             val syncedAt = onchainReadiness.state.value.lastSyncAt
-            if (syncBalance(node = null) && syncedAt != null) {
+            if (syncBalance() && syncedAt != null) {
                 _savingsSyncedAt.update { shown -> maxOf(shown ?: syncedAt, syncedAt) }
-            }
-            nodeBalanceMutex.withLock {
-                val node = lightningRepo.getNodeBalances()
-                if (node != null) syncBalance(node)
             }
         }
     }
 
     /** One reading at a time, from its begin to its publishing, so an older one never replaces a newer one. */
-    private suspend fun syncBalance(node: BalanceDetails?): Boolean = balanceReadMutex.withLock {
+    private suspend fun syncBalance(): Boolean = balanceReadMutex.withLock {
+        recordSavedSpending()
         val previous = if (hasLiveBalance) _balanceState.value else cacheStore.data.first().balance
-        val balance = deriveBalanceStateUseCase(previous, node).getOrElse {
+        val balance = deriveBalanceStateUseCase(previous).getOrElse {
             if (it is CancellationException) throw it
             Logger.warn("Could not sync balances", it, context = TAG)
             return@withLock false
         }
-        // The reading asked the node for its channels, so only what changes from here on is newer
-        val channels = lightningRepo.lightningState.value.channels
         balanceMutex.withLock {
             cacheBalance(balance)
-            publishBalance(balance, channels)
+            publishBalance(balance)
             hasLiveBalance = true
         }
         true
     }
 
     private suspend fun loadBalanceCache(): AppCacheData = balanceMutex.withLock {
+        recordSavedSpending()
         val hardware = hwWalletRepo.wallets.value
-        val channels = lightningRepo.lightningState.value.channels
         cacheStore.data.first().also { data ->
             val balance = if (hasLiveBalance) _balanceState.value else data.balance
             balance?.let {
-                publishBalance(
-                    it,
-                    if (hasLiveBalance) channels else null,
-                    refreshHardware = hwWalletRepo.wallets.value !== hardware,
-                )
+                publishBalance(it, refreshHardware = hwWalletRepo.wallets.value !== hardware)
             }
         }
     }
@@ -795,34 +783,58 @@ class WalletRepo @Inject constructor(
                 // The saved savings stay until the wallet's own number counts
                 if (showsSaved && saved == null) return@update data
                 val savings = if (showsSaved && saved != null) saved.totalOnchainSats else balance.totalOnchainSats
-                // A guess would be taken for what the node told at the next launch
-                val isGuess = saved != null && balance.isSpendingSplitGuessed
-                val kept = if (isGuess) {
-                    saved.copy(
-                        maxSendOnchainSats = balance.maxSendOnchainSats,
-                        unquotedOnchainSats = balance.unquotedOnchainSats,
-                    )
-                } else {
-                    balance
-                }
-                data.copy(balance = kept.copy(totalOnchainSats = savings))
+                data.copy(
+                    balance = balance.copy(totalOnchainSats = savings),
+                    nodeRecord = data.recordWithSpending()?.withFirstReading(sparkRepo.state.value),
+                )
             }
         }.onFailure { Logger.warn("Could not save the balances", it, context = TAG) }
     }
 
-    private suspend fun publishBalance(
-        balance: BalanceState,
-        previousChannels: List<ChannelDetails>?,
-        refreshHardware: Boolean = true,
-    ) {
+    /** Keeps the Spending an earlier version saved for support, before a number of this version is shown. */
+    private suspend fun recordSavedSpending() {
+        val data = cacheStore.data.first()
+        if (data.recordWithSpending() == data.nodeRecord) return
+        runSuspendCatching { cacheStore.update { it.copy(nodeRecord = it.recordWithSpending()) } }
+            .onFailure { Logger.warn("Could not record the saved Spending", it, context = TAG) }
+    }
+
+    /** The record with the saved Spending, unless it has one or this version saved the balance. */
+    private fun AppCacheData.recordWithSpending(): NodeRecord? {
+        val saved = balance?.takeIf { it.isSpendingGuessed }
+        if (saved == null || nodeRecord?.spending != null) return nodeRecord
+        val spending = SavedSpending(
+            totalSats = saved.totalLightningSats,
+            foundAt = clock.now().epochSeconds,
+            savedSparkSats = saved.sparkBalanceSats,
+        )
+        return (nodeRecord ?: NodeRecord()).copy(spending = spending)
+    }
+
+    /** The record with what [spark] tells first, which is nothing until it was read. */
+    private fun NodeRecord.withFirstReading(spark: SparkState): NodeRecord {
+        val found = spending?.takeIf { it.sparkReading == null } ?: return this
+        val reading = when {
+            !spark.isSupported -> FirstSparkReading.UNSUPPORTED
+            !spark.hasReadState -> return this
+            spark.isExiting -> FirstSparkReading.DURING_EXIT
+            else -> FirstSparkReading.BALANCE
+        }
+        val read = found.copy(
+            sparkSats = spark.shownBalanceSats.takeIf { reading != FirstSparkReading.UNSUPPORTED },
+            sparkReadAt = clock.now().epochSeconds,
+            sparkReading = reading,
+        )
+        return copy(spending = read)
+    }
+
+    private suspend fun publishBalance(balance: BalanceState, refreshHardware: Boolean = true) {
         currentCoroutineContext().ensureActive()
         _balanceState.update {
-            val node = lightningRepo.lightningState.value
             val spark = sparkRepo.state.value
             val maxSend = when {
-                !node.nodeLifecycleState.isRunning() && spark.isReady -> spark.sendableSats
-                node.nodeLifecycleState.isRunning() && node.channels != previousChannels ->
-                    maxOf(node.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
+                spark.isReady -> spark.sendableSats
+                balance.isSpendingGuessed -> 0uL
                 else -> balance.maxSendLightningSats
             }
             balance.copy(

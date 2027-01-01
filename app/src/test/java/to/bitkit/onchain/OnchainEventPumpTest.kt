@@ -358,9 +358,38 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what spends the funding output of an open channel is its close, and a known sweep is marked by its txid`() =
+    fun `the close of a channel that nothing recorded stays a payment that was received`() = pumpTest {
+        activities.closed = mapOf(OnchainOutpoint("other", 0u) to CHANNEL_ID)
+        val pump = pump()
+        store.pending += received(TX, inputs = listOf(input("funding", 0u)))
+        pump.drain(store, 0)
+        activities.stored[TX] = OnchainStoredTransaction(listOf(OnchainOutpoint("funding", 0u)), emptyList())
+
+        pump.markChannelCloses()
+
+        assertFalse(stored().isTransfer)
+        assertNull(stored().channelId)
+        assertEquals(listOf(TX), notices.map { it.txid })
+    }
+
+    @Test
+    fun `the funding output of a close is found in either case`() = pumpTest {
+        activities.closed = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
+        val pump = pump()
+        store.pending += listOf(received(TX, inputs = listOf(input("FUNDING", 0u))), received(OTHER_TX))
+        pump.drain(store, 0)
+        activities.stored[OTHER_TX] = OnchainStoredTransaction(listOf(OnchainOutpoint("FUNDING", 0u)), emptyList())
+
+        pump.markChannelCloses()
+
+        assertEquals(CHANNEL_ID, stored().channelId)
+        assertEquals(CHANNEL_ID, stored(OTHER_TX).channelId)
+    }
+
+    @Test
+    fun `what spends the funding output of a channel is its close, and a known sweep is marked by its txid`() =
         pumpTest {
-            activities.open = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
+            activities.closed = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
             activities.sweeps = mapOf(OTHER_TX to "swept")
 
             drain(received(TX, inputs = listOf(input("funding", 0u))), received(OTHER_TX))
@@ -1925,7 +1954,6 @@ internal class FakeEventActivities : OnchainEventActivities {
     var spark = emptySet<String>()
     var deposits = emptySet<String>()
     var closed = emptyMap<OnchainOutpoint, String>()
-    var open = emptyMap<OnchainOutpoint, String>()
     var sweeps = emptyMap<String, String>()
     val stored = mutableMapOf<String, OnchainStoredTransaction>()
 
@@ -2038,8 +2066,6 @@ internal class FakeEventActivities : OnchainEventActivities {
     }
 
     override suspend fun closedChannelFundings() = call("closedChannelFundings") { closed }
-
-    override suspend fun openChannelFundings() = call("openChannelFundings") { open }
 
     override suspend fun sweepChannels() = call("sweepChannels") { sweeps }
 

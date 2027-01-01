@@ -132,12 +132,12 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `amount entry and its Max quote use the capacity of the available rails`() {
-        assertEquals(40_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = false))
-        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = false))
-        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = true))
-        assertEquals(100_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = true))
-        assertEquals(100_000uL, lightningAmountLimit(100_000u, null, hasUsableChannels = true))
+    fun `the amount entry takes what spark can send now, and the maximum shown where spark takes no amount`() {
+        val lower = funded.copy(balanceSats = 40_000uL)
+
+        assertEquals(lower.sendableSats, lightningAmountLimit(100_000uL, lower, sparkTakesAmount = true))
+        assertEquals(funded.sendableSats, lightningAmountLimit(0uL, funded, sparkTakesAmount = true))
+        assertEquals(30_000uL, lightningAmountLimit(30_000uL, funded, sparkTakesAmount = false))
     }
 
     @Test

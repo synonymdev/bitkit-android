@@ -16,6 +16,7 @@ import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.BalanceState
 import to.bitkit.models.FxRate
 import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NodeRecord
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainToldReceipt
@@ -380,6 +381,8 @@ data class AppCacheData(
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
     val balance: BalanceState? = null,
+    /** What the Lightning node of an earlier version may have left, for support. */
+    val nodeRecord: NodeRecord? = null,
     val usdtDisplayBalance: CachedUsdtBalance? = null,
     val backupStatuses: Map<BackupCategory, BackupItemStatus> = mapOf(),
     val deletedActivities: List<String> = listOf(),
@@ -496,6 +499,7 @@ data class AppCacheData(
         heldRequests = emptyList(),
         replacedRequests = emptyList(),
         balance = null,
+        nodeRecord = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),
         backgroundReceive = null,

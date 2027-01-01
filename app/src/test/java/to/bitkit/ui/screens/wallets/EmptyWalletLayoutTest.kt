@@ -43,7 +43,6 @@ class EmptyWalletLayoutTest {
             AppThemeSurface {
                 Box(modifier = Modifier.size(width = 360.dp, height = 640.dp)) {
                     SpendingWalletScreen(
-                        channels = persistentListOf(),
                         lightningActivities = persistentListOf(),
                         onAllActivityButtonClick = {},
                         onActivityItemClick = {},
@@ -111,7 +110,7 @@ class EmptyWalletLayoutTest {
                         onActivityItemClick = {},
                         onTransferToSpendingClick = {},
                         onBackClick = {},
-                        forceCloseRemainingDuration = "14d",
+                        sparkExitRemainingDuration = "14d",
                         balances = BalanceState(balanceInTransferToSavings = 25_000u),
                     )
                 }

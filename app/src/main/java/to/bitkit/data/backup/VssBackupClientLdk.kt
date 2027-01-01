@@ -158,6 +158,20 @@ class VssBackupClientLdk @Inject constructor(
         }
     }
 
+    /** The names of the node's channel entries. It sets the client up when needed and reads no entry. */
+    suspend fun listMonitorNames(walletIndex: Int = 0): Result<List<String>> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            coordinator.withWallet {
+                setup(walletIndex).onFailure {
+                    if (it is TimeoutCancellationException) throw BackupClientSetupTimeout(it)
+                }.getOrThrow()
+                coordinator.withClient(VssClientCoordinator.Domain.LDK) {
+                    vssLdkListKeys(namespace = LdkNamespace.Monitors).map { it.key }
+                }
+            }
+        }
+    }
+
     suspend fun listAllKeysTagged(): Result<List<Pair<LdkNamespace, KeyVersion>>> = withContext(ioDispatcher) {
         Logger.verbose("VSS LDK 'listAllKeysTagged' call", context = TAG)
         runSuspendCatching {

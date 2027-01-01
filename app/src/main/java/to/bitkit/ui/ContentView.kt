@@ -66,14 +66,12 @@ import to.bitkit.R
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.appWidgetRefreshScheduler
 import to.bitkit.env.Env
-import to.bitkit.ext.filterOpen
 import to.bitkit.ext.rawId
 import to.bitkit.ext.walletId
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.components.AuthCheckScreen
@@ -140,7 +138,6 @@ import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
-import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
 import to.bitkit.ui.screens.transfer.SavingsConfirmScreen
 import to.bitkit.ui.screens.transfer.SavingsIntroScreen
 import to.bitkit.ui.screens.transfer.SavingsProgressScreen
@@ -218,7 +215,6 @@ import to.bitkit.ui.sheets.BackupSheet
 import to.bitkit.ui.sheets.ChangePinSheet
 import to.bitkit.ui.sheets.ConnectionClosedSheet
 import to.bitkit.ui.sheets.DisablePinSheet
-import to.bitkit.ui.sheets.ForceTransferSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
 import to.bitkit.ui.sheets.NfcIntroSheet
@@ -708,7 +704,6 @@ fun ContentView(
                             )
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
-                        Sheet.ForceTransfer -> ForceTransferSheet(appViewModel, transferViewModel)
                         is Sheet.Watch -> WatchSheet(appViewModel, pairNodeId = sheet.pairNodeId)
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
@@ -1074,7 +1069,6 @@ private fun RootNavHost(
         resetAndRestoreSettings(navController)
         spendingSettings(
             navController,
-            walletViewModel,
             transferViewModel,
         )
         activityItem(activityListViewModel, navController, settingsViewModel)
@@ -1123,24 +1117,12 @@ private fun RootNavHost(
                 )
             }
             deepLinkableComposable<Routes.SavingsIntro> {
-                val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
-                val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
                 SavingsIntroScreen(
                     onContinueClick = {
-                        navController.navigateToTransferSavings(
-                            isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
-                            transferViewModel = transferViewModel,
-                        )
+                        navController.navigateToSavingsConfirm(transferViewModel)
                         settingsViewModel.setHasSeenSavingsIntro(true)
                     },
                     onBackClick = { navController.popBackStack() },
-                )
-            }
-            deepLinkableComposable<Routes.SavingsAvailability> {
-                SavingsAvailabilityScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCancelClick = { navController.navigateToHome() },
-                    onContinueClick = { navController.navigateToSavingsConfirm(transferViewModel) },
                 )
             }
             deepLinkableComposable<Routes.SavingsConfirm> {
@@ -1356,7 +1338,7 @@ private fun NavGraphBuilder.home(
         val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
         val onchainActivities by activityListViewModel.onchainActivities.collectAsStateWithLifecycle()
-        val forceCloseRemainingDuration by appViewModel.forceCloseRemainingDuration.collectAsStateWithLifecycle()
+        val sparkExitRemainingDuration by appViewModel.sparkExitRemainingDuration.collectAsStateWithLifecycle()
         val isSyncing by appViewModel.isSavingsSyncing.collectAsStateWithLifecycle()
 
         SavingsWalletScreen(
@@ -1377,18 +1359,16 @@ private fun NavGraphBuilder.home(
                 }
             },
             onBackClick = { navController.popBackStack() },
-            forceCloseRemainingDuration = forceCloseRemainingDuration,
+            sparkExitRemainingDuration = sparkExitRemainingDuration,
         )
     }
     deepLinkableComposable<Routes.Spending> {
         val hasSeenSavingsIntro by settingsViewModel.hasSeenSavingsIntro.collectAsStateWithLifecycle()
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
         val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
-        val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
         val lightningActivities by activityListViewModel.lightningActivities.collectAsStateWithLifecycle()
 
         SpendingWalletScreen(
-            channels = lightningState.channels,
             hasSparkBalance = sparkState.shownSpendingSats > 0uL,
             lightningActivities = lightningActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
@@ -1402,10 +1382,7 @@ private fun NavGraphBuilder.home(
                 if (!hasSeenSavingsIntro) {
                     navController.navigateToTransferSavingsIntro()
                 } else {
-                    navController.navigateToTransferSavings(
-                        isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
-                        transferViewModel = transferViewModel,
-                    )
+                    navController.navigateToSavingsConfirm(transferViewModel)
                 }
             },
             onTransferFromSavingsClick = {
@@ -1952,7 +1929,6 @@ private fun NavGraphBuilder.resetAndRestoreSettings(
 
 private fun NavGraphBuilder.spendingSettings(
     navController: NavHostController,
-    walletViewModel: WalletViewModel,
     transferViewModel: TransferViewModel,
 ) {
     navigationWithDefaultTransitions<Routes.SpendingSettingsNav>(
@@ -1964,18 +1940,13 @@ private fun NavGraphBuilder.spendingSettings(
             SpendingSettingsScreen(navController, viewModel)
         }
         deepLinkableComposable<Routes.SparkDetail> {
-            val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
-            val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
             val hasSeenSavingsIntro = settingsViewModel?.hasSeenSavingsIntro
                 ?.collectAsStateWithLifecycle()?.value == true
             SparkDetailScreen(
                 onBack = { navController.popBackStack() },
                 onTransferToSavings = {
                     if (hasSeenSavingsIntro) {
-                        navController.navigateToTransferSavings(
-                            isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
-                            transferViewModel = transferViewModel,
-                        )
+                        navController.navigateToSavingsConfirm(transferViewModel)
                     } else {
                         navController.navigateToTransferSavingsIntro()
                     }
@@ -2303,15 +2274,6 @@ fun NavController.navigateToDevSettings() = navigateTo(Routes.DevSettings)
 
 fun NavController.navigateToTransferSavingsIntro() = navigateTo(Routes.SavingsIntro)
 
-/** Opens Transfer to Savings, past the availability note when only Spark's balance moves: it lands at once. */
-fun NavController.navigateToTransferSavings(isSparkOnly: Boolean, transferViewModel: TransferViewModel) {
-    if (!isSparkOnly && transferViewModel.savingsProgress.value == null) {
-        navigateTo(Routes.SavingsAvailability)
-        return
-    }
-    navigateToSavingsConfirm(transferViewModel)
-}
-
 /** Opens a new savings transfer's confirm screen, or the progress of one that runs or whose result was not shown. */
 fun NavController.navigateToSavingsConfirm(transferViewModel: TransferViewModel) {
     if (transferViewModel.savingsProgress.value != null) {
@@ -2325,12 +2287,6 @@ fun NavController.navigateToSavingsConfirm(transferViewModel: TransferViewModel)
 /** Takes the confirm screen's place, so back leaves the running transfer rather than returning to its swipe. */
 fun NavController.navigateToSavingsProgress() =
     navigateTo(Routes.SavingsProgress) { popUpTo<Routes.SavingsConfirm> { inclusive = true } }
-
-/** Spark holds the whole spending balance: the node runs, so its channel list is loaded, and none is open. */
-internal fun isSparkOnly(lightningState: LightningState, sparkSpendingSats: ULong) =
-    lightningState.nodeLifecycleState.isRunning() &&
-        lightningState.channels.filterOpen().isEmpty() &&
-        sparkSpendingSats > 0uL
 
 /** Exits the savings transfer to home, unless another screen was opened on top of its progress meanwhile. */
 fun NavController.navigateOnSavingsTransferExit() {
@@ -2565,9 +2521,6 @@ sealed interface Routes {
 
     @Serializable
     data object SavingsIntro : Routes.DeepLinkable
-
-    @Serializable
-    data object SavingsAvailability : Routes.DeepLinkable
 
     @Serializable
     data object SavingsConfirm : Routes.DeepLinkable

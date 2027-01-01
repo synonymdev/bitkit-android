@@ -91,8 +91,6 @@
     <string name="fee__slow__title">Lento</string>
     <string name="hardware__passphrase_button">Frase de acceso</string>
     <string name="hardware__passphrase_title">Frase de acceso</string>
-    <string name="lightning__availability__text">La transferencia de fondos a ahorros suele ser instantánea, pero la liquidación puede tardar hasta &lt;accent&gt;14 días&lt;/accent&gt; según las condiciones de red.</string>
-    <string name="lightning__availability__title">Fondos\n&lt;accent&gt;disponibles&lt;/accent&gt;</string>
     <string name="lightning__balance">Saldo</string>
     <string name="lightning__channel_opened_msg">Ahora puede pagar a cualquier persona, en cualquier lugar y al instante.</string>
     <string name="lightning__channel_opened_title">Saldo de gastos listo</string>
@@ -103,14 +101,6 @@
     <string name="lightning__error_logs">Fallo la exportación de logs</string>
     <string name="lightning__error_logs_description">Bitkit no pudo exportar los logs.</string>
     <string name="lightning__export_logs">Exportar logs de Lightning</string>
-    <string name="lightning__force_button">Fuerzar transferencia</string>
-    <string name="lightning__force_failed_msg">No se pudo transferir tus fondos a ahorros. Intenta de nuevo.</string>
-    <string name="lightning__force_failed_title">Transferencia forzada falló</string>
-    <string name="lightning__force_init_msg">Sus fondos estarán accesibles en ±14 días.</string>
-    <string name="lightning__force_init_title">Transferencia forzosa iniciada</string>
-    <string name="lightning__force_nav_title">Fuerzar transferencia</string>
-    <string name="lightning__force_text">No se ha podido iniciar la transferencia. ¿Desea forzar esta transferencia? No podrá utilizar estos fondos durante ±14 días (!)</string>
-    <string name="lightning__force_title">Forzar\n&lt;accent&gt;Transferencia&lt;/accent&gt;</string>
     <string name="lightning__funding__button1">Transferir desde Ahorros</string>
     <string name="lightning__funding__button2">Usar otra billetera</string>
     <string name="lightning__funding__button_hw">Transferir desde billetera HW</string>
@@ -125,9 +115,6 @@
     <string name="lightning__receiving_label">Capacidad de recepción</string>
     <string name="lightning__savings">Ahorros</string>
     <string name="lightning__savings_confirm__label">Transferencia a ahorros.</string>
-    <string name="lightning__savings_interrupted__nav_title">Transfer\n&lt;accent&gt;fallido&lt;/accent&gt;</string>
-    <string name="lightning__savings_interrupted__text">Los fondos todavía no se transfirieron. Bitkit intentará iniciar la transferencia durante los próximos &lt;accent&gt;30 minutos&lt;/accent&gt;. Por favor, mantenga la aplicación abierta.</string>
-    <string name="lightning__savings_interrupted__title">Manten Bitkit\n&lt;accent&gt;abierto&lt;/accent&gt;</string>
     <string name="lightning__savings_intro__button">Empezar</string>
     <string name="lightning__savings_intro__text">Transfiere tu saldo de gastos al de ahorros para guardar tus Bitcoin a largo plazo y asegurar tu futuro.</string>
     <string name="lightning__savings_intro__title">Transferir\n&lt;accent&gt;a ahorros&lt;/accent&gt;</string>
@@ -1504,9 +1491,7 @@
     <string name="hardware__wallet_mismatch">Este dispositivo contiene una billetera distinta a la que vinculó. Conecte la billetera vinculada o añada esta como una nueva billetera de hardware.</string>
     <string name="lightning__savings_confirm__amount_too_low">El monto es demasiado bajo para transferirlo a ahorros.</string>
     <string name="lightning__savings_confirm__spark_fee">Comisión de Spark</string>
-    <string name="lightning__savings_confirm__spark_pending">Tu saldo de Spark aún no está listo para moverse. Si transfieres ahora, se queda en tu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed">Tu saldo con tecnología de Spark no pudo pasar a ahorros y se queda en tu saldo de gastos.</string>
-    <string name="lightning__savings_spark_failed_channels">Los fondos de tus canales se están moviendo a ahorros, pero tu saldo de Spark no se pudo mover y permanece en tu saldo para gastos.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\na la red</string>
     <string name="lightning__transfer_hw__reconnect_error_description">Vuelva a conectar su dispositivo de hardware; parece que está desconectado de su teléfono.</string>
     <string name="lightning__transfer_hw__reconnect_error_title">Reconectar dispositivo de hardware</string>

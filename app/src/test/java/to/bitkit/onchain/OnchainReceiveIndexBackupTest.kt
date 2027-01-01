@@ -4,7 +4,6 @@ import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainAddressType
 import com.synonym.bitkitcore.OnchainKeychainKind
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Before
 import org.junit.Rule
@@ -21,9 +20,9 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
-import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.json
+import to.bitkit.models.ReleasedWalletBackup
 import to.bitkit.models.WalletBackupV1
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -431,12 +430,4 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
     private fun fixture(name: String) = json.decodeFromString<WalletBackupV1>(text(name))
 
     private fun text(name: String) = requireNotNull(javaClass.getResourceAsStream("/$name.json")).reader().readText()
-
-    @Serializable
-    private data class ReleasedWalletBackup(
-        val version: Int = 1,
-        val createdAt: Long,
-        val transfers: List<TransferEntity>,
-        val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
-    )
 }

@@ -71,7 +71,7 @@ class HomeViewModelTest : BaseUnitTest() {
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(settingsStore.data).thenReturn(MutableStateFlow(SettingsData()))
         whenever(transferRepo.activeTransfers).thenReturn(MutableStateFlow(emptyList()))
-        whenever(transferRepo.forceCloseRemainingDuration).thenReturn(MutableStateFlow(null))
+        whenever(transferRepo.sparkExitRemainingDuration).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.isAuthenticated).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.displayName).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))

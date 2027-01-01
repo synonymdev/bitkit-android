@@ -42,9 +42,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
-import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.BalanceState
 import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.BalanceHeaderView
@@ -67,7 +65,6 @@ import to.bitkit.ui.utils.withAccent
 
 @Composable
 fun SpendingWalletScreen(
-    channels: ImmutableList<ChannelDetails>,
     lightningActivities: ImmutableList<Activity>,
     onAllActivityButtonClick: () -> Unit,
     onActivityItemClick: (Activity) -> Unit,
@@ -83,11 +80,7 @@ fun SpendingWalletScreen(
         val hasActivity = lightningActivities.isNotEmpty()
         mutableStateOf(hasLnFunds && !hasActivity)
     }
-    val canTransfer by remember(balances.totalLightningSats, channels.size, hasSparkBalance) {
-        val hasLnBalance = balances.totalLightningSats > 0uL
-        val hasChannels = channels.isNotEmpty()
-        mutableStateOf(hasLnBalance && (hasChannels || hasSparkBalance))
-    }
+    val canTransfer = balances.totalLightningSats > 0uL && hasSparkBalance
     val canTransferFromSavings by remember(showEmptyState, balances.totalOnchainSats) {
         mutableStateOf(showEmptyState && balances.totalOnchainSats > 0uL)
     }
@@ -261,7 +254,7 @@ private fun Preview() {
     AppThemeSurface {
         Box {
             SpendingWalletScreen(
-                channels = persistentListOf(createChannelDetails()),
+                hasSparkBalance = true,
                 lightningActivities = previewLightningActivityItems(),
                 onAllActivityButtonClick = {},
                 onActivityItemClick = {},
@@ -282,7 +275,7 @@ private fun PreviewTransfer() {
     AppThemeSurface {
         Box {
             SpendingWalletScreen(
-                channels = persistentListOf(createChannelDetails()),
+                hasSparkBalance = true,
                 lightningActivities = previewLightningActivityItems(),
                 onAllActivityButtonClick = {},
                 onActivityItemClick = {},
@@ -306,7 +299,7 @@ private fun PreviewNoActivity() {
     AppThemeSurface {
         Box {
             SpendingWalletScreen(
-                channels = persistentListOf(createChannelDetails()),
+                hasSparkBalance = true,
                 lightningActivities = persistentListOf(),
                 onAllActivityButtonClick = {},
                 onActivityItemClick = {},
@@ -327,7 +320,7 @@ private fun PreviewEmpty() {
     AppThemeSurface {
         Box {
             SpendingWalletScreen(
-                channels = persistentListOf(),
+                hasSparkBalance = true,
                 lightningActivities = persistentListOf(),
                 onAllActivityButtonClick = {},
                 onActivityItemClick = {},
@@ -347,7 +340,7 @@ private fun PreviewEmptyWithSavings() {
     AppThemeSurface {
         Box {
             SpendingWalletScreen(
-                channels = persistentListOf(),
+                hasSparkBalance = true,
                 lightningActivities = persistentListOf(),
                 onAllActivityButtonClick = {},
                 onActivityItemClick = {},

@@ -227,7 +227,8 @@ class SparkService @Inject constructor(
     /**
      * Connects the Spark wallet. While [isExiting], leaf optimization stays off: it swaps leaves with the operators,
      * which would hand the leaves an emergency exit is spending to someone else, whose refunds then confirm first.
-     * Returns true, or false when it was already connected.
+     * Returns true, or false when it was already connected. Fails with [SparkError.ConnectFailed] only once Spark was
+     * asked, and with another error when this phone refuses to connect.
      */
     suspend fun connect(walletIndex: Int, isExiting: Boolean = false): Boolean = mutex.withLock {
         if (sdk != null) return@withLock false
@@ -248,7 +249,7 @@ class SparkService @Inject constructor(
             chainServiceUrl?.let {
                 builder.withRestChainService(it, apiType, null)
             }
-            builder.build()
+            runSuspendCatching { builder.build() }.getOrElse { throw SparkError.ConnectFailed(it) }
         }
         listenerId = connected.addEventListener(
             object : EventListener {
@@ -470,6 +471,7 @@ class BreezSparkExitRecovering(private val sdk: BreezSdk) : SparkExitRecovering 
 sealed class SparkError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     class Unsupported : SparkError("Spark is not available on this network or build")
     class NotConnected : SparkError("Spark wallet is not connected")
+    class ConnectFailed(cause: Throwable) : SparkError("Failed to connect the Spark wallet", cause)
     class WipeInProgress : SparkError("Spark wallet cannot connect while the wallet is wiped")
     class WipeFailed(path: String) : SparkError("Failed to delete Spark storage at '$path'")
 

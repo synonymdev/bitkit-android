@@ -1720,32 +1720,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `savings are read while the node is stopped, and the node's numbers only while it runs`() = test {
-        val node = mock<BalanceDetails>()
-        whenever(lightningService.balances).thenReturn(node)
+    fun `savings are read while the node is stopped`() = test {
         whenever(backend.balance()).thenReturn(OnchainBalance(5_000uL, 4_000uL))
         assertEquals(OnchainBalance(5_000uL, 4_000uL), sut.getSavingsReading())
-        assertNull(sut.getNodeBalances())
-
-        startNode()
-        assertEquals(node, sut.getNodeBalances())
 
         whenever(backend.balance()).doSuspendableAnswer { throw OnchainWalletNotOpen() }
         assertNull(sut.getSavingsReading())
-    }
-
-    @Test
-    fun `the sweeps the node told of are named by txid from memory`() = test {
-        startNode()
-        val sweep = PendingSweepBalance.BroadcastAwaitingConfirmation("channel", 7u, "ABCD", 9_000uL)
-        val balances = mock<BalanceDetails> { on { pendingBalancesFromChannelClosures } doReturn listOf(sweep) }
-        whenever(lightningService.balances).thenReturn(balances)
-
-        assertEquals(emptyMap(), sut.knownSweepChannels())
-        sut.getNodeBalances()
-        whenever(lightningService.balances).thenReturn(null)
-        assertEquals(mapOf("abcd" to "channel"), sut.knownSweepChannels())
-        verify(lightningService, times(1)).balances
     }
 
     @Test
