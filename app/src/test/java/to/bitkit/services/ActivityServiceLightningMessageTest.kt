@@ -271,6 +271,24 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         assertEquals(paid.copy(contact = "payee"), (row as Activity.Lightning).v1)
     }
 
+    @Test
+    fun `only a pending send's row ends as failed and keeps its details`() = coreTest {
+        val pending = sent(status = PaymentState.PENDING, message = COMMENT)
+        row = Activity.Lightning(pending)
+        assertEquals(PaymentState.FAILED, sut().failPendingLightningSend(HASH))
+        assertEquals(pending.copy(status = PaymentState.FAILED), (row as Activity.Lightning).v1)
+
+        val paid = pending.copy(status = PaymentState.SUCCEEDED)
+        row = Activity.Lightning(paid)
+        assertEquals(PaymentState.SUCCEEDED, sut().failPendingLightningSend(HASH))
+        assertEquals(paid, (row as Activity.Lightning).v1)
+
+        val received = pending.copy(txType = PaymentType.RECEIVED)
+        row = Activity.Lightning(received)
+        assertNull(sut().failPendingLightningSend(HASH))
+        assertEquals(received, (row as Activity.Lightning).v1)
+    }
+
     private fun coreTest(block: suspend () -> Unit) = test {
         ServiceQueue.CORE.background {
             mockStatic(Class.forName(BITKIT_CORE_FFI_CLASS)).use { native ->
