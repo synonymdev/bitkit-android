@@ -123,6 +123,7 @@ import java.io.File
 import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -4743,6 +4744,329 @@ class SparkRepoTest : BaseUnitTest() {
 
         blockExport = false
         assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `receiving funds during a zero-leaf exit import refreshes Spending once the import finishes`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+        clearInvocations(sparkService)
+
+        val importEntered = CompletableDeferred<Unit>()
+        val releaseImport = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("duplicate") }.doSuspendableAnswer {
+            importEntered.complete(Unit)
+            releaseImport.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "duplicate"))
+        }
+        importEntered.await()
+
+        sdkBalance = 1_644uL
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment().copy(amount = BigInteger.valueOf(100))))
+        runCurrent()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        releaseImport.complete(Unit)
+        merge.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+        verify(sparkService, never()).syncWallet()
+    }
+
+    @Test
+    fun `a suppressed read finishing after a zero-leaf import refreshes once without updating a wiped wallet`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+
+        // Case 1: readState overlaps a 0-leaf import and finishes only after that final import already returned.
+        val importEntered = CompletableDeferred<Unit>()
+        val releaseImport = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("duplicate") }.doSuspendableAnswer {
+            importEntered.complete(Unit)
+            releaseImport.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+        val readPaused = CompletableDeferred<Unit>()
+        val releaseRead = CompletableDeferred<Unit>()
+        var pauseNextRead = true
+        whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
+            if (pauseNextRead) {
+                pauseNextRead = false
+                readPaused.complete(Unit)
+                releaseRead.await()
+            }
+            emptyList()
+        }
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "duplicate"))
+        }
+        importEntered.await()
+
+        sdkBalance = 1_644uL
+        val refresh = async { sut.refreshState() }
+        readPaused.await()
+
+        releaseImport.complete(Unit)
+        merge.await().getOrThrow()
+
+        releaseRead.complete(Unit)
+        refresh.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+        verify(sparkService, never()).syncWallet()
+
+        // Case 2: a wiped wallet's suppressed read never refreshes after wipe, while a present wallet whose start
+        // overlapped an old 0-leaf import still recovers isBalanceCurrent once that import finishes cleanly.
+        val oldImportEntered = CompletableDeferred<Unit>()
+        val releaseOldImport = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("old-wallet") }.doSuspendableAnswer {
+            oldImportEntered.complete(Unit)
+            releaseOldImport.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+        val oldMerge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "old-wallet"))
+        }
+        oldImportEntered.await()
+        sdkBalance = 1_744uL
+        sut.refreshState().getOrThrow()
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        clearInvocations(sparkService)
+        releaseOldImport.complete(Unit)
+        oldMerge.await().getOrThrow()
+        advanceUntilIdle()
+        // Wiped wallet's old suppressed read never refreshes.
+        verify(sparkService, never()).getInfo()
+
+        // Case 3: if a new wallet's own start overlaps a lingering old 0-leaf import, the new wallet recovers once
+        // the old import completes cleanly.
+        val old2Entered = CompletableDeferred<Unit>()
+        val releaseOld2 = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("old-wallet-2") }.doSuspendableAnswer {
+            old2Entered.complete(Unit)
+            releaseOld2.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+        sut.start(0).getOrThrow()
+        val oldMerge2 = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 3, network = "regtest", exitState = "old-wallet-2"))
+        }
+        old2Entered.await()
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        sdkBalance = 500uL
+        sut.start(0).getOrThrow()
+        assertEquals(500uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        releaseOld2.complete(Unit)
+        oldMerge2.await().getOrThrow()
+        advanceUntilIdle()
+        assertEquals(500uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+    }
+
+    @Test
+    fun `reconciliation defers when a spend runs during the persisted optimization check before sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL, amountSats = 200))
+        whenever { sparkService.send(any(), anyOrNull()) }
+            .thenReturn(sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200)))
+
+        val backing = InMemoryDataStore(AppCacheData())
+        val optReads = AtomicInteger(0)
+        var triggerSpend = false
+        lateinit var sut: SparkRepo
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by backing {
+                override val data = flow {
+                    if (triggerSpend && optReads.incrementAndGet() == 2) {
+                        triggerSpend = false
+                        // A spend starts and finishes while the second persisted-optimization check is suspended.
+                        sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL).getOrThrow()
+                    }
+                    emit(backing.data.first())
+                }
+            },
+            clock,
+        )
+        sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        clearInvocations(sparkService)
+
+        triggerSpend = true
+        val result = sut.mergeRemoteExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"),
+        )
+
+        assertIs<SparkExitBackupDeferred>(result.exceptionOrNull())
+        verify(sparkService, never()).syncWallet()
+    }
+
+    @Test
+    fun `thrown cancelled or partial-write failed import never triggers automatic refresh`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+
+        // Case 1: import changes SDK balance (simulated partial write) and throws while read finishes during import.
+        val import1Entered = CompletableDeferred<Unit>()
+        val releaseImport1 = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("partial-throw") }.doSuspendableAnswer {
+            sdkBalance = 3_407uL
+            import1Entered.complete(Unit)
+            releaseImport1.await()
+            throw SdkException.Generic("chain write failed")
+        }
+        val merge1 = async {
+            sut.mergeRemoteExitBackup(
+                SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "partial-throw"),
+            )
+        }
+        import1Entered.await()
+        sut.refreshState().getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+        clearInvocations(sparkService)
+
+        releaseImport1.complete(Unit)
+        assertTrue(merge1.await().isFailure)
+        advanceUntilIdle()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+        verify(sparkService, never()).getInfo()
+
+        // Case 2: import is cancelled after partial balance change and a capped read finishes just after cancellation.
+        sdkBalance = 1_544uL
+        val import2Entered = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("partial-cancel") }.doSuspendableAnswer {
+            sdkBalance = 3_407uL
+            import2Entered.complete(Unit)
+            awaitCancellation()
+        }
+        val readPaused = CompletableDeferred<Unit>()
+        val releaseRead = CompletableDeferred<Unit>()
+        var pauseNextRead = true
+        whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
+            if (pauseNextRead) {
+                pauseNextRead = false
+                readPaused.complete(Unit)
+                releaseRead.await()
+            }
+            emptyList()
+        }
+        val merge2 = launch {
+            sut.mergeRemoteExitBackup(
+                SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "partial-cancel"),
+            )
+        }
+        import2Entered.await()
+        val lateRefresh = async { sut.refreshState() }
+        readPaused.await()
+
+        merge2.cancel()
+        merge2.join()
+        clearInvocations(sparkService)
+
+        releaseRead.complete(Unit)
+        lateRefresh.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+        // Only the already in-flight read's trailing infoAfter call ran; no automatic follow-up refresh started.
+        verify(sparkService, times(1)).getInfo()
+        verify(sparkService, never()).syncWallet()
+
+        // Case 3: clean 0-leaf import A queues catch-up refresh, then import B partially writes and fails before
+        // the delayed catch-up acquires refreshMutex -> catch-up must drop without publishing B's balance.
+        sdkBalance = 1_544uL
+        val importAEntered = CompletableDeferred<Unit>()
+        val releaseImportA = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("clean-zero-a") }.doSuspendableAnswer {
+            importAEntered.complete(Unit)
+            releaseImportA.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+        whenever { sparkService.importExitState("failed-partial-b") }.doSuspendableAnswer {
+            sdkBalance = 3_407uL
+            throw SdkException.Generic("second import failed")
+        }
+        val blockerEntered = CompletableDeferred<Unit>()
+        val releaseBlocker = CompletableDeferred<Unit>()
+        var blockNextRead = false
+        whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
+            if (blockNextRead) {
+                blockNextRead = false
+                blockerEntered.complete(Unit)
+                releaseBlocker.await()
+            }
+            emptyList()
+        }
+
+        val mergeA = async {
+            sut.mergeRemoteExitBackup(
+                SparkExitBackupV1(createdAt = 3, network = "regtest", exitState = "clean-zero-a"),
+            )
+        }
+        importAEntered.await()
+        // First suppressed read arms suppressedImportRead; blocker read then holds refreshMutex while A completes.
+        sut.refreshState().getOrThrow()
+        blockNextRead = true
+        val mutexBlocker = async { sut.refreshState() }
+        blockerEntered.await()
+
+        releaseImportA.complete(Unit)
+        mergeA.await().getOrThrow()
+        // Run queued coroutines so A's catch-up enters refreshStateIfCleanImport and waits on refreshMutex.
+        runCurrent()
+
+        // Import B now mutates SDK balance and fails before A's catch-up acquires refreshMutex.
+        assertTrue(
+            sut.mergeRemoteExitBackup(
+                SparkExitBackupV1(createdAt = 4, network = "regtest", exitState = "failed-partial-b"),
+            ).isFailure,
+        )
+        clearInvocations(sparkService)
+
+        releaseBlocker.complete(Unit)
+        mutexBlocker.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+        // Only mutexBlocker's trailing infoAfter ran; A's delayed catch-up dropped under refreshMutex.
+        verify(sparkService, times(1)).getInfo()
+        verify(sparkService, never()).syncWallet()
     }
 
     @Test
