@@ -22,6 +22,10 @@ data class WalletBackupV1(
     val version: Int = 1,
     val createdAt: Long,
     val transfers: List<TransferEntity>,
+    /**
+     * Per address type the higher of the receive index reserved for contacts and the highest one that received coins.
+     * Shared with bitkit-ios.
+     */
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
     val publicPaykitLegacyAddresses: List<String>? = null,
     val paykitSdkBackupState: String? = null,
