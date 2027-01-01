@@ -218,6 +218,9 @@ private class PubkyProfileNotFoundError : AppError("Profile not found")
 private sealed interface DeletionMark {
     val signIn: PubkySignIn?
 
+    /** A delete can take effect even when the homeserver's reply never arrives. */
+    data class Deleting(override val signIn: PubkySignIn) : DeletionMark
+
     /** The profile of [signIn] is gone: its public endpoints stop. */
     data class Deleted(override val signIn: PubkySignIn) : DeletionMark
 
@@ -2357,10 +2360,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteProfileOnce(signIn: PubkySignIn?, endsSubscriptions: Boolean): Result<ProfileDeletion> {
         var isSettled = false
-        // A retry after the profile went keeps it gone.
-        val isMarkedDeleted = signIn != null &&
-            runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrNull() == signIn.publicKey
-        val progress = DeletionProgress(isMarkedDeleted)
+        val progress = DeletionProgress()
         try {
             return deleteProfileSteps(signIn, endsSubscriptions, progress).also { isSettled = true }
         } finally {
@@ -2396,7 +2396,10 @@ class PubkyRepo @Inject constructor(
     private class SignOutFailure(val error: Throwable) : AppError(error.message, error)
 
     // How far a profile deletion got. One refused before it withdrew the public endpoints has none to publish again.
-    private class DeletionProgress(@Volatile var isProfileDeleted: Boolean) {
+    private class DeletionProgress {
+        @Volatile
+        var mayBeDeleted = false
+
         @Volatile
         var hasWithdrawn = false
 
@@ -2404,7 +2407,7 @@ class PubkyRepo @Inject constructor(
         @Volatile
         var hasNotedRemoval = false
 
-        val isOnlyWithdrawn: Boolean get() = hasWithdrawn && !isProfileDeleted
+        val isOnlyWithdrawn: Boolean get() = hasWithdrawn && !mayBeDeleted
     }
 
     private suspend fun deleteProfileAndSignOut(
@@ -2444,10 +2447,13 @@ class PubkyRepo @Inject constructor(
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRings) {
+                        // Record the withdrawal before the request. Only its success changes the sharing preference.
+                        withContext(NonCancellable) {
+                            if (!markDeletion(DeletionMark.Deleting(signIn))) throw PubkyContactError.SignInChanged
+                            progress.mayBeDeleted = true
+                        }
+                        currentCoroutineContext().ensureActive()
                         whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
-                        // The profile is gone: no later failure, retry, nor a sign-out that keeps the user signed in,
-                        // publishes its endpoints again. A deletion that outlived its sign-in leaves the next one be.
-                        progress.isProfileDeleted = true
                         val isRecorded = withContext(NonCancellable) { markDeletion(DeletionMark.Deleted(signIn)) }
                         if (!isRecorded) throw PubkyContactError.SignInChanged
                     }
@@ -2465,7 +2471,7 @@ class PubkyRepo @Inject constructor(
             signOutWithWithdrawal(signIn, whileSignedOut = false, isProfileDeleted = true)
                 .getOrElse { throw SignOutFailure(it) }
         }
-        return if (progress.isProfileDeleted && hadWallet && !withdrawn) {
+        return if (progress.mayBeDeleted && hadWallet && !withdrawn) {
             ProfileDeletion.ADDRESSES_UNCONFIRMED
         } else {
             ProfileDeletion.COMPLETE
@@ -2515,11 +2521,8 @@ class PubkyRepo @Inject constructor(
         val signIn = mark.signIn
         if (signIn != null && (!isStillOn(signIn) || teardowns.get() > 0)) return@withLock false
         when (mark) {
-            is DeletionMark.Deleted -> {
-                runSuspendCatching { settingsStore.setDeletedPubkyProfile(mark.signIn.publicKey) }
-                    .onFailure { Logger.warn("Failed to record the profile deletion", it, context = TAG) }
-                stopSharingPublicEndpoints()
-            }
+            is DeletionMark.Deleting -> settingsStore.setDeletedPubkyProfile(mark.signIn.publicKey)
+            is DeletionMark.Deleted -> stopSharingPublicEndpoints()
 
             is DeletionMark.Live -> {
                 val startedAt = mark.deletionAtStart
@@ -2538,6 +2541,10 @@ class PubkyRepo @Inject constructor(
             }
 
             is DeletionMark.Kept -> {
+                // A retry may have stopped before reaching the request that an earlier deletion sent.
+                val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
+                    .getOrElse { return@withLock false }
+                if (deleted == mark.signIn.publicKey) return@withLock false
                 if (mark.hasNotedRemoval) noteLegacyWithdrawal(mark.signIn.publicKey, isOwed = false)
                 paykitWalletService.resumePublicEndpoints()
             }
@@ -2965,10 +2972,12 @@ class PubkyRepo @Inject constructor(
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
         val hadPubkyAppProfile = publicKey in stored.pubkyAppProfileOwners
-        val migrating = fetched == null && !hadPubkyAppProfile
+        // A surviving copy keeps deletion reachable after a restart. It cannot prove the public profile still exists.
+        val deleting = fetched == null && settingsStore.deletedPubkyProfile.first() == publicKey
+        val migrating = fetched == null && !hadPubkyAppProfile && !deleting
         var snapshot = fetched ?: paykitData?.takeIf { migrating }?.let { migrateToPubkyApp(signIn, it, generation) }
         // While the move cannot finish, the Bitkit profile is shown and the next save creates the pubky.app profile.
-        snapshot ?: return paykitData?.takeIf { migrating }?.let {
+        snapshot ?: return paykitData?.takeIf { migrating || deleting }?.let {
             LoadedProfile(it.toPubkyProfile(publicKey), revision = null, tagsUnread = false)
         }
         val pendingAvatar = paykitData?.image?.takeIf { it.isPaykitStorage() }
