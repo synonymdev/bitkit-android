@@ -44,6 +44,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.allDuePayments
 import to.bitkit.services.paykit.destinationsOf
+import to.bitkit.services.paykit.logListRead
 import to.bitkit.services.paykit.toOffer
 import to.bitkit.services.paykit.toOfferList
 import to.bitkit.services.paykit.toProposals
@@ -203,7 +204,7 @@ class PaymentRequestPresenter internal constructor(
     private suspend fun recurring(): Result<PaykitRecurringRead?> =
         runSuspendCatching { withoutPaidWith { requests.recurringForLists() } }.recoverCatching {
             if (it is PaykitWalletClosedError) throw it
-            Logger.warn("Failed to load subscriptions", it, context = TAG)
+            it.logListRead(TAG) { Logger.warn("Failed to load subscriptions", it, context = TAG) }
             null
         }
 
@@ -292,7 +293,9 @@ class PaymentRequestPresenter internal constructor(
         present: (PaykitNextToOpen) -> Unit,
     ): Boolean {
         val (incoming, unpaid, listed) = runSuspendCatching { readIncoming(recurring?.requests.orEmpty()) }.getOrElse {
-            if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
+            if (it !is PaykitWalletClosedError) {
+                it.logListRead(TAG) { Logger.warn("Failed to load payment requests", it, context = TAG) }
+            }
             return false
         }
         // While another phone goes on with the wallet none waits for an answer here.

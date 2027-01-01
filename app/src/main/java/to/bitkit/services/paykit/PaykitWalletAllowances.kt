@@ -336,11 +336,13 @@ class PaykitWalletAllowances internal constructor(
     private fun AllowanceView.isPaidByOtherApp(appId: ByteArray?): Boolean =
         role == AllowanceRole.ALLOWER && !isExecutor(appId)
 
+    private fun logReadFailure(error: Throwable) = error.logListRead(TAG) {
+        Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(error)}'", context = TAG)
+    }
+
     /** Reads the Allowances again for the screens. */
     suspend fun refresh(): Result<Unit> = runSuspendCatching { allowances() }.map {}.onFailure {
-        if (it !is PaykitWalletClosedError) {
-            Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
+        if (it !is PaykitWalletClosedError) logReadFailure(it)
         // A read that fails leaves what the wallet gave.
         val isExpected = it !is PaykitWalletClosedError || isWalletExpected()
         // They are still to come only while the wallet opens or reads its records; any other failure ends the loading.
@@ -899,7 +901,7 @@ class PaykitWalletAllowances internal constructor(
     ) {
         var views = emptyList<AllowanceView>()
         val allowances = runSuspendCatching { read(wallet, gone, isShared = true) { views = it } }.getOrElse {
-            Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
+            logReadFailure(it)
             return
         }
         val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet() - endAgain(views, wallet)

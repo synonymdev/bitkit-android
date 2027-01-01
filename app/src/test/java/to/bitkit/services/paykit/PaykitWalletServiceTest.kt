@@ -7969,9 +7969,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.onSynced()).thenAnswer { leftAtSync += left.size }
 
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        runCurrent()
+        verifyBlocking(automaticPayments, never()) { onReceived(any(), any()) }
         advanceTimeBy(5.seconds)
 
         assertEquals(listOf(0), leftAtSync)
+        verifyBlocking(automaticPayments) { onReceived(eq(true), any()) }
     }
 
     @Test
