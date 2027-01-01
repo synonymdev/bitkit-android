@@ -29,10 +29,6 @@
         android:name="android.hardware.nfc.hce"
         android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE"
-        tools:ignore="ForegroundServicePermission,ForegroundServicesPolicy" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- USB Host support for hardware wallets (Trezor, Blockstream Jade) -->
     <uses-feature
@@ -76,12 +72,6 @@
         android:roundIcon="${app_icon_round}"
         android:supportsRtl="true"
         android:theme="@style/Theme.App">
-        <service
-            android:name=".androidServices.LightningNodeService"
-            android:foregroundServiceType="dataSync"
-            android:enabled="true"
-            android:exported="false" />
-
         <service
             android:name=".androidServices.NdefTagService"
             android:exported="true"

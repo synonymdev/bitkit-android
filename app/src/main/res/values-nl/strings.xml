@@ -304,7 +304,6 @@
     <string name="notification__received__body_amount">%s ontvangen</string>
     <string name="notification__received__title">Betaling ontvangen</string>
     <string name="notification__service__body">Bitkit draait op de achtergrond zodat je betalingen en verzoeken kunt ontvangen</string>
-    <string name="notification__service__stop">App stoppen</string>
     <string name="onboarding__advanced">Geavanceerd</string>
     <string name="onboarding__advanced_setup">Geavanceerde configuratie</string>
     <string name="onboarding__connection_saved">Opgeslagen. Probeer opnieuw om het herstel voort te zetten.</string>
@@ -1639,8 +1638,6 @@
     <string name="settings__addr_type__title">Adrestype</string>
     <string name="settings__adv__addr_type_currently_selected">Momenteel geselecteerd</string>
     <string name="settings__bg__intro_button">Inschakelen</string>
-    <string name="settings__bg__keep_active_desc">Bitkit actief houden zorgt voor betrouwbaardere betalingen. Android kan een permanente melding tonen zolang dit is ingeschakeld.</string>
-    <string name="settings__bg__keep_active_title">Bitkit actief houden op de achtergrond</string>
     <string name="settings__es__server_error_certificate">Het certificaat van deze server wordt niet vertrouwd. Gebruik een server met een vertrouwd certificaat, of maak verbinding met de TCP-poort.</string>
     <string name="settings__es__server_error_network">Deze server zit op een ander Bitcoin-netwerk. Kies een server voor het netwerk dat Bitkit gebruikt.</string>
     <string name="settings__es__server_error_protocol">Beveiligde verbinding mislukt. Controleer of het protocol (TCP of TLS) overeenkomt met de serverpoort.</string>

@@ -301,7 +301,6 @@
     <string name="notification__received__body_amount">Recebido %s</string>
     <string name="notification__received__title">Pagamento Recebido</string>
     <string name="notification__service__body">A Bitkit está a ser executada em segundo plano para poder receber pagamentos e pedidos</string>
-    <string name="notification__service__stop">Parar App</string>
     <string name="onboarding__connection_saved">Guardado. Tente novamente para continuar o restauro.</string>
     <string name="onboarding__connection_settings">Definições de ligação</string>
     <string name="onboarding__error_wallet_exists">Este telemóvel já tem uma carteira. Nada foi alterado.</string>
@@ -1627,8 +1626,6 @@
     <string name="settings__addr_type__title">Tipo de endereço</string>
     <string name="settings__adv__addr_type_currently_selected">Selecionado</string>
     <string name="settings__bg__intro_button">Ativar</string>
-    <string name="settings__bg__keep_active_desc">Manter a Bitkit ativa torna os pagamentos mais fiáveis. O Android pode mostrar uma notificação persistente enquanto esta opção estiver ativada.</string>
-    <string name="settings__bg__keep_active_title">Manter a Bitkit ativa em segundo plano</string>
     <string name="settings__es__server_error_certificate">O certificado deste servidor não é fidedigno. Use um servidor com um certificado fidedigno ou ligue à respetiva porta TCP.</string>
     <string name="settings__es__server_error_network">Este servidor está numa rede Bitcoin diferente. Escolha um servidor para a rede que a Bitkit está a usar.</string>
     <string name="settings__es__server_error_protocol">Falha na ligação segura. Verifique se o protocolo (TCP ou TLS) corresponde à porta do servidor.</string>

@@ -307,7 +307,6 @@
     <string name="notification__received__body_amount">%s empfangen</string>
     <string name="notification__received__title">Zahlung empfangen</string>
     <string name="notification__service__body">Bitkit läuft im Hintergrund, damit du Zahlungen und Anfragen empfangen kannst</string>
-    <string name="notification__service__stop">App stoppen</string>
     <string name="onboarding__connection_saved">Gespeichert. Versuche es erneut, um die Wiederherstellung fortzusetzen.</string>
     <string name="onboarding__connection_settings">Verbindungseinstellungen</string>
     <string name="onboarding__error_wallet_exists">Auf diesem Telefon ist bereits eine Wallet eingerichtet. Es wurde nichts geändert.</string>
@@ -1640,8 +1639,6 @@
     <string name="settings__addr_type__title">Adresstyp</string>
     <string name="settings__adv__addr_type_currently_selected">Derzeit ausgewählt</string>
     <string name="settings__bg__intro_button">Aktivieren</string>
-    <string name="settings__bg__keep_active_desc">Wenn Bitkit aktiv bleibt, sind Zahlungen zuverlässiger. Android zeigt möglicherweise eine dauerhafte Benachrichtigung an, solange dies aktiviert ist.</string>
-    <string name="settings__bg__keep_active_title">Bitkit im Hintergrund aktiv halten</string>
     <string name="settings__es__server_error_certificate">Das Zertifikat dieses Servers ist nicht vertrauenswürdig. Verwende einen Server mit vertrauenswürdigem Zertifikat oder verbinde dich mit seinem TCP-Port.</string>
     <string name="settings__es__server_error_network">Dieser Server befindet sich in einem anderen Bitcoin-Netzwerk. Wähle einen Server für das Netzwerk, das Bitkit verwendet.</string>
     <string name="settings__es__server_error_protocol">Sichere Verbindung fehlgeschlagen. Überprüfe, ob das Protokoll (TCP oder TLS) zum Server-Port passt.</string>

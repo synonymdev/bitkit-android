@@ -300,7 +300,6 @@
     <string name="notification__received__body_amount">Ελήφθησαν %s</string>
     <string name="notification__received__title">Ελήφθη πληρωμή</string>
     <string name="notification__service__body">Το Bitkit εκτελείται στο παρασκήνιο για να μπορείς να λαμβάνεις πληρωμές και αιτήματα</string>
-    <string name="notification__service__stop">Διακοπή εφαρμογής</string>
     <string name="onboarding__advanced">Για προχωρημένους</string>
     <string name="onboarding__advanced_setup">Ρύθμιση για προχωρημένους</string>
     <string name="onboarding__connection_saved">Αποθηκεύτηκε. Δοκιμάστε ξανά για να συνεχίσετε την επαναφορά.</string>
@@ -1633,8 +1632,6 @@
     <string name="settings__addr_type__title">Τύπος διεύθυνσης</string>
     <string name="settings__adv__addr_type_currently_selected">Τρέχουσα επιλογή</string>
     <string name="settings__bg__intro_button">Ενεργοποίηση</string>
-    <string name="settings__bg__keep_active_desc">Η διατήρηση του Bitkit ενεργού κάνει τις πληρωμές πιο αξιόπιστες. Το Android μπορεί να εμφανίζει μόνιμη ειδοποίηση όσο είναι ενεργό.</string>
-    <string name="settings__bg__keep_active_title">Διατήρηση του Bitkit ενεργού στο παρασκήνιο</string>
     <string name="settings__es__server_error_certificate">Το πιστοποιητικό αυτού του διακομιστή δεν είναι αξιόπιστο. Χρησιμοποίησε διακομιστή με αξιόπιστο πιστοποιητικό ή σύνδεσου στη θύρα TCP του.</string>
     <string name="settings__es__server_error_network">Αυτός ο διακομιστής είναι σε διαφορετικό δίκτυο Bitcoin. Επίλεξε διακομιστή για το δίκτυο που χρησιμοποιεί το Bitkit.</string>
     <string name="settings__es__server_error_protocol">Η ασφαλής σύνδεση απέτυχε. Έλεγξε ότι το πρωτόκολλο (TCP ή TLS) αντιστοιχεί στη θύρα του διακομιστή.</string>

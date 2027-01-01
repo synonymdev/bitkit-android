@@ -304,7 +304,6 @@
     <string name="notification__received__body_amount">Rebut %s</string>
     <string name="notification__received__title">Pagament rebut</string>
     <string name="notification__service__body">Bitkit s\'executa en segon pla perquè puguis rebre pagaments i sol·licituds</string>
-    <string name="notification__service__stop">Aturar aplicació</string>
     <string name="onboarding__advanced">Avançat</string>
     <string name="onboarding__advanced_setup">Configuració avançada</string>
     <string name="onboarding__connection_saved">Desat. Torna-ho a provar per continuar restaurant.</string>
@@ -1641,8 +1640,6 @@
     <string name="settings__addr_type__title">Tipus d\'adreça</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionat actualment</string>
     <string name="settings__bg__intro_button">Activar</string>
-    <string name="settings__bg__keep_active_desc">Mantenir Bitkit actiu fa que els pagaments siguin més fiables. Android pot mostrar una notificació persistent mentre això estigui activat.</string>
-    <string name="settings__bg__keep_active_title">Mantenir Bitkit actiu en segon pla</string>
     <string name="settings__es__server_error_certificate">El certificat d\'aquest servidor no és de confiança. Utilitza un servidor amb un certificat de confiança o connecta\'t al seu port TCP.</string>
     <string name="settings__es__server_error_network">Aquest servidor és d\'una xarxa Bitcoin diferent. Tria un servidor per a la xarxa que utilitza Bitkit.</string>
     <string name="settings__es__server_error_protocol">Ha fallat la connexió segura. Comprova que el protocol (TCP o TLS) coincideix amb el port del servidor.</string>

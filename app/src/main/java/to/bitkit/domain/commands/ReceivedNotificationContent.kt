@@ -16,7 +16,7 @@ import javax.inject.Singleton
 
 /**
  * Builds the user-facing "Payment Received" notification content, applying the same currency
- * formatting rules everywhere a received payment is surfaced (foreground service and in-app handler).
+ * formatting rules everywhere a received payment is surfaced.
  */
 @Singleton
 class ReceivedNotificationContent @Inject constructor(

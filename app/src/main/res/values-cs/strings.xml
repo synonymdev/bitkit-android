@@ -307,7 +307,6 @@
     <string name="notification__received__body_amount">Přijato %s</string>
     <string name="notification__received__title">Platba přijata</string>
     <string name="notification__service__body">Bitkit běží na pozadí, abyste mohli přijímat platby a žádosti</string>
-    <string name="notification__service__stop">Zastavit aplikaci</string>
     <string name="onboarding__advanced">Pokročilé</string>
     <string name="onboarding__advanced_setup">Pokročilé nastavení</string>
     <string name="onboarding__connection_saved">Uloženo. Zkuste to znovu a pokračujte v obnově.</string>
@@ -1644,8 +1643,6 @@
     <string name="settings__addr_type__title">Typ adresy</string>
     <string name="settings__adv__addr_type_currently_selected">Aktuálně vybráno</string>
     <string name="settings__bg__intro_button">Povolit</string>
-    <string name="settings__bg__keep_active_desc">Udržování Bitkitu aktivního vede ke spolehlivějším platbám. Android může při zapnutí této funkce zobrazovat trvalé oznámení.</string>
-    <string name="settings__bg__keep_active_title">Udržovat Bitkit aktivní na pozadí</string>
     <string name="settings__es__server_error_certificate">Certifikát tohoto serveru není důvěryhodný. Použijte server s důvěryhodným certifikátem, nebo se připojte k jeho TCP portu.</string>
     <string name="settings__es__server_error_network">Tento server je v jiné síti Bitcoin. Vyberte server pro síť, kterou Bitkit používá.</string>
     <string name="settings__es__server_error_protocol">Zabezpečené připojení se nezdařilo. Zkontrolujte, zda protokol (TCP nebo TLS) odpovídá portu serveru.</string>

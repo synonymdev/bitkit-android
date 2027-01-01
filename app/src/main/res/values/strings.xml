@@ -491,7 +491,6 @@
     <string name="notification__received__body_amount">Received %s</string>
     <string name="notification__received__title">Payment Received</string>
     <string name="notification__service__body">Bitkit is running in the background so you can receive payments and requests</string>
-    <string name="notification__service__stop">Stop App</string>
     <string name="onboarding__advanced">Advanced</string>
     <string name="onboarding__advanced_setup">Advanced Setup</string>
     <string name="onboarding__connection_saved">Saved. Retry to continue restoring.</string>
@@ -994,8 +993,6 @@
     <string name="settings__bg__intro_button">Enable</string>
     <string name="settings__bg__intro_desc">Turn on notifications to get reminders for your subscriptions and payment requests.</string>
     <string name="settings__bg__intro_title">Stay\n&lt;accent&gt;notified&lt;/accent&gt;</string>
-    <string name="settings__bg__keep_active_desc">Keeping Bitkit active results in more reliable payments. Android may show a persistent notification while this is enabled.</string>
-    <string name="settings__bg__keep_active_title">Keep Bitkit active in background</string>
     <string name="settings__bg__notifications_header">Notifications</string>
     <string name="settings__bg__off">Off</string>
     <string name="settings__bg__on">On</string>

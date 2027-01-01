@@ -316,7 +316,6 @@
     <string name="notification__received__body_amount">Получено %s</string>
     <string name="notification__received__title">Платёж получен</string>
     <string name="notification__service__body">Bitkit работает в фоновом режиме, чтобы вы могли получать платежи и запросы</string>
-    <string name="notification__service__stop">Остановить приложение</string>
     <string name="onboarding__advanced">Дополнительно</string>
     <string name="onboarding__advanced_setup">Дополнительно</string>
     <string name="onboarding__connection_saved">Сохранено. Повторите попытку, чтобы продолжить восстановление.</string>
@@ -1656,8 +1655,6 @@
     <string name="settings__addr_type__title">Тип Адреса</string>
     <string name="settings__adv__addr_type_currently_selected">Выбрано сейчас</string>
     <string name="settings__bg__intro_button">Включить</string>
-    <string name="settings__bg__keep_active_desc">Если Bitkit остаётся активным, платежи проходят надёжнее. Пока эта функция включена, Android может показывать постоянное уведомление.</string>
-    <string name="settings__bg__keep_active_title">Держать Bitkit активным в фоне</string>
     <string name="settings__es__server_error_certificate">Сертификат этого сервера не является доверенным. Используйте сервер с доверенным сертификатом или подключитесь к его TCP-порту.</string>
     <string name="settings__es__server_error_network">Этот сервер работает в другой сети Bitcoin. Выберите сервер для сети, которую использует Bitkit.</string>
     <string name="settings__es__server_error_protocol">Не удалось установить защищённое соединение. Проверьте, что протокол (TCP или TLS) соответствует порту сервера.</string>
