@@ -5008,14 +5008,19 @@ class PaykitWalletRequestsTest {
     fun `the lists reload after each read until they are complete, also after one without events`() = runTest {
         val changes = changesSeen()
         whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
         for (count in 1..2) {
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.recurringForLists() }
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.incomingRequests() }
             sut.receivedSoFar()
             sut.showRead(wallet, hasEvents = false)
             assertEquals(count, changes.size)
         }
 
-        whenever(wallet.requests()).thenReturn(requestList())
-        sut.receivedRequests()
+        doReturn(requestList(request(1, OneTimeRequestStatus.OPEN))).whenever(wallet).requests()
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        assertTrue(sut.recurringForLists().requests.isEmpty())
+        assertEquals(1, sut.incomingRequests().size)
         sut.showRead(wallet, hasEvents = false)
         assertEquals(2, changes.size)
 

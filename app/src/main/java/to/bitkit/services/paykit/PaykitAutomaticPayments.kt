@@ -637,7 +637,9 @@ class PaykitAutomaticPayments internal constructor(
     private suspend fun logged(failure: String = "Failed to pay automatically", block: suspend () -> Unit) {
         runSuspendCatching { block() }.onFailure {
             if (it is PaykitWalletClosedError) return@onFailure
-            Logger.warn("$failure: '${PaykitWalletService.describe(it)}'", context = TAG)
+            it.logListRead(TAG) {
+                Logger.warn("$failure: '${PaykitWalletService.describe(it)}'", context = TAG)
+            }
         }
     }
 

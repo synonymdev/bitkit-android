@@ -7,6 +7,7 @@ import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.RecurringRequestList
 import com.synonym.paykit.WalletException
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.Logger
 
 // A restored wallet lists what it has before it read all its records, and one with a new certificate can lack some for
 // a moment. The screens show such a list, and whatever decides something by a list goes by a whole one only.
@@ -29,6 +30,15 @@ private suspend fun requireWhole(complete: Boolean, wallet: NativeWallet) {
     if (complete) return
     // No read of a wallet that another phone goes on with completes it.
     throw if (wallet.paused() != null) PaykitRequestsError.WalletPaused() else PaykitRequestsError.RecordsNotListed()
+}
+
+/** Only a locally incomplete list is an expected wait. Keep the original diagnostics for SDK errors. */
+internal inline fun Throwable.logListRead(context: String, warn: () -> Unit) {
+    if (this is PaykitRequestsError.RecordsNotListed) {
+        Logger.debug("Waiting for Paykit to list all records", context = context)
+    } else {
+        warn()
+    }
 }
 
 /**
