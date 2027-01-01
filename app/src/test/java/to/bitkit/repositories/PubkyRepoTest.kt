@@ -1211,6 +1211,611 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `reconnect discovers profile recreated elsewhere after offline restart via safe read-only refresh`() = test {
+        val stored = stubStoredPubky()
+        profileSetupPending.value = true
+        var mode = "offline"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            when (mode) {
+                "offline" -> throw PubkyException.Transport("offline")
+                "recreated" -> createSnapshot(
+                    VALID_SELF_KEY,
+                    createPubkyProfile(name = "Recreated", image = "pubky://recreated"),
+                )
+                else -> null
+            }
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (mode == "offline") throw PubkyException.Transport("offline") else null
+        }
+
+        // Cold restart offline with setup pending restores session, fails initial profile load.
+        sut = createSut()
+        advanceUntilIdle()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertNull(sut.profile.value)
+        assertTrue(profileSetupPending.value)
+        clearInvocations(pubkyService)
+
+        // Profile recreated elsewhere; reconnect discovers it read-only without opening Profile or republishing.
+        mode = "recreated"
+        assertFalse(sut.restoreSessionIfNeeded())
+        advanceUntilIdle()
+
+        assertEquals("Recreated", sut.profile.value?.name)
+        assertEquals("Recreated", sut.displayName.value)
+        assertEquals("pubky://recreated", sut.displayImageUri.value)
+        assertEquals("Recreated", stored.value.cachedName)
+        assertFalse(profileSetupPending.value)
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+        verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
+        verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
+        verify(pubkyService, never()).uploadPubkyAppAvatar(any(), any(), any())
+        verify(pubkyService, never()).signUp(any(), any(), any())
+
+        // Subsequent reconnects make no extra profile requests once loaded.
+        repeat(2) {
+            assertFalse(sut.restoreSessionIfNeeded())
+            advanceUntilIdle()
+        }
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+    }
+
+    @Test
+    fun `reconnect after offline restart checks once when setup stays incomplete and drops stale sign-out results`() =
+        test {
+            stubStoredPubky()
+            profileSetupPending.value = true
+            var mode = "offline"
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+            whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+                if (mode == "offline") throw PubkyException.Transport("offline") else null
+            }
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+                if (mode == "offline") throw PubkyException.Transport("offline") else null
+            }
+
+            sut = createSut()
+            advanceUntilIdle()
+            clearInvocations(pubkyService)
+
+            // First reconnect confirms profile is still absent; setupPending stays true and later reconnects stop.
+            mode = "missing"
+            repeat(3) {
+                assertFalse(sut.restoreSessionIfNeeded())
+                advanceUntilIdle()
+            }
+            assertNull(sut.profile.value)
+            assertTrue(profileSetupPending.value)
+            verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+            verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
+            verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
+
+            // Case 2: a stale reconnect response finishing after sign-out never restores profile or clears pending.
+            mode = "offline"
+            sut = createSut()
+            advanceUntilIdle()
+            val probeEntered = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                probeEntered.complete(Unit)
+                releaseProbe.await()
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Stale"))
+            }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+
+            assertFalse(sut.restoreSessionIfNeeded())
+            probeEntered.await()
+            assertTrue(sut.signOut().isSuccess)
+            releaseProbe.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull(sut.publicKey.value)
+            assertNull(sut.profile.value)
+        }
+
+    @Test
+    fun `queued full loadProfile still runs after background reconnect profile check finishes`() = test {
+        stubStoredPubky()
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            throw PubkyException.Transport("offline")
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(null)
+
+        sut = createSut()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+
+        val probeEntered = CompletableDeferred<Unit>()
+        val releaseProbe = CompletableDeferred<Unit>()
+        var attempts = 0
+        doSuspendableAnswer {
+            val call = ++attempts
+            if (call == 1) {
+                probeEntered.complete(Unit)
+                releaseProbe.await()
+                throw PubkyException.Transport("still offline")
+            }
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Explicit"))
+        }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        probeEntered.await()
+        // A concurrent reconnect coalesces with the in-flight probe, while a queued explicit loadProfile still runs.
+        assertFalse(sut.restoreSessionIfNeeded())
+        val explicitLoad = async { sut.loadProfile() }
+        runCurrent()
+
+        releaseProbe.complete(Unit)
+        explicitLoad.await()
+        advanceUntilIdle()
+
+        assertEquals("Explicit", sut.profile.value?.name)
+        assertFalse(profileSetupPending.value)
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+    }
+
+    @Test
+    fun `reconnect rediscovery keeps interrupted deletion marker and public endpoint suppression intact`() = test {
+        val stored = stubStoredPubky()
+        deletedProfile.value = VALID_SELF_KEY
+        profileSetupPending.value = true
+        var mode = "offline"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            if (mode == "offline") {
+                throw PubkyException.Transport("offline")
+            } else {
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Recreated"))
+            }
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(null)
+
+        sut = createSut()
+        advanceUntilIdle()
+        clearInvocations(pubkyService, paykitWalletService)
+
+        mode = "recreated"
+        assertFalse(sut.restoreSessionIfNeeded())
+        advanceUntilIdle()
+
+        assertEquals("Recreated", sut.profile.value?.name)
+        assertEquals("Recreated", stored.value.cachedName)
+        // Interrupted deletion record stays set, setupPending stays true, and public endpoints never resume.
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        assertTrue(profileSetupPending.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+        verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
+        verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
+        verify(pubkyService, never()).uploadPubkyAppAvatar(any(), any(), any())
+
+        // A follow-up reconnect leaves the deletion marker, setupPending, and suppression unchanged.
+        assertFalse(sut.restoreSessionIfNeeded())
+        advanceUntilIdle()
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        assertTrue(profileSetupPending.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `reconnect rediscovery resets missingProfile after confirmed absence and retries after transient failure`() =
+        test {
+            val stored = stubStoredPubky()
+            var mode = "missing"
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+            whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+                when (mode) {
+                    "missing" -> null
+                    "offline" -> throw PubkyException.Transport("offline")
+                    else -> createSnapshot(
+                        VALID_SELF_KEY,
+                        createPubkyProfile(name = "Recreated", image = "pubky://recreated"),
+                    )
+                }
+            }
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(null)
+
+            // Confirm absence so missingProfile is marked for this sign-in and profileSetupPending is set.
+            sut = createSut()
+            advanceUntilIdle()
+            assertNull(sut.profile.value)
+            assertNull(sut.cachedProfile.value)
+            assertTrue(profileSetupPending.value)
+
+            // A transient lookup error while setup is pending arms pendingProfileRetrySignIn with missingProfile set.
+            mode = "offline"
+            sut.loadProfile()
+            advanceUntilIdle()
+            assertNull(sut.profile.value)
+            assertTrue(profileSetupPending.value)
+            clearInvocations(pubkyService)
+
+            // First reconnect still fails transiently, keeping retry armed without clearing setupPending.
+            assertFalse(sut.restoreSessionIfNeeded())
+            advanceUntilIdle()
+            assertNull(sut.profile.value)
+            assertNull(sut.cachedProfile.value)
+            assertTrue(profileSetupPending.value)
+
+            // Second reconnect finds the recreated profile and resets missingProfile so cachedProfile is visible.
+            mode = "recreated"
+            assertFalse(sut.restoreSessionIfNeeded())
+            advanceUntilIdle()
+
+            assertEquals("Recreated", sut.profile.value?.name)
+            assertEquals("Recreated", sut.cachedProfile.value?.name)
+            assertEquals("pubky://recreated", sut.cachedProfile.value?.imageUri)
+            assertEquals("Recreated", sut.displayName.value)
+            assertEquals("pubky://recreated", sut.displayImageUri.value)
+            assertEquals("Recreated", stored.value.cachedName)
+            assertFalse(profileSetupPending.value)
+            verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+            verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
+            verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
+            verify(pubkyService, never()).uploadPubkyAppAvatar(any(), any(), any())
+        }
+
+    @Test
+    fun `reconnect rediscovery preserves pending Paykit avatar across a subsequent name-only save`() = test {
+        val stored = stubStoredPubky()
+        val photo = "pubky://self/pub/paykit/blobs/avatar.jpg"
+        stored.value = PubkyStoreData(pubkyAppAvatarPending = setOf(VALID_SELF_KEY))
+        profileSetupPending.value = true
+        var mode = "offline"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            if (mode == "offline") {
+                throw PubkyException.Transport("offline")
+            } else {
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Recreated", image = null))
+            }
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (mode == "offline") {
+                throw PubkyException.Transport("offline")
+            } else {
+                PubkyProfileData(name = "Recreated", bio = "", image = photo, tags = listOf("btc"))
+            }
+        }
+
+        sut = createSut()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+
+        mode = "recreated"
+        assertFalse(sut.restoreSessionIfNeeded())
+        advanceUntilIdle()
+
+        assertEquals("Recreated", sut.profile.value?.name)
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertEquals(emptyList(), sut.profile.value?.tags)
+        assertTrue(VALID_SELF_KEY in stored.value.pubkyAppAvatarPending)
+        verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
+        verify(pubkyService, never()).publishBitkitProfileCopy(any(), any())
+        verify(pubkyService, never()).uploadPubkyAppAvatar(any(), any(), any())
+
+        // Edit Profile name-only save uses profileEditBase() without calling loadProfile() (revision != null).
+        val base = sut.profileEditBase()
+        assertNotNull(base.revision)
+        assertEquals(photo, base.profile?.imageUrl)
+        var savedCopy: PubkyProfileData? = null
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+            savedCopy = it.getArgument(0)
+            Unit
+        }
+
+        sut.saveProfile(
+            name = "Renamed",
+            bio = "",
+            links = emptyList(),
+            tags = base.profile?.tags.orEmpty(),
+            imageUrl = base.profile?.imageUrl,
+            editBase = base,
+        ).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals("Renamed", sut.profile.value?.name)
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertTrue(VALID_SELF_KEY in stored.value.pubkyAppAvatarPending)
+        assertEquals(photo, savedCopy?.image)
+        assertEquals(listOf("btc"), savedCopy?.tags)
+    }
+
+    @Test
+    fun `reconnect rediscovery marks MissingCopy tags as unread so a later edit merges another phone's tags`() = test {
+        val stored = stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        var remoteCopy: PubkyProfileData? = null
+        var copyOnline = false
+        var savedCopy: PubkyProfileData? = null
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { remoteCopy }
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+            if (!copyOnline) throw TestAppError("offline")
+            savedCopy = it.getArgument(0)
+            Unit
+        }
+        // Failed initial copy publish leaves MissingCopy recorded while marking VALID_SELF_KEY as a pubky.app owner.
+        assertIs<PubkyProfileTagsNotSavedError>(
+            sut.createIdentity("Initial", "", emptyList(), listOf("local"), null).exceptionOrNull(),
+        )
+        advanceUntilIdle()
+        assertTrue(VALID_SELF_KEY in stored.value.pubkyAppProfileOwners)
+
+        var fetchMode = "missing"
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            when (fetchMode) {
+                "missing" -> null
+                "offline" -> throw PubkyException.Transport("offline")
+                else -> createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Recreated"))
+            }
+        }
+        // Confirmed absence sets profileSetupPending = true; transient failure arms pendingProfileRetrySignIn.
+        sut.loadProfile()
+        advanceUntilIdle()
+        assertNull(sut.profile.value)
+        assertTrue(profileSetupPending.value)
+
+        fetchMode = "offline"
+        sut.loadProfile()
+        advanceUntilIdle()
+
+        // Profile recreated elsewhere with Bitkit copy still missing -> readProfileCopy returns MissingCopy.profile.
+        fetchMode = "recreated"
+        assertFalse(sut.restoreSessionIfNeeded())
+        advanceUntilIdle()
+
+        assertEquals("Recreated", sut.profile.value?.name)
+        val editBase = sut.profileEditBase()
+        assertTrue(editBase.tagsUnread)
+
+        // Another phone saved tags to Bitkit's copy; a name-only edit must merge them instead of wiping them.
+        remoteCopy = PubkyProfileData(name = "Recreated", bio = "", tags = listOf("other-phone"))
+        copyOnline = true
+        sut.saveProfile(
+            name = "Renamed",
+            bio = "",
+            links = emptyList(),
+            tags = editBase.profile?.tags.orEmpty(),
+            imageUrl = editBase.profile?.imageUrl,
+            editBase = editBase,
+        ).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(listOf("other-phone"), savedCopy?.tags)
+        assertEquals(listOf("other-phone"), sut.profile.value?.tags)
+    }
+
+    @Test
+    fun `reconnect rediscovery marks null Bitkit copy tags as unread so a later edit merges another phone's tags`() =
+        checkTagsSavedElsewhereAreKept(copyAtReconnect = null)
+
+    @Test
+    fun `reconnect rediscovery marks a former profile's tags as unread so a later edit keeps another phone's tags`() =
+        checkTagsSavedElsewhereAreKept(PubkyProfileData(name = "Old", bio = "", tags = listOf("old")))
+
+    @Test
+    fun `reconnect rediscovery marks tags as unread though a former profile was the same otherwise`() =
+        checkTagsSavedElsewhereAreKept(PubkyProfileData(name = "Recreated", bio = "", tags = listOf("old")))
+
+    private fun checkTagsSavedElsewhereAreKept(copyAtReconnect: PubkyProfileData?) =
+        test {
+            stubStoredPubky()
+            profileSetupPending.value = true
+            var mode = "offline"
+            var remoteCopy = copyAtReconnect
+            var savedCopy: PubkyProfileData? = null
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+            whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+                if (mode == "offline") {
+                    throw PubkyException.Transport("offline")
+                } else {
+                    createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Recreated"))
+                }
+            }
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { remoteCopy }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                savedCopy = it.getArgument(0)
+                Unit
+            }
+
+            sut = createSut()
+            advanceUntilIdle()
+
+            // Profile recreated elsewhere before the other phone finishes writing Bitkit's copy.
+            mode = "recreated"
+            assertFalse(sut.restoreSessionIfNeeded())
+            advanceUntilIdle()
+
+            assertEquals("Recreated", sut.profile.value?.name)
+            val editBase = sut.profileEditBase()
+            assertTrue(editBase.tagsUnread)
+            assertEquals(emptyList(), editBase.profile?.tags)
+
+            // The other phone's Bitkit copy lands with tags before a name-only edit on this phone.
+            remoteCopy = PubkyProfileData(name = "Recreated", bio = "", tags = listOf("other-phone"))
+            sut.saveProfile(
+                name = "Renamed",
+                bio = "",
+                links = emptyList(),
+                tags = editBase.profile?.tags.orEmpty(),
+                imageUrl = editBase.profile?.imageUrl,
+                editBase = editBase,
+            ).getOrThrow()
+            advanceUntilIdle()
+
+            assertEquals(listOf("other-phone"), savedCopy?.tags)
+            assertEquals(listOf("other-phone"), sut.profile.value?.tags)
+        }
+
+    @Test
+    fun `reconnect rediscovery started before a partial profile deletion never installs or caches it`() = test {
+        val stored = stubStoredPubky()
+        stubContacts()
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            throw PubkyException.Transport("offline")
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            throw TestAppError("offline")
+        }
+
+        sut = createSut()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+
+        val probeEntered = CompletableDeferred<Unit>()
+        val releaseProbe = CompletableDeferred<Unit>()
+        var heldProbe = false
+        doSuspendableAnswer {
+            if (!heldProbe) {
+                heldProbe = true
+                probeEntered.complete(Unit)
+                releaseProbe.await()
+            }
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Stale Deleted", image = "pubky://stale"))
+        }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        probeEntered.await()
+
+        // Server profile deletion succeeds while the later copy delete fails, so profileWriteGeneration stays put.
+        assertTrue(sut.deleteProfile().isFailure)
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+
+        releaseProbe.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.profile.value)
+        assertNull(sut.cachedProfile.value)
+        assertNull(sut.displayName.value)
+        assertNull(stored.value.cachedName)
+        assertFalse(VALID_SELF_KEY in stored.value.pubkyAppProfileOwners)
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        assertTrue(profileSetupPending.value)
+    }
+
+    @Test
+    fun `reconnect rediscovery never installs a profile whose deletion is under way`() = test {
+        val stored = stubStoredPubky()
+        stubContacts()
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            throw PubkyException.Transport("offline")
+        }
+        sut = createSut()
+        advanceUntilIdle()
+
+        val probeEntered = CompletableDeferred<Unit>()
+        val releaseProbe = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            probeEntered.complete(Unit)
+            releaseProbe.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Going"))
+        }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+        val withdrawalEntered = CompletableDeferred<Unit>()
+        val releaseWithdrawal = CompletableDeferred<Unit>()
+        whenever { paykitWalletService.withdrawPublicEndpoints() }.doSuspendableAnswer {
+            withdrawalEntered.complete(Unit)
+            releaseWithdrawal.await()
+        }
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        probeEntered.await()
+        val deletion = async { sut.deleteProfile() }
+        withdrawalEntered.await()
+        releaseProbe.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.profile.value)
+        assertNull(stored.value.cachedName)
+        releaseWithdrawal.complete(Unit)
+        deletion.await()
+    }
+
+    @Test
+    fun `stale reconnect rediscovery finishing after owner change never leaks onto new owner`() = test {
+        val stored = stubStoredPubky()
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
+        whenever { pubkyService.importSession("restored_session") }.thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            throw PubkyException.Transport("offline")
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(null)
+
+        sut = createSut()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+
+        val probeEntered = CompletableDeferred<Unit>()
+        val releaseProbe = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            probeEntered.complete(Unit)
+            releaseProbe.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Stale Alice", image = "pubky://stale-a"))
+        }.whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_SELF_KEY)
+
+        assertFalse(sut.restoreSessionIfNeeded())
+        probeEntered.await()
+
+        // Owner changes to VALID_CONTACT_KEY_A while VALID_SELF_KEY's reconnect probe is still in flight.
+        assertTrue(sut.signOut().isSuccess)
+        val seenProfiles = mutableListOf<Pair<String?, String?>>()
+        val seenCached = mutableListOf<Pair<String?, String?>>()
+        val seenDisplayNames = mutableListOf<String?>()
+        val seenStored = mutableListOf<Pair<String?, String?>>()
+        val profileCollector = launch { sut.profile.collect { seenProfiles += it?.publicKey to it?.name } }
+        val cachedCollector = launch { sut.cachedProfile.collect { seenCached += it?.publicKey to it?.name } }
+        val displayCollector = launch { sut.displayName.collect { seenDisplayNames += it } }
+        val storeCollector = launch { stored.collect { seenStored += it.cachedProfileOwner to it.cachedName } }
+        try {
+            val bobSignIn = async {
+                authenticateForTesting(publicKey = VALID_CONTACT_KEY_A, profileName = "Current Bob")
+            }
+            runCurrent()
+            assertEquals(VALID_CONTACT_KEY_A, sut.publicKey.value)
+
+            releaseProbe.complete(Unit)
+            bobSignIn.await()
+            advanceUntilIdle()
+        } finally {
+            profileCollector.cancel()
+            cachedCollector.cancel()
+            displayCollector.cancel()
+            storeCollector.cancel()
+        }
+
+        assertTrue(seenProfiles.none { it.first == VALID_SELF_KEY || it.second == "Stale Alice" })
+        assertTrue(seenCached.none { it.first == VALID_SELF_KEY || it.second == "Stale Alice" })
+        assertTrue(seenDisplayNames.none { it == "Stale Alice" })
+        assertTrue(seenStored.none { it.first == VALID_SELF_KEY || it.second == "Stale Alice" })
+        assertTrue(seenProfiles.any { it == (VALID_CONTACT_KEY_A to "Current Bob") })
+        assertTrue(seenCached.any { it == (VALID_CONTACT_KEY_A to "Current Bob") })
+        assertTrue(seenDisplayNames.any { it == "Current Bob" })
+        assertEquals(VALID_CONTACT_KEY_A, sut.publicKey.value)
+        assertEquals("Current Bob", sut.profile.value?.name)
+        assertEquals("Current Bob", sut.cachedProfile.value?.name)
+        assertEquals("Current Bob", sut.displayName.value)
+        assertEquals("Current Bob", stored.value.cachedName)
+        assertEquals(VALID_CONTACT_KEY_A, stored.value.cachedProfileOwner)
+    }
+
+    @Test
     fun `active identity retries its missing profile on reconnect without delaying wallet maintenance`() = test {
         sut.awaitInitialization()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("restored_session")
