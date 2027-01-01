@@ -1436,6 +1436,39 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a lock while an earlier payment is looked for falls back to review and releases`() = test {
+        val (bolt11, _) = testInvoice()
+        var isUnlocked = true
+        var isSent = false
+        whenever(openPayments.openPaymentConflict(any())).doSuspendableAnswer {
+            isUnlocked = false
+            OnchainOpenPaymentConflict.None
+        }
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            isSent = invocation.getArgument<suspend () -> Boolean>(3)()
+            if (isSent) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
+        }
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(
+                session,
+                QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u, onchainAddress = "bcrt1qearlier"),
+                canDispatch = { isUnlocked },
+            )
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        verify(openPayments).openPaymentConflict(any())
+        assertEquals(false, isSent)
+        assertEquals(0L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
     fun `disabled quickpay falls back to confirm and does not pay`() = test {
         val (bolt11, _) = testInvoice()
         stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
