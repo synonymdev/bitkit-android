@@ -1047,6 +1047,9 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut(spark = sparkRepoWith(state))
         sut.syncBalances()
         assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
 
         val held = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -1064,6 +1067,9 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
         assertEquals(20_000uL, sut.balanceState.value.totalLightningSats)
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        assertEquals(SparkFees.sendableSats(7_000uL), sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test
