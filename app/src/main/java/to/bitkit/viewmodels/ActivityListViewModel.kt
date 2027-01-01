@@ -40,8 +40,6 @@ import to.bitkit.ext.timestamp
 import to.bitkit.ext.txType
 import to.bitkit.ext.walletId
 import to.bitkit.flags.PaykitFeatureFlags
-import to.bitkit.models.NewTransactionSheetDetails
-import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
@@ -312,12 +310,6 @@ class ActivityListViewModel @Inject constructor(
 
     fun removeAllActivities() = viewModelScope.launch(bgDispatcher) {
         activityRepo.removeAllActivities()
-    }
-
-    /** What the receipt of the payment a received sheet shows is kept by, null for a payment sent. */
-    fun receiptPayment(details: NewTransactionSheetDetails): String? {
-        if (details.direction != NewTransactionSheetDirection.RECEIVED) return null
-        return (details.usdtTransferId ?: details.paymentHashOrTxId)?.lowercase()
     }
 
     suspend fun isCpfpChildTransaction(txId: String, walletId: String): Boolean {
