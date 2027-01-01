@@ -2195,6 +2195,114 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark exit backup defers without uploading when merging stored exit data awaits reconciliation`() = test {
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        whenever(sparkRepo.hasMergedRemoteExitState).thenReturn(false)
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever(sparkRepo.mergeRemoteExitBackup(anyOrNull())).thenReturn(Result.failure(SparkExitBackupDeferred()))
+        whenever(sparkRepo.exitBackup()).thenReturn(
+            Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "fresh")),
+        )
+
+        val result = sut.triggerBackup(BackupCategory.SPARK_EXIT)
+
+        assertIs<SparkExitBackupDeferred>(result.exceptionOrNull())
+        verify(vssBackupClient, never()).putObject(argThat { startsWith(BackupRepo.SPARK_EXIT_REJECTED_KEY) }, any())
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+    }
+
+    @Test
+    fun `spark exit backup defers immediately when staged exit import stays pending`() = test {
+        whenever(sparkRepo.importStagedExitState()).thenReturn(StagedExitImport.Pending)
+
+        val result = sut.triggerBackup(BackupCategory.SPARK_EXIT)
+
+        assertIs<SparkExitBackupDeferred>(result.exceptionOrNull())
+        verify(sparkRepo, never()).exitBackup()
+        verify(vssBackupClient, never()).getObject(any())
+        verify(vssBackupClient, never()).putObject(any(), any())
+    }
+
+    @Test
+    fun `deferred spark exit backup uploads automatically once exitStateGeneration advances`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isSupported = true, isReady = true, hasSynced = true)),
+        )
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        var merged = false
+        whenever(sparkRepo.hasMergedRemoteExitState).thenAnswer { merged }
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever { sparkRepo.mergeRemoteExitBackup(anyOrNull()) }.doSuspendableAnswer {
+            merged = true
+            Result.failure(SparkExitBackupDeferred())
+        }
+        var reconciled = false
+        whenever { sparkRepo.exitBackup() }.doSuspendableAnswer {
+            if (!merged || reconciled) {
+                Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "clean"))
+            } else {
+                Result.success(null)
+            }
+        }
+        try {
+            sut.startObservingBackups()
+            exitStateGeneration.value = 1L
+            runCurrent()
+            advanceTimeBy(61_000)
+            runCurrent()
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+
+            reconciled = true
+            exitStateGeneration.value = 2L
+            runCurrent()
+            advanceTimeBy(61_000)
+            runCurrent()
+            verify(vssBackupClient, times(1)).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a slow spark exit reconciliation does not block other backup categories`() = test {
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        val mergeStarted = CompletableDeferred<Unit>()
+        val releaseMerge = CompletableDeferred<Unit>()
+        whenever(sparkRepo.hasMergedRemoteExitState).thenReturn(false)
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever(sparkRepo.exitBackup()).thenReturn(
+            Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "clean")),
+        )
+        whenever { sparkRepo.mergeRemoteExitBackup(anyOrNull()) }.doSuspendableAnswer {
+            mergeStarted.complete(Unit)
+            releaseMerge.await()
+            Result.success(Unit)
+        }
+
+        val sparkBackup = async { sut.triggerBackup(BackupCategory.SPARK_EXIT) }
+        runCurrent()
+        assertTrue(mergeStarted.isCompleted)
+        assertFalse(sparkBackup.isCompleted)
+
+        sut.triggerBackup(BackupCategory.SETTINGS).getOrThrow()
+        verify(vssBackupClient).putObject(eq(BackupCategory.SETTINGS.name), any())
+        assertFalse(sparkBackup.isCompleted)
+
+        releaseMerge.complete(Unit)
+        sparkBackup.await().getOrThrow()
+        verify(vssBackupClient).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+    }
+
+    @Test
     fun `spark exit backup never replaces a stored one it could not read`() = test {
         whenever(sparkRepo.hasMergedRemoteExitState).thenReturn(false)
         whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))

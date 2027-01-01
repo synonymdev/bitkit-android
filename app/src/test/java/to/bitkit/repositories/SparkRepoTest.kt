@@ -4074,6 +4074,955 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `merging stored exit data that imports leaves syncs Spark to reconcile them`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        var balanceAfterSync = 3_407uL
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        whenever { sparkService.getInfo() }.thenAnswer { info(balanceAfterSync) }
+        whenever { sparkService.syncWallet() }.thenAnswer {
+            balanceAfterSync = 1_544uL
+        }
+
+        sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+            .getOrThrow()
+
+        inOrder(sparkService) {
+            verify(sparkService).importExitState("stored")
+            verify(sparkService).syncWallet()
+        }
+        assertTrue(sut.hasMergedRemoteExitState)
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `merging stored exit data that imports no leaves skips an extra sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u))
+
+        sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+            .getOrThrow()
+
+        verify(sparkService).importExitState("stored")
+        verify(sparkService, never()).syncWallet()
+        assertTrue(sut.hasMergedRemoteExitState)
+    }
+
+    @Test
+    fun `merging stored exit data defers export when reconciliation sync fails until a later clean sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var offline = true
+        whenever { sparkService.syncWallet() }.thenAnswer {
+            if (offline) throw SdkException.Generic("offline")
+        }
+
+        val merged = sut.mergeRemoteExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"),
+        )
+
+        assertIs<SparkExitBackupDeferred>(merged.exceptionOrNull())
+        assertTrue(sut.hasMergedRemoteExitState)
+        assertNull(sut.exitBackup().getOrThrow())
+
+        // A Synced event whose sync began at or before the import cannot clear the unreconciled import.
+        val generationBeforeStaleSync = sut.exitStateGeneration.value
+        whenever { sparkService.getInfo() }.thenReturn(info(3_407uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+        assertEquals(generationBeforeStaleSync, sut.exitStateGeneration.value)
+        assertNull(sut.exitBackup().getOrThrow())
+
+        // A later clean sync after the import reconciles it and re-signals exit backup readiness.
+        offline = false
+        now += 60.seconds
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+
+        assertTrue(sut.exitStateGeneration.value > generationBeforeStaleSync)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `merging stored exit data defers export when reconciliation sync reports a sync error`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var syncError: SyncError? = SyncError.Network("operators unreachable")
+        whenever { sparkService.getInfo() }.thenAnswer { info(3_407uL).copy(lastSyncError = syncError) }
+
+        val merged = sut.mergeRemoteExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"),
+        )
+
+        assertIs<SparkExitBackupDeferred>(merged.exceptionOrNull())
+        assertTrue(sut.hasMergedRemoteExitState)
+        assertNull(sut.exitBackup().getOrThrow())
+
+        // Once operators recover, an explicit backup retry reconciles and exports cleanly.
+        syncError = null
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `merging stored exit data waits for an active leaf optimization before reconciling`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(4u, 0u, 0u, 0u))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(2u)))
+        runCurrent()
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        runCurrent()
+        verify(sparkService).importExitState("stored")
+        verify(sparkService, never()).syncWallet()
+
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+        advanceUntilIdle()
+
+        assertTrue(merge.await().isSuccess)
+        verify(sparkService).syncWallet()
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `merging stored exit data defers export when a leaf optimization overlaps the reconciliation sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(4u, 0u, 0u, 0u))
+        var overlap = true
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (overlap) {
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+                runCurrent()
+            }
+        }
+
+        val merged = sut.mergeRemoteExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"),
+        )
+
+        assertIs<SparkExitBackupDeferred>(merged.exceptionOrNull())
+        assertTrue(sut.hasMergedRemoteExitState)
+
+        // Retry after the overlapping optimization finishes reconciles cleanly.
+        overlap = false
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `importing staged exit data while connected reconciles imported leaves with a sync`() = test {
+        whenever { sparkService.importExitState("s") }
+            .thenReturn(ImportUnilateralExitStateResponse(3u, 0u, 0u, 0u))
+        val sut = createSut()
+        sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0).getOrThrow()
+        whenever(sparkService.isConnected).thenReturn(true)
+        clearInvocations(sparkService)
+
+        assertEquals(StagedExitImport.Imported, sut.importStagedExitState())
+
+        inOrder(sparkService) {
+            verify(sparkService).importExitState("s")
+            verify(sparkService).syncWallet()
+        }
+    }
+
+    @Test
+    fun `incoming payment during delayed reconciliation never shows stale overstatement and surfaces once`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertEquals(1_540uL, sut.state.value.sendableSats)
+        clearInvocations(sparkService)
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        val syncStarted = CompletableDeferred<Unit>()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            syncStarted.complete(Unit)
+            releaseSync.await()
+            sdkBalance = 1_644uL
+        }
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        advanceTimeBy(10.milliseconds)
+        runCurrent()
+        assertTrue(syncStarted.isCompleted)
+        assertFalse(merge.isCompleted)
+
+        // Incoming 100 sats arrives while SDK sums live + 14 resurrected spent leaves (3,407).
+        sdkBalance = 3_407uL
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment().copy(amount = BigInteger.valueOf(100))))
+        runCurrent()
+
+        // No stale overstatement shown or sendable, no guessed arithmetic, and incoming event arrives once.
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertEquals(1_540uL, sut.state.value.sendableSats)
+        assertFalse(sut.canSend(1_600uL))
+        assertFalse(sut.state.value.isBalanceCurrent)
+        assertEquals(100_000uL, assertIs<Event.PaymentReceived>(events.single()).amountMsat)
+        assertFalse(merge.isCompleted)
+
+        // Once operator sync finishes, reconciled 1,644 balance appears and incoming event is not duplicated.
+        releaseSync.complete(Unit)
+        advanceUntilIdle()
+        merge.await().getOrThrow()
+
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertEquals(1_639uL, sut.state.value.sendableSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+        assertEquals(1, events.size)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `stalled reconciliation shares one 30 s bound across idle wait and sync without exporting stale leaves`() =
+        test {
+            whenever(sparkService.isConnected).thenReturn(true)
+            whenever { sparkService.exportExitState() }.thenReturn("clean")
+            var sdkBalance = 1_544uL
+            whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+            val sut = createSut()
+            sut.start(0).getOrThrow()
+            clearInvocations(sparkService)
+            whenever { sparkService.importExitState("stored") }
+                .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            runCurrent()
+            val syncStarted = CompletableDeferred<Unit>()
+            var stallSync = true
+            whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+                syncStarted.complete(Unit)
+                if (stallSync) awaitCancellation()
+            }
+
+            val merge = async {
+                sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+            }
+            // 20 s optimization + >10 s sync exceeds the single 30 s bound (does not wait 60 s).
+            advanceTimeBy(20.seconds)
+            runCurrent()
+            assertFalse(syncStarted.isCompleted)
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+            advanceTimeBy(10.milliseconds)
+            runCurrent()
+            assertTrue(syncStarted.isCompleted)
+            assertFalse(merge.isCompleted)
+
+            advanceTimeBy(10.seconds)
+            runCurrent()
+            assertIs<SparkExitBackupDeferred>(merge.await().exceptionOrNull())
+            assertTrue(sut.hasMergedRemoteExitState)
+
+            // Stale leaves stay unexportable while operators remain stalled, then export cleanly after a later sync.
+            sdkBalance = 3_407uL
+            sut.refreshState().getOrThrow()
+            assertEquals(1_544uL, sut.state.value.balanceSats)
+            val deferredExport = async { sut.exitBackup() }
+            advanceTimeBy(31.seconds)
+            runCurrent()
+            assertNull(deferredExport.await().getOrThrow())
+
+            stallSync = false
+            now += 60.seconds
+            sdkBalance = 1_644uL
+            whenever { sparkService.getInfo() }.thenReturn(
+                info(1_644uL).copy(lastSyncedAt = now.epochSeconds.toULong()),
+            )
+            sparkEvents.emit(SdkEvent.Synced)
+            advanceUntilIdle()
+            assertEquals(1_644uL, sut.state.value.balanceSats)
+            assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+        }
+
+    @Test
+    fun `exitBackup refuses export when an emergency exit starts during reconciliation sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var failFirst = true
+        val syncStarted = CompletableDeferred<Unit>()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (failFirst) throw SdkException.Generic("offline")
+            syncStarted.complete(Unit)
+            releaseSync.await()
+        }
+        assertIs<SparkExitBackupDeferred>(
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                .exceptionOrNull(),
+        )
+
+        failFirst = false
+        val export = async { sut.exitBackup() }
+        advanceTimeBy(10.milliseconds)
+        runCurrent()
+        assertTrue(syncStarted.isCompleted)
+
+        sut.holdForExit()
+        releaseSync.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(export.await().getOrThrow())
+        verify(sparkService, never()).exportExitState()
+    }
+
+    @Test
+    fun `exitBackup refuses export when the wallet is wiped during reconciliation sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var failFirst = true
+        val syncStarted = CompletableDeferred<Unit>()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (failFirst) throw SdkException.Generic("offline")
+            syncStarted.complete(Unit)
+            releaseSync.await()
+        }
+        assertIs<SparkExitBackupDeferred>(
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                .exceptionOrNull(),
+        )
+
+        failFirst = false
+        val export = async { sut.exitBackup() }
+        advanceTimeBy(10.milliseconds)
+        runCurrent()
+        assertTrue(syncStarted.isCompleted)
+
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        releaseSync.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(export.await().getOrThrow())
+        assertFalse(sut.hasMergedRemoteExitState)
+        verify(sparkService, never()).exportExitState()
+    }
+
+    @Test
+    fun `merging stored exit data defers export when a spend overlaps the reconciliation sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 500))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(4u, 0u, 0u, 0u))
+        var overlap = true
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (overlap) {
+                sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL).getOrThrow()
+            }
+        }
+
+        val merged = sut.mergeRemoteExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"),
+        )
+
+        assertIs<SparkExitBackupDeferred>(merged.exceptionOrNull())
+        assertTrue(sut.hasMergedRemoteExitState)
+
+        overlap = false
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `offline restore and restart keeps imported exit state without blocking start until a clean sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        whenever { sparkService.importExitState("restored") }
+            .thenReturn(ImportUnilateralExitStateResponse(5u, 0u, 0u, 0u))
+        var offline = true
+        whenever { sparkService.syncWallet() }.thenAnswer {
+            if (offline) throw SdkException.Generic("offline")
+        }
+        val sut = createSut()
+
+        // Restore imports locally for offline unilateral exit without requiring operator connectivity.
+        sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "restored"), 0)
+            .getOrThrow()
+        verify(sparkService).importExitState("restored")
+        verify(sparkService, never()).syncWallet()
+
+        // Restarting offline succeeds without holding up wallet start, and defers export until reconciled.
+        sut.start(0).getOrThrow()
+        assertFalse(File(Env.sparkExitRestorePath(0)).exists())
+        assertNull(sut.exitBackup().getOrThrow())
+
+        offline = false
+        now += 60.seconds
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `normal startup without staged exit data runs no extra sync or exit export deferral`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+
+        verify(sparkService, never()).importExitState(any())
+        verify(sparkService, times(1)).syncWallet()
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+        verify(sparkService, times(1)).syncWallet()
+    }
+
+    @Test
+    fun `restore whose first sync fails or overlaps optimization keeps funds visible and sendable`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+        whenever { sparkService.importExitState("restored") }
+            .thenReturn(ImportUnilateralExitStateResponse(5u, 0u, 0u, 0u))
+        var syncAction: suspend () -> Unit = { throw SdkException.Generic("offline") }
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer { syncAction() }
+
+        // Case 1: restore whose first sync fails offline still shows balance and allows sending.
+        val offlineSut = createSut()
+        offlineSut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "restored"), 0)
+            .getOrThrow()
+        offlineSut.start(0).getOrThrow()
+        assertEquals(1_544uL, offlineSut.state.value.balanceSats)
+        assertTrue(offlineSut.canSend(1_000uL))
+        assertFalse(offlineSut.state.value.hasReadState)
+        assertFalse(offlineSut.state.value.hasReadSinceSync)
+
+        // Case 2: restore whose first sync overlaps an optimization still keeps balance non-zero and sendable.
+        val overlappingSut = createSut()
+        syncAction = {
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+            runCurrent()
+        }
+        overlappingSut.restoreExitBackup(
+            SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "restored"),
+            0,
+        ).getOrThrow()
+        overlappingSut.start(0).getOrThrow()
+        assertEquals(1_544uL, overlappingSut.state.value.balanceSats)
+        assertTrue(overlappingSut.canSend(1_000uL))
+        assertFalse(overlappingSut.state.value.hasReadState)
+        assertFalse(overlappingSut.state.value.hasReadSinceSync)
+    }
+
+    @Test
+    fun `normal start refreshes balance before signaling exit backup generation`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+        val sut = createSut()
+        var balanceWhenSignaled: ULong? = null
+        var hasReadWhenSignaled: Boolean? = null
+        val collect = backgroundScope.launch {
+            sut.exitStateGeneration.collect { generation ->
+                if (generation > 0L) {
+                    balanceWhenSignaled = sut.state.value.balanceSats
+                    hasReadWhenSignaled = sut.state.value.hasReadState
+                }
+            }
+        }
+        runCurrent()
+
+        sut.start(0).getOrThrow()
+        runCurrent()
+        collect.cancel()
+
+        assertEquals(1_544uL, balanceWhenSignaled)
+        assertEquals(true, hasReadWhenSignaled)
+        assertTrue(sut.canSend(1_000uL))
+    }
+
+    @Test
+    fun `start still signals exit backup generation when its initial refresh fails`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenAnswer { throw SdkException.Generic("read failed") }
+        val sut = createSut()
+        val generationBefore = sut.exitStateGeneration.value
+
+        val result = sut.start(0)
+
+        assertTrue(result.isFailure)
+        assertTrue(sut.state.value.hasStartFailed)
+        assertEquals(generationBefore + 1, sut.exitStateGeneration.value)
+    }
+
+    @Test
+    fun `foreground start reconciling a deferred exit import signals exit backup generation`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var failSync = true
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (failSync) throw SdkException.Generic("offline")
+        }
+        assertIs<SparkExitBackupDeferred>(
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                .exceptionOrNull(),
+        )
+        // Spark stayed connected across backgrounding, so the next start sees connect() return false.
+        whenever { sparkService.connect(any(), any()) }.thenReturn(false)
+        failSync = false
+        val generationBefore = sut.exitStateGeneration.value
+
+        sut.start(0).getOrThrow()
+
+        assertEquals(generationBefore + 1, sut.exitStateGeneration.value)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `foreground start does not clear unreconciled exit import when activity was already running before sync`() =
+        test {
+            whenever(sparkService.isConnected).thenReturn(true)
+            whenever { sparkService.exportExitState() }.thenReturn("clean")
+            whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+            val sut = createSut()
+            sut.start(0).getOrThrow()
+            whenever { sparkService.connect(any(), any()) }.thenReturn(false)
+            whenever { sparkService.importExitState("stored") }
+                .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+
+            // Case 1: a spend already in flight before syncAfterConnecting starts finishes before syncWallet returns.
+            var syncAction: suspend () -> Unit = { throw SdkException.Generic("offline") }
+            whenever { sparkService.syncWallet() }.doSuspendableAnswer { syncAction() }
+            assertIs<SparkExitBackupDeferred>(
+                sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                    .exceptionOrNull(),
+            )
+            val sendEntered = CompletableDeferred<Unit>()
+            val releaseSend = CompletableDeferred<Unit>()
+            whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+                .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL, amountSats = 200))
+            whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+                sendEntered.complete(Unit)
+                releaseSend.await()
+                sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200))
+            }
+            val withdrawal = async { sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) }
+            sendEntered.await()
+            val generationBeforeSpendSync = sut.exitStateGeneration.value
+            syncAction = {
+                releaseSend.complete(Unit)
+                withdrawal.await().getOrThrow()
+            }
+
+            sut.start(0).getOrThrow()
+
+            assertEquals(generationBeforeSpendSync, sut.exitStateGeneration.value)
+            syncAction = { throw SdkException.Generic("offline") }
+            assertNull(sut.exitBackup().getOrThrow())
+
+            // Case 2: an optimization already running before syncAfterConnecting ends via Skipped during syncWallet.
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            runCurrent()
+            val generationBeforeOptSync = sut.exitStateGeneration.value
+            syncAction = {
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+                runCurrent()
+            }
+
+            sut.start(0).getOrThrow()
+
+            assertEquals(generationBeforeOptSync, sut.exitStateGeneration.value)
+            syncAction = { throw SdkException.Generic("offline") }
+            assertNull(sut.exitBackup().getOrThrow())
+
+            // Once idle before and during sync, reconciliation clears and export succeeds.
+            syncAction = {}
+            sut.start(0).getOrThrow()
+            assertEquals(generationBeforeOptSync + 1, sut.exitStateGeneration.value)
+            assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+        }
+
+    @Test
+    fun `exitBackup refuses export while an import is in flight or overlaps exportExitState`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(1_544uL))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        // Case 1: export is refused before exportExitState runs while an import is still in flight.
+        val importEntered = CompletableDeferred<Unit>()
+        val releaseImport = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("stored") }.doSuspendableAnswer {
+            importEntered.complete(Unit)
+            releaseImport.await()
+            ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u)
+        }
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        importEntered.await()
+
+        assertNull(sut.exitBackup().getOrThrow())
+        verify(sparkService, never()).exportExitState()
+
+        releaseImport.complete(Unit)
+        merge.await().getOrThrow()
+
+        // Case 2: an export overlapping an import that starts and finishes during exportExitState is dropped.
+        val exportEntered = CompletableDeferred<Unit>()
+        val releaseExport = CompletableDeferred<String>()
+        var blockExport = true
+        whenever { sparkService.exportExitState() }.doSuspendableAnswer {
+            if (blockExport) {
+                exportEntered.complete(Unit)
+                releaseExport.await()
+            } else {
+                "clean"
+            }
+        }
+        whenever { sparkService.importExitState("overlap") }
+            .thenReturn(ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u))
+
+        val overlappingExport = async { sut.exitBackup() }
+        exportEntered.await()
+        sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "overlap"))
+            .getOrThrow()
+        releaseExport.complete("stale-during-import")
+
+        assertNull(overlappingExport.await().getOrThrow())
+
+        blockExport = false
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `concurrent refresh during exit state import never publishes stale overstated balance`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+
+        val importEntered = CompletableDeferred<Unit>()
+        val finishImport = CompletableDeferred<Unit>()
+        whenever { sparkService.importExitState("stored") }.doSuspendableAnswer {
+            sdkBalance = 3_407uL
+            importEntered.complete(Unit)
+            finishImport.await()
+            ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u)
+        }
+        whenever { sparkService.syncWallet() }.thenAnswer { throw SdkException.Generic("offline") }
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        importEntered.await()
+
+        // A concurrent refresh while importExitState committed leaves must never surface stale 3,407.
+        sut.refreshState().getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        finishImport.complete(Unit)
+        assertIs<SparkExitBackupDeferred>(merge.await().exceptionOrNull())
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+    }
+
+    @Test
+    fun `completed send during in-flight reconciliation queues follow-up sync once send leaves flight`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        val firstSyncEntered = CompletableDeferred<Unit>()
+        val releaseFirstSync = CompletableDeferred<Unit>()
+        var syncCalls = 0
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            syncCalls += 1
+            if (syncCalls == 1) {
+                firstSyncEntered.complete(Unit)
+                releaseFirstSync.await()
+            } else {
+                sdkBalance = 1_344uL
+            }
+        }
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL, amountSats = 200))
+        val sendFinishing = CompletableDeferred<Unit>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            sdkBalance = 3_207uL
+            sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200))))
+            runCurrent()
+            sendFinishing.await()
+            sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200))
+        }
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        advanceTimeBy(10.milliseconds)
+        runCurrent()
+        assertTrue(firstSyncEntered.isCompleted)
+
+        val withdrawal = async { sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) }
+        runCurrent()
+        releaseFirstSync.complete(Unit)
+        assertIs<SparkExitBackupDeferred>(merge.await().exceptionOrNull())
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+
+        sendFinishing.complete(Unit)
+        advanceUntilIdle()
+        withdrawal.await().getOrThrow()
+
+        assertEquals(2, syncCalls)
+        assertEquals(1_344uL, sut.state.value.balanceSats)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `queued optimization event after reconciliation re-arms and reconciles once optimization completes`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var syncCalls = 0
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            syncCalls += 1
+            if (syncCalls >= 2) sdkBalance = 1_644uL
+        }
+
+        sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+            .getOrThrow()
+        assertEquals(1, syncCalls)
+
+        // A queued optimization event draining right after syncWallet returns re-arms reconciliation.
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+        sdkBalance = 3_407uL
+        sut.refreshState().getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+        advanceUntilIdle()
+
+        assertEquals(2, syncCalls)
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `persisted optimization activity defers reconciliation and wipe clears optimization state`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(5u, 0u, 0u, 0u))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        cacheStore.update { it.copy(sparkOptimizationActivityAt = now.toEpochMilliseconds()) }
+
+        assertIs<SparkExitBackupDeferred>(
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                .exceptionOrNull(),
+        )
+        assertNull(sut.exitBackup().getOrThrow())
+
+        // Past the 330s reservation grace, reconciliation succeeds.
+        now += 331.seconds
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+
+        // Wiping during an active optimization resets isOptimizing so the next wallet reconciles cleanly.
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        cacheStore.update { it.copy(sparkOptimizationActivityAt = null) }
+        sut.start(0).getOrThrow()
+        sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "stored"))
+            .getOrThrow()
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `importing staged exit data returns pending on reconciliation timeout within one bound`() = test {
+        whenever { sparkService.importExitState("s") }
+            .thenReturn(ImportUnilateralExitStateResponse(3u, 0u, 0u, 0u))
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0).getOrThrow()
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        val result = sut.importStagedExitState()
+
+        assertEquals(StagedExitImport.Pending, result)
+        assertFalse(File(Env.sparkExitRestorePath(0)).exists())
+        verify(sparkService, times(1)).syncWallet()
+    }
+
+    @Test
+    fun `reconciliation waits for async optimization timestamp clear before running sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(5u, 0u, 0u, 0u))
+        val clearEntered = CompletableDeferred<Unit>()
+        val releaseClear = CompletableDeferred<Unit>()
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer {
+            val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
+            val next = transform(cacheData.value)
+            if (cacheData.value.sparkOptimizationActivityAt != null && next.sparkOptimizationActivityAt == null) {
+                clearEntered.complete(Unit)
+                releaseClear.await()
+            }
+            cacheData.value = next
+        }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        clearInvocations(sparkService)
+
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+
+        val merge = async {
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+        }
+        runCurrent()
+        assertFalse(merge.isCompleted)
+
+        val completedEvent = launch { sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed)) }
+        runCurrent()
+        assertTrue(clearEntered.isCompleted)
+        // Before DataStore commits null, isOptimizing must stay true so reconciliation does not spuriously defer.
+        assertFalse(merge.isCompleted)
+        verify(sparkService, never()).syncWallet()
+
+        releaseClear.complete(Unit)
+        completedEvent.join()
+        advanceUntilIdle()
+
+        assertTrue(merge.await().isSuccess)
+        verify(sparkService, times(1)).syncWallet()
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
+    fun `completed send while unreconciled triggers reconciliation after leaving flight and updates balance`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.exportExitState() }.thenReturn("clean")
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        clearInvocations(sparkService)
+
+        whenever { sparkService.importExitState("stored") }
+            .thenReturn(ImportUnilateralExitStateResponse(14u, 0u, 0u, 0u))
+        var failSync = true
+        val syncStarted = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            if (failSync) throw SdkException.Generic("offline")
+            syncStarted.complete(Unit)
+            sdkBalance = 1_344uL
+        }
+        assertIs<SparkExitBackupDeferred>(
+            sut.mergeRemoteExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "stored"))
+                .exceptionOrNull(),
+        )
+        val generationBefore = sut.exitStateGeneration.value
+
+        // Send completes while operators recover; SDK still reports stale 3,207 until reconciliation runs after send.
+        failSync = false
+        val sendFinishing = CompletableDeferred<Unit>()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL, amountSats = 200))
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            sdkBalance = 3_207uL
+            sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200))))
+            runCurrent()
+            sendFinishing.await()
+            sentPayment(fees = 0).copy(amount = BigInteger.valueOf(200))
+        }
+
+        val withdrawal = async { sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) }
+        runCurrent()
+        // While send is still in flight, reconciliation waits and stale 3,207 is never shown.
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(syncStarted.isCompleted)
+
+        // Once send leaves flight, background reconciliation syncs, updates balance to 1,344, and signals exit backup.
+        sendFinishing.complete(Unit)
+        advanceUntilIdle()
+        withdrawal.await().getOrThrow()
+
+        assertTrue(syncStarted.isCompleted)
+        assertEquals(1_344uL, sut.state.value.balanceSats)
+        assertTrue(sut.exitStateGeneration.value > generationBefore)
+        assertEquals("clean", sut.exitBackup().getOrThrow()?.exitState)
+    }
+
+    @Test
     fun `staged exit data spark fails to import for another reason stays pending`() = test {
         whenever { sparkService.importExitState(any()) }.thenAnswer { throw SdkException.Generic("offline") }
         val sut = createSut()

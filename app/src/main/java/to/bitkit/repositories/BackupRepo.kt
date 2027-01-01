@@ -1174,6 +1174,7 @@ class BackupRepo @Inject constructor(
      */
     private suspend fun uploadSparkExitBackup(): Result<Unit> = runSuspendCatching {
         val staged = sparkRepo.importStagedExitState()
+        if (staged is StagedExitImport.Pending) throw SparkExitBackupDeferred()
         if (staged is StagedExitImport.Rejected) {
             vssBackupClient.ensureSetupForUpload()
             setAsideRejectedExitBackup(rejectedStagedExitCopy(staged))
