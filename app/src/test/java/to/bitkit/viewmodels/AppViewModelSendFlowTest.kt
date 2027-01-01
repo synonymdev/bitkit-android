@@ -1008,7 +1008,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(onchainStarter.rounds).thenReturn(onchainRounds)
         whenever(lightningRepo.sparkWithdrawalSettlements).thenReturn(sparkWithdrawalSettlements)
         whenever(lightningRepo.paymentEventUpdates).thenReturn(paymentEventUpdates)
-        whenever(lightningRepo.paymentEvents).thenReturn(paymentEventUpdates.mapNotNull { it.event as? PaymentEvent })
+        whenever(lightningRepo.paymentEvents).thenReturn(paymentEventUpdates.map { it.event })
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
