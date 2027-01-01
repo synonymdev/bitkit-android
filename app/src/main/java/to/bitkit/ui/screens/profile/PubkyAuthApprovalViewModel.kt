@@ -19,11 +19,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthPermission
@@ -31,6 +33,7 @@ import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
@@ -79,6 +82,21 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     private val _effects = MutableSharedFlow<PubkyAuthApprovalEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
 
+    private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
+    private var pendingApproval: Job? = null
+
+    // The sheet of the approval Bitkit still finishes, for when its link is opened again.
+    private var pendingSheet: PubkyAuthApprovalUiState? = null
+
+    // The link of the sheet the user has open, if any.
+    private var openUrl: String? = null
+
+    // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
+    private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
+
+    // Counts [dropShops], so that a shop's link which was still being read isn't shown afterwards.
+    private var signInsEnded = 0
+
     init {
         viewModelScope.launch {
             usdtPreferences.enabled.collect { enabled ->
@@ -102,22 +120,16 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             connectShop.linksReadyAfterRing.filter { it == openUrl }.collect { goOnAfterRing(it) }
         }
         viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
+        viewModelScope.launch {
+            combine(
+                pubkyRepo.publicKey,
+                pubkyRepo.profile,
+                pubkyRepo.cachedProfile,
+            ) { publicKey, profile, cachedProfile ->
+                ProfileSnapshot(publicKey, profile, cachedProfile)
+            }.collect(::refreshOpenProfile)
+        }
     }
-
-    private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
-    private var pendingApproval: Job? = null
-
-    // The sheet of the approval Bitkit still finishes, for when its link is opened again.
-    private var pendingSheet: PubkyAuthApprovalUiState? = null
-
-    // The link of the sheet the user has open, if any.
-    private var openUrl: String? = null
-
-    // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
-    private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
-
-    // Counts [dropShops], so that a shop's link which was still being read isn't shown afterwards.
-    private var signInsEnded = 0
 
     // A shop joins the pubky its sheet shows. Once that signed out, neither the sheet nor how its approval ends is for
     // whoever is here next.
@@ -183,7 +195,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            val profile = approvalProfile(shownPublicKey)
             val shop = watchOnlyAccountShop(request.shop, shownPublicKey)
             val (answer, existingAccounts) = runSuspendCatching {
                 val answer = connectShop.answerTo(request)
@@ -204,6 +215,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 dismiss(authUrl)
                 return@launch
             }
+            val profile = approvalProfile(shownPublicKey)
             _uiState.update {
                 it.copy(
                     state = if (request.bitkitClaim != null) {
@@ -694,15 +706,70 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         return context.getString(R.string.profile__auth_approval_watch_only_account_default_name, serviceName)
     }
 
-    private fun approvalProfile(identityPublicKey: String?): PubkyProfile? {
-        pubkyRepo.profile.value?.let { return it }
-        val publicKey = identityPublicKey ?: return null
-        return PubkyProfile.forDisplay(
-            publicKey = publicKey,
-            name = pubkyRepo.displayName.value,
-            imageUrl = pubkyRepo.displayImageUri.value,
-        )
+    private fun refreshOpenProfile(snapshot: ProfileSnapshot) {
+        _uiState.update { state -> state.withRefreshedProfile(snapshot) }
+        inFlightAuthorization.get()?.let { authorization ->
+            authorization.uiState?.let { current ->
+                authorization.uiState = current.withRefreshedProfile(snapshot)
+            }
+        }
+        pendingSheet?.let { current ->
+            pendingSheet = current.withRefreshedProfile(snapshot)
+        }
     }
+
+    private fun PubkyAuthApprovalUiState.withRefreshedProfile(snapshot: ProfileSnapshot): PubkyAuthApprovalUiState {
+        val shownPublicKey = profile?.publicKey ?: return this
+        val refreshed = approvalProfileFor(shownPublicKey, snapshot, allowSignedOutCache = false) ?: return this
+        return if (refreshed == profile) this else copy(profile = refreshed)
+    }
+
+    private fun approvalProfile(identityPublicKey: String?): PubkyProfile? {
+        val publicKey = identityPublicKey ?: return null
+        val snapshot = ProfileSnapshot(
+            publicKey = pubkyRepo.publicKey.value,
+            profile = pubkyRepo.profile.value,
+            cachedProfile = pubkyRepo.cachedProfile.value,
+        )
+        return approvalProfileFor(publicKey, snapshot, allowSignedOutCache = true)
+            ?: PubkyProfile.forDisplay(publicKey = publicKey, name = null, imageUrl = null)
+    }
+
+    private fun approvalProfileFor(
+        identityPublicKey: String,
+        snapshot: ProfileSnapshot,
+        allowSignedOutCache: Boolean,
+    ): PubkyProfile? {
+        snapshot.profile?.let { profile ->
+            return if (PubkyPublicKeyFormat.matches(profile.publicKey, identityPublicKey)) {
+                profile.copy(publicKey = identityPublicKey)
+            } else {
+                null
+            }
+        }
+        val activePublicKey = snapshot.publicKey
+        if (activePublicKey == null && !allowSignedOutCache) return null
+        if (activePublicKey != null && !PubkyPublicKeyFormat.matches(activePublicKey, identityPublicKey)) {
+            return null
+        }
+        snapshot.cachedProfile?.let { cached ->
+            if (PubkyPublicKeyFormat.matches(cached.publicKey, identityPublicKey)) {
+                return PubkyProfile.forDisplay(
+                    publicKey = identityPublicKey,
+                    name = cached.name.ifBlank { null },
+                    imageUrl = cached.imageUri,
+                )
+            }
+        }
+        if (activePublicKey == null) return null
+        return PubkyProfile.forDisplay(publicKey = identityPublicKey, name = null, imageUrl = null)
+    }
+
+    private data class ProfileSnapshot(
+        val publicKey: String?,
+        val profile: PubkyProfile?,
+        val cachedProfile: PubkyCachedProfile?,
+    )
 
     fun dismiss() {
         viewModelScope.launch { _effects.emit(PubkyAuthApprovalEffect.Dismiss) }
