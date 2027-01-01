@@ -111,6 +111,7 @@ import to.bitkit.ui.screens.contacts.ContactImportOverviewScreen
 import to.bitkit.ui.screens.contacts.ContactImportOverviewViewModel
 import to.bitkit.ui.screens.contacts.ContactImportSelectScreen
 import to.bitkit.ui.screens.contacts.ContactImportSelectViewModel
+import to.bitkit.ui.screens.contacts.ContactScanDialog
 import to.bitkit.ui.screens.contacts.ContactsIntroScreen
 import to.bitkit.ui.screens.contacts.ContactsScreen
 import to.bitkit.ui.screens.contacts.ContactsViewModel
@@ -1026,7 +1027,12 @@ fun ContentView(
 
             BottomSheetOverlayHost(state = bottomSheetOverlayState)
 
-            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen
+            val contactScan by appViewModel.contactScan.collectAsStateWithLifecycle()
+            if (!LocalIsAppLocked.current) {
+                contactScan?.let { ContactScanDialog(onCancel = it::cancel) }
+            }
+            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen ||
+                contactScan != null
             LaunchedEffect(hasOverlaySheet) {
                 appViewModel.setPaymentRequestOverlayVisible(hasOverlaySheet)
             }
