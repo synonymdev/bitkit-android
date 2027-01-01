@@ -367,9 +367,11 @@ class OnchainReceiveIndexBackupTest : BaseUnitTest() {
         sut.open(0)
         sut.sync()
         val before = detailReads() to derivations()
+        assertTrue(before.first > 0 && before.second > 0)
         sut.recordPaidIndexes()
         assertEquals(before, detailReads() to derivations())
 
+        wallet.syncGap = 25u
         wallet.paid = 9u
         syncAndLook()
         assertEquals(mapOf(AddressType.P2WPKH to 9u), record().paidReceiveIndexes())
