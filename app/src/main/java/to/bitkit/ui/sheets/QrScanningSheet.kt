@@ -22,7 +22,11 @@ fun QrScanningSheet(
         } else {
             null
         },
-        onScanSuccess = { data, isNearby -> appViewModel.onScannerSheetResult(data, suppressQuickPay = isNearby) },
+        onScanSuccess = { data, isNearby ->
+            if (appViewModel.currentSheet.value === sheet && appViewModel.contactScan.value == null) {
+                appViewModel.onScannerSheetResult(data, suppressQuickPay = isNearby)
+            }
+        },
     )
 }
 

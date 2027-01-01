@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -501,6 +503,22 @@ private fun ContactBody(
                 },
                 modifier = Modifier.testTag("ContactAddTag")
             )
+        }
+    }
+}
+
+@Composable
+internal fun ContactScanDialog(onCancel: () -> Unit) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    ) {
+        ScreenColumn(modifier = Modifier.testTag("ContactScanLoading")) {
+            AppTopBar(
+                titleText = stringResource(R.string.contacts__detail_title),
+                onBackClick = onCancel,
+            )
+            LoadingState()
         }
     }
 }
