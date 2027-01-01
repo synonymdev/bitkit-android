@@ -30,6 +30,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadinessState
@@ -41,6 +42,7 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.refusalOnRetry
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainOpenPayment
@@ -94,6 +96,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("not found")))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
+        whenever { openPaymentsRepo.refresh() }.thenReturn(false)
         whenever(lightningRepo.onchainSendWallet).thenReturn(FakeOnchainSendWallet())
         whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
         whenever { paykitPaymentProofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
@@ -750,6 +753,110 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.uiState.value.retryRefusal)
         assertEquals("no fee rate", sut.uiState.value.recoveryError)
+    }
+
+    @Test
+    fun `each refusal of a retry is told by its text, its rate and the payment it names`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val earlier = mock<OnchainActivity> { on { id } doReturn "earlier" }
+        whenever(activityRepo.getOnchainActivityByTxId(eq("tx"), any())).thenReturn(earlier)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        val errors = listOf(
+            OnchainWalletException.ReplacementFeeTooLow(5_001uL),
+            OnchainWalletException.FeeRateTooLow(6_001uL),
+            OnchainWalletException.TooManyUnconfirmedAncestors(),
+            OnchainWalletException.UneconomicalOutputs(),
+            OnchainWalletException.TransactionMayFundChannel(),
+        )
+        for (error in errors) {
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(OnchainSendNotDispatchedError(error)) }
+            advanceUntilIdle()
+            val refusal = requireNotNull(OnchainError.of(error)?.refusalOnRetry())
+            assertEquals(refusal, sut.uiState.value.coreRefusal)
+            assertTrue(sut.uiState.value.canRetry)
+        }
+        assertEquals(25uL, sut.uiState.value.namedFeeRate)
+
+        val blocking = listOf(
+            OnchainWalletException.UnsettledBroadcastPaysAddress("tx"),
+            OnchainWalletException.DroppedBroadcastPaysAddress("tx"),
+            OnchainWalletException.ParentTransactionDropped("tx"),
+        )
+        for (error in blocking) {
+            sut.initOnchain(original.txid, amount)
+            advanceUntilIdle()
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(OnchainSendNotDispatchedError(error)) }
+            advanceUntilIdle()
+            assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+            assertEquals("earlier", sut.uiState.value.refusingActivityId)
+            // The same retry would fail again
+            assertFalse(sut.uiState.value.canRetry)
+        }
+    }
+
+    @Test
+    fun `the list of open payments is read again before a refusal is kept`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val refusing = OnchainOpenPayment("tx", listOf("tx"), OnchainOpenPayment.State.UNKNOWN)
+        val error = OnchainSendNotDispatchedError(OnchainWalletException.UnsettledBroadcastPaysAddress("tx"))
+        var refreshed = listOf(refusing)
+        whenever(openPaymentsRepo.refresh()).doSuspendableAnswer {
+            openPayments.value = refreshed
+            true
+        }
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+
+        // The list did not have it yet
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+        advanceUntilIdle()
+        assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+        assertFalse(sut.uiState.value.canRetry)
+
+        openPayments.value = emptyList()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canRetry)
+
+        // It is not open any more: the user reads why, and can try again
+        refreshed = emptyList()
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+        advanceUntilIdle()
+        assertEquals("tx", sut.uiState.value.coreRefusal?.earlierTxid)
+        assertTrue(sut.uiState.value.canRetry)
+    }
+
+    @Test
+    fun `a retry another payment refused can be tried again once that one or the attempt changed`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        val refusing = OnchainOpenPayment("tx", listOf("tx"), OnchainOpenPayment.State.UNKNOWN)
+        val changes = listOf(
+            { openPayments.value = listOf(refusing.copy(state = OnchainOpenPayment.State.DROPPED)) },
+            { openPayments.value = emptyList() },
+            { attemptUpdates.value++ },
+        )
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        for (change in changes) {
+            openPayments.value = listOf(refusing)
+            advanceUntilIdle()
+            val error = OnchainSendNotDispatchedError(OnchainWalletException.UnsettledBroadcastPaysAddress("tx"))
+            sut.retryOriginal(2uL) { _, _ -> Result.failure(error) }
+            advanceUntilIdle()
+            // Another payment says nothing about it
+            openPayments.value = listOf(refusing, refusing.copy(txid = "other", txids = listOf("other")))
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.canRetry)
+
+            change()
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.canRetry)
+            assertNull(sut.uiState.value.coreRefusal)
+            assertNull(sut.uiState.value.recoveryError)
+        }
     }
 
     @Test

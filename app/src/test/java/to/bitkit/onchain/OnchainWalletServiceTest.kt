@@ -2600,12 +2600,15 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(OnchainCoinSelection.entries.toSet(), algorithms.keys)
 
         assertEquals(
-            listOf(OnchainUtxo(coin, 60_000uL), OnchainUtxo(OnchainOutpoint("22".repeat(32), 0u), 1uL)),
+            listOf(
+                OnchainUtxo(coin, 60_000uL, isConfirmed = true),
+                OnchainUtxo(OnchainOutpoint("22".repeat(32), 0u), 1uL, isConfirmed = true),
+            ),
             sut.spendableOutputs(),
         )
         for ((algorithm, coreAlgorithm) in algorithms) {
             val selected = sut.selectUtxos(40_000uL, 12uL, algorithm, listOf(coin))
-            assertEquals(listOf(OnchainUtxo(coin, 60_000uL)), selected)
+            assertEquals(listOf(OnchainUtxo(coin, 60_000uL, isConfirmed = true)), selected)
             verify(wallet)
                 .selectUtxosWithAlgorithm(40_000uL, OnchainFeeRate(3_000uL), coreAlgorithm, listOf(coreCoin))
         }

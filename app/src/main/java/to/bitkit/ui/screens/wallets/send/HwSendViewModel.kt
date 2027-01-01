@@ -112,6 +112,7 @@ class HwSendViewModel @Inject constructor(
         authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean = { true },
         onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit = {},
         beginPaymentSubmission: () -> (() -> Unit) = { {} },
+        onEndedWithoutBroadcast: suspend () -> Unit = {},
     ) {
         if (isOperationInFlight) return
         // A different request ends it. Otherwise it lasts until a new transaction is signed and retained.
@@ -122,6 +123,7 @@ class HwSendViewModel @Inject constructor(
         val attempt = ++signingAttempt
         signingJob = viewModelScope.launch {
             val finishSubmission = beginPaymentSubmission()
+            val run = HwSendRun()
             try {
                 runCatching {
                     if (pendingBroadcast?.blocks(request) == true) {
@@ -184,16 +186,19 @@ class HwSendViewModel @Inject constructor(
                         payment = payment.copy(isPreparedForBroadcast = true)
                         pendingBroadcast = payment
                     }
+                    run.isAuthorizing = true
+                    run.mayBeSent = payment.hasAttemptedBroadcast
                     if (!authorizeBroadcast(payment, authorizeContactPayment, onPaymentDeadlineExpired)) {
                         return@runCatching
                     }
-                    val result = broadcast(payment, onPaymentDeadlineExpired) ?: return@runCatching
+                    val result = broadcast(payment, run, onPaymentDeadlineExpired) ?: return@runCatching
                     completeSend(request, result, attempt)
                 }.onFailure {
                     if (it is CancellationException && it !is TimeoutCancellationException) throw it
-                    settleFailure(it, request, attempt)
+                    settleFailure(it, request, attempt, run)
                 }
             } finally {
+                if (run.isAuthorizing && !run.mayBeSent) withContext(NonCancellable) { onEndedWithoutBroadcast() }
                 finishSubmission()
                 // A cancelled job can outlive cancel() while a device call returns, and must not
                 // reset the state of a signing attempt started after it.
@@ -325,6 +330,7 @@ class HwSendViewModel @Inject constructor(
 
     private suspend fun broadcast(
         payment: PendingHwSendBroadcast,
+        run: HwSendRun,
         onPaymentDeadlineExpired: suspend (Boolean) -> Unit,
     ): HwFundingBroadcastResult? {
         val request = payment.request
@@ -355,6 +361,7 @@ class HwSendViewModel @Inject constructor(
         return withTimeout(BROADCAST_TIMEOUT) {
             val requestId = request.paymentRequestId
             if (requestId == null) {
+                run.mayBeSent = true
                 pendingBroadcast = payment.copy(
                     hasAttemptedBroadcast = true,
                     isRefusedForNavigation = false,
@@ -379,6 +386,7 @@ class HwSendViewModel @Inject constructor(
                             request.amountSats,
                         )
                     ) { "Original hardware payment is no longer eligible for dispatch" }
+                    run.mayBeSent = true
                     pendingBroadcast = payment.copy(hasAttemptedBroadcast = true, isRefusedForNavigation = false)
                 }
             }
@@ -392,6 +400,7 @@ class HwSendViewModel @Inject constructor(
                         )
                 } ?: !payment.hasAttemptedBroadcast
                 val unresolved = payment.hasAttemptedBroadcast || !cleared
+                run.mayBeSent = unresolved
                 val isConsentRegranted = if (request.paymentRequestId == null && !unresolved) {
                     regrantConsentIfRestored(payment, undoRetainBeforeDispatch(payment, retainOutcome))
                 } else {
@@ -737,7 +746,7 @@ class HwSendViewModel @Inject constructor(
         activityRepo.notifyPaymentActivityChanged()
     }
 
-    private suspend fun settleFailure(error: Throwable, request: HwSendRequest, attempt: Int) {
+    private suspend fun settleFailure(error: Throwable, request: HwSendRequest, attempt: Int, run: HwSendRun) {
         val walletId = request.walletId
         val payment = pendingBroadcast
         val dispatch = payment?.dispatch ?: return handleFailure(error, walletId)
@@ -768,6 +777,7 @@ class HwSendViewModel @Inject constructor(
                         HwRetainedSendReplacement.None
                     }
                     pendingBroadcast = settled.copy(hasAttemptedBroadcast = false, replacement = replacement)
+                    run.mayBeSent = false
                 }
                 handleFailure(error, walletId)
                 if (!isFirstAttempt) pendingBroadcast = null
@@ -937,6 +947,9 @@ private data class RetainedSendConsent(val walletId: String, val address: String
         // Fee is not part of it: the user approved this payee and amount, at whatever fee the review shows.
         walletId == request.walletId && address == request.address && amountSats == request.amountSats
 }
+
+/** How far one tap got: [mayBeSent] once the signed bytes were handed over, unless no server was reached. */
+private class HwSendRun(var isAuthorizing: Boolean = false, var mayBeSent: Boolean = false)
 
 private data class PendingHwSendBroadcast(
     val request: HwSendRequest,

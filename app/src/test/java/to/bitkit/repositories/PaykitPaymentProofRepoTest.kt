@@ -2343,6 +2343,50 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(authorizeClosed().isFailure)
     }
 
+    @Test
+    fun `a closed payment is refused while an open one of its request is not one of its versions`() = test {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        storedProofs = listOf(closedProof(FIRST_TXID))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        val another = acceptedAttempt(request, "ef".repeat(32)).copy(evidence = OnchainSendEvidence.Pending)
+
+        // Saved, and its proof not started yet: neither the proofs nor the record tell of it
+        for (open in listOf(another, another.copy(txid = null))) {
+            whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(open)
+            assertEquals(PaykitPaymentRequestError.OperationInProgress, authorizeClosed().exceptionOrNull())
+        }
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenThrow(IllegalStateException("unreadable"))
+        assertTrue(authorizeClosed().isFailure)
+    }
+
+    @Test
+    fun `an open payment that is a version of the closed one, or of another request, does not refuse it`() = test {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        storedProofs = listOf(closedProof(FIRST_TXID))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        val version = acceptedAttempt(request, FIRST_TXID.uppercase())
+
+        for (open in listOf(version, version.copy(requestId = null, txid = "ef".repeat(32)))) {
+            whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(open)
+            assertTrue(authorizeClosed().isSuccess)
+        }
+    }
+
+    @Test
+    fun `the request of a payment is found in the stored and in the delivered proofs, by any version`() = test {
+        val id = paymentRequest(MethodId.P2wpkh.rawValue).id
+        whenever(paykitSdkService.paymentRequests()).thenReturn(emptyList())
+        assertNull(paymentProofRepo().requestOfOnchainPayment(listOf(FIRST_TXID)).getOrThrow())
+
+        storedProofs = listOf(closedProof(FIRST_TXID))
+        val found = paymentProofRepo().requestOfOnchainPayment(listOf("other", FIRST_TXID)).getOrThrow()
+        assertEquals(id to LOCAL_IDENTITY, found)
+
+        storedProofs = emptyList()
+        whenever(paykitSdkService.paymentRequests()).thenThrow(IllegalStateException("closed"))
+        assertTrue(paymentProofRepo().requestOfOnchainPayment(listOf(FIRST_TXID)).isFailure)
+    }
+
     private suspend fun authorizeClosed(payment: OnchainSendAgain = CLOSED_PAYMENT) =
         paymentProofRepo().authorizeClosedOnchainPayment(paymentRequest(MethodId.P2wpkh.rawValue), payment)
 

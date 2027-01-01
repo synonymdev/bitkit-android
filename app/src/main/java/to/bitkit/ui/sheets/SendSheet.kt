@@ -888,8 +888,13 @@ fun SendSheet(
                     }
                     composableWithDefaultTransitions<SendRoute.FeeCustom> {
                         val parentEntry = remember(it) { navController.getBackStackEntry(SendRoute.FeeNav) }
+                        val feeViewModel = hiltViewModel<SendFeeViewModel>(parentEntry)
+                        // Opened from the review with the rate the wallet asked for, without the list of speeds
+                        LaunchedEffect(feeViewModel) {
+                            appViewModel.sendUiState.value.takeIf { it.minFeeRate != null }?.let(feeViewModel::init)
+                        }
                         SendFeeCustomScreen(
-                            viewModel = hiltViewModel<SendFeeViewModel>(parentEntry),
+                            viewModel = feeViewModel,
                             onBack = { navController.popBackStack() },
                             onContinue = { speed -> appViewModel.setTransactionSpeed(speed) },
                         )
@@ -1014,6 +1019,7 @@ fun SendSheet(
                             )
                         },
                         beginPaymentSubmission = appViewModel::beginHardwarePaymentSubmission,
+                        onEndedWithoutBroadcast = appViewModel::onHardwarePaymentNotSent,
                         onPaymentDeadlineExpired = { attempted ->
                             appViewModel.onHardwarePaymentDeadlineExpired(
                                 attempted,

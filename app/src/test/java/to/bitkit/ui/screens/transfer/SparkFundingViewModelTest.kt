@@ -62,6 +62,8 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.EarlierPaymentUseCase
+import to.bitkit.usecases.EarlierTransfer
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -80,6 +82,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
     private val onchainReadiness = readyOnchainReadiness()
+    private val earlierPayment = mock<EarlierPaymentUseCase>()
     private val feeRates = FeeRates(fast = 5u, mid = 3u, slow = 1u)
     private val attemptUpdates = MutableStateFlow(0L)
     private val sparkState = MutableStateFlow(SparkState())
@@ -95,6 +98,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             hwWalletRepo,
             hwRetainedSendRepo,
             onchainReadiness,
+            earlierPayment,
         )
 
     @Before
@@ -307,6 +311,34 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         assertEquals(emptyList(), effects)
         assertEquals(false, sut.uiState.value.isLoading)
         assertEquals(null, sut.uiState.value.quote)
+    }
+
+    @Test
+    fun `a transfer waits for the answer about an earlier one, and asks once`() = test {
+        val earlier = EarlierTransfer("aa", 1_000uL, "id", attempt = null)
+        whenever(earlierPayment.earlierTransfer(isFromSavings = true)).thenReturn(earlier)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(50_000)
+        sut.onAmountContinue()
+        advanceUntilIdle()
+        // A swipe that gets past the question asks for another one, as the fee rose
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), any()) }
+            .thenReturn(Result.success(800uL))
+
+        assertTrue(collectToasts { sut.onConfirm() }.isEmpty())
+        assertEquals(earlier, sut.uiState.value.earlierTransfer)
+        assertFalse(sut.uiState.value.isSending)
+
+        sut.onDismissEarlierTransfer()
+        assertTrue(collectToasts { sut.onConfirm() }.isEmpty())
+        assertEquals(earlier, sut.uiState.value.earlierTransfer)
+
+        assertEquals("Changed", collectToasts { sut.onTransferAnyway() }.single().title)
+        assertNull(sut.uiState.value.earlierTransfer)
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), any()) }
+            .thenReturn(Result.success(900uL))
+        assertEquals("Changed", collectToasts { sut.onConfirm() }.single().title)
     }
 
     @Test

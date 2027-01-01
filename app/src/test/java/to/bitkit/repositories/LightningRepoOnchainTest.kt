@@ -55,6 +55,7 @@ import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainListing
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainRebroadcastOutcome
@@ -686,9 +687,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             OnchainRebroadcastOutcome.Unknown,
             OnchainRebroadcastOutcome.Refused("FEE_TOO_LOW"),
         )
+        payment("txid", SEGWIT)
         for (answer in answers) {
             whenever(backend.rebroadcast("txid")).thenReturn(answer)
-            assertEquals(answer, sut.rebroadcastOnchain("txid").getOrThrow())
+            assertEquals(answer, sut.rebroadcastOnchain("txid") {}.getOrThrow())
         }
         verify(starter, times(answers.size)).afterOwnTransaction()
     }
@@ -696,12 +698,53 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     @Test
     fun `an error of a rebroadcast reaches the caller and asks for a sync`() = test {
         val failure = OnchainWalletException.InputsAlreadySpent()
+        payment("txid", SEGWIT)
         doSuspendableAnswer { throw failure }.whenever(backend).rebroadcast("txid")
 
-        assertSame(failure, sut.rebroadcastOnchain("txid").exceptionOrNull())
+        assertSame(failure, sut.rebroadcastOnchain("txid") {}.exceptionOrNull())
 
         verify(starter, never()).afterOwnTransaction()
         verify(starter).requestSync(OnchainSyncReason.SEND_REFUSED)
+    }
+
+    @Test
+    fun `a coin that is missing is gone only while its address type is on and the coins can be read`() = test {
+        payment("txid", SEGWIT)
+        settings.value = settings.value.copy(
+            selectedAddressType = "nativeSegwit",
+            addressTypesToMonitor = listOf("nativeSegwit"),
+        )
+        whenever(backend.spendableOutputs()).thenReturn(emptyList())
+        assertTrue(sut.hasLostCoin("txid"))
+
+        settings.value = settings.value.copy(
+            selectedAddressType = "taproot",
+            addressTypesToMonitor = listOf("taproot"),
+        )
+        assertFalse(sut.hasLostCoin("txid"))
+
+        settings.value = settings.value.copy(addressTypesToMonitor = listOf("nativeSegwit", "taproot"))
+        assertTrue(sut.hasLostCoin("txid"))
+        doSuspendableAnswer { throw OnchainWalletException.Connection("off") }.whenever(backend).spendableOutputs()
+        assertFalse(sut.hasLostCoin("txid"))
+    }
+
+    @Test
+    fun `a payment that may not be sent, or that a sync found again, is not sent`() = test {
+        payment("txid", SEGWIT)
+        val refusal = IllegalStateException("request ended")
+        assertSame(refusal, sut.rebroadcastOnchain("txid") { throw refusal }.exceptionOrNull())
+
+        // Found while it was authorized
+        val found = sut.rebroadcastOnchain("txid") {
+            entries[0] = entries[0].copy(state = OnchainPendingBroadcastEntry.State.ACCEPTED)
+        }
+        assertIs<OnchainPaymentNoLongerDropped>(found.exceptionOrNull())
+        entries.clear()
+        assertIs<OnchainPaymentNoLongerDropped>(sut.rebroadcastOnchain("txid") {}.exceptionOrNull())
+
+        verify(backend, never()).rebroadcast(any())
+        verify(starter, times(3)).requestSync(OnchainSyncReason.SEND_REFUSED)
     }
 
     // endregion
@@ -1880,6 +1923,107 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             whenever(backend.totalFee(any(), any(), any(), anyOrNull())).doSuspendableAnswer { throw refusal }
             assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
         }
+    }
+
+    /** A dropped payment to [ADDRESS] that spent [COIN], which is spendable again. */
+    private suspend fun droppedWithCoin() {
+        entries += OnchainPendingBroadcastEntry(
+            "dropped",
+            OnchainPendingBroadcastEntry.State.DROPPED,
+            OnchainPendingBroadcastEntry.Kind.SEND,
+            141uL,
+            null,
+            Instant.fromEpochSeconds(1),
+        )
+        val outputs = listOf(OnchainSpender.Output(ADDRESS, 1_000uL))
+        stored["dropped"] = OnchainStoredTransaction(listOf(COIN.outpoint), outputs)
+        whenever(backend.spendableOutputs()).thenReturn(listOf(COIN, OTHER_COIN))
+    }
+
+    @Test
+    fun `automatic coins leave out those of a dropped payment while the others can pay`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        droppedWithCoin()
+        val asked = mutableListOf<List<OnchainOutpoint>?>()
+        whenever(backend.selectUtxos(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            val from = it.getArgument<List<OnchainOutpoint>?>(3)
+            asked += from
+            if (from != null && it.arguments[0] == 55_000L) throw OnchainWalletException.InsufficientFunds()
+            listOf(COIN, OTHER_COIN).filter { coin -> from == null || coin.outpoint in from }
+        }
+        val others = listOf(OTHER_COIN.outpoint)
+
+        assertEquals(listOf(OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf<List<OnchainOutpoint>?>(others), asked)
+
+        // The others do not cover it
+        asked.clear()
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(55_000uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(others, null), asked)
+
+        // The wallet pays this address only with a coin of the dropped payment
+        asked.clear()
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS.uppercase()))
+        assertEquals(listOf<List<OnchainOutpoint>?>(null), asked)
+
+        // Nothing is left out for a payment that is not dropped, or that cannot be read
+        asked.clear()
+        entries[0] = entries[0].copy(state = OnchainPendingBroadcastEntry.State.UNKNOWN)
+        sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew")
+        errors["entries"] = IllegalStateException("store")
+        sut.determineUtxosToSpend(1_000uL, 10uL, "bcrt1qnew")
+        assertEquals(listOf<List<OnchainOutpoint>?>(null, null), asked)
+    }
+
+    @Test
+    fun `a replacing payment takes the named coins first, then confirmed ones, then the others`() = test {
+        fun utxo(txid: String, sats: ULong, isConfirmed: Boolean) =
+            OnchainUtxo(OnchainOutpoint(txid, 0u), sats, isConfirmed)
+
+        val first = utxo("a1", 100uL, isConfirmed = false)
+        val second = utxo("a2", 4_000uL, isConfirmed = true)
+        val confirmed = utxo("c1", 5_000uL, isConfirmed = true)
+        val unconfirmed = utxo("u1", 90_000uL, isConfirmed = false)
+        val coins = listOf(unconfirmed, confirmed, second, first)
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        whenever(backend.spendableOutputs()).thenReturn(coins)
+        var minimum = 0uL
+        whenever(backend.totalFee(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            val asked = it.getArgument<List<OnchainOutpoint>>(3)
+            val sats = coins.filter { coin -> coin.outpoint in asked }.sumOf { coin -> coin.valueSats }
+            if (sats < it.getArgument<Long>(1).toULong() + 300uL) throw OnchainWalletException.InsufficientFunds()
+            if (minimum > 0uL) throw OnchainWalletException.ReplacementFeeTooLow(minimum)
+            300uL
+        }
+        val named = listOf(first, second).map { it.outpoint }
+        suspend fun picked(sats: ULong, toReplace: List<OnchainOutpoint> = named) =
+            sut.determineUtxosToSpend(sats, 10uL, "bcrt1qnew", toReplace)?.toSet()
+
+        // Whatever a coin is worth, and no more than needed
+        assertEquals(setOf(first, second), picked(1_000uL))
+        assertEquals(setOf(first, second, confirmed), picked(4_000uL))
+        assertEquals(setOf(first, second, confirmed, unconfirmed), picked(9_000uL))
+        // Too low a rate says nothing about the amount
+        minimum = 1_001uL
+        assertEquals(setOf(first, second), picked(1_000uL))
+        assertEquals(setOf(second), picked(1_000uL, listOf(second.outpoint, OnchainOutpoint("gone", 0u))))
+
+        settings.value = settings.value.copy(coinSelectPreference = CoinSelectionPreference.Consolidate)
+        assertEquals(setOf(first, second, confirmed), picked(1_000uL))
+    }
+
+    @Test
+    fun `consolidating leaves out the coins of a dropped payment while the others can pay`() = test {
+        settings.value = settings.value.copy(
+            coinSelectAuto = true,
+            coinSelectPreference = CoinSelectionPreference.Consolidate,
+        )
+        droppedWithCoin()
+        whenever(backend.totalFee(any(), any(), any(), anyOrNull())).thenReturn(300uL)
+
+        assertEquals(listOf(OTHER_COIN), sut.determineUtxosToSpend(49_700uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(49_701uL, 10uL, "bcrt1qnew"))
+        assertEquals(listOf(COIN, OTHER_COIN), sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
     }
 
     @Test

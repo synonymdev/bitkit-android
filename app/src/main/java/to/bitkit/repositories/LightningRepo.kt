@@ -116,6 +116,7 @@ import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainListing
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPaymentNoLongerDropped
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
@@ -132,6 +133,7 @@ import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.redacted
+import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
@@ -259,6 +261,9 @@ class LightningRepo @Inject constructor(
     /** The last VSS part of the legacy routing data cleanup, which a later start skips while it has not ended. */
     @Volatile
     private var legacyRoutingDataVssJob: Deferred<LegacyRoutingDataVssResult>? = null
+
+    /** Dropped payments with a coin whose address type could not be read, each logged once. */
+    private val unreadableReturns: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** The [wipeCount] at which this process counted a failed cleanup attempt: one outage counts once per process. */
     @Volatile
@@ -2016,6 +2021,22 @@ class LightningRepo @Inject constructor(
     private suspend fun coinsOf(attempt: OnchainSendAttempt): List<OnchainOutpoint> =
         attempt.originalInputs?.takeIf { it.isNotEmpty() } ?: attempt.txid?.let { coinsOf(it) }.orEmpty()
 
+    /**
+     * Whether a coin of the dropped payment [txid] was spent or is held by another one. False when that cannot be
+     * told: a coin of an address type that is off is missing in the list too.
+     */
+    suspend fun hasLostCoin(txid: Txid): Boolean = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val spendable = onchainBackend.spendableOutputs().map { it.outpoint }.toSet()
+            val settings = settingsStore.data.first()
+            val typesOn = settings.addressTypesToMonitor + settings.selectedAddressType
+            coinsOf(txid).filter { it !in spendable }
+                .any { coin -> addressTypesOf(listOf(coin)).any { it != null && it.toSettingsString() in typesOn } }
+        }.onFailure {
+            Logger.warn("Failed to read the coins of a payment: ${redacted(it)}", context = TAG)
+        }.getOrDefault(false)
+    }
+
     /** The address types [coins] were paid to, with null for a coin whose stored transaction does not tell it. */
     private suspend fun addressTypesOf(coins: List<OnchainOutpoint>): Set<AddressType?> = coins.map { coin ->
         val paidBy = runSuspendCatching { coreService.activity.storedOnchainTransaction(coin.txid) }.getOrNull()
@@ -2040,7 +2061,7 @@ class LightningRepo @Inject constructor(
         val turnedOn = mutableMapOf<AddressType, String>()
         for ((txid, coins) in payments) {
             val types = addressTypesOf(coins)
-            if (types.isEmpty() || null in types) {
+            if ((types.isEmpty() || null in types) && unreadableReturns.add(txid)) {
                 Logger.warn("Failed to read the address type of each coin of a payment", context = TAG)
             }
             for (type in types.filterNotNull()) {
@@ -3035,7 +3056,7 @@ class LightningRepo @Inject constructor(
         contactPublicKey: String? = null,
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
-        recheckBeforeSubmission: suspend () -> Unit = {},
+        recheckBeforeSubmission: suspend (OnchainPreparedReceipt) -> Unit = {},
     ): Result<OnchainSendOutcome> = withOnchainWallet("sendOnChain") {
         val result = OnchainSendWork.run {
             sendOnChainLive(
@@ -3085,7 +3106,7 @@ class LightningRepo @Inject constructor(
         contactPublicKey: String?,
         approvedMiningFeeSats: ULong?,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)?,
-        recheckBeforeSubmission: suspend () -> Unit,
+        recheckBeforeSubmission: suspend (OnchainPreparedReceipt) -> Unit,
     ): Result<OnchainSendOutcome> {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -3175,7 +3196,7 @@ class LightningRepo @Inject constructor(
                             }
                             // Preparing suspends, so a payment request is authorized again before its receipt is
                             // kept.
-                            recheckBeforeSubmission()
+                            recheckBeforeSubmission(prepared.receipt)
                             onchainSendAttemptStore.retainPreparedReceipt(
                                 attempt.attemptId,
                                 attempt.walletIndex,
@@ -3721,31 +3742,45 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /** Picks the coins of a send, null to let the wallet choose. [toReplace] are those of a payment it replaces. */
     suspend fun determineUtxosToSpend(
         sats: ULong,
         satsPerVByte: ULong,
         address: Address? = null,
+        toReplace: List<OnchainOutpoint> = emptyList(),
     ): List<OnchainUtxo>? = withContext(bgDispatcher) {
         return@withContext runSuspendCatching {
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
+                if (toReplace.isNotEmpty()) {
+                    val usesAll = coinSelectionPreference == CoinSelectionPreference.Consolidate
+                    coinsReplacing(toReplace.toSet(), sats, satsPerVByte, address, usesAll)?.let {
+                        return@runSuspendCatching it
+                    }
+                }
+                val others = coinsBesidesDropped(address)
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
-                    return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address)
+                    return@runSuspendCatching coinsToConsolidate(sats, satsPerVByte, address, others)
                 }
 
                 val coinSelectionAlgorithm = coinSelectionPreference.toCoinSelectAlgorithm().getOrThrow()
 
                 Logger.debug("Selecting UTXOs with algorithm: $coinSelectionAlgorithm for sats: $sats", context = TAG)
-                onchainBackend.selectUtxos(
+                val picked = others?.let { coins ->
+                    // They do not cover the amount and its fee, or one was spent meanwhile
+                    runSuspendCatching {
+                        val from = coins.map { it.outpoint }
+                        onchainBackend.selectUtxos(sats, satsPerVByte, coinSelectionAlgorithm, from)
+                    }.getOrNull()
+                } ?: onchainBackend.selectUtxos(
                     targetSats = sats,
                     satsPerVByte = satsPerVByte,
                     algorithm = coinSelectionAlgorithm,
                     // The wallet leaves out what it could not spend; coins that are named it has to spend
                     from = null,
-                ).also {
-                    Logger.debug("Selected ${it.size} UTXOs", context = TAG)
-                }
+                )
+                picked.also { Logger.debug("Selected ${it.size} UTXOs", context = TAG) }
             } else {
                 null // let the wallet choose
             }
@@ -3754,10 +3789,84 @@ class LightningRepo @Inject constructor(
         }.getOrNull()
     }
 
-    /** All coins, or null when they do not fit one transaction: the wallet then pays with those it can spend. */
-    private suspend fun coinsToConsolidate(sats: ULong, satsPerVByte: ULong, address: Address?): List<OnchainUtxo>? {
-        val all = onchainBackend.spendableOutputs()
+    /**
+     * The spendable ones of [toReplace] whatever they cost, then confirmed coins, then the others, as many as the
+     * amount and its fee need. A node that has the replaced payment refuses one with an unconfirmed coin that was not
+     * in it. Null when none of [toReplace] is spendable.
+     */
+    private suspend fun coinsReplacing(
+        toReplace: Set<OnchainOutpoint>,
+        sats: ULong,
+        satsPerVByte: ULong,
+        address: Address?,
+        usesAll: Boolean,
+    ): List<OnchainUtxo>? {
         val payTo = address ?: cacheStore.data.first().onchainAddress
+        val (named, others) = onchainBackend.spendableOutputs().partition { it.outpoint in toReplace }
+        if (named.isEmpty()) return null
+
+        suspend fun covers(coins: List<OnchainUtxo>): Boolean {
+            val refusal = runSuspendCatching {
+                onchainBackend.totalFee(payTo, sats, satsPerVByte, coins.map { it.outpoint })
+            }.exceptionOrNull() ?: return true
+            return when (OnchainError.of(refusal)) {
+                // The amount fits, only the rate has to be higher
+                is OnchainError.ReplacementFeeTooLow -> true
+                OnchainError.InsufficientFunds -> false
+                else -> throw refusal
+            }
+        }
+
+        val (confirmed, unconfirmed) = others.sortedByDescending { it.valueSats }.partition { it.isConfirmed }
+        // All of them can be too many for one transaction
+        if (usesAll && runSuspendCatching { covers(named + confirmed) }.getOrDefault(false)) return named + confirmed
+        val coins = named.toMutableList()
+        for (coin in confirmed + unconfirmed) {
+            if (covers(coins)) break
+            coins += coin
+        }
+        return coins
+    }
+
+    /**
+     * The spendable coins without those of a dropped payment, which can be sent again only while it has them. Null when
+     * there is none to leave out, and when [address] is the one it pays: bitkit-core then takes only a payment that
+     * spends one of its coins.
+     */
+    private suspend fun coinsBesidesDropped(address: Address?): List<OnchainUtxo>? = runSuspendCatching {
+        val dropped = onchainBackend.pendingBroadcasts()
+            .filter { it.state == OnchainPendingBroadcastEntry.State.DROPPED }
+            .map { coreService.activity.storedOnchainTransaction(it.txid) ?: return@runSuspendCatching null }
+        val paysOneAgain = address != null && dropped.any { payment ->
+            payment.outputs.any { it.address != null && sameOnchainAddress(it.address, address) }
+        }
+        val coins = dropped.flatMap { it.inputs }.toSet()
+        if (coins.isEmpty() || paysOneAgain) return@runSuspendCatching null
+        val all = onchainBackend.spendableOutputs()
+        all.filterNot { it.outpoint in coins }.takeIf { it.isNotEmpty() && it.size < all.size }
+    }.onFailure {
+        Logger.warn("Failed to read the coins of dropped payments: ${redacted(it)}", context = TAG)
+    }.getOrNull()
+
+    /**
+     * All coins, or [others] while they cover the amount and its fee. Null when they do not fit one transaction: the
+     * wallet then pays with those it can spend.
+     */
+    private suspend fun coinsToConsolidate(
+        sats: ULong,
+        satsPerVByte: ULong,
+        address: Address?,
+        others: List<OnchainUtxo>?,
+    ): List<OnchainUtxo>? {
+        val payTo = address ?: cacheStore.data.first().onchainAddress
+        if (others != null) {
+            val fee = runSuspendCatching {
+                onchainBackend.totalFee(payTo, sats, satsPerVByte, others.map { it.outpoint })
+            }.getOrNull()
+            val held = others.fold(0uL) { sum, coin -> sum.safe() + coin.valueSats.safe() }
+            if (fee != null && held >= sats.safe() + fee.safe()) return others
+        }
+        val all = onchainBackend.spendableOutputs()
         val refusal = runSuspendCatching {
             onchainBackend.totalFee(payTo, sats, satsPerVByte, all.map { it.outpoint })
         }.exceptionOrNull()
@@ -4233,13 +4342,25 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Sends [txid] again unchanged, only ever after a tap, and lets the wallet sync after it. A refusal is no proof
-     * that no node has the transaction. A failure means that it was not handed over, or not known to be.
+     * Sends the dropped payment [txid] again unchanged, only ever after a tap, and lets the wallet sync after it.
+     * [authorize] throws when it may not be sent. A refusal is no proof that no node has the transaction. A failure
+     * means that it was not handed over, or not known to be.
      */
-    suspend fun rebroadcastOnchain(txid: Txid): Result<OnchainRebroadcastOutcome> =
+    suspend fun rebroadcastOnchain(
+        txid: Txid,
+        authorize: suspend () -> Unit,
+    ): Result<OnchainRebroadcastOutcome> =
         withOnchainWallet("rebroadcastOnchain") {
             requireWalletRestoreComplete()
-            runSuspendCatching { onchainBackend.rebroadcast(txid) }
+            runSuspendCatching {
+                authorize()
+                // Last, as a sync can have found it while the user approved
+                val isDropped = onchainBackend.pendingBroadcasts().any {
+                    it.txid.equals(txid, ignoreCase = true) && it.state == OnchainPendingBroadcastEntry.State.DROPPED
+                }
+                if (!isDropped) throw OnchainPaymentNoLongerDropped()
+                onchainBackend.rebroadcast(txid)
+            }
                 .onSuccess { onchainStarter.get().afterOwnTransaction() }
                 .onFailure {
                     Logger.error("Failed to send a payment again: ${redacted(it)}", context = TAG)

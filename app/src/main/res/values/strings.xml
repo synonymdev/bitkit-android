@@ -476,6 +476,8 @@
     <string name="lightning__transfer__confirm">Please\n&lt;accent&gt;confirm&lt;/accent&gt;</string>
     <string name="lightning__transfer__nav_title">Transfer Funds</string>
     <string name="lightning__transfer__swipe">Swipe To Transfer</string>
+    <string name="lightning__transfer_earlier_continue">Transfer anyway</string>
+    <string name="lightning__transfer_earlier_text">An earlier transfer of {amount} may still go through. Then both amounts move to spending.</string>
     <string name="lightning__transfer_from_savings_button">Transfer From Savings</string>
     <string name="lightning__transfer_hw__address">Address (confirm on device)</string>
     <string name="lightning__transfer_hw__open_connect">Open Trezor Connect</string>
@@ -1612,6 +1614,7 @@
     <string name="wallet__onchain_cancel_wait">Your bitcoin is safe. Bitkit is checking your earlier payments. Keep the app open and cancel this payment when that is done.</string>
     <string name="wallet__onchain_catching_up">Your bitcoin is safe. Your savings are still syncing. You can send from savings when this is done.</string>
     <string name="wallet__onchain_keep_open">Bitkit is checking your earlier payments. Keep the app open until this is done.</string>
+    <string name="wallet__onchain_rejected">The network refused this transaction, so nothing was sent. Check the fee and try again.</string>
     <string name="wallet__onchain_unavailable">Your savings cannot be opened right now. Your bitcoin is safe. Restart Bitkit to try again.</string>
     <string name="wallet__onchain_unavailable_storage">Your savings cannot be opened right now. Your bitcoin is safe. Free up some storage and restart Bitkit.</string>
     <string name="wallet__payment_received">Received Bitcoin</string>
@@ -1725,6 +1728,14 @@
     <string name="wallet__selection_total_selected">Total selected</string>
     <string name="wallet__send">Send</string>
     <string name="wallet__send_address_placeholder">Enter an invoice, address, or profile key</string>
+    <string name="wallet__send_again_coins_spent">Another payment used these coins, so this one cannot be sent again. Wait until the other one is confirmed.</string>
+    <string name="wallet__send_again_failed">Bitkit could not send the earlier payment again. Check its status before you pay in another way.</string>
+    <string name="wallet__send_again_later">The coins of this payment are in use. Try again in a moment.</string>
+    <string name="wallet__send_again_not_dropped">The status of this payment changed, so it was not sent again.</string>
+    <string name="wallet__send_again_refused">The network refused this transaction. Its fee may be too low.</string>
+    <string name="wallet__send_again_sent">Payment sent again</string>
+    <string name="wallet__send_again_title">Earlier payment</string>
+    <string name="wallet__send_again_unknown">Sent again. Bitkit is checking if the network has it.</string>
     <string name="wallet__send_amount">Bitcoin Amount</string>
     <string name="wallet__send_amount_exceeded__description">The amount exceeds your available balance.</string>
     <string name="wallet__send_amount_exceeded__title">Insufficient balance</string>
@@ -1742,9 +1753,19 @@
     <string name="wallet__send_dialog2_usdt" formatted="false">It appears you are sending over 50% of your USDT balance. Do you want to continue?</string>
     <string name="wallet__send_dialog3">The transaction fee appears to be over 50% of the amount you are sending. Do you want to continue?</string>
     <string name="wallet__send_dialog4">The transaction fee appears to be over $10. Do you want to continue?</string>
+    <string name="wallet__send_dropped_prompt_again">Send earlier payment again</string>
+    <string name="wallet__send_dropped_prompt_continue">Pay anyway</string>
+    <string name="wallet__send_dropped_prompt_text">You sent {amount} to {recipient} and the network no longer has it. It can still go through. Send it again instead of paying a second time.</string>
+    <string name="wallet__send_dropped_prompt_text_no_amount">You sent an earlier payment to {recipient} and the network no longer has it. It can still go through. Send it again instead of paying a second time.</string>
+    <string name="wallet__send_dropped_prompt_title">An earlier payment did not reach the network</string>
+    <string name="wallet__send_dropped_prompt_view">View earlier payment</string>
+    <string name="wallet__send_error_address_unsettled">An earlier payment to this address is not settled yet. Ask for a new address, or try again in about an hour.</string>
+    <string name="wallet__send_error_coins_not_worth_fee">At this fee the coins cost more to send than they hold. Choose a lower fee.</string>
     <string name="wallet__send_error_create_tx">Unable to broadcast the transaction. Please try again.</string>
+    <string name="wallet__send_error_parent_dropped">Send the earlier payment this one depends on again first.</string>
     <string name="wallet__send_error_support">Contact Support</string>
     <string name="wallet__send_error_tx_failed">Transaction Failed</string>
+    <string name="wallet__send_error_unconfirmed_chain">Too many unconfirmed transactions come before these coins. Wait for a confirmation and try again.</string>
     <string name="wallet__send_fee_and_speed">Speed and fee</string>
     <string name="wallet__send_fee_changed_not_sent">The network fee is higher than the one you confirmed, so the payment was not sent. Please try again.</string>
     <string name="wallet__send_amount_changed">Savings can now send {amount}, not what was first shown. Nothing was sent. Swipe again to confirm.</string>
@@ -1754,10 +1775,13 @@
     <string name="wallet__send_fee_error">Fee Invalid</string>
     <string name="wallet__send_fee_error_max">Unable to increase the fee any further. Otherwise, it will exceed half the current input balance.</string>
     <string name="wallet__send_fee_error_min">Unable to decrease the fee any further.</string>
+    <string name="wallet__send_fee_minimum">This payment replaces an earlier one and needs at least {rate} sat/vB. Nothing was sent.</string>
     <string name="wallet__send_fee_speed">Speed</string>
+    <string name="wallet__send_fee_too_low">This fee is too low. Use at least {rate} sat/vB.</string>
     <string name="wallet__send_fee_total">₿ {feeSats} for this transaction</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} for this transaction ({fiatSymbol}{fiatFormatted})</string>
     <string name="wallet__send_from">From</string>
+    <string name="wallet__send_held_request_note">You sent {amount} on {date}, maybe for the same thing.</string>
     <string name="wallet__send_instant_failed">Payment Failed</string>
     <string name="wallet__send_invoice">Invoice</string>
     <string name="wallet__send_invoice_expiration">Invoice expiration</string>
@@ -1785,7 +1809,8 @@
     <string name="wallet__send_pending__onchain_description">The transaction outcome is unresolved. Check its status before trying again. Other payments remain blocked. If available, use Retry original payment to authorize a fee for the same payment.</string>
     <string name="wallet__send_pending__refusal">Broadcast refused: %1$s</string>
     <string name="wallet__send_pending__retry_authorize">Authorize retry</string>
-    <string name="wallet__send_pending__retry_description">Retry the original payment using the same amount and inputs. Enter the fee rate you authorize in sat/vB. A higher fee may be unavailable; Bitkit will never reduce the payment or add other inputs.</string>
+    <string name="wallet__send_pending__retry_description">Enter the fee rate you authorize in sat/vB. The recipient amount stays unchanged. This cannot create a separate payment.</string>
+    <string name="wallet__send_pending__retry_description_max">Enter the fee rate you authorize in sat/vB. At another fee the recipient can get a different amount. Bitkit shows it first.</string>
     <string name="wallet__send_pending__retry_error">The original payment could not be retried. Its funds remain protected. There may be insufficient funds for the chosen fee. Try another fee or check the transaction status.</string>
     <string name="wallet__send_pending__retry_invalid_fee">Enter a valid positive fee rate in sat/vB.</string>
     <string name="wallet__send_pending__retry_title">Retry original payment</string>
@@ -1794,6 +1819,13 @@
     <string name="wallet__send_quickpay__currency_conversion">Currency conversion failed</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Paying\n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_replace_prompt_continue">Replace with this payment</string>
+    <string name="wallet__send_replace_prompt_text">You sent {amount} to {recipient} and the network no longer has it. It can still go through. This payment will use the same coins, so only one of the two can go through.</string>
+    <string name="wallet__send_replace_prompt_text_no_amount">You sent an earlier payment to {recipient} and the network no longer has it. It can still go through. This payment will use the same coins, so only one of the two can go through.</string>
+    <string name="wallet__send_retry_address_dropped">An earlier payment to this address was dropped by the network. Send that one again first.</string>
+    <string name="wallet__send_retry_address_unsettled">An earlier payment to this address is not settled yet. Try again in a few minutes.</string>
+    <string name="wallet__send_retry_fee_fixed">Bitkit cannot change the fee of this payment. Send it again at the same fee, or wait until it confirms.</string>
+    <string name="wallet__send_retry_fee_minimum">This retry needs at least {rate} sat/vB. The first payment can still go through.</string>
     <string name="wallet__send_retry_not_sent">This try was not sent. Your first payment may still go through. Check again before you pay in another way.</string>
     <string name="wallet__send_review">Confirm</string>
     <string name="wallet__send_sent">Bitcoin Sent</string>
@@ -1801,6 +1833,8 @@
     <string name="wallet__send_swap_route_provider" translatable="false">Pubky Swaps · %1$s</string>
     <string name="wallet__send_swipe">Swipe To Pay</string>
     <string name="wallet__send_to">To</string>
+    <string name="wallet__send_unknown_prompt_text">You sent {amount} to {recipient} and Bitkit does not know yet if it reached the network. Wait for it instead of paying a second time.</string>
+    <string name="wallet__send_unknown_prompt_text_no_amount">You sent an earlier payment to {recipient} and Bitkit does not know yet if it reached the network. Wait for it instead of paying a second time.</string>
     <string name="wallet__send_yes">Yes, Send</string>
     <string name="wallet__spending__onboarding">&lt;accent&gt;Send\nbitcoin&lt;/accent&gt;\nto your\nspending balance</string>
     <string name="wallet__spending__title">Spending</string>

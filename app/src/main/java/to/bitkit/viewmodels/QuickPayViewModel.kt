@@ -102,7 +102,7 @@ class QuickPayViewModel @Inject constructor(
     }
 
     private fun QuickPayData.toPayRequest(): QuickPayPayRequest = when (this) {
-        is QuickPayData.Bolt11 -> QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = sats)
+        is QuickPayData.Bolt11 -> QuickPayPayRequest.Bolt11(bolt11, sats, onchainAddress)
         is QuickPayData.LnurlPay -> QuickPayPayRequest.LnurlPay(data = data, amountSats = sats)
     }
 }

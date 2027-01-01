@@ -2420,7 +2420,7 @@ private fun OnchainAddressInfo.toOnchainAddress() = OnchainAddress(
     },
 )
 
-private fun OnchainWalletUtxo.toOnchainUtxo() = OnchainUtxo(OnchainOutpoint(txid, vout), valueSats)
+private fun OnchainWalletUtxo.toOnchainUtxo() = OnchainUtxo(OnchainOutpoint(txid, vout), valueSats, isConfirmed)
 
 private fun OnchainOutpoint.toCoreOutPoint() = OnchainOutPoint(txid, vout)
 

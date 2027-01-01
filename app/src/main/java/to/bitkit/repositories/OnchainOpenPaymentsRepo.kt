@@ -29,6 +29,7 @@ import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.redacted
 import to.bitkit.onchain.sameOnchainAddress
 import to.bitkit.services.CoreService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -42,6 +43,8 @@ import javax.inject.Singleton
  * @property attempt The send journal's attempt while it is open, null for a payment known by its record alone.
  * @property isTransfer It moves the user's own money, to Spending or to a Spark exit, and pays no other person.
  * @property isPaidOtherwise The user made another payment instead.
+ * @property isReplaced A newer payment with the same coins can go through or did, so only one of the two can. It takes
+ * the wallet's records to tell: without them it is false.
  */
 data class OnchainOpenPayment(
     val txid: String,
@@ -50,6 +53,7 @@ data class OnchainOpenPayment(
     val attempt: OnchainSendAttempt? = null,
     val isTransfer: Boolean = false,
     val isPaidOtherwise: Boolean = false,
+    val isReplaced: Boolean = false,
 ) {
     /** [DROPPED]: the network lost it and its coins are spendable again. [UNKNOWN] says nothing about it. */
     enum class State { UNKNOWN, DROPPED }
@@ -57,7 +61,42 @@ data class OnchainOpenPayment(
 
 /** What the cache keeps of an [OnchainOpenPayment], on this phone only. */
 @Serializable
-data class StoredOnchainOpenPayment(val txids: List<String>, val isPaidOtherwise: Boolean = false)
+data class StoredOnchainOpenPayment(
+    val txids: List<String>,
+    val isPaidOtherwise: Boolean = false,
+    /** The newer payment the user made with the same coins, in every version that is known. */
+    val replacedByTxids: List<String> = emptyList(),
+)
+
+/**
+ * A payment request that is left to the user. On this phone only.
+ *
+ * @property txid The payment that was open when an allowance left the request to the user.
+ * @property isUnmarked The mark for it could not be set at Paykit, so only this keeps an allowance from paying it.
+ */
+@Serializable
+data class HeldPaymentRequest(
+    val requestId: PaykitPaymentRequestId,
+    val txid: String? = null,
+    val isUnmarked: Boolean = false,
+)
+
+/**
+ * A payment request whose payment [txids] the user replaced by [byTxid], so its proof can name a transaction that never
+ * confirms. On this phone only.
+ */
+@Serializable
+data class ReplacedPaymentRequest(val requestId: PaykitPaymentRequestId, val txids: List<String>, val byTxid: String)
+
+/** The records that tell which payments are open could not be read. */
+class OnchainOpenPaymentsUnreadable : AppError("The open payments cannot be read")
+
+/** Whom an open payment is to, as far as this phone knows. The contacts are public keys. */
+data class OnchainOpenPaymentRecipient(
+    val requests: List<PaykitPaymentRequestId>,
+    val addresses: List<String>,
+    val contacts: List<String>,
+)
 
 /** What is known of a payment that is about to be made. Each part can be missing. */
 data class OnchainPaymentEvidence(
@@ -128,12 +167,17 @@ class OnchainOpenPaymentsRepo @Inject constructor(
         _openPayments.update { payments -> payments.filter { payment -> stored.any { it.isOf(payment.txids) } } }
     }
 
-    /** Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. */
-    suspend fun refresh() = withContext(bgDispatcher) {
+    /**
+     * Reads the list again. While the wallet's records or the journal cannot be read, the last list stays. Returns
+     * whether a payment no user sees can rely on it: the journal could be read, the list is stored, and it was read
+     * with the wallet's records, now or, when no payment in it has a note of a newer one, at any time before.
+     */
+    suspend fun refresh(): Boolean = withContext(bgDispatcher) {
         turn.withLock {
             // Taken before anything is read: a wipe does not wait for this
             val isSameWallet = lightningRepo.notWipedSinceNow()
-            val stored = cacheStore.data.first().openPayments
+            val cached = cacheStore.data.first()
+            val stored = cached.openPayments
             val journal = runSuspendCatching { attemptStore.current() }
                 .onFailure { Logger.warn("Failed to read the open send: ${redacted(it)}", context = TAG) }
             val attempt = journal.getOrNull()?.takeIf { it.isUnresolved && it.versions.isNotEmpty() }
@@ -143,24 +187,30 @@ class OnchainOpenPaymentsRepo @Inject constructor(
                     Logger.warn("Failed to read the broadcast records: ${redacted(it)}", context = TAG)
                 }
                 .getOrNull()
-            val read = if (entries != null && journal.isSuccess) {
+            val isComplete = entries != null && journal.isSuccess
+            val found = if (entries != null && journal.isSuccess) {
                 read(entries, attempt, stored)
             } else {
                 kept(stored, attempt, isJournalRead = journal.isSuccess)
             }
-            val payments = read.map { payment ->
-                payment.copy(isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) })
-            }
+            val read = found.map { withNotes(it, stored, entries, journal) }
+            val payments = read.map { it.first }
             // What a wipe, a restore or a new wallet cleared in between stays cleared
             var isCurrent = true
             cacheStore.update { data ->
-                isCurrent = isSameWallet() && data.openPayments == stored
+                isCurrent = isSameWallet() && data.openPayments == stored &&
+                    data.isOpenPaymentsRead == cached.isOpenPaymentsRead
                 if (!isCurrent) return@update data
-                data.copy(openPayments = payments.map { StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise) })
+                val copies = read.map { (it, replacedBy) ->
+                    StoredOnchainOpenPayment(it.txids, it.isPaidOtherwise, replacedBy)
+                }
+                data.copy(openPayments = copies, isOpenPaymentsRead = data.isOpenPaymentsRead || isComplete)
             }
-            if (!isCurrent) return@withLock
+            if (!isCurrent) return@withLock false
             _openPayments.update { payments }
             isLoaded = true
+            isComplete ||
+                (journal.isSuccess && cached.isOpenPaymentsRead && read.all { (_, replacedBy) -> replacedBy.isEmpty() })
         }
     }
 
@@ -172,38 +222,214 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     suspend fun openPaymentConflict(payment: OnchainPaymentEvidence): OnchainOpenPaymentConflict =
         withContext(bgDispatcher) {
             if (!isLoaded) refresh()
-            val open = openPayments.value.filterNot { it.isTransfer }.reversed()
-            if (open.isEmpty()) return@withContext OnchainOpenPaymentConflict.None
-            // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
-            val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
-            val answers = open.map { compare(payment, it, proofs) }
-            answers.firstOrNull { it is OnchainOpenPaymentConflict.Same }
-                ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
-                ?: OnchainOpenPaymentConflict.Other
+            conflictOf(payment) { runSuspendCatching { proofStore.load() }.getOrDefault(emptyList()) }
         }
+
+    private suspend fun conflictOf(
+        payment: OnchainPaymentEvidence,
+        loadProofs: suspend () -> List<PendingPaykitPaymentProof>,
+    ): OnchainOpenPaymentConflict {
+        val open = openPayments.value.filterNot { it.isTransfer || it.isReplaced }.reversed()
+        if (open.isEmpty()) return OnchainOpenPaymentConflict.None
+        // Only the proofs stored here: the SDK, which holds the delivered ones, can make a caller wait
+        val proofs = loadProofs()
+        val answers = open.map { compare(payment, it, proofs) }
+        return answers.firstOrNull { it is OnchainOpenPaymentConflict.Same }
+            ?: answers.firstOrNull { it is OnchainOpenPaymentConflict.Unknown }
+            ?: OnchainOpenPaymentConflict.Other
+    }
+
+    /** The dropped payments to the person of [payment] whose send is closed, the newest first. */
+    suspend fun droppedToSame(payment: OnchainPaymentEvidence): List<OnchainOpenPayment> = withContext(bgDispatcher) {
+        val proofs = runSuspendCatching { proofStore.load() }.getOrDefault(emptyList())
+        openPayments.value.reversed().filter {
+            it.state == OnchainOpenPayment.State.DROPPED && it.attempt == null && !it.isTransfer && !it.isReplaced &&
+                compare(payment, it, proofs) is OnchainOpenPaymentConflict.Same
+        }
+    }
+
+    /**
+     * [openPaymentConflict] for a payment no user sees, from records read now. Fails when the list cannot be relied on,
+     * see [refresh], or when what tells to whom an open payment went cannot be read.
+     */
+    suspend fun unattendedPaymentConflict(payment: OnchainPaymentEvidence): Result<OnchainOpenPaymentConflict> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (!refresh()) throw OnchainOpenPaymentsUnreadable()
+                conflictOf(payment) {
+                    // Read once more by the comparison, which takes what it cannot read for nothing
+                    openPayments.value.forEach { coreService.activity.onchainActivitiesByTxId(it.txids) }
+                    proofStore.load()
+                }
+            }
+        }
+
+    /** Notes that the allowance left [requestId] to the user as [payment] was open. The latest note counts. */
+    suspend fun noteHeldRequest(requestId: PaykitPaymentRequestId, payment: OnchainOpenPayment) = cacheStore.update {
+        val others = it.heldRequests.filterNot { held -> held.requestId == requestId }
+        it.copy(heldRequests = others + HeldPaymentRequest(requestId, payment.txid))
+    }
+
+    /** Notes that [requestId] is left to the user, for the time until Paykit can mark it. */
+    suspend fun noteUnmarkedRequest(requestId: PaykitPaymentRequestId) = cacheStore.update {
+        val (known, others) = it.heldRequests.partition { held -> held.requestId == requestId }
+        it.copy(heldRequests = others + HeldPaymentRequest(requestId, known.firstOrNull()?.txid, isUnmarked = true))
+    }
+
+    /** Takes back [noteUnmarkedRequest]. The payment an allowance held the request for stays noted. */
+    suspend fun forgetUnmarkedRequest(requestId: PaykitPaymentRequestId) = cacheStore.update { data ->
+        val held = data.heldRequests.map { if (it.requestId == requestId) it.copy(isUnmarked = false) else it }
+        data.copy(heldRequests = held.filter { it.isUnmarked || it.txid != null })
+    }
+
+    /** Whether [requestId] was left to the user while Paykit could not mark it. */
+    suspend fun isUnmarkedRequest(requestId: PaykitPaymentRequestId): Boolean =
+        cacheStore.data.first().heldRequests.any { it.requestId == requestId && it.isUnmarked }
+
+    /** The payment that was open when the allowance left [requestId] to the user, null when there is no note. */
+    suspend fun heldRequestTxid(requestId: PaykitPaymentRequestId): String? =
+        cacheStore.data.first().heldRequests.find { it.requestId == requestId }?.txid
+
+    /**
+     * Forgets the notes of requests that are no longer [pending]. One Paykit could not mark stays until its request is
+     * known as [ended]: a request that is only being paid is not pending, and can be open again.
+     */
+    suspend fun keepHeldRequests(pending: Set<PaykitPaymentRequestId>, ended: Set<PaykitPaymentRequestId>) {
+        fun isKept(held: HeldPaymentRequest) =
+            if (held.isUnmarked) held.requestId !in ended else held.requestId in pending
+        if (cacheStore.data.first().heldRequests.all(::isKept)) return
+        cacheStore.update { data -> data.copy(heldRequests = data.heldRequests.filter(::isKept)) }
+    }
 
     private suspend fun compare(
         new: OnchainPaymentEvidence,
         open: OnchainOpenPayment,
         proofs: List<PendingPaykitPaymentProof>,
     ): OnchainOpenPaymentConflict {
-        val attempt = open.attempt
-        val activities = activitiesOf(open.txids)
-        val own = proofs.filter { it.kind == PaykitPaymentProofKind.Onchain && it.namesOneOf(open.txids) }
+        val known = recipientOf(open, proofs)
+        val isSameRequest = new.requestId != null && new.requestId in known.requests
+        val isSameContact = known.contacts.any { PubkyPublicKeyFormat.matches(it, new.contactPublicKey) }
+        return when {
+            isSameRequest || isSameContact || known.isAt(new.address) -> OnchainOpenPaymentConflict.Same(open)
+            new.contactPublicKey.isNullOrBlank() || known.contacts.isEmpty() -> OnchainOpenPaymentConflict.Unknown(open)
+            else -> OnchainOpenPaymentConflict.Other
+        }
+    }
+
+    suspend fun recipientOf(payment: OnchainOpenPayment): OnchainOpenPaymentRecipient = withContext(bgDispatcher) {
+        recipientOf(payment, runSuspendCatching { proofStore.load() }.getOrDefault(emptyList()))
+    }
+
+    private suspend fun recipientOf(
+        payment: OnchainOpenPayment,
+        proofs: List<PendingPaykitPaymentProof>,
+    ): OnchainOpenPaymentRecipient {
+        val attempt = payment.attempt
+        val activities = activitiesOf(payment.txids)
+        val own = proofs.filter { it.kind == PaykitPaymentProofKind.Onchain && it.namesOneOf(payment.txids) }
         val requests = own.map { it.requestId } + listOfNotNull(attempt?.requestId)
-        val addresses = activities.map { it.address } + own.mapNotNull { it.onchainAddress } +
-            listOfNotNull(attempt?.address)
         val contacts = activities.mapNotNull { it.contact } + requests.map { it.counterparty } +
             listOfNotNull((attempt?.backupFollowup?.contact as? JsonPrimitive)?.contentOrNull)
-        val isSameRequest = new.requestId != null && new.requestId in requests
-        val isSameAddress = !new.address.isNullOrBlank() && addresses.any { sameOnchainAddress(it, new.address) }
-        val isSameContact = contacts.any { PubkyPublicKeyFormat.matches(it, new.contactPublicKey) }
-        return when {
-            isSameRequest || isSameAddress || isSameContact -> OnchainOpenPaymentConflict.Same(open)
-            new.contactPublicKey.isNullOrBlank() || contacts.all { it.isBlank() } ->
-                OnchainOpenPaymentConflict.Unknown(open)
+        return OnchainOpenPaymentRecipient(
+            requests = requests,
+            addresses = activities.map { it.address } + own.mapNotNull { it.onchainAddress } +
+                listOfNotNull(attempt?.address),
+            contacts = contacts.filter { it.isNotBlank() },
+        )
+    }
 
-            else -> OnchainOpenPaymentConflict.Other
+    /**
+     * The newest open payment that its activity or its attempt calls a transfer. One that only pays the address of a
+     * Spark exit is no transfer to Spending.
+     */
+    suspend fun openTransfer(): OnchainOpenPayment? = withContext(bgDispatcher) {
+        if (!isLoaded) refresh()
+        openPayments.value.filter { it.isTransfer }.reversed().firstOrNull { payment ->
+            payment.attempt?.isTransfer == true || activitiesOf(payment.txids).any { it.isTransfer }
+        }
+    }
+
+    /**
+     * Notes at the open payment with [txids] whether the user made another payment instead. True when that was not
+     * noted so before.
+     */
+    suspend fun markPaidOtherwise(
+        txids: List<String>,
+        isPaidOtherwise: Boolean = true,
+    ): Boolean = withContext(bgDispatcher) {
+        turn.withLock {
+            var isChanged = false
+            cacheStore.update { data ->
+                isChanged = data.openPayments.any { it.isOf(txids) && it.isPaidOtherwise != isPaidOtherwise }
+                val marked = data.openPayments.map {
+                    if (it.isOf(txids)) it.copy(isPaidOtherwise = isPaidOtherwise) else it
+                }
+                data.copy(openPayments = marked)
+            }
+            _openPayments.update { payments ->
+                payments.map { payment ->
+                    if (payment.txids.any { it in txids }) payment.copy(isPaidOtherwise = isPaidOtherwise) else payment
+                }
+            }
+            isChanged
+        }
+    }
+
+    /**
+     * Notes at the open payment with [txids] that [byTxid], which is being prepared, spends its coins. It counts once
+     * the journal or the wallet has [byTxid], and is forgotten when that ends before.
+     */
+    suspend fun markReplaced(txids: List<String>, byTxid: String) = withContext(bgDispatcher) {
+        turn.withLock {
+            cacheStore.update { data ->
+                val marked = data.openPayments.map {
+                    if (it.isOf(txids)) it.copy(replacedByTxids = listOf(byTxid.lowercase())) else it
+                }
+                data.copy(openPayments = marked)
+            }
+        }
+    }
+
+    /** Notes that the payment [txids] of [requestId] is replaced by [byTxid]. The latest note of a request counts. */
+    suspend fun noteReplacedRequest(requestId: PaykitPaymentRequestId, txids: List<String>, byTxid: String) =
+        cacheStore.update {
+            val others = it.replacedRequests.filterNot { note -> note.requestId == requestId }
+            it.copy(replacedRequests = others + ReplacedPaymentRequest(requestId, txids, byTxid.lowercase()))
+        }
+
+    // With the versions of the newer payment that replaces it, as far as the note of that is still true
+    private fun withNotes(
+        payment: OnchainOpenPayment,
+        stored: List<StoredOnchainOpenPayment>,
+        entries: List<OnchainPendingBroadcastEntry>?,
+        journal: Result<OnchainSendAttempt?>,
+    ): Pair<OnchainOpenPayment, List<String>> {
+        val versions = journal.getOrNull()?.versions
+        val noted = stored.findLast { it.replacedByTxids.isNotEmpty() && it.isOf(payment.txids) }
+            ?.replacedByTxids.orEmpty()
+        val journaled = versions.orEmpty().takeIf { own -> own.any { it in noted } }.orEmpty()
+        val replacedBy = (noted + journaled).distinct()
+        val records = recordsOf(replacedBy, entries.orEmpty())
+        // One that neither the wallet nor the journal has was never sent. One only the journal has can be out
+        val isKnown = records.isNotEmpty() || journaled.isNotEmpty()
+        val isOut = records.isEmpty() || records.any { it.state != OnchainPendingBroadcastEntry.State.DROPPED }
+        // While a send is prepared, the note can name the transaction it is about to get
+        val isPreparing = versions?.isEmpty() == true
+        val isRead = entries != null && journal.isSuccess
+        return payment.copy(
+            isPaidOtherwise = stored.any { it.isPaidOtherwise && it.isOf(payment.txids) },
+            isReplaced = entries != null && isKnown && isOut,
+        ) to replacedBy.takeIf { isKnown || isPreparing || !isRead }.orEmpty()
+    }
+
+    // Of the transactions themselves and of their fee bumps
+    private fun recordsOf(
+        txids: List<String>,
+        entries: List<OnchainPendingBroadcastEntry>,
+    ): List<OnchainPendingBroadcastEntry> {
+        val replaced = entries.associate { it.txid to it.replacesTxid }
+        return entries.filter { entry ->
+            generateSequence(entry.txid) { replaced[it] }.take(entries.size + 1).any { it in txids }
         }
     }
 
@@ -332,6 +558,10 @@ class OnchainOpenPaymentsRepo @Inject constructor(
     private val OnchainSendAttempt.versions: List<String>
         get() = candidateTxids.ifEmpty { listOfNotNull(txid) }.map { it.lowercase() }.distinct()
 }
+
+/** Whether one of the addresses is [address]. */
+internal fun OnchainOpenPaymentRecipient.isAt(address: String?): Boolean =
+    !address.isNullOrBlank() && addresses.any { sameOnchainAddress(it, address) }
 
 /** Whether the proof is of a payment with one of these transactions. */
 internal fun PendingPaykitPaymentProof.namesOneOf(txids: List<String>): Boolean =

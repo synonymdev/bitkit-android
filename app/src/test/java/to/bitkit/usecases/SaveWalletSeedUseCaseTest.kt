@@ -17,6 +17,9 @@ import to.bitkit.models.BalanceState
 import to.bitkit.onchain.OnchainCreatedMark
 import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.repositories.HeldPaymentRequest
+import to.bitkit.repositories.PaykitPaymentRequestId
+import to.bitkit.repositories.ReplacedPaymentRequest
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.repositories.StoredOnchainOpenPayment
 import to.bitkit.test.BaseUnitTest
@@ -37,6 +40,11 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             lastShownOnchainAddress = "old",
             toldOnchainReceipts = listOf(OnchainToldReceipt("old", 5uL)),
             openPayments = listOf(StoredOnchainOpenPayment(listOf("old"))),
+            isOpenPaymentsRead = true,
+            heldRequests = listOf(HeldPaymentRequest(PaykitPaymentRequestId("old", "payee"), "old")),
+            replacedRequests = listOf(
+                ReplacedPaymentRequest(PaykitPaymentRequestId("old", "payee"), listOf("old"), "new"),
+            ),
             bip21 = "bitcoin:old",
             bolt11 = "lnold",
             balance = BalanceState(totalOnchainSats = 5uL),

@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
 import com.synonym.paykit.AllowanceAccountingReconciliation
 import com.synonym.paykit.AllowanceAccountingState
@@ -38,6 +39,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -112,6 +114,9 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val nodeStatuses = mutableMapOf<String, PaymentStatus>()
     private var nodeListsPayments = true
     private val events = mutableListOf<PaykitAllowanceEvent>()
+    private var openPaymentConflict = Result.success<OnchainOpenPaymentConflict>(OnchainOpenPaymentConflict.None)
+    private val openPayments = mock<OnchainOpenPaymentsRepo>()
+    private val unmarked = mutableSetOf<PaykitPaymentRequestId>()
     private lateinit var sut: PaykitAllowanceExecutor
 
     @Before
@@ -119,12 +124,18 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         stubLedger()
         stubAttempts()
         stubPayer()
+        whenever(openPayments.unattendedPaymentConflict(any())).doSuspendableAnswer { openPaymentConflict }
+        whenever(openPayments.isUnmarkedRequest(any())).doSuspendableAnswer { it.getArgument<Any>(0) in unmarked }
+        whenever(openPayments.noteUnmarkedRequest(any())).doSuspendableAnswer {
+            unmarked += it.getArgument<PaykitPaymentRequestId>(0)
+        }
         val amount = fixtures.accountingAmount("0.00001")
         sut = PaykitAllowanceExecutor(
             ioDispatcher = testDispatcher,
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> amount },
         )
@@ -255,6 +266,236 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         whenever(payer.lightningPaymentStatus(any())).thenAnswer { nodeStatuses[it.getArgument<String>(0)] }
         whenever(payer.canListLightningPayments()).thenAnswer { nodeListsPayments }
     }
+
+    // region An open payment from Savings
+
+    private val openPayment = OnchainOpenPayment("aa", listOf("aa"), OnchainOpenPayment.State.DROPPED)
+
+    private suspend fun autoPay() = sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+
+    private suspend fun verifyNothingAcceptedOrPaid() {
+        verify(sdk, never()).claimPaymentRequestForExecution(any(), any())
+        verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
+        verify(sdk, never()).reserveAutomaticPayment(any(), any(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a request that an open payment may be for is left to the user for good`() = test {
+        val request = fixtures.paymentRequest()
+        val conflicts = listOf(
+            OnchainOpenPaymentConflict.Same(openPayment),
+            OnchainOpenPaymentConflict.Unknown(openPayment),
+        )
+        for (conflict in conflicts) {
+            openPaymentConflict = Result.success(conflict)
+            assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+        }
+
+        verify(openPayments, times(2)).unattendedPaymentConflict(
+            OnchainPaymentEvidence(contactPublicKey = request.counterparty, requestId = request.id),
+        )
+        verify(sdk, times(2)).markPaymentManualOnly(any())
+        verify(openPayments, times(2)).noteHeldRequest(request.id, openPayment)
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `an open payment to another contact does not hold a request`() = test {
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Other)
+
+        assertEquals(PaykitAllowanceAutoPayResult.STARTED, autoPay())
+
+        verify(sdk, never()).markPaymentManualOnly(any())
+    }
+
+    @Test
+    fun `a request left to the user stays so once the earlier payment is no longer open`() = test {
+        val request = fixtures.paymentRequest()
+        val marked = fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+            .copy(disposition = PaymentDisposition.ManualOnly)
+        accountingState = fixtures.accountingState(occurrences = listOf(marked))
+
+        // As after a restart, or with another total paid automatically: only Paykit's mark tells
+        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+
+        verify(openPayments, never()).unattendedPaymentConflict(any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request waits for a later pass while the ledger cannot be read or reconciled`() = test {
+        // The first read reconciles, the second looks for the mark that leaves a request to the user, the third counts
+        // what the allowances paid
+        for (failing in 1..3) {
+            var reads = 0
+            whenever(sdk.allowanceAccountingState()).thenAnswer {
+                if (++reads == failing) throw TestAllowanceError("read")
+                accountingState
+            }
+            assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay(), "read $failing")
+        }
+
+        whenever(sdk.allowanceAccountingState()).thenAnswer { accountingState }
+        accountingState = accountingState?.copy(requiresReconciliation = true)
+        whenever(sdk.reconcileAllowanceAccounting(any())).doSuspendableAnswer { throw TestAllowanceError("write") }
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verify(openPayments, times(1)).unattendedPaymentConflict(any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request waits for a later pass while its allowances cannot be evaluated`() = test {
+        whenever(sdk.evaluateAllowanceCandidates(any(), any())).doSuspendableAnswer { throw TestAllowanceError("read") }
+
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request is left to the user where no ledger is there yet`() = test {
+        val request = fixtures.paymentRequest()
+        accountingState = null
+        // The SDK refuses the mark without a ledger
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            if (accountingState == null) throw TestAllowanceError("no ledger")
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+
+        sut.activate(identity)
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(any())
+        assertEquals(1, reconciliations.size)
+        assertEquals(emptySet(), unmarked)
+    }
+
+    @Test
+    fun `a request left to the user with allowances off is not paid once they are on`() = test {
+        val request = fixtures.paymentRequest()
+        accountingState = null
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("no ledger") }
+        // The earlier payment can be sent again
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertEquals(setOf(request.id), unmarked)
+
+        // Allowances on: it waits until the mark is set
+        accountingState = fixtures.accountingState()
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        verifyNothingAcceptedOrPaid()
+
+        clearInvocations(sdk)
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+        val scope = PaymentRequestScope(request.counterparty, request.paymentRequestId)
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, billingPeriod = null))
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `with a ledger a mark that fails is noted and told, and it works with allowances off`() = test {
+        val request = fixtures.paymentRequest()
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("store") }
+        assertTrue(sut.markManualOnly(request).isFailure)
+        assertEquals(setOf(request.id), unmarked)
+
+        unmarked.clear()
+        var isReadable = false
+        whenever(sdk.allowanceAccountingState()).thenAnswer {
+            if (isReadable) accountingState else throw TestAllowanceError("read")
+        }
+        assertTrue(sut.markManualOnly(request).isFailure)
+        assertEquals(setOf(request.id), unmarked)
+
+        unmarked.clear()
+        isReadable = true
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer {
+            fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null)
+        }
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertEquals(emptySet(), unmarked)
+    }
+
+    @Test
+    fun `only the due period of a subscription is left to the user`() = test {
+        val period = PaykitBillingPeriod(Instant.parse("2026-09-01T00:00:00Z"), Instant.parse("2026-10-01T00:00:00Z"))
+        val next = PaykitBillingPeriod(Instant.parse("2026-10-01T00:00:00Z"), Instant.parse("2026-11-01T00:00:00Z"))
+        val request = fixtures.paymentRequest().copy(billingPeriod = period)
+        val scope = PaymentRequestScope(request.counterparty, request.paymentRequestId)
+        val marked = fixtures.occurrence(request.paymentRequestId, emptyList(), allowanceId = null).let {
+            // The SDK's own spelling of the same times
+            val key = AccountingBillingPeriod("2026-09-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00")
+            it.copy(key = it.key.copy(billingPeriod = key), disposition = PaymentDisposition.ManualOnly)
+        }
+        whenever(sdk.markPaymentManualOnly(any())).thenReturn(marked)
+
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, period.sdkValue))
+
+        // Marked once, and the next period on its own
+        accountingState = fixtures.accountingState(occurrences = listOf(marked))
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        assertTrue(sut.markManualOnly(request.copy(billingPeriod = next)).isSuccess)
+        verify(sdk, times(1)).markPaymentManualOnly(PaymentOccurrence(scope, period.sdkValue))
+        verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, next.sdkValue))
+    }
+
+    @Test
+    fun `a request waits for a later pass while the open payments or the mark fail`() = test {
+        openPaymentConflict = Result.failure(OnchainOpenPaymentsUnreadable())
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        verify(sdk, never()).markPaymentManualOnly(any())
+
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Same(openPayment))
+        whenever(sdk.markPaymentManualOnly(any())).doSuspendableAnswer { throw TestAllowanceError("store") }
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, autoPay())
+
+        verify(sdk, times(2)).markPaymentManualOnly(any())
+        verify(openPayments, never()).noteHeldRequest(any(), any())
+        verifyNothingAcceptedOrPaid()
+    }
+
+    @Test
+    fun `a request with a payment that runs or is done takes no mark`() = test {
+        val request = fixtures.paymentRequest()
+        openPaymentConflict = Result.success(OnchainOpenPaymentConflict.Same(openPayment))
+        for (status in listOf(PaymentExecutionStatus.UNKNOWN, PaymentExecutionStatus.SUCCEEDED)) {
+            val attempt = fixtures.attemptRecord(MANUAL_ATTEMPT_ID, status = status)
+            accountingState = fixtures.accountingState(
+                occurrences = listOf(fixtures.occurrence(request.paymentRequestId, listOf(attempt))),
+            )
+            assertEquals(PaykitAllowanceAutoPayResult.MANUAL, autoPay())
+            assertIs<PaykitAllowanceError.PaymentAlreadyRecorded>(sut.markManualOnly(request).exceptionOrNull())
+        }
+        verify(sdk, never()).markPaymentManualOnly(any())
+
+        // A failed one takes it
+        val failed = fixtures.attemptRecord(MANUAL_ATTEMPT_ID, status = PaymentExecutionStatus.FAILED)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(fixtures.occurrence(request.paymentRequestId, listOf(failed))),
+        )
+        assertTrue(sut.markManualOnly(request).isSuccess)
+        verify(sdk).markPaymentManualOnly(any())
+    }
+
+    @Test
+    fun `a request left to the user is paid by a swipe once`() = test {
+        sut.activate(identity)
+        val request = fixtures.paymentRequest()
+        assertTrue(sut.markManualOnly(request).isSuccess)
+
+        assertEquals(MANUAL_ATTEMPT_ID, sut.beginManualPayment(request, fixtures.lightningIdentifier).getOrThrow())
+
+        manualReservation = PaymentAttemptDecision.Blocked(AllowanceAccountingBlock.PaymentAlreadyRecorded)
+        val second = sut.beginManualPayment(request, fixtures.lightningIdentifier)
+        assertIs<PaykitAllowanceError.PaymentAlreadyRecorded>(second.exceptionOrNull())
+    }
+
+    // endregion
 
     // region Admission
 
@@ -733,13 +974,13 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a floor that cannot be saved keeps the request manual`() = test {
+    fun `a request waits for a later pass while the floor cannot be saved`() = test {
         accountingState = fixtures.accountingState(revision = 7uL)
         failSave = { it.contains("\"ledgerRevisionFloor\":7") }
 
         val result = sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
 
-        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
+        assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, result)
         verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
         verifyNoInteractions(payer)
     }
@@ -1930,6 +2171,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
@@ -1961,6 +2203,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
@@ -2024,6 +2267,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             paykitSdkService = sdk,
             store = PaykitAllowanceStore(keychain),
             payer = payer,
+            openPayments = openPayments,
             clock = clock,
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )

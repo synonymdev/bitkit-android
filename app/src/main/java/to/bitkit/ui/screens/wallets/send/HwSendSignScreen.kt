@@ -57,6 +57,7 @@ fun HwSendSignScreen(
     authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean,
     onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit,
     beginPaymentSubmission: () -> (() -> Unit),
+    onEndedWithoutBroadcast: suspend () -> Unit,
     paymentDeadlineAt: Instant?,
     onBack: () -> Unit,
 ) {
@@ -100,6 +101,7 @@ fun HwSendSignScreen(
             authorizeContactPayment,
             onPaymentDeadlineExpired,
             beginPaymentSubmission,
+            onEndedWithoutBroadcast,
         )
     }
 

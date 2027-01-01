@@ -19,8 +19,10 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainToldReceipt
+import to.bitkit.repositories.HeldPaymentRequest
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
+import to.bitkit.repositories.ReplacedPaymentRequest
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.repositories.StoredOnchainOpenPayment
@@ -428,6 +430,12 @@ data class AppCacheData(
     val toldOnchainReceipts: List<OnchainToldReceipt> = emptyList(),
     /** The payments from Savings whose outcome was open at the last read, for the time until the wallet is open. */
     val openPayments: List<StoredOnchainOpenPayment> = emptyList(),
+    /** Whether [openPayments] was ever read with the wallet's records. Before that an empty list says nothing. */
+    val isOpenPaymentsRead: Boolean = false,
+    /** The requests that are left to the user because of an open payment. */
+    val heldRequests: List<HeldPaymentRequest> = emptyList(),
+    /** The requests whose payment the user replaced by a newer one with the same coins. */
+    val replacedRequests: List<ReplacedPaymentRequest> = emptyList(),
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -550,6 +558,9 @@ data class AppCacheData(
         lastShownOnchainAddress = "",
         toldOnchainReceipts = emptyList(),
         openPayments = emptyList(),
+        isOpenPaymentsRead = false,
+        heldRequests = emptyList(),
+        replacedRequests = emptyList(),
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),

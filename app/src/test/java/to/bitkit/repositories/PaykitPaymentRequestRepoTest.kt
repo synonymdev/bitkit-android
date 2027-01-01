@@ -88,6 +88,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.nanoseconds
@@ -1717,15 +1718,36 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PaykitPaymentRequestError.RequestExpired,
             sut.ensureClosedPaymentAllowed(late).exceptionOrNull(),
         )
-        for (state in listOf(PaymentRequestLifecycleState.CANCELED, PaymentRequestLifecycleState.REJECTED)) {
-            assertTrue(sut.ensureClosedPaymentAllowed(request.copy(lifecycleState = state)).isFailure)
-        }
         whenever(paykitSdkService.linkedPeers()).thenReturn(
             listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.BLOCKED)),
         )
         assertTrue(sut.ensureClosedPaymentAllowed(request).isFailure)
         whenever(paykitSdkService.linkedPeers()).thenThrow(IllegalStateException("closed"))
         assertTrue(sut.ensureClosedPaymentAllowed(request).isFailure)
+    }
+
+    @Test
+    fun `a closed payment is allowed only in the states in which its request can still be paid`() = test {
+        val request = requireNotNull(
+            paymentRequestRecord(state = PaymentRequestLifecycleState.PROOF_SUBMITTED)
+                .toPaykitPaymentRequestHistory(clock.now()),
+        )
+        val allowed = setOf(PaymentRequestLifecycleState.ACCEPTED, PaymentRequestLifecycleState.PROOF_SUBMITTED)
+
+        for (state in PaymentRequestLifecycleState.entries) {
+            val result = sut.ensureClosedPaymentAllowed(request.copy(lifecycleState = state))
+            val expected = if (state in allowed) null else PaykitPaymentRequestError.RequestUnavailable
+            assertEquals(expected, result.exceptionOrNull(), "one-time request, $state")
+        }
+
+        val period = request.copy(
+            billingPeriod = PaykitBillingPeriod(clock.now() - 1.days, clock.now() + 1.days),
+        )
+        for (state in PaymentRequestLifecycleState.entries) {
+            val isAllowed = state in allowed || state == PaymentRequestLifecycleState.ACTIVE_RECURRING
+            val result = sut.ensureClosedPaymentAllowed(period.copy(lifecycleState = state))
+            assertEquals(isAllowed, result.isSuccess, "subscription period, $state")
+        }
     }
 
     @Test

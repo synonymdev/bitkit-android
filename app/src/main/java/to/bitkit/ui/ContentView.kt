@@ -1252,6 +1252,7 @@ private fun RootNavHost(
                         onLearnMoreClick = { navController.navigateTo(Routes.TransferLearnMore) },
                         onSent = { navController.navigateToSettingUp() },
                         onFundingPending = { attempt -> appViewModel.showPendingTransfer(attempt) },
+                        onViewActivity = { id -> appViewModel.navigateToActivity(id) },
                     )
                 }
                 composableWithDefaultTransitions<Routes.TransferLearnMore> {
