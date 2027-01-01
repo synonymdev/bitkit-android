@@ -189,7 +189,7 @@ class OnchainWalletServiceLogTest {
     }
 
     @Test
-    fun `an empty store of ldk-node is normal only while nothing says that it held an index`() = runTest(dispatcher) {
+    fun `an empty store of ldk-node is told once for a used seed and not for a new one`() = runTest(dispatcher) {
         for (isCreatedHere in listOf(false, true)) {
             ShadowLog.clear()
             val reader = mock<OnchainLdkIndexReader>()
@@ -200,11 +200,9 @@ class OnchainWalletServiceLogTest {
             whenever(core.storagePath(any())).thenReturn(STORE_PATH)
             whenever(core.storeExists(any())).thenReturn(false)
             whenever(core.open(any(), anyOrNull(), any(), any(), any())).thenReturn(wallet.mock)
-            var index: UInt? = null
             whenever(reader.read(any(), any(), any(), anyOrNull())).thenAnswer {
                 it.getArgument<List<String>>(1).map { suffix ->
-                    index?.takeIf { suffix == "native_segwit" }?.let { stored -> OnchainLdkRevealIndex(suffix, stored) }
-                        ?: OnchainLdkRevealIndex.absent(suffix)
+                    OnchainLdkRevealIndex.absent(suffix)
                 }
             }
             val createdMark = createdMarkIn(tempFolder)
@@ -223,16 +221,10 @@ class OnchainWalletServiceLogTest {
                 clock = Clock.System,
             )
             sut.open(0)
-            // Twice empty, as at a second start, then a store that held an index and lost it
-            repeat(2) { sut.importLdkIndexes(reread = true) }
-            index = 3u
-            sut.importLdkIndexes(reread = true)
-            index = null
-            sut.importLdkIndexes(reread = true)
+            repeat(2) { sut.importLdkIndexes() }
 
             val types = ShadowLog.getLogs().filter { "Found no index of ldk-node" in it.msg }.map { it.type }
-            val early = if (isCreatedHere) Log.INFO else Log.ERROR
-            assertEquals(listOf(early, early, Log.ERROR), types)
+            assertEquals(if (isCreatedHere) emptyList() else listOf(Log.ERROR), types)
         }
     }
 }

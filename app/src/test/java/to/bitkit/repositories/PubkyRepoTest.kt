@@ -68,6 +68,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.nullableArgumentCaptor
@@ -146,6 +147,8 @@ class PubkyRepoTest : BaseUnitTest() {
         private const val NON_CANONICAL_CONTACT_KEY_A = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         private const val VALID_CONTACT_KEY_B = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val VALID_SELF_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+
+        private val LOCAL_SEED_BACKUP = PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)
 
         /** More follows than `PaykitSdkService` runs public reads at once, so some wait for a read slot. */
         private const val MORE_FOLLOWS_THAN_READ_SLOTS = 8
@@ -1857,7 +1860,8 @@ class PubkyRepoTest : BaseUnitTest() {
         finishRead.complete(Unit)
         load.await()
 
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        // The restore writes the credentials only, a sign-in after it brings the identity back
+        assertNull(sut.publicKey.value)
         assertNull(sut.profile.value)
         verify(pubkyService, never()).uploadPubkyAppAvatar(any(), any(), any())
         verify(pubkyService, never()).publishPubkyProfile(any(), anyOrNull(), any())
@@ -5583,39 +5587,107 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreSessionBackupState should derive local secret key for local seed backups`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.deriveSecretKey("test mnemonic")).thenReturn("derived_secret")
-        whenever(pubkyService.signIn("derived_secret")).thenReturn(Unit)
-        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+    fun `restoreSessionBackupState writes the key of a local seed backup, and the start signs in with it`() = test {
+        val credentials = stubLocalSeedRestore()
 
-        val result = sut.restoreSessionBackupState(
-            PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed),
-        )
+        val result = sut.restoreSessionBackupState(LOCAL_SEED_BACKUP)
 
         assertTrue(result.isSuccess)
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        assertNull(sut.publicKey.value)
+        assertEquals("derived_secret", credentials[Keychain.Key.PUBKY_SECRET_KEY.name])
+        assertNull(credentials[Keychain.Key.PAYKIT_SESSION.name])
+        assertTrue(sut.hasIdentityForBackup())
+        assertFalse(sut.isIdentityRestorationSettled())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { forgetSessionAccess() }
         verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
+
+        sut.scheduleInitializationAfterRestore()
+        advanceUntilIdle()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        inOrder(pubkyService) {
+            verify(pubkyService).forgetSessionAccess()
+            verify(pubkyService).signIn("derived_secret")
+        }
     }
 
     @Test
-    fun `restoreSessionBackupState should keep local secret when local seed sign in fails`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.deriveSecretKey("test mnemonic")).thenReturn("derived_secret")
-        whenever(pubkyService.signIn("derived_secret")).thenThrow(RuntimeException("offline"))
+    fun `a homeserver that never answers holds up the sign-in after a restore, not the restore`() = test {
+        stubLocalSeedRestore()
+        whenever(pubkyService.signIn("derived_secret")).doSuspendableAnswer { awaitCancellation() }
 
-        val result = sut.restoreSessionBackupState(
-            PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed),
-        )
+        assertTrue(sut.restoreSessionBackupState(LOCAL_SEED_BACKUP).isSuccess)
+        sut.scheduleInitializationAfterRestore()
+        runCurrent()
 
-        assertTrue(result.isFailure)
-        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
+        assertEquals(0L, testScheduler.currentTime)
+        assertNull(sut.publicKey.value)
+        // Pending, so a wallet backup waits and the wake registration stays
+        assertTrue(sut.hasIdentityForBackup())
+        assertFalse(sut.isIdentityRestorationSettled())
+        val wakeIdentity = backgroundScope.async { sut.wakeIdentity() }
+        runCurrent()
+        assertFalse(wakeIdentity.isCompleted)
+    }
+
+    @Test
+    fun `an app killed between a restore and its sign-in signs in at the next start`() = test {
+        stubLocalSeedRestore()
+        assertTrue(sut.restoreSessionBackupState(LOCAL_SEED_BACKUP).isSuccess)
+
+        val restarted = createSut()
+        restarted.awaitInitialization()
+        advanceUntilIdle()
+
+        assertEquals(VALID_SELF_KEY, restarted.publicKey.value)
+        verifyBlocking(pubkyService) { signIn("derived_secret") }
+    }
+
+    @Test
+    fun `a sign-in that fails after a restore keeps the key and settles the restoration`() = test {
+        val credentials = stubLocalSeedRestore()
+        whenever(pubkyService.signIn("derived_secret")).thenThrow(RuntimeException("refused"))
+
+        assertTrue(sut.restoreSessionBackupState(LOCAL_SEED_BACKUP).isSuccess)
+        sut.scheduleInitializationAfterRestore()
+        advanceUntilIdle()
+
+        assertEquals("derived_secret", credentials[Keychain.Key.PUBKY_SECRET_KEY.name])
         assertNull(sut.publicKey.value)
         assertFalse(sut.isAuthenticated.value)
+        assertTrue(sut.isIdentityRestorationSettled())
+        // Not "no profile", which would unregister the device
+        assertTrue(sut.wakeIdentity().isFailure)
+    }
+
+    @Test
+    fun `restored contact overrides belong to the restored identity before it signs in`() = test {
+        val store = stubGatedPubkyStore()
+        stubLocalSeedRestore()
+        val overrides = mapOf(VALID_CONTACT_KEY_A to PubkyProfile.placeholder(VALID_CONTACT_KEY_A).toProfileData())
+
+        assertTrue(sut.restoreSessionBackupState(LOCAL_SEED_BACKUP).isSuccess)
+        assertTrue(sut.restoreContactProfileOverrides(overrides).isSuccess)
+
+        assertNull(sut.publicKey.value)
+        assertEquals(VALID_SELF_KEY, store.data.ownerPublicKey)
+        assertEquals(overrides, store.data.contactProfileOverrides)
+    }
+
+    private fun stubLocalSeedRestore(): Map<String, String> {
+        val credentials = mutableMapOf(Keychain.Key.BIP39_MNEMONIC.name to "test mnemonic")
+        whenever(keychain.loadString(any())).thenAnswer { credentials[it.getArgument<String>(0)] }
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer {
+            credentials[it.getArgument(0)] = it.getArgument(1)
+            Unit
+        }
+        whenever { keychain.delete(any()) }.thenAnswer {
+            credentials.remove(it.getArgument<String>(0))
+            Unit
+        }
+        whenever { pubkyService.deriveSecretKey("test mnemonic") }.thenReturn("derived_secret")
+        whenever { pubkyService.publicKeyFromSecret("derived_secret") }.thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        return credentials
     }
 
     @Test
@@ -5630,7 +5702,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreSessionBackupState should forget current session when backup has no pubky state`() = test {
+    fun `a backup without pubky state ends the session here, and the start forgets its access`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         clearInvocations(pubkyService, keychain)
 
@@ -5639,23 +5711,15 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertFalse(sut.isAuthenticated.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(pubkyService) { forgetSessionAccess() }
+        verifyBlocking(pubkyService, never()) { forgetSessionAccess() }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-    }
 
-    @Test
-    fun `restore without backup clears credentials when forgetting current session fails`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(pubkyService.forgetSessionAccess()).thenAnswer { throw TestAppError("Forget failed") }
-
-        val result = sut.restoreSessionBackupState(null)
-
-        assertTrue(result.isSuccess)
-        assertFalse(sut.isAuthenticated.value)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
+        sut.scheduleInitializationAfterRestore()
+        advanceUntilIdle()
         assertNull(sut.publicKey.value)
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        verifyBlocking(pubkyService) { forgetSessionAccess() }
     }
 
     @Test

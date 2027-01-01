@@ -2,7 +2,6 @@ package to.bitkit.ui.settings.advanced
 
 import android.content.Context
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -11,9 +10,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.lightningdevkit.ldknode.NodeStatus
 import org.mockito.kotlin.any
-import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -23,13 +21,14 @@ import org.robolectric.annotation.Config
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ElectrumProtocol
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.Toast
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -49,6 +48,8 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
     private val settingsStore: SettingsStore = mock()
     private val lightningRepo: LightningRepo = mock()
     private val onchainReadiness = readyOnchainReadiness()
+    private val keychain: Keychain = mock()
+    private val connectionRecovery = connectionRecoveryFixture(settingsStore, keychain)
 
     private lateinit var sut: ElectrumConfigViewModel
 
@@ -86,7 +87,6 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(electrumServer = "ssl://electrum.blockstream.info:50002"))
         )
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
     }
 
     private fun createSut(): ElectrumConfigViewModel = ElectrumConfigViewModel(
@@ -95,12 +95,11 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
         settingsStore = settingsStore,
         lightningRepo = lightningRepo,
         onchainReadiness = onchainReadiness,
+        connectionRecovery = connectionRecovery,
     )
 
     @Test
     fun `a failed sync of savings shows the server as not connected`() = test {
-        val status = mock<NodeStatus> { on { isRunning } doReturn true }
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(nodeStatus = status)))
         sut = createSut()
         assertTrue(sut.uiState.value.isConnected)
 
@@ -110,7 +109,7 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `while the node is stopped the server is connected once savings synced with it in this run`() = test {
+    fun `the server is connected once savings synced with it in this run`() = test {
         onchainReadiness.update { it.copy(lastSyncAt = null) }
         sut = createSut()
         assertFalse(sut.uiState.value.isConnected)
@@ -166,7 +165,7 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
         }
 
-        verify(lightningRepo, never()).restartWithElectrumServer(any())
+        verify(lightningRepo, never()).changeElectrumServer(any())
     }
 
     @Test
@@ -231,10 +230,19 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
         assertEquals("ElectrumUpdatedToast", toast.testTag)
         assertFalse(sut.uiState.value.isLoading)
         assertFalse(sut.uiState.value.hasEdited)
+        // A server saved while a restore failed is older than this one and must not come back
+        verify(keychain).delete(any(), eq(0))
+    }
+
+    @Test
+    fun `a server that was refused keeps the one saved for recovery`() = test {
+        connectAndCollectToast(Result.failure(AppError("refused")))
+
+        verify(keychain, never()).delete(any(), any())
     }
 
     private suspend fun TestScope.connectAndCollectToast(result: Result<Unit>): Toast {
-        whenever(lightningRepo.restartWithElectrumServer("ssl://example.com:50002")).thenReturn(result)
+        whenever(lightningRepo.changeElectrumServer("ssl://example.com:50002")).thenReturn(result)
         sut = createSut()
         advanceUntilIdle()
         sut.setProtocol(ElectrumProtocol.SSL)

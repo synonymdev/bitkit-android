@@ -23,13 +23,10 @@ import org.mockito.kotlin.verify
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.models.HwWalletBalance
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.SavingsProgressState
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.navigateIfNotCurrent
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
-import to.bitkit.utils.AppError
-import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.RestoreState
 import to.bitkit.viewmodels.TransferViewModel
 import kotlin.test.assertEquals
@@ -128,47 +125,19 @@ class ContentViewTest {
     }
 
     @Test
-    fun `wallet initialization waits for successful startup after each failure`() {
-        val states = listOf(
-            NodeLifecycleState.Initializing,
-            NodeLifecycleState.ErrorStarting(AppError("offline")),
-            NodeLifecycleState.Initializing,
-            NodeLifecycleState.Starting,
-            NodeLifecycleState.Running,
-            NodeLifecycleState.ErrorStarting(AppError("offline")),
-            NodeLifecycleState.Initializing,
-            NodeLifecycleState.Running,
-        )
-        val completion = states.map {
-            shouldFinishWalletInitialization(it, RestoreState.Retry(1))
-        }
-
-        assertEquals(listOf(false, false, false, false, true, false, false, true), completion)
-    }
-
-    @Test
-    fun `ordinary foreground errors preserve navigation while initialization and required recovery stay restricted`() {
-        val ordinary = ConnectionStartupFailure("offline", requiresRecovery = false)
-        val required = ConnectionStartupFailure("restore incomplete")
-        assertFalse(shouldPresentWalletRecovery(false, RestoreState.Initial, ordinary))
-        assertFalse(shouldPresentWalletRecovery(false, RestoreState.Settled, ordinary))
-        assertTrue(shouldPresentWalletRecovery(true, RestoreState.Initial, ordinary))
-        assertTrue(shouldPresentWalletRecovery(false, RestoreState.BackupFailed(1), ordinary))
-        assertTrue(shouldPresentWalletRecovery(false, RestoreState.Initial, required))
-    }
-
-    @Test
-    fun `running wallet waits for backup and metadata restoration`() {
+    fun `the wallet shows once it is set up and its restore is answered`() {
         val pendingRestores = listOf(
             RestoreState.InProgress.Wallet,
             RestoreState.InProgress.Metadata,
             RestoreState.BackupFailed(1),
         )
         for (restore in pendingRestores) {
-            assertTrue(shouldPresentWalletRecovery(false, restore, null))
-            assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, restore))
+            assertTrue(shouldPresentWalletSetup(isWalletInitializing = false, restore))
         }
-        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed()))
+        for (restore in listOf(RestoreState.Initial, RestoreState.Completed(), RestoreState.Settled)) {
+            assertTrue(shouldPresentWalletSetup(isWalletInitializing = true, restore))
+            assertFalse(shouldPresentWalletSetup(isWalletInitializing = false, restore))
+        }
     }
 
     @Test

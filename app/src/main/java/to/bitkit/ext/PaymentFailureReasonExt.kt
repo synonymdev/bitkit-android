@@ -29,9 +29,6 @@ fun PaymentFailureReason?.toUserMessage(context: Context): String = when (this) 
     else -> context.getString(R.string.wallet__payment_failed_description)
 }
 
-fun PaymentFailureReason?.shouldResetRoutingCachesOnRetry(): Boolean =
-    this == PaymentFailureReason.ROUTE_NOT_FOUND || this == PaymentFailureReason.RETRIES_EXHAUSTED
-
 fun PaymentFailureReason?.toCompactFailureType(): String {
     return this?.name?.snakeToLowerCamel() ?: UNKNOWN_FAILURE_TYPE
 }
@@ -43,7 +40,6 @@ fun PaymentFailureReason?.toSendFailureDetails(
     return SendFailureDetails(
         message = toUserMessage(context),
         failureType = toCompactFailureType(),
-        resetRoutingCachesOnRetry = shouldResetRoutingCachesOnRetry(),
         paymentRequest = paymentRequest,
     )
 }
@@ -85,7 +81,6 @@ fun Throwable.toSendFailureDetails(
     return SendFailureDetails(
         message = toSendFailureMessage(context),
         failureType = toCompactFailureType(),
-        resetRoutingCachesOnRetry = false,
         paymentRequest = paymentRequest,
     )
 }

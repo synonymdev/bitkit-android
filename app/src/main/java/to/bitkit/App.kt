@@ -28,6 +28,7 @@ import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.SparkExitWork
+import to.bitkit.repositories.WalletStart
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AppForeground
@@ -68,6 +69,9 @@ internal open class App : Application(), Configuration.Provider {
     lateinit var onchainStarter: OnchainWalletStarter
 
     @Inject
+    lateinit var walletStart: WalletStart
+
+    @Inject
     lateinit var openPayments: OnchainOpenPaymentsRepo
 
     @Inject
@@ -101,11 +105,12 @@ internal open class App : Application(), Configuration.Provider {
         RustlsInit.ensureInitialized(this)
         super.onCreate()
         installUncaughtExceptionLogger()
-        // Before anything can start the node or show the wallet, in every process including background ones
+        // Before anything can start or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
         // After the wipe raised its gate, and before anything can ask for the wallet to open
         openPayments.start()
         onchainStarter.start(onchainEffects.effects)
+        walletStart.begin()
         SingletonImageLoader.setSafe { imageLoader }
         currentActivity = CurrentActivity(
             onForeground = {

@@ -11,15 +11,16 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ElectrumProtocol
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.ElectrumServerPeer
@@ -31,6 +32,7 @@ import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 
 @HiltViewModel
@@ -40,9 +42,12 @@ class ElectrumConfigViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val lightningRepo: LightningRepo,
     private val onchainReadiness: OnchainReadiness,
+    private val connectionRecovery: WalletConnectionRecovery,
 ) : ViewModel() {
 
     companion object {
+        private const val TAG = "ElectrumConfigViewModel"
+
         /** One or more dot-separated DNS labels, e.g. `sub.example.` — no nested quantifiers (ReDoS-safe). */
         private const val LABEL = "([a-z\\d](?:[a-z\\d-]*[a-z\\d])?\\.)+"
 
@@ -67,14 +72,9 @@ class ElectrumConfigViewModel @Inject constructor(
 
     private fun observeState() {
         viewModelScope.launch(bgDispatcher) {
-            combine(lightningRepo.lightningState, onchainReadiness.state, ::Pair).collect { (lightningState, onchain) ->
-                val isNodeRunning = lightningState.nodeStatus?.isRunning == true
-                // Savings use the server on their own, in every state of the node
-                val hasSyncError = onchain.isLastSyncFailed || isNodeRunning && lightningState.lastSyncError != null
-                _uiState.update { currentState ->
-                    currentState.copy(
-                        isConnected = (isNodeRunning || onchain.lastSyncAt != null) && !hasSyncError,
-                    )
+            onchainReadiness.state.collect { onchain ->
+                _uiState.update {
+                    it.copy(isConnected = onchain.lastSyncAt != null && !onchain.isLastSyncFailed)
                 }
             }
         }
@@ -161,8 +161,9 @@ class ElectrumConfigViewModel @Inject constructor(
                 protocol = protocol,
             ).toString()
 
-            lightningRepo.restartWithElectrumServer(serverUrl)
+            lightningRepo.changeElectrumServer(serverUrl)
                 .onSuccess {
+                    forgetRecoveryChoice()
                     _uiState.update { it.copy(isLoading = false, hasEdited = false) }
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,
@@ -183,6 +184,13 @@ class ElectrumConfigViewModel @Inject constructor(
                     )
                 }
         }
+    }
+
+    /** The server saved here is newer than one saved while a restore or a start failed: that one must not come back. */
+    private suspend fun forgetRecoveryChoice() {
+        runSuspendCatching {
+            connectionRecovery.withOperation(connectionRecovery.captureRuntimeOwner()) { it.forget() }
+        }.onFailure { Logger.warn("Failed to forget the server saved for recovery", it, context = TAG) }
     }
 
     fun validateInput(

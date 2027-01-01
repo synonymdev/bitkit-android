@@ -1642,7 +1642,6 @@
     <string name="settings__addr_type__settings_updated">Οι ρυθμίσεις ενημερώθηκαν</string>
     <string name="settings__addr_type__title">Τύπος διεύθυνσης</string>
     <string name="settings__adv__addr_type_currently_selected">Τρέχουσα επιλογή</string>
-    <string name="settings__adv__addr_type_node_starting">Ο κόμβος Lightning ξεκινά. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="settings__bg__intro_button">Ενεργοποίηση</string>
     <string name="settings__bg__keep_active_desc">Η διατήρηση του Bitkit ενεργού κάνει τις πληρωμές πιο αξιόπιστες. Το Android μπορεί να εμφανίζει μόνιμη ειδοποίηση όσο είναι ενεργό.</string>
     <string name="settings__bg__keep_active_title">Διατήρηση του Bitkit ενεργού στο παρασκήνιο</string>

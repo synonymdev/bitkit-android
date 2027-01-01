@@ -25,14 +25,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.repositories.ConnectivityState
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SavingsWait
-import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
 import kotlin.test.assertFalse
@@ -48,9 +46,7 @@ class SendSheetNavigationTest {
     val composeRule = createComposeRule()
 
     private val wallet = mock<WalletViewModel> {
-        on { lightningState } doReturn MutableStateFlow(LightningState())
         on { sparkState } doReturn MutableStateFlow(SparkState())
-        on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
     }
     private val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
 
@@ -59,7 +55,7 @@ class SendSheetNavigationTest {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { hasSavingsHistory } doReturn MutableStateFlow(true)
-            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendWaitingForSpark } doReturn MutableStateFlow(false)
             on { this.savingsWait } doReturn savingsWait
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { isRetryingInitialSubscriptionPayment } doReturn MutableStateFlow(false)
@@ -102,7 +98,7 @@ class SendSheetNavigationTest {
     }
 
     @Test
-    fun `payment results stay visible after a stopped-node Spark payment reduces the balance`() {
+    fun `payment results stay visible when Spark loses its connection`() {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
             navigatorProvider.addNavigator(ComposeNavigator())
             graph = createGraph(startDestination = SendRoute.Confirm) {
@@ -112,17 +108,11 @@ class SendSheetNavigationTest {
                 composable<SendRoute.Error> {}
             }
         }
-        var spark = SparkState(isSupported = true, isReady = true, balanceSats = 100_000uL)
-        fun waiting() = waitsForNode(
-            isNodeRunning = false,
-            hasAnyChannels = true,
-            hasUsableChannels = false,
-            sparkCanPay = sparkCanPayInvoice(SendMethod.LIGHTNING, 60_000uL, spark),
-            destination = navController.currentDestination,
-        )
+        var isSparkReady = true
+        fun waiting() = waitsForSpark(isSparkReady, navController.currentDestination)
 
         assertFalse(waiting())
-        spark = spark.copy(balanceSats = 39_758uL)
+        isSparkReady = false
         assertTrue(waiting())
         val results = listOf(
             SendRoute.Pending(paymentHash = "payment", amount = 60_000, walletId = "wallet0"),

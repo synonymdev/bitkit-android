@@ -5,7 +5,6 @@ import com.synonym.vssclient.LdkNamespace
 import com.synonym.vssclient.LdkOnchainRevealIndex
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.vssDeriveStoreId
-import com.synonym.vssclient.vssLdkDelete
 import com.synonym.vssclient.vssLdkGet
 import com.synonym.vssclient.vssLdkListKeys
 import com.synonym.vssclient.vssLdkOnchainRevealIndexes
@@ -92,39 +91,6 @@ class VssBackupClientLdk @Inject constructor(
             }
         }.onFailure {
             Logger.verbose("VSS LDK 'getObject' error for '$key'", it, context = TAG)
-        }
-    }
-
-    suspend fun deleteObject(
-        key: String,
-        namespace: LdkNamespace = LdkNamespace.Default,
-    ): Result<Boolean> = withContext(ioDispatcher) {
-        Logger.verbose("VSS LDK 'deleteObject' call for '$key'", context = TAG)
-        runSuspendCatching {
-            coordinator.withClient(VssClientCoordinator.Domain.LDK) {
-                vssLdkDelete(key = key, namespace = namespace)
-            }
-        }.onSuccess { wasDeleted ->
-            if (wasDeleted) {
-                Logger.verbose("VSS LDK 'deleteObject' success for '$key' - key was deleted", context = TAG)
-            } else {
-                Logger.verbose("VSS LDK 'deleteObject' success for '$key' - key did not exist", context = TAG)
-            }
-        }.onFailure {
-            Logger.verbose("VSS LDK 'deleteObject' error for '$key'", it, context = TAG)
-        }
-    }
-
-    suspend fun deleteObjects(keys: List<String>, walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            coordinator.withWallet {
-                setup(walletIndex).onFailure {
-                    if (it is TimeoutCancellationException) throw BackupClientSetupTimeout(it)
-                }.getOrThrow()
-                coordinator.withClient(VssClientCoordinator.Domain.LDK) {
-                    keys.forEach { vssLdkDelete(key = it, namespace = LdkNamespace.Default) }
-                }
-            }
         }
     }
 

@@ -33,7 +33,6 @@ import to.bitkit.models.toSettingsString
 import to.bitkit.repositories.AddressTypeChangeRunningError
 import to.bitkit.repositories.AddressTypeInOpenPaymentError
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.NodeStillStartingError
 import to.bitkit.repositories.OnchainHistoryNotCompleteError
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.WalletReplacedError
@@ -190,8 +189,6 @@ class AddressTypePreferenceViewModel @Inject constructor(
     private fun errorMessage(error: Throwable): String {
         val causes = generateSequence(error) { it.cause }
         return when {
-            causes.any { it is NodeStillStartingError } ->
-                context.getString(R.string.settings__adv__addr_type_node_starting)
             causes.any { it is AddressTypeChangeRunningError } ->
                 context.getString(R.string.settings__addr_type__applying)
             causes.any { it is AddressTypeInOpenPaymentError } ->

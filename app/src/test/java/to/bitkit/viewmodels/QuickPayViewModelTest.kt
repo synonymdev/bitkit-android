@@ -3,7 +3,6 @@ package to.bitkit.viewmodels
 import android.content.Context
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
@@ -18,9 +17,6 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
-import to.bitkit.models.NodeLifecycleState
-import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.QuickPayAlreadyPaidError
 import to.bitkit.repositories.QuickPayConversionError
 import to.bitkit.repositories.QuickPayPayRequest
@@ -37,7 +33,6 @@ import kotlin.test.assertNull
 @Config(sdk = [34])
 class QuickPayViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
-    private val lightningRepo: LightningRepo = mock()
     private val quickPayRepo: QuickPayRepo = mock()
     private val events = MutableSharedFlow<QuickPaySessionEvent>(extraBufferCapacity = 8)
 
@@ -48,13 +43,9 @@ class QuickPayViewModelTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("error")
         whenever(context.getString(R.string.wallet__send_quickpay__already_paid)).thenReturn("already paid")
         whenever(context.getString(R.string.wallet__send_quickpay__currency_conversion)).thenReturn("conversion")
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
-        )
         whenever(quickPayRepo.attach(any())).thenReturn(events)
         sut = QuickPayViewModel(
             context = context,
-            lightningRepo = lightningRepo,
             quickPayRepo = quickPayRepo,
         )
     }

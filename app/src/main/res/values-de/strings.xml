@@ -1649,7 +1649,6 @@
     <string name="settings__addr_type__settings_updated">Einstellungen aktualisiert</string>
     <string name="settings__addr_type__title">Adresstyp</string>
     <string name="settings__adv__addr_type_currently_selected">Derzeit ausgewählt</string>
-    <string name="settings__adv__addr_type_node_starting">Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.</string>
     <string name="settings__bg__intro_button">Aktivieren</string>
     <string name="settings__bg__keep_active_desc">Wenn Bitkit aktiv bleibt, sind Zahlungen zuverlässiger. Android zeigt möglicherweise eine dauerhafte Benachrichtigung an, solange dies aktiviert ist.</string>
     <string name="settings__bg__keep_active_title">Bitkit im Hintergrund aktiv halten</string>

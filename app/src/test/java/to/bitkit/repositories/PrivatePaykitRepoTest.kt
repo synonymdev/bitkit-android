@@ -72,6 +72,7 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.UsdtPreference
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
@@ -5405,6 +5406,16 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 .consumedPrivatePaymentListVersion,
         )
         verifyBlocking(paykitSdkService) { retainRecoveryBackup(backup) }
+    }
+
+    @Test
+    fun `a restore without Paykit state ends although the old state cannot be cleared`() = test {
+        whenever(paykitSdkService.clearState()).doSuspendableAnswer { awaitCancellation() }
+
+        assertTrue(sut.restoreBackup(null).isSuccess)
+
+        assertEquals(RESTORE_CALL_LIMIT.inWholeMilliseconds, testScheduler.currentTime)
+        assertTrue(cacheData.value.contacts.isEmpty())
     }
 
     @Test

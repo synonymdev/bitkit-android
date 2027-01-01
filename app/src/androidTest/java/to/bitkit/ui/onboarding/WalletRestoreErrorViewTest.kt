@@ -16,9 +16,7 @@ import org.junit.Test
 import to.bitkit.R
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.theme.AppThemeSurface
-import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.RestoreState
-import to.bitkit.viewmodels.canProceedWithoutRestore
 import kotlin.test.assertEquals
 
 @ComposeUi
@@ -27,20 +25,19 @@ class WalletRestoreErrorViewTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun ordinaryStartupFailureUsesProductionGateAndDismissesOnlyAfterConfirmation() {
-        var failure by mutableStateOf<ConnectionStartupFailure?>(ConnectionStartupFailure("storage unavailable", true))
-        var restore by mutableStateOf<RestoreState>(RestoreState.Retry(0))
+    fun failedRestoreCanBeDismissedOnlyAfterRepeatedFailuresAndConfirmation() {
+        var restore by mutableStateOf<RestoreState>(RestoreState.BackupFailed(0, hasPendingWalletRestore = false))
         var dismissed = 0
         composeTestRule.setContent {
             AppThemeSurface {
                 CompositionLocalProvider(LocalInspectionMode provides true) {
-                    if (failure != null || restore is RestoreState.BackupFailed) {
+                    val failed = restore as? RestoreState.BackupFailed
+                    if (failed != null) {
                         WalletRestoreErrorView(
-                            retryCount = restore.retryCount(),
-                            allowProceedWithoutRestore = canProceedWithoutRestore(restore, failure?.canProceedWithoutRestore),
+                            retryCount = failed.retryCount(),
+                            allowProceedWithoutRestore = !failed.hasPendingWalletRestore,
                             onRetry = {},
                             onProceedWithoutRestore = {
-                                failure = null
                                 restore = RestoreState.Settled
                                 dismissed++
                             },
@@ -50,16 +47,10 @@ class WalletRestoreErrorViewTest {
             }
         }
         composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").assertDoesNotExist()
-        composeTestRule.runOnIdle { restore = RestoreState.Retry(1) }
+        composeTestRule.runOnIdle { restore = RestoreState.BackupFailed(1, hasPendingWalletRestore = false) }
         composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").assertDoesNotExist()
-        composeTestRule.runOnIdle { restore = RestoreState.Retry(2) }
+        composeTestRule.runOnIdle { restore = RestoreState.BackupFailed(2, hasPendingWalletRestore = false) }
         composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("ProceedWithoutBackupDialog").assertIsDisplayed()
-        composeTestRule.runOnIdle { failure = failure?.copy(canProceedWithoutRestore = false) }
-        composeTestRule.onNodeWithTag("ProceedWithoutBackupDialog").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").assertDoesNotExist()
-        composeTestRule.runOnIdle { failure = failure?.copy(canProceedWithoutRestore = true) }
-        composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").performClick()
         val confirm = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.common__yes_proceed)
         composeTestRule.onNodeWithText(confirm).performClick()
         composeTestRule.onNodeWithTag("ProceedWithoutBackupButton").assertDoesNotExist()

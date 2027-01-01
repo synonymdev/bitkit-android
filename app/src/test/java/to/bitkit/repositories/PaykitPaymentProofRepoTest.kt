@@ -65,7 +65,6 @@ import to.bitkit.models.HwConnectedDevice
 import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwFundingTransaction
 import to.bitkit.models.Network
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitPaymentStateBackup
@@ -1431,8 +1430,6 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             ServiceError.NodeNotSetup(),
             ServiceError.NodeNotStarted(),
             to.bitkit.utils.AppError(ServiceError.PaymentDeadlineExpired()),
-            NodeNotRunningError("payInvoice", NodeLifecycleState.Stopped),
-            NodeRunTimeoutError("payInvoice"),
             NodeException.NotRunning("stopped"),
             NodeException.InvalidInvoice("invalid"),
             NodeException.InvalidAmount("invalid"),

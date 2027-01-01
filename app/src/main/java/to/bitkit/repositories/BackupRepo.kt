@@ -70,11 +70,15 @@ import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backedUpDroppedJadeWalletIds
 import to.bitkit.data.backup.BackupClientSetupTimeout
 import to.bitkit.data.backup.MergedCopy
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
+import to.bitkit.data.backup.RESTORE_READ_LIMIT_MAX
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.backup.VssMergeConflict
+import to.bitkit.data.backup.VssReadLimit
+import to.bitkit.data.backup.VssReadTimedOut
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.data.entities.TransferEntity
@@ -2029,6 +2033,10 @@ class BackupRepo @Inject constructor(
             .onFailure { Logger.warn("Left the receive indexes out of the wallet backup", it, context = TAG) }
             .getOrNull()
 
+    /** Doubles after each time-out, so a large backup gets through on a slow line. Only kept in memory. */
+    @Volatile
+    private var restoreReadLimit = RESTORE_CALL_LIMIT
+
     /**
      * Restores every backup category. Only WALLET is fatal; the result holds the other categories that were
      * found but could not be restored, so the caller can report an incomplete restore.
@@ -2044,6 +2052,18 @@ class BackupRepo @Inject constructor(
                 }
             }
         }
+        val limit = restoreReadLimit
+        withContext(VssReadLimit(limit)) { restoreFromLatestBackup(onCacheRestored, connectionSession) }
+            .onSuccess { restoreReadLimit = RESTORE_CALL_LIMIT }
+            .onFailure {
+                if (it is VssReadTimedOut) restoreReadLimit = (limit * 2).coerceAtMost(RESTORE_READ_LIMIT_MAX)
+            }
+    }
+
+    private suspend fun restoreFromLatestBackup(
+        onCacheRestored: suspend () -> Unit,
+        connectionSession: WalletConnectionRecovery.Session,
+    ): Result<Set<BackupCategory>> = withContext(ioDispatcher) {
         if (isUsdtRestorePending() && !keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
             return@withContext resumeUsdtRecovery(connectionSession).map { emptySet<BackupCategory>() }
         }
@@ -2186,7 +2206,12 @@ class BackupRepo @Inject constructor(
             }
         }
         if (result.isSuccess) {
-            rewriteMigratedBackups(categoriesNeedingRewrite)
+            markMigratedBackups(categoriesNeedingRewrite)
+            // After the restore and beside the start of the wallet, which must not wait for an upload
+            scope.launch {
+                restoreInProgress.first { !it }
+                rewriteMigratedBackups(categoriesNeedingRewrite)
+            }
         }
 
         return@withContext result
@@ -2509,6 +2534,15 @@ class BackupRepo @Inject constructor(
         categories.forEach { triggerBackup(it) }
     }
 
+    /** Stored, so a rewrite the app does not get to is made after its next start. */
+    private suspend fun markMigratedBackups(categories: Set<BackupCategory>) = categories.forEach { category ->
+        runSuspendCatching {
+            cacheStore.updateBackupStatus(category) {
+                it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
+            }
+        }.onFailure { Logger.warn("Failed to mark '$category' for its rewrite", it, context = TAG) }
+    }
+
     private suspend fun performRestore(
         category: BackupCategory,
         failedCategories: MutableSet<BackupCategory>? = null,
@@ -2537,8 +2571,10 @@ class BackupRepo @Inject constructor(
 
         updateRestoredBackupStatus(category, createdAtTimestamp, restored)
     }.onFailure {
-        // Full restore continues after optional category failures, so record them here.
         Logger.warn("Failed to restore: '$category'", it, context = TAG)
+        // Whether a backup is stored is not known, so the whole restore fails and the user can retry it
+        if (it is VssReadTimedOut) throw it
+        // Full restore continues after optional category failures, so record them here.
         failedCategories?.add(category)
     }
 

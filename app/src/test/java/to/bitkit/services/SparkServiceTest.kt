@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -28,10 +29,14 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.RecoveryModeError
+import to.bitkit.data.WalletGate
+import to.bitkit.data.WipeInProgressError
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
+import to.bitkit.test.openWalletGate
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -53,26 +58,34 @@ class SparkServiceTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `connect is refused during a wallet wipe`() = runTest {
-        val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
+    fun `connect is refused during a wallet wipe and in recovery mode, also for a restore`() = runTest {
+        val keychain = mock<Keychain> { on { exists(Keychain.Key.BIP39_MNEMONIC.name) } doReturn true }
+        val gate = WalletGate(keychain, ProfileRemovalStore.inMemoryForTesting())
+        val sut = SparkService(keychain, gate)
 
-        assertIs<SparkError.WipeInProgress>(runCatching { sut.connect(0) }.exceptionOrNull())
+        for (isRestoring in listOf(false, true)) {
+            gate.setWiping(true)
+            assertFailsWith<WipeInProgressError> { sut.connect(0, isRestoring = isRestoring) }
+            gate.setWiping(false)
+            gate.setRecoveryMode(true)
+            assertFailsWith<RecoveryModeError> { sut.connect(0, isRestoring = isRestoring) }
+            gate.setRecoveryMode(false)
+        }
 
+        verify(keychain, never()).loadString(any())
         assertFalse(sut.isConnected)
-        verifyNoInteractions(keychain)
     }
 
     @Test
     fun `connect refuses to read wallet secrets while a wipe is pending or unreadable`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting())
+        val sut = SparkService(keychain, WalletGate(keychain, ProfileRemovalStore.inMemoryForTesting()))
         whenever(keychain.loadWipePending())
             .thenReturn("{}")
             .thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
 
-        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
-        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
+        assertFailsWith<WipeInProgressError> { sut.connect(0) }
+        assertFailsWith<WipeInProgressError> { sut.connect(0) }
 
         verify(keychain, never()).loadString(any())
         assertFalse(sut.isConnected)
@@ -84,7 +97,7 @@ class SparkServiceTest {
         val store = ProfileRemovalStore.inMemoryForTesting()
         val attempt = UUID.randomUUID().toString()
         store.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { store.begin(attempt) }
-        val sut = SparkService(keychain, store)
+        val sut = SparkService(keychain, WalletGate(keychain, store))
 
         assertIs<ProfileRemovalPending>(runCatching { sut.connect(0, isExiting = true) }.exceptionOrNull())
 
@@ -100,7 +113,7 @@ class SparkServiceTest {
         val staged = File(Env.sparkExitRestorePath(0)).apply { parentFile?.mkdirs() }
         staged.writeText("state")
 
-        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).wipeStorage(0)
+        SparkService(mock(), openWalletGate()).wipeStorage(0)
 
         assertFalse(storage.exists())
         assertFalse(staged.exists())

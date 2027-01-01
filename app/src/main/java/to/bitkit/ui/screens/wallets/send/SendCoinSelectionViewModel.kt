@@ -15,7 +15,6 @@ import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -27,11 +26,8 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.NodeNotRunningError
 import to.bitkit.utils.Logger
-import to.bitkit.utils.ServiceError
 import javax.inject.Inject
-import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
 class SendCoinSelectionViewModel @Inject constructor(
@@ -41,12 +37,6 @@ class SendCoinSelectionViewModel @Inject constructor(
 ) : ViewModel() {
     companion object {
         private const val TAG = "SendCoinSelectionViewModel"
-
-        /** Max attempts to list spendable outputs while the node is in a transient state. */
-        private const val MAX_LIST_UTXOS_ATTEMPTS = 3
-
-        /** Base delay between list spendable outputs attempts, multiplied by the attempt number. */
-        private val LIST_UTXOS_RETRY_DELAY = 1.seconds
     }
 
     private val _uiState = MutableStateFlow(CoinSelectionUiState())
@@ -68,7 +58,7 @@ class SendCoinSelectionViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             runSuspendCatching {
-                val sortedUtxos = listSpendableOutputsWithRetry().getOrThrow()
+                val sortedUtxos = lightningRepo.listSpendableOutputs().getOrThrow()
                     .sortedByDescending { it.valueSats }
 
                 val totalRequired = calculateTotalRequired(
@@ -95,22 +85,6 @@ class SendCoinSelectionViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, loadError = error) }
             }
         }
-    }
-
-    private suspend fun listSpendableOutputsWithRetry(): Result<List<OnchainUtxo>> {
-        var result = lightningRepo.listSpendableOutputs()
-        for (attempt in 1 until MAX_LIST_UTXOS_ATTEMPTS) {
-            if (result.exceptionOrNull()?.isTransientNodeError() != true) return result
-            Logger.debug("Retrying 'listSpendableOutputs' after attempt '$attempt'", context = TAG)
-            delay(LIST_UTXOS_RETRY_DELAY * attempt)
-            result = lightningRepo.listSpendableOutputs()
-        }
-        return result
-    }
-
-    private fun Throwable.isTransientNodeError(): Boolean = when (this) {
-        is NodeNotRunningError, is ServiceError.NodeNotSetup -> true
-        else -> false
     }
 
     fun loadTagsForUtxo(txId: String) {

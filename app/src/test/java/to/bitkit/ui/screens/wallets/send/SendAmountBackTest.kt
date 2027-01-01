@@ -14,7 +14,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.ui.sheets.awaitPopped
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendMethod
@@ -35,7 +34,7 @@ class SendAmountBackTest {
             AppThemeSurface {
                 SendAmountScreen(
                     uiState = SendUiState(payMethod = SendMethod.ONCHAIN, hardwareWalletId = "jade:test"),
-                    nodeLifecycleState = NodeLifecycleState.Running,
+                    isReady = true,
                     canGoBack = true,
                     onBack = {},
                     onEvent = {},

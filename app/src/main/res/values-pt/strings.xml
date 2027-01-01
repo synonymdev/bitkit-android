@@ -1636,7 +1636,6 @@
     <string name="settings__addr_type__settings_updated">Definições atualizadas</string>
     <string name="settings__addr_type__title">Tipo de endereço</string>
     <string name="settings__adv__addr_type_currently_selected">Selecionado</string>
-    <string name="settings__adv__addr_type_node_starting">O nó Lightning está a iniciar. Tente novamente dentro de momentos.</string>
     <string name="settings__bg__intro_button">Ativar</string>
     <string name="settings__bg__keep_active_desc">Manter a Bitkit ativa torna os pagamentos mais fiáveis. O Android pode mostrar uma notificação persistente enquanto esta opção estiver ativada.</string>
     <string name="settings__bg__keep_active_title">Manter a Bitkit ativa em segundo plano</string>

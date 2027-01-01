@@ -42,9 +42,7 @@ class WalletConnectionRecoveryViewTest {
                             state = state,
                             onBack = { editing = false },
                             onElectrum = { state = state.copy(electrum = it) },
-                            onRgs = { state = state.copy(rgs = it) },
                             onResetElectrum = {},
-                            onResetRgs = {},
                             onSave = { state = state.copy(saved = true) },
                             onRetry = { retries++ },
                         )
@@ -81,9 +79,7 @@ class WalletConnectionRecoveryViewTest {
                         state = ConnectionRecoveryUiState(error = "Stored connection unavailable"),
                         onBack = {},
                         onElectrum = { error("Unavailable owner must not edit") },
-                        onRgs = { error("Unavailable owner must not edit") },
                         onResetElectrum = { error("Unavailable owner must not edit") },
-                        onResetRgs = { error("Unavailable owner must not edit") },
                         onSave = { error("Unavailable owner must not save") },
                         onRetry = { retries++ },
                     )
@@ -91,7 +87,6 @@ class WalletConnectionRecoveryViewTest {
             }
         }
         composeTestRule.onNodeWithTag("RecoveryElectrumSave").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("RecoveryRgsSave").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("RecoveryError").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("RecoveryRetry").performScrollTo().performClick()
         composeTestRule.runOnIdle { assertEquals(1, retries) }

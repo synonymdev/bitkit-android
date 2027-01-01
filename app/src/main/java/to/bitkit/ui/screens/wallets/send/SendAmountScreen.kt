@@ -54,7 +54,6 @@ import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.models.BalanceState
 import to.bitkit.models.BitcoinDisplayUnit
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.Toast
 import to.bitkit.models.safe
@@ -115,7 +114,7 @@ private const val DISABLED_FUNDING_SOURCE_ALPHA = 0.30f
 @Composable
 fun SendAmountScreen(
     uiState: SendUiState,
-    nodeLifecycleState: NodeLifecycleState,
+    isReady: Boolean,
     canGoBack: Boolean,
     onBack: () -> Unit,
     onEvent: (SendEvent) -> Unit,
@@ -196,7 +195,7 @@ fun SendAmountScreen(
     }
 
     SendAmountContent(
-        nodeLifecycleState = nodeLifecycleState,
+        isReady = isReady,
         uiState = uiState,
         amountInputViewModel = amountInputViewModel,
         syncNodeVariant = syncNodeVariant,
@@ -226,7 +225,7 @@ fun SendAmountScreen(
 @Suppress("ViewModelForwarding")
 @Composable
 fun SendAmountContent(
-    nodeLifecycleState: NodeLifecycleState,
+    isReady: Boolean,
     uiState: SendUiState,
     amountInputViewModel: AmountInputViewModel,
     modifier: Modifier = Modifier,
@@ -259,8 +258,8 @@ fun SendAmountContent(
         )
 
         when {
-            nodeLifecycleState is NodeLifecycleState.Running || uiState.paykitUsesUsdt -> {
-                SendAmountNodeRunning(
+            isReady || uiState.paykitUsesUsdt -> {
+                SendAmountReady(
                     amountInputViewModel = amountInputViewModel,
                     uiState = uiState,
                     balances = balances,
@@ -287,7 +286,7 @@ fun SendAmountContent(
 
 @Suppress("ViewModelForwarding", "CyclomaticComplexMethod")
 @Composable
-private fun SendAmountNodeRunning(
+private fun SendAmountReady(
     amountInputViewModel: AmountInputViewModel,
     uiState: SendUiState,
     balances: BalanceState,
@@ -673,7 +672,7 @@ private fun PreviewLightningNoAmount() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                 ),
@@ -696,7 +695,7 @@ private fun PreviewUnified() {
                 )
             }
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                     isUnified = true,
@@ -716,7 +715,7 @@ private fun PreviewOnchain() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.ONCHAIN,
                 ),
@@ -734,7 +733,7 @@ private fun PreviewInitializing() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Initializing,
+                isReady = false,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                 ),
@@ -751,7 +750,7 @@ private fun PreviewWithdraw() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                     lnurl = LnurlParams.LnurlWithdraw(
@@ -780,7 +779,7 @@ private fun PreviewLnurlPay() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                     lnurl = LnurlParams.LnurlPay(
@@ -810,7 +809,7 @@ private fun PreviewSmallScreen() {
     AppThemeSurface {
         BottomSheetPreview {
             SendAmountContent(
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 uiState = SendUiState(
                     payMethod = SendMethod.LIGHTNING,
                 ),

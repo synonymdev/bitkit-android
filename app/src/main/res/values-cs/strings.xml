@@ -1653,7 +1653,6 @@
     <string name="settings__addr_type__settings_updated">Nastavení aktualizováno</string>
     <string name="settings__addr_type__title">Typ adresy</string>
     <string name="settings__adv__addr_type_currently_selected">Aktuálně vybráno</string>
-    <string name="settings__adv__addr_type_node_starting">Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.</string>
     <string name="settings__bg__intro_button">Povolit</string>
     <string name="settings__bg__keep_active_desc">Udržování Bitkitu aktivního vede ke spolehlivějším platbám. Android může při zapnutí této funkce zobrazovat trvalé oznámení.</string>
     <string name="settings__bg__keep_active_title">Udržovat Bitkit aktivní na pozadí</string>

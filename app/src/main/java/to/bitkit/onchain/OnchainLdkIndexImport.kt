@@ -217,9 +217,23 @@ class OnchainLdkIndexReader @Inject constructor(
 
     /**
      * Whether anything on the device says that ldk-node ran this wallet: its storage directory holds a file. A wallet
-     * wipe removes the directory. The path is built here because `Env.ldkStoragePath` creates the directory.
+     * wipe removes the directory, and nothing creates it.
      */
-    fun ldkNodeRan(walletIndex: Int): Boolean = OnchainLdkIndexImport.ldkNodeLeftFiles(
+    fun ldkNodeRan(walletIndex: Int): Boolean =
+        OnchainLdkIndexImport.ldkNodeLeftFiles(ldkDirectory(walletIndex))
+
+    /**
+     * Deletes what ldk-node left on this phone for the wallet, for a wipe. Its data in VSS stays. A directory that is
+     * missing is as good as deleted; one that cannot be deleted throws [LdkFilesNotDeleted].
+     */
+    fun deleteLdkFiles(walletIndex: Int) {
+        val directory = ldkDirectory(walletIndex)
+        if (directory.exists() && !directory.deleteRecursively()) throw LdkFilesNotDeleted()
+    }
+
+    private fun ldkDirectory(walletIndex: Int) =
         File(context.filesDir, "${Env.network.name.lowercase()}/wallet$walletIndex/$LDK_DIRECTORY")
-    )
 }
+
+/** With files of ldk-node still there, a new wallet would look like one that ldk-node ran. */
+class LdkFilesNotDeleted : AppError("Failed to delete the files of ldk-node")

@@ -9,7 +9,10 @@ import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.serialization.SerializationException
 import org.junit.Before
 import org.junit.Test
@@ -25,10 +28,13 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class VssBackupClientTest : BaseUnitTest() {
 
     private lateinit var sut: VssBackupClient
@@ -80,6 +86,17 @@ class VssBackupClientTest : BaseUnitTest() {
                 setupArguments,
             )
         }
+    }
+
+    @Test
+    fun `a read inside a limit fails once it is over, and never as no backup`() = test {
+        // The client is not set up, so the read waits
+        val read = async(VssReadLimit(60.seconds)) { sut.getObject("METADATA") }
+        advanceTimeBy(59.seconds)
+        assertFalse(read.isCompleted)
+        advanceTimeBy(2.seconds)
+
+        assertIs<VssReadTimedOut>(read.await().exceptionOrNull())
     }
 
     @Test

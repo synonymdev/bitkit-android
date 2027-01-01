@@ -613,7 +613,6 @@
     <string name="settings__addr__no_addrs_str">No se encontraron direcciones al buscar \"{searchTxt}\"</string>
     <string name="settings__addr__path">Ruta: {path}</string>
     <string name="settings__addr__spend_number">{count, plural, one {Gastar ₿ {fundsToSpend} desde # dirección} other {Gastar ₿ {fundsToSpend} desde # direcciones}}</string>
-    <string name="settings__adv__addr_type_node_starting">El nodo Lightning se está iniciando. Inténtalo de nuevo en un momento.</string>
     <string name="settings__adv__address_viewer">Visualizador de direcciones</string>
     <string name="settings__adv__coin_selection">Selección de monedas</string>
     <string name="settings__adv__cs_auto">Piloto automático</string>

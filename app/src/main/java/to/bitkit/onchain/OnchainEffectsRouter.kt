@@ -192,6 +192,7 @@ class OnchainEffectsRouter @Inject constructor(
                 due.works += balances
                 due.works += returnedCoins
                 due.works += cancels
+                due.works += usedReservations
             }
         }
     }

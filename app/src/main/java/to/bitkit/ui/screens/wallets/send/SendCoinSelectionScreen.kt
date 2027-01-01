@@ -354,7 +354,7 @@ private fun PreviewLoadError() {
         BottomSheetPreview {
             SendCoinSelectionContent(
                 uiState = CoinSelectionUiState(
-                    loadError = AppError("Node is not setup"),
+                    loadError = AppError("Wallet is not open"),
                 ),
                 modifier = Modifier.sheetHeight()
             )

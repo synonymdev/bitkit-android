@@ -1,6 +1,5 @@
 package to.bitkit.domain.commands
 
-import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NodeEvent
 import to.bitkit.models.NotificationDetails
@@ -35,7 +34,7 @@ sealed interface NotifyPaymentReceived {
                     )
 
                     // An on-chain payment is announced by the on-chain wallet alone, see OnchainReceived
-                    is LdkNodeEvent, is PaymentEvent.Successful, is PaymentEvent.Failed -> null
+                    is PaymentEvent.Successful, is PaymentEvent.Failed -> null
                 }
         }
     }

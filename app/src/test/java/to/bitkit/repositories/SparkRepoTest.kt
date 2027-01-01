@@ -90,6 +90,8 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WipeInProgressError
+import to.bitkit.data.backup.RESTORE_CALL_LIMIT
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
@@ -109,14 +111,15 @@ import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainEventPump
 import to.bitkit.onchain.OnchainPendingBroadcastEntry
 import to.bitkit.onchain.OnchainReplacement
+import to.bitkit.services.AppForeground
 import to.bitkit.services.CoreService
-import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.openWalletGate
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import to.bitkit.wearlink.LinkGuards
@@ -164,6 +167,7 @@ class SparkRepoTest : BaseUnitTest() {
     private val payoutChain = mock<SparkPayoutChain>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val watchGuards = FakeWatchGuardState()
+    private val walletGate = openWalletGate()
     private var now = Instant.fromEpochSeconds(1_800_000_000)
 
     /** The Spark operators' answer to a send status fetch; unreachable unless a test says otherwise. */
@@ -190,8 +194,9 @@ class SparkRepoTest : BaseUnitTest() {
         settingsStore = settingsStore,
         payoutChain = payoutChain,
         watchGuards = watchGuards,
-        nodeServiceFgState = NodeServiceFgState(),
+        appForeground = AppForeground().also { it.set(isInFront = true) },
         connectivityRepo = connectivityRepo,
+        walletGate = walletGate,
     )
 
     @get:Rule
@@ -205,7 +210,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
         whenever { onchainBackend.pendingBroadcasts() }.thenReturn(emptyList())
         whenever(sparkService.events).thenReturn(sparkEvents)
-        whenever { sparkService.connect(any(), any()) }.thenReturn(true)
+        whenever { sparkService.connect(any(), any(), any()) }.thenReturn(true)
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
         whenever(sparkService.isSupported).thenReturn(true)
@@ -349,7 +354,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `only a start that failed online says that Spark gave no answer, and it stays so`() = test {
-        whenever { sparkService.connect(any(), any()) }
+        whenever { sparkService.connect(any(), any(), any()) }
             .thenAnswer { throw SparkError.ConnectFailed(IOException("no answer")) }
         val sut = createSut()
 
@@ -374,13 +379,13 @@ class SparkRepoTest : BaseUnitTest() {
         val busy = mock<CacheStore> { on { data } doReturn flow { error("store busy") } }
         val sut = createSut(cacheStore = busy)
         assertTrue(sut.start(0).isFailure)
-        verifyBlocking(sparkService, never()) { connect(any(), any()) }
+        verifyBlocking(sparkService, never()) { connect(any(), any(), any()) }
         assertTrue(sut.state.value.hasStartFailed)
         assertFalse(sut.state.value.hasFailedOnline)
 
-        var refusal: Throwable = SparkError.WipeInProgress()
-        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw refusal }
-        for (error in listOf(SparkError.WipeInProgress(), ServiceError.MnemonicNotFound())) {
+        var refusal: Throwable = WipeInProgressError()
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer { throw refusal }
+        for (error in listOf(WipeInProgressError(), ServiceError.MnemonicNotFound())) {
             refusal = error
             val refused = createSut()
             assertTrue(refused.start(0).isFailure)
@@ -2609,7 +2614,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         val handOver = launch { sut.handOverDeposit("old", 50_000uL) }
         runCurrent()
-        whenever(sparkService.isWiping).thenReturn(true)
+        walletGate.setWiping(true)
         sut.setWiping(true)
         val wipe = launch { sut.wipe(0) }
         handOver.join()
@@ -2617,7 +2622,7 @@ class SparkRepoTest : BaseUnitTest() {
         // One that ends late in the wipe leaves nothing either
         sut.handOverDeposit("late", 40_000uL)
 
-        whenever(sparkService.isWiping).thenReturn(false)
+        walletGate.setWiping(false)
         sut.setWiping(false)
         isReadable.complete(Unit)
         advanceUntilIdle()
@@ -2632,11 +2637,11 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a funding handed over while a wipe that is then refused begins stays pending`() = test {
         val sut = createSut()
-        whenever(sparkService.isWiping).thenReturn(true)
+        walletGate.setWiping(true)
         sut.setWiping(true)
 
         sut.handOverDeposit("txid", 50_000uL)
-        whenever(sparkService.isWiping).thenReturn(false)
+        walletGate.setWiping(false)
         sut.setWiping(false)
 
         assertEquals(50_000uL, sut.state.value.pendingDepositSats)
@@ -2660,7 +2665,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a write during a wipe does not bring the deposits of the old wallet back`() = test {
         cacheData.value = AppCacheData(sparkSentDeposits = mapOf("earlier" to savedDeposit))
-        whenever(sparkService.isWiping).thenReturn(true)
+        walletGate.setWiping(true)
         val sut = createSut()
 
         sut.handOverDeposit("txid", 2_500uL)
@@ -2845,7 +2850,7 @@ class SparkRepoTest : BaseUnitTest() {
         val saved = Json.decodeFromString<AppCacheData>(Json.encodeToString(cacheData.value))
 
         cacheData.value = saved
-        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw IllegalStateException("offline") }
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer { throw IllegalStateException("offline") }
         val relaunched = createSut()
         relaunched.start(0)
 
@@ -3174,7 +3179,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a restore made before spark connects connects it and fails when spark rejects its exit data`() = test {
         var isConnected = false
         whenever(sparkService.isConnected).thenAnswer { isConnected }
-        whenever { sparkService.connect(any(), any()) }.thenAnswer {
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer {
             isConnected = true
             true
         }
@@ -3192,7 +3197,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a restore made before spark connects connects it and imports its exit data`() = test {
         var isConnected = false
         whenever(sparkService.isConnected).thenAnswer { isConnected }
-        whenever { sparkService.connect(any(), any()) }.thenAnswer {
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer {
             isConnected = true
             true
         }
@@ -3208,15 +3213,41 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a restore spark can't connect for keeps its exit data staged for spark's start`() = test {
-        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw SdkException.Generic("offline") }
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer { throw SdkException.Generic("offline") }
         val sut = createSut()
 
         val result = sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0)
 
         assertTrue(result.isSuccess)
-        verify(sparkService).connect(0, false)
+        verify(sparkService).connect(0, isExiting = false, isRestoring = true)
         verify(sparkService, never()).importExitState(any())
         assertTrue(File(Env.sparkExitRestorePath(0)).exists())
+    }
+
+    @Test
+    fun `a restore whose connect never answers ends all the same and keeps its exit data staged`() = test {
+        whenever { sparkService.connect(any(), any(), any()) }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        val result = sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0)
+
+        assertTrue(result.isSuccess)
+        assertEquals(RESTORE_CALL_LIMIT.inWholeMilliseconds, testScheduler.currentTime)
+        assertTrue(File(Env.sparkExitRestorePath(0)).exists())
+    }
+
+    @Test
+    fun `a retry of spark's start asks the gate first`() = test {
+        val sut = createSut()
+        walletGate.setRecoveryMode(true)
+        sut.retryStart()
+        runCurrent()
+        verify(sparkService, never()).connect(any(), any(), any())
+
+        walletGate.setRecoveryMode(false)
+        sut.retryStart()
+        runCurrent()
+        verify(sparkService).connect(0)
     }
 
     @Test
@@ -3247,7 +3278,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a restore that connects spark handles its events before the wallet starts`() = test {
         var isConnected = false
         whenever(sparkService.isConnected).thenAnswer { isConnected }
-        whenever { sparkService.connect(any(), any()) }.thenAnswer {
+        whenever { sparkService.connect(any(), any(), any()) }.thenAnswer {
             isConnected = true
             true
         }
@@ -3472,7 +3503,7 @@ class SparkRepoTest : BaseUnitTest() {
         // The exit's reconnect disconnected Spark, then failed to connect it.
         var isConnected = false
         whenever(sparkService.isConnected).thenAnswer { isConnected }
-        whenever { sparkService.connect(any(), any()) }
+        whenever { sparkService.connect(any(), any(), any()) }
             .thenThrow(RuntimeException("operators unreachable"))
             .thenAnswer {
                 isConnected = true
@@ -3495,7 +3526,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
         val sut = createSut()
         sut.refreshState().getOrThrow()
-        whenever { sparkService.connect(any(), any()) }.thenThrow(RuntimeException("operators unreachable"))
+        whenever { sparkService.connect(any(), any(), any()) }.thenThrow(RuntimeException("operators unreachable"))
         whenever { sparkService.disconnect() }.thenAnswer { isConnected = false }
         sut.setExiting(false, reconnect = true)
         // A refresh that read the SDK before it was disconnected publishes after the reset.
@@ -3518,7 +3549,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         sut.reconnectForExit()
 
-        verify(sparkService, never()).connect(any(), any())
+        verify(sparkService, never()).connect(any(), any(), any())
     }
 
     @Test

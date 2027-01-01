@@ -132,7 +132,7 @@ class SendConfirmLockTest {
                             payMethod = SendMethod.LIGHTNING,
                             decodedInvoice = INVOICE.copy(amountSatoshis = 0u),
                         ),
-                        isNodeRunning = true,
+                        isReady = true,
                         // Off, so only the lock gates the rows that loading also disables
                         isLoading = false,
                         showBiometrics = false,

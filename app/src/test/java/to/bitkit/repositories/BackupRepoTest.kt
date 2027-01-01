@@ -27,6 +27,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -101,6 +102,8 @@ import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.backup.VssMergeConflict
+import to.bitkit.data.backup.VssReadLimit
+import to.bitkit.data.backup.VssReadTimedOut
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
@@ -115,7 +118,6 @@ import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.FxRate
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAllowanceStateBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitUsdtStateBackup
@@ -138,6 +140,7 @@ import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainRevealFloorData
 import to.bitkit.onchain.OnchainRevealFloorStore
 import to.bitkit.onchain.OnchainWalletFloors
+import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -175,6 +178,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -234,6 +238,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val sparkRepo = mock<SparkRepo>()
+    private val onchainWallet = mock<OnchainWalletService>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
@@ -496,15 +501,15 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `aborted wipe retains the failed mark for the running wallet`() = test {
-        assertFailedMarkSurvivesWipe(nodeRunning = true)
+        assertFailedMarkSurvivesWipe(isObserving = true)
     }
 
     @Test
     fun `stopped wallet retries a failed mark before another wipe`() = test {
-        assertFailedMarkSurvivesWipe(nodeRunning = false)
+        assertFailedMarkSurvivesWipe(isObserving = false)
     }
 
-    private suspend fun TestScope.assertFailedMarkSurvivesWipe(nodeRunning: Boolean) {
+    private suspend fun TestScope.assertFailedMarkSurvivesWipe(isObserving: Boolean) {
         val category = BackupCategory.SETTINGS
         val statuses = MutableStateFlow(mapOf(category to BackupItemStatus(required = 1_000, synced = 1_000)))
         stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
@@ -524,31 +529,24 @@ class BackupRepoTest : BaseUnitTest() {
             }
             statuses.update { updated.backupStatuses }
         }
-        val stopRefused = BackupRepoTestError("stop refused before local deletion")
-        whenever { lightningRepo.stop() }.thenReturn(Result.failure(stopRefused))
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(
-                LightningState(
-                    nodeLifecycleState = if (nodeRunning) NodeLifecycleState.Running else NodeLifecycleState.Stopped,
-                ),
-            ),
-        )
+        val refused = BackupRepoTestError("refused before local deletion")
+        whenever { onchainWallet.wipe(any()) }.thenAnswer { throw refused }
         val wipe = createWipeUseCase()
         try {
             settingsData.update { it.copy(selectedCurrency = "EUR") }
             runCurrent()
-            if (!nodeRunning) {
+            if (!isObserving) {
                 sut.stopObservingBackups()
                 runCurrent()
             }
             val result = wipe(resetWalletState = { error("must retain wallet") }, onSuccess = {})
             assertIs<BackupStatusWritePending>(result.exceptionOrNull())
-            verify(lightningRepo, never()).stop()
+            verify(onchainWallet, never()).wipe(any())
             verify(keychain, never()).wipe(any())
             verify(settingsStore, never()).reset()
             runCurrent()
             failRequiredWrite = false
-            if (nodeRunning) {
+            if (isObserving) {
                 advanceTimeBy(65_000)
                 runCurrent()
                 val payload = argumentCaptor<ByteArray>()
@@ -559,10 +557,10 @@ class BackupRepoTest : BaseUnitTest() {
             } else {
                 val retried = wipe(resetWalletState = { error("must retain wallet") }, onSuccess = {})
                 val failure = assertIs<WipeStepFailed>(retried.exceptionOrNull())
-                assertEquals(WipeStep.STOP_NODE, failure.step)
-                assertSame(stopRefused, failure.cause)
+                assertEquals(WipeStep.ONCHAIN_WALLET, failure.step)
+                assertSame(refused, failure.cause)
                 assertTrue(statuses.value.getValue(category).isRequired)
-                verify(lightningRepo).stop()
+                verify(onchainWallet).wipe(any())
                 verify(vssBackupClient, never()).putObject(eq(category.name), any())
             }
             verify(keychain, never()).wipe(any())
@@ -619,7 +617,8 @@ class BackupRepoTest : BaseUnitTest() {
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
-        onchainWallet = mock(),
+        onchainWallet = onchainWallet,
+        ldkIndexReader = mock(),
         onchainStarter = mock(),
     )
 
@@ -629,9 +628,6 @@ class BackupRepoTest : BaseUnitTest() {
         val statuses = MutableStateFlow(mapOf(category to BackupItemStatus(required = 1_000, synced = 1_000)))
         stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
         stubBackupObservers()
-        whenever(lightningRepo.lightningState).thenReturn(
-            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
-        )
         sut.startObservingBackups()
         runCurrent()
         val original = vssClients.owners.value
@@ -668,7 +664,7 @@ class BackupRepoTest : BaseUnitTest() {
             assertTrue(wipe.isCancelled)
             runCurrent()
             assertSame(original, vssClients.owners.value)
-            verify(lightningRepo, never()).stop()
+            verify(onchainWallet, never()).wipe(any())
             verify(keychain, never()).wipe(any())
             verify(settingsStore, never()).reset()
             assertFalse(sut.isWiping.value)
@@ -6315,9 +6311,76 @@ class BackupRepoTest : BaseUnitTest() {
 
         val result = sut.performFullRestoreFromLatestBackup()
 
+        runCurrent()
         assertTrue(result.isSuccess)
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.ACTIVITY.name), any()) }
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), any()) }
+    }
+
+    @Test
+    fun `the restore ends before a migrated backup is rewritten, and leaves it marked as owed`() = test {
+        stubWalletBackup()
+        stubActivityRestore()
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        whenever { cacheStore.updateBackupStatus(any(), any()) }.thenAnswer {
+            val category = it.getArgument<BackupCategory>(0)
+            val change = it.getArgument<(BackupItemStatus) -> BackupItemStatus>(1)
+            statuses.update { all -> all + (category to change(all[category] ?: BackupItemStatus())) }
+        }
+        val answer = CompletableDeferred<Result<VssItem>>()
+        whenever { vssBackupClient.putObject(eq(BackupCategory.ACTIVITY.name), any()) }
+            .doSuspendableAnswer { answer.await() }
+
+        assertTrue(sut.performFullRestoreFromLatestBackup().isSuccess)
+
+        assertFalse(sut.isRestoreInProgress())
+        assertTrue(statuses.value.getValue(BackupCategory.ACTIVITY).isRequired)
+        answer.complete(Result.failure(BackupRepoTestError("offline")))
+        runCurrent()
+        assertTrue(statuses.value.getValue(BackupCategory.ACTIVITY).isRequired)
+    }
+
+    @Test
+    fun `a backup that is not read in time fails the restore and never counts as none stored`() = test {
+        for (category in listOf(BackupCategory.WALLET, BackupCategory.METADATA, BackupCategory.ACTIVITY)) {
+            stubWalletBackup()
+            stubActivityRestore()
+            stubMetadataRestore()
+            whenever { vssBackupClient.getObject(category.name) }.thenReturn(Result.failure(VssReadTimedOut(1.seconds)))
+
+            val result = sut.performFullRestoreFromLatestBackup()
+
+            assertIs<VssReadTimedOut>(result.exceptionOrNull(), category.name)
+        }
+    }
+
+    @Test
+    fun `each try after a time-out gives VSS twice the time, up to 240 seconds, and a success starts over`() = test {
+        stubWalletBackup()
+        val limits = mutableListOf<Duration?>()
+        whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.doSuspendableAnswer {
+            limits += currentCoroutineContext()[VssReadLimit]?.limit
+            if (limits.size <= 4) Result.failure(VssReadTimedOut(1.seconds)) else Result.success(null)
+        }
+
+        repeat(4) { assertTrue(sut.performFullRestoreFromLatestBackup().isFailure) }
+        repeat(2) { assertTrue(sut.performFullRestoreFromLatestBackup().isSuccess) }
+
+        assertEquals(listOf(60, 120, 240, 240, 240, 60).map { it.seconds }, limits.toList())
+    }
+
+    @Test
+    fun `an error other than a time-out does not lengthen the wait for VSS`() = test {
+        val limits = mutableListOf<Duration?>()
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
+            limits += currentCoroutineContext()[VssReadLimit]?.limit
+            Result.failure(BackupRepoTestError("offline"))
+        }
+
+        repeat(2) { assertTrue(sut.performFullRestoreFromLatestBackup().isFailure) }
+
+        assertEquals(setOf<Duration?>(60.seconds), limits.toSet())
     }
 
     @Test
@@ -7723,15 +7786,17 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `migration rewrite still uploads while a restore is pending`() = test {
+    fun `migration rewrite uploads once the caller ends the restore`() = test {
         stubWalletBackup()
         stubActivityRestore()
         sut.setRestorePending(true)
 
-        val result = sut.performFullRestoreFromLatestBackup()
+        assertTrue(sut.performFullRestoreFromLatestBackup().isSuccess)
+        runCurrent()
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.ACTIVITY.name), any())
 
-        // The rewrite is the restore's own upload, so the gate must never hold it.
-        assertTrue(result.isSuccess)
+        sut.setRestorePending(false)
+        runCurrent()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.ACTIVITY.name), any()) }
     }
 

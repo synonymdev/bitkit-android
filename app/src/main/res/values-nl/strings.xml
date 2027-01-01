@@ -1648,7 +1648,6 @@
     <string name="settings__addr_type__settings_updated">Instellingen bijgewerkt</string>
     <string name="settings__addr_type__title">Adrestype</string>
     <string name="settings__adv__addr_type_currently_selected">Momenteel geselecteerd</string>
-    <string name="settings__adv__addr_type_node_starting">De Lightning-node wordt gestart. Probeer het zo opnieuw.</string>
     <string name="settings__bg__intro_button">Inschakelen</string>
     <string name="settings__bg__keep_active_desc">Bitkit actief houden zorgt voor betrouwbaardere betalingen. Android kan een permanente melding tonen zolang dit is ingeschakeld.</string>
     <string name="settings__bg__keep_active_title">Bitkit actief houden op de achtergrond</string>

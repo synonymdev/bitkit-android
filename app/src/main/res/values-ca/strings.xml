@@ -1650,7 +1650,6 @@
     <string name="settings__addr_type__settings_updated">Configuració actualitzada</string>
     <string name="settings__addr_type__title">Tipus d\'adreça</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionat actualment</string>
-    <string name="settings__adv__addr_type_node_starting">El node Lightning s\'està iniciant. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="settings__bg__intro_button">Activar</string>
     <string name="settings__bg__keep_active_desc">Mantenir Bitkit actiu fa que els pagaments siguin més fiables. Android pot mostrar una notificació persistent mentre això estigui activat.</string>
     <string name="settings__bg__keep_active_title">Mantenir Bitkit actiu en segon pla</string>

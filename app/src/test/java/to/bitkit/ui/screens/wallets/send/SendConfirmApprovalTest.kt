@@ -47,17 +47,17 @@ class SendConfirmApprovalTest {
     private val opened = reviewed.copy(session = 1L, address = "bcrt1qopened")
     private var shown by mutableStateOf(reviewed)
     private var isSavingsScanOwed by mutableStateOf(false)
-    private var isNodeRunning by mutableStateOf(true)
+    private var isReady by mutableStateOf(true)
     private val released = mutableListOf<SendUiState>()
     private val approvals = mutableListOf<Boolean>()
     private val events = mutableListOf<SendEvent>()
     private var isLocked = false
 
     @Test
-    fun `a node stop during a released swipe ends its approval`() {
+    fun `spark no longer ready during a released swipe ends its approval`() {
         releaseSwipe()
 
-        composeRule.runOnUiThread { isNodeRunning = false }
+        composeRule.runOnUiThread { isReady = false }
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
 
@@ -180,7 +180,7 @@ class SendConfirmApprovalTest {
                     SendConfirmScreen(
                         savedStateHandle = SavedStateHandle(),
                         uiState = shown,
-                        isNodeRunning = isNodeRunning,
+                        isReady = isReady,
                         isSavingsScanOwed = isSavingsScanOwed,
                         canAutoStart = false,
                         canGoBack = true,

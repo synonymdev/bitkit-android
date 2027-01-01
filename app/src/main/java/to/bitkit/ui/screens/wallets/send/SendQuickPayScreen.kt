@@ -19,7 +19,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.QuickPaySession
 import to.bitkit.ui.components.BalanceHeaderView
@@ -30,7 +29,6 @@ import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.transfer.components.TransferAnimationView
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
-import to.bitkit.ui.sheets.canSendWithoutWaiting
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
@@ -43,7 +41,7 @@ fun SendQuickPayScreen(
     quickPayData: QuickPayData,
     isRequestActive: Boolean,
     replaysOpenPayment: Boolean = false,
-    canPayWithoutNode: Boolean,
+    isSparkReady: Boolean,
     onPaymentComplete: (String, Long) -> Unit,
     onPaymentPending: (String, Long, String) -> Unit,
     onFallBackToConfirm: () -> Unit,
@@ -52,7 +50,6 @@ fun SendQuickPayScreen(
     viewModel: QuickPayViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val lightningState by viewModel.lightningState.collectAsStateWithLifecycle()
     val session = remember { QuickPaySession() }
 
     DisposableEffect(session) {
@@ -60,14 +57,8 @@ fun SendQuickPayScreen(
         onDispose { viewModel.detach(session) }
     }
 
-    // Spark pays a Quick Pay invoice it can cover without the node, so only an otherwise unpayable one waits. A
-    // payment already tracked only replays its status, which needs no node.
-    val canPay = canSendWithoutWaiting(
-        isNodeRunning = lightningState.nodeLifecycleState is NodeLifecycleState.Running,
-        isHardwareWallet = false,
-        sparkCanPay = canPayWithoutNode,
-        isSubmitted = replaysOpenPayment,
-    )
+    // A payment already tracked only replays its status, which needs no Spark
+    val canPay = isSparkReady || replaysOpenPayment
     // A replay never sends a new payment: if the tracked one ended meanwhile, the payer reviews it on Confirm
     val canDispatch = { canStart() && !replaysOpenPayment }
     LaunchedEffect(quickPayData, canPay, isRequestActive) {
@@ -100,7 +91,7 @@ fun SendQuickPayScreen(
 
     Content(
         amount = quickPayData.sats,
-        nodeLifecycleState = if (canPay) NodeLifecycleState.Running else lightningState.nodeLifecycleState,
+        isReady = canPay,
     )
 }
 
@@ -108,7 +99,7 @@ fun SendQuickPayScreen(
 private fun Content(
     amount: ULong,
     modifier: Modifier = Modifier,
-    nodeLifecycleState: NodeLifecycleState = NodeLifecycleState.Stopped,
+    isReady: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -118,8 +109,8 @@ private fun Content(
     ) {
         SheetTopBar(stringResource(R.string.wallet__send_quickpay__nav_title))
 
-        when (nodeLifecycleState) {
-            is NodeLifecycleState.Running -> {
+        when {
+            isReady -> {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -159,7 +150,7 @@ private fun Preview() {
         BottomSheetPreview {
             Content(
                 amount = 50_000u,
-                nodeLifecycleState = NodeLifecycleState.Running,
+                isReady = true,
                 modifier = Modifier.sheetHeight(),
             )
         }
@@ -168,12 +159,12 @@ private fun Preview() {
 
 @Preview(showSystemUi = true)
 @Composable
-private fun PreviewNodeInit() {
+private fun PreviewWaiting() {
     AppThemeSurface {
         BottomSheetPreview {
             Content(
                 amount = 50_000u,
-                nodeLifecycleState = NodeLifecycleState.Initializing,
+                isReady = false,
                 modifier = Modifier.sheetHeight(),
             )
         }

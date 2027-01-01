@@ -13,33 +13,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
-import to.bitkit.async.appScope
-import to.bitkit.data.CacheStore
-import to.bitkit.di.UiDispatcher
-import to.bitkit.domain.commands.NotifyPaymentReceived
-import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
-import to.bitkit.domain.commands.NotifyPendingPaymentResolved
-import to.bitkit.domain.commands.NotifyPendingPaymentResolvedHandler
 import to.bitkit.ext.activityManager
-import to.bitkit.models.NewTransactionSheetDetails
-import to.bitkit.models.NodeEvent
-import to.bitkit.models.NotificationDetails
-import to.bitkit.models.toLogText
-import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.NodeEventHandler
-import to.bitkit.repositories.NodeStartYieldedToStopError
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.ID_NOTIFICATION_NODE
 import to.bitkit.ui.MainActivity
-import to.bitkit.ui.pushNotification
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -49,98 +29,10 @@ typealias Hook = (() -> Unit)?
 class LightningNodeService : Service() {
 
     @Inject
-    @UiDispatcher
-    lateinit var uiDispatcher: CoroutineDispatcher
-
-    private val serviceScope by lazy { appScope(uiDispatcher, TAG) }
-
-    @Inject
-    lateinit var lightningRepo: LightningRepo
-
-    @Inject
-    lateinit var walletRepo: WalletRepo
-
-    @Inject
-    lateinit var notifyPaymentReceivedHandler: NotifyPaymentReceivedHandler
-
-    @Inject
-    lateinit var notifyPendingPaymentResolvedHandler: NotifyPendingPaymentResolvedHandler
-
-    @Inject
-    lateinit var cacheStore: CacheStore
-
-    @Inject
     lateinit var appWidgetRefreshScheduler: AppWidgetRefreshScheduler
 
     @Inject
     lateinit var nodeServiceFgState: NodeServiceFgState
-
-    @Volatile
-    private var hasStartedNode = false
-
-    private val nodeEventHandler: NodeEventHandler = { event ->
-        Logger.debug("LDK-node event received in $TAG: ${event.toLogText()}", context = TAG)
-        handlePaymentReceived(event)
-        handlePendingPaymentResolved(event)
-    }
-
-    private fun setupService() {
-        if (hasStartedNode) return
-        hasStartedNode = true
-
-        serviceScope.launch {
-            lightningRepo.start(
-                eventHandler = nodeEventHandler,
-            ).onSuccess {
-                walletRepo.setWalletExistsState()
-                walletRepo.refreshBip21IfShown()
-                walletRepo.syncBalances()
-            }.onFailure {
-                // The start gave way to a stop, so the next start command starts the node again.
-                if (it is NodeStartYieldedToStopError) hasStartedNode = false
-            }
-        }
-    }
-
-    private suspend fun handlePaymentReceived(event: NodeEvent) {
-        val command = NotifyPaymentReceived.Command.from(event, includeNotification = true) ?: return
-
-        notifyPaymentReceivedHandler(command).onSuccess { result ->
-            Logger.debug("Handled payment notification with result '$result'", context = TAG)
-            if (result !is NotifyPaymentReceived.Result.ShowNotification) return
-            withContext(uiDispatcher) {
-                notifyPaymentReceivedHandler.present(
-                    command = command,
-                    canPresent = { App.currentActivity?.value == null },
-                ) {
-                    showPaymentNotification(result.sheet, result.notification)
-                }
-            }
-        }
-    }
-
-    private fun showPaymentNotification(
-        sheet: NewTransactionSheetDetails,
-        notification: NotificationDetails,
-    ) {
-        Logger.debug("Showing payment notification: ${notification.title}", context = TAG)
-        serviceScope.launch { cacheStore.setBackgroundReceive(sheet) }
-        pushNotification(notification.title, notification.body)
-    }
-
-    private suspend fun handlePendingPaymentResolved(event: NodeEvent) {
-        val command = NotifyPendingPaymentResolved.Command.from(event) ?: return
-
-        notifyPendingPaymentResolvedHandler(command).onSuccess {
-            if (it !is NotifyPendingPaymentResolved.Result.ShowNotification) return
-            if (App.currentActivity?.value != null) {
-                Logger.debug("Skipping pending payment notification: activity is active", context = TAG)
-                return
-            }
-            Logger.debug("Showing pending payment notification for '${command.paymentHash}'", context = TAG)
-            pushNotification(it.notification.title, it.notification.body)
-        }
-    }
 
     private fun createNotification(
         contentText: String = getString(R.string.notification__service__body),
@@ -180,16 +72,11 @@ class LightningNodeService : Service() {
                 appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
                 stopForegroundService(startId) { Logger.debug("Received stop service action", context = TAG) }
                 activityManager.appTasks.forEach { it.finishAndRemoveTask() }
-                // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
                 nodeServiceFgState.setForegroundServiceRunning(false)
-                // A later start command on this instance starts the node again.
-                hasStartedNode = false
-                serviceScope.launch { lightningRepo.stop() }
             }
 
             ACTION_START_SERVICE -> if (promoteToForeground(startId)) {
                 nodeServiceFgState.setForegroundServiceRunning(true)
-                setupService()
             }
             else -> stop(startId) { Logger.warn("Stopped service for unsupported action '$action'", context = TAG) }
         }
@@ -231,9 +118,6 @@ class LightningNodeService : Service() {
     override fun onDestroy() {
         Logger.debug("onDestroy", context = TAG)
         nodeServiceFgState.setForegroundServiceRunning(false)
-        // Drop our event handler so it isn't retained by the repo singleton across service restarts.
-        lightningRepo.removeEventHandler(nodeEventHandler)
-        stopNodeIfBackgrounded()
         super.onDestroy()
     }
 
@@ -241,20 +125,8 @@ class LightningNodeService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         Logger.warn("Reached foreground service timeout for type '$fgsType'", context = TAG)
         stopForegroundService(startId)
-        // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
         nodeServiceFgState.setForegroundServiceRunning(false)
-        // A later start command on this instance starts the node again.
-        hasStartedNode = false
-        stopNodeIfBackgrounded()
         super.onTimeout(startId, fgsType)
-    }
-
-    private fun stopNodeIfBackgrounded() {
-        if (App.currentActivity?.value == null) {
-            serviceScope.launch { lightningRepo.stop() }
-        } else {
-            Logger.debug("Skipping node stop: activity is active", context = TAG)
-        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

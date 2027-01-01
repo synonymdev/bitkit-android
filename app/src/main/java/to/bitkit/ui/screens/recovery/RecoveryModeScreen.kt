@@ -24,7 +24,6 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.shared.util.screen
 import to.bitkit.ui.theme.AppThemeSurface
@@ -74,9 +73,6 @@ fun RecoveryModeScreen(
                 recoveryViewModel.wipeWallet()
             },
             onWipeCancel = recoveryViewModel::hideWipeConfirmation,
-            onResetGraph = recoveryViewModel::showGraphResetConfirmation,
-            onResetGraphConfirm = recoveryViewModel::resetNetworkGraph,
-            onResetGraphCancel = recoveryViewModel::hideGraphResetConfirmation,
         )
 
         AnimatedVisibility(
@@ -111,9 +107,6 @@ private fun Content(
     onWipeApp: () -> Unit,
     onWipeConfirm: () -> Unit,
     onWipeCancel: () -> Unit,
-    onResetGraph: () -> Unit,
-    onResetGraphConfirm: () -> Unit,
-    onResetGraphCancel: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -155,13 +148,6 @@ private fun Content(
                 )
 
                 SecondaryButton(
-                    text = stringResource(R.string.security__reset_graph_button),
-                    isLoading = uiState.isResettingGraph,
-                    onClick = onResetGraph,
-                    enabled = uiState.walletExists,
-                )
-
-                SecondaryButton(
                     text = stringResource(R.string.security__wipe_app),
                     enabled = uiState.walletExists,
                     onClick = onWipeApp,
@@ -175,17 +161,6 @@ private fun Content(
             isChannelMigrationPending = isChannelMigrationPending,
             onConfirm = onWipeConfirm,
             onDismiss = onWipeCancel,
-        )
-    }
-
-    if (uiState.showGraphResetConfirmation) {
-        AppAlertDialog(
-            onDismissRequest = onResetGraphCancel,
-            title = stringResource(R.string.security__reset_graph_dialog_title),
-            text = stringResource(R.string.security__reset_graph_dialog_desc),
-            confirmText = stringResource(R.string.security__reset_graph_confirm),
-            onConfirm = onResetGraphConfirm,
-            onDismiss = onResetGraphCancel,
         )
     }
 }
@@ -203,9 +178,6 @@ private fun Preview() {
             onWipeApp = {},
             onWipeConfirm = {},
             onWipeCancel = {},
-            onResetGraph = {},
-            onResetGraphConfirm = {},
-            onResetGraphCancel = {},
         )
     }
 }

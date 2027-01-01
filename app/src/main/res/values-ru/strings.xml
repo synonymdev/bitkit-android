@@ -1665,7 +1665,6 @@
     <string name="settings__addr_type__settings_updated">Настройки обновлены</string>
     <string name="settings__addr_type__title">Тип Адреса</string>
     <string name="settings__adv__addr_type_currently_selected">Выбрано сейчас</string>
-    <string name="settings__adv__addr_type_node_starting">Узел Lightning запускается. Повторите попытку чуть позже.</string>
     <string name="settings__bg__intro_button">Включить</string>
     <string name="settings__bg__keep_active_desc">Если Bitkit остаётся активным, платежи проходят надёжнее. Пока эта функция включена, Android может показывать постоянное уведомление.</string>
     <string name="settings__bg__keep_active_title">Держать Bitkit активным в фоне</string>

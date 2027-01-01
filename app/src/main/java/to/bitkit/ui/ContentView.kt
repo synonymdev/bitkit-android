@@ -69,7 +69,6 @@ import to.bitkit.env.Env
 import to.bitkit.ext.rawId
 import to.bitkit.ext.walletId
 import to.bitkit.models.HwWalletBalance
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.PaykitPaymentRequestId
@@ -247,7 +246,6 @@ import to.bitkit.viewmodels.ActivityListViewModel
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.BackupsViewModel
 import to.bitkit.viewmodels.BlocktankViewModel
-import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.CurrencyViewModel
 import to.bitkit.viewmodels.MainScreenEffect
 import to.bitkit.viewmodels.RestoreState
@@ -255,23 +253,9 @@ import to.bitkit.viewmodels.SavingsWait
 import to.bitkit.viewmodels.SettingsViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
-import to.bitkit.viewmodels.canProceedWithoutRestore
 
-internal fun shouldPresentWalletRecovery(
-    walletIsInitializing: Boolean,
-    restoreState: RestoreState,
-    connectionFailure: ConnectionStartupFailure?,
-): Boolean = walletIsInitializing ||
-    restoreState is RestoreState.InProgress ||
-    restoreState is RestoreState.BackupFailed ||
-    connectionFailure?.requiresRecovery == true
-
-internal fun shouldFinishWalletInitialization(
-    nodeLifecycleState: NodeLifecycleState,
-    restoreState: RestoreState,
-): Boolean = nodeLifecycleState == NodeLifecycleState.Running &&
-    restoreState !is RestoreState.InProgress &&
-    restoreState !is RestoreState.BackupFailed
+internal fun shouldPresentWalletSetup(isWalletInitializing: Boolean, restoreState: RestoreState): Boolean =
+    isWalletInitializing || !restoreState.isAnswered()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -297,14 +281,7 @@ fun ContentView(
     val appWidgetRefreshScheduler = remember(context) { context.appWidgetRefreshScheduler }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    val walletUiState by walletViewModel.walletState.collectAsStateWithLifecycle()
-    val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
-    val nodeLifecycleState = lightningState.nodeLifecycleState
-
-    val isRecoveryMode by walletViewModel.isRecoveryMode.collectAsStateWithLifecycle()
     val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-    val keepActiveInBackground by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
-    val walletExists = walletUiState.walletExists
 
     val requestNotificationPermission = rememberRequestNotificationPermission(
         onPermissionResult = { granted -> settingsViewModel.setNotificationPreference(granted) },
@@ -316,10 +293,6 @@ fun ContentView(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    if (walletExists && !isRecoveryMode) {
-                        walletViewModel.start()
-                    }
-
                     appViewModel.consumePaymentReceivedInBackground()
 
                     appWidgetRefreshScheduler.runInBackground {
@@ -338,12 +311,6 @@ fun ContentView(
                     appViewModel.stopPaykitPaymentRequestPolling()
                     appViewModel.stopSparkExitDriving()
                     appViewModel.stopWakePresence()
-                    val keptAliveByService = notificationsGranted &&
-                        keepActiveInBackground &&
-                        appViewModel.isForegroundServiceRunning()
-                    if (walletExists && !isRecoveryMode && !keptAliveByService) {
-                        walletViewModel.stop()
-                    }
                 }
 
                 else -> Unit
@@ -426,75 +393,39 @@ fun ContentView(
         }
     }
 
-    var walletIsInitializing by remember { mutableStateOf(lightningState.isSettingUpWallet) }
+    val isWalletInitializing by walletViewModel.isWalletInitializing.collectAsStateWithLifecycle()
     val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
-    val walletInitShouldFinish = shouldFinishWalletInitialization(nodeLifecycleState, restoreState)
-
-    LaunchedEffect(lightningState.isSettingUpWallet) {
-        if (lightningState.isSettingUpWallet) {
-            walletIsInitializing = true
-        }
-    }
-
-    val backupRestoreFailed = restoreState is RestoreState.BackupFailed
-
-    val connectionFailure by walletViewModel.connectionStartupError.collectAsStateWithLifecycle()
     val connectionRetryBusy by walletViewModel.connectionRetryBusy.collectAsStateWithLifecycle()
-    val canProceedWithoutRestore = canProceedWithoutRestore(
-        restoreState,
-        connectionFailure?.canProceedWithoutRestore,
-    )
-
     val connectionEditor by walletViewModel.connectionEditor.collectAsStateWithLifecycle()
     if (connectionEditor != null) {
         WalletConnectionRecoveryView(
             state = checkNotNull(connectionEditor).let { it.copy(busy = it.busy || connectionRetryBusy) },
             onBack = walletViewModel::closeConnectionRecovery,
             onElectrum = walletViewModel::editRecoveryElectrum,
-            onRgs = walletViewModel::editRecoveryRgs,
             onResetElectrum = { walletViewModel.editRecoveryElectrum(Env.electrumServerUrl) },
-            onResetRgs = { walletViewModel.editRecoveryRgs(Env.ldkRgsServerUrl.orEmpty()) },
             onSave = walletViewModel::saveRecoveryConnection,
             onRetry = walletViewModel::retryRecoveryConnection,
         )
         return
     }
 
-    if (shouldPresentWalletRecovery(walletIsInitializing, restoreState, connectionFailure)) {
-        if (nodeLifecycleState is NodeLifecycleState.ErrorStarting ||
-            backupRestoreFailed || connectionFailure != null
-        ) {
+    if (shouldPresentWalletSetup(isWalletInitializing, restoreState)) {
+        val failedRestore = restoreState as? RestoreState.BackupFailed
+        if (failedRestore != null) {
             WalletRestoreErrorView(
                 retryCount = restoreState.retryCount(),
-                allowProceedWithoutRestore = canProceedWithoutRestore,
+                allowProceedWithoutRestore = !failedRestore.hasPendingWalletRestore,
                 isBusy = connectionRetryBusy,
                 onConnectionSettings = walletViewModel::openConnectionRecovery,
                 hazeState = hazeState,
-                onRetry = {
-                    if (backupRestoreFailed && nodeLifecycleState == NodeLifecycleState.Running) {
-                        walletIsInitializing = true
-                        walletViewModel.onBackupRestoreRetry()
-                    } else {
-                        walletViewModel.onRestoreRetry()
-                    }
-                },
-                onProceedWithoutRestore = {
-                    walletViewModel.onProceedWithoutRestore {
-                        walletIsInitializing = false
-                    }
-                },
+                onRetry = { walletViewModel.onRestoreRetry() },
+                onProceedWithoutRestore = { walletViewModel.onProceedWithoutRestore() },
             )
         } else {
             // wallet is being created or restored
             InitializingWalletView(
-                shouldFinish = walletInitShouldFinish,
-                onComplete = {
-                    Logger.debug("Wallet finished initializing but node state is $nodeLifecycleState")
-
-                    if (nodeLifecycleState == NodeLifecycleState.Running) {
-                        walletIsInitializing = false
-                    }
-                },
+                shouldFinish = restoreState.isAnswered(),
+                onComplete = walletViewModel::onWalletInitialized,
                 isRestoring = restoreState.isOngoing(),
             )
         }

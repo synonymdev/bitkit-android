@@ -117,7 +117,7 @@ class SendConfirmNavigationTest {
                             SendConfirmScreen(
                                 savedStateHandle = entry.savedStateHandle,
                                 uiState = state.value,
-                                isNodeRunning = true,
+                                isReady = true,
                                 canAutoStart = false,
                                 canGoBack = false,
                                 onBack = {},

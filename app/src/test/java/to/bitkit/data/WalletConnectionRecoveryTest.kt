@@ -257,10 +257,10 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
         restarted.withOperation(restarted.captureOwner()) { session ->
             val remote = SettingsData(electrumServer = "ssl://old.example:50002", selectedCurrency = "EUR")
             session.restoreSettings(SettingsBackupV1(createdAt = 0, settings = remote))
-            val revision = session.replay()
+            session.replay()
             assertEquals("ssl://chosen.example:50002", settings.data.first().electrumServer)
             assertEquals("EUR", settings.data.first().selectedCurrency)
-            session.complete(revision)
+            session.complete()
         }
         assertNull(record)
     }
@@ -273,50 +273,65 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
 
         val restarted = instance()
         restarted.withOperation(restarted.captureOwner()) { session ->
-            val revision = session.replay()
+            session.replay()
             assertEquals(Env.electrumServerUrl, settings.data.first().electrumServer)
-            session.complete(revision)
+            session.complete()
         }
         assertNull(record)
     }
 
     @Test
-    fun `separate saves preserve both choices and an absent default RGS remains explicit`() = test {
-        sut.withOperation(sut.captureOwner()) { session ->
-            session.save(electrum = "tcp://chosen.example:50001")
-            session.save(rgs = WalletConnectionRecovery.RgsChoice(null))
-            session.restoreSettings(
-                SettingsBackupV1(
-                    createdAt = 0,
-                    settings = SettingsData(rgsServerUrl = "https://broken.example")
-                )
-            )
-            val restored = settings.data.first()
-            assertEquals("tcp://chosen.example:50001", restored.electrumServer)
-            assertNull(restored.rgsServerUrl)
-        }
+    fun `a record of an earlier version applies its server and leaves the RGS server alone`() = test {
+        sut.withOperation(sut.captureOwner()) { it.save(electrum = "tcp://chosen.example:50001") }
+        record = record.orEmpty().removeSuffix("}") + ""","rgs":{"value":null}}"""
+        settings.update { SettingsData(rgsServerUrl = "https://rgs.example") }
+
+        val restarted = instance()
+        restarted.withOperation(restarted.captureOwner()) { it.replay() }
+
+        val restored = settings.data.first()
+        assertEquals("tcp://chosen.example:50001", restored.electrumServer)
+        assertEquals("https://rgs.example", restored.rgsServerUrl)
     }
 
     @Test
-    fun `pending wallet restore retains correction after successful node start`() = test {
+    fun `pending wallet restore retains the correction after the wallet started`() = test {
         pending = true
         sut.withOperation(sut.captureOwner()) { session ->
             session.save(electrum = Env.electrumServerUrl)
-            session.complete(session.replay())
+            session.replay()
+            session.complete()
         }
         assertNotNull(record)
     }
 
     @Test
-    fun `older completion cannot erase a more recent correction`() = test {
-        sut.withOperation(sut.captureOwner()) { session ->
-            session.save(electrum = "ssl://first.example:50002")
-            val firstRevision = session.replay()
-            session.save(electrum = "ssl://second.example:50002")
-            session.complete(firstRevision)
-        }
+    fun `a correction the settings do not hold yet stays`() = test {
+        sut.withOperation(sut.captureOwner()) { it.save(electrum = "ssl://chosen.example:50002") }
+        settings.update { it.copy(electrumServer = Env.electrumServerUrl) }
+
+        sut.withOperation(sut.captureOwner()) { it.complete() }
         assertNotNull(record)
-        assertEquals("ssl://second.example:50002", settings.data.first().electrumServer)
+
+        sut.withOperation(sut.captureOwner()) { session ->
+            session.replay()
+            session.complete()
+        }
+        assertNull(record)
+        assertEquals("ssl://chosen.example:50002", settings.data.first().electrumServer)
+    }
+
+    @Test
+    fun `a forgotten correction is not applied again`() = test {
+        sut.withOperation(sut.captureOwner()) { it.save(electrum = "ssl://chosen.example:50002") }
+        sut.withOperation(sut.captureRuntimeOwner()) { it.forget() }
+        settings.update { it.copy(electrumServer = "ssl://later.example:50002") }
+
+        val restarted = instance()
+        restarted.withOperation(restarted.captureOwner()) { it.replay() }
+
+        assertNull(record)
+        assertEquals("ssl://later.example:50002", settings.data.first().electrumServer)
     }
 
     @Test
@@ -486,19 +501,33 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     }
 
     @Test
-    fun `startup can satisfy node dependent restoration without taking its operation lock`() = test {
-        val waitingForNode = CompletableDeferred<Unit>()
-        val nodeRunning = CompletableDeferred<Unit>()
+    fun `the start of the wallet does not wait for another operation`() = test {
+        val entered = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
         val owner = sut.captureOwner()
-        val restore = launch {
+        val operation = launch {
             sut.withOperation(owner) {
-                waitingForNode.complete(Unit)
-                nodeRunning.await()
+                entered.complete(Unit)
+                started.await()
             }
         }
-        waitingForNode.await()
-        sut.withStartup(owner) { nodeRunning.complete(Unit) }
-        restore.join()
+        entered.await()
+        sut.withStartup(owner) { started.complete(Unit) }
+        operation.join()
+    }
+
+    @Test
+    fun `whoever waits for an identity change goes on once it ended`() = test {
+        val release = CompletableDeferred<Unit>()
+        val change = launch { sut.withIdentityChange { release.await() } }
+        runCurrent()
+        val waiting = launch { sut.awaitIdentityChange() }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+
+        release.complete(Unit)
+        change.join()
+        waiting.join()
     }
 
     @Test
@@ -541,8 +570,10 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     @Test
     fun `ordinary admission without corrections does not derive backup credentials`() = test {
         whenever(binding.getBackupWalletBinding(0)).thenAnswer { throw AppError("binding unavailable") }
-        sut.withCurrentWallet { assertEquals(null, it.replay()) }
-        sut.withStartup(sut.captureRuntimeOwner()) { assertEquals(null, it.replay()) }
+        val before = settings.data.first()
+        sut.withCurrentWallet { it.replay() }
+        sut.withStartup(sut.captureRuntimeOwner()) { it.replay() }
+        assertEquals(before, settings.data.first())
     }
 
     @Test
@@ -603,7 +634,7 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     fun `rejected conditional migration preserves the current wallet admission`() = test {
         val owner = sut.captureOwner()
         assertFailsWith<CancellationException> {
-            sut.withIdentityChange(isStillNeeded = { false }) { error("stale migration must not run") }
+            sut.withIdentityChange<Unit>(isStillNeeded = { false }) { error("stale migration must not run") }
         }
         sut.withOperation(owner) { assertEquals(null, it.replay()) }
     }

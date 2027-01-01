@@ -6,8 +6,6 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.TransactionDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
@@ -21,7 +19,6 @@ import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.ConvertedAmount
-import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.PaymentEvent
@@ -34,7 +31,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -268,22 +264,5 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
 
         assertFalse(sut.claimPresentation(command) { false })
         assertTrue(sut.claimPresentation(command))
-    }
-
-    @Test
-    fun `an onchain event of the node tells nobody`() {
-        val details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList())
-        val event = LdkNodeEvent(
-            Event.OnchainTransactionConfirmed(
-                txid = "txidMapped",
-                blockHash = "blockHash",
-                blockHeight = 100u,
-                confirmationTime = 1_700_000_000uL,
-                details = details,
-            ),
-        )
-
-        // The on-chain wallet announces payments itself, so the node's event tells nobody
-        assertNull(NotifyPaymentReceived.Command.from(event, includeNotification = true))
     }
 }

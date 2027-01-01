@@ -193,10 +193,17 @@ class OnchainLdkIndexReaderTest : BaseUnitTest() {
         Env.initAppStoragePath(files.root.absolutePath)
 
         val used = File(Env.ldkStoragePath(3))
+        assertFalse(used.exists(), "asking for the path creates nothing")
         assertFalse(sut.ldkNodeRan(3))
+        assertTrue(used.mkdirs())
         assertTrue(File(used, "network_graph_cache").createNewFile())
 
         assertTrue(sut.ldkNodeRan(3))
+        sut.deleteLdkFiles(3)
+        assertFalse(used.exists())
+        // What is already gone is as good as deleted
+        sut.deleteLdkFiles(3)
+        assertFalse(used.exists())
     }
 
     // endregion

@@ -361,6 +361,16 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a registered device stays registered while the sign-in after a restore is pending`() = test {
+        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow())
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.failure(PubkyIdentityUnavailableError))
+
+        assertEquals(WakeSync.Waiting, sut.syncRegistration().getOrThrow())
+
+        verify(wakeService, never()).unregister(any(), any())
+    }
+
+    @Test
     fun `nothing is sent again until something changed`() = test {
         sut.syncRegistration().getOrThrow()
 

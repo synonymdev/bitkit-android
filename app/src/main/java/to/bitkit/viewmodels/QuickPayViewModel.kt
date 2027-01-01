@@ -14,7 +14,6 @@ import to.bitkit.R
 import to.bitkit.ext.toCompactFailureType
 import to.bitkit.ext.toSendFailureDetails
 import to.bitkit.models.SendFailureDetails
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.QuickPayAlreadyPaidError
 import to.bitkit.repositories.QuickPayConversionError
 import to.bitkit.repositories.QuickPayPayRequest
@@ -27,13 +26,11 @@ import javax.inject.Inject
 @HiltViewModel
 class QuickPayViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val lightningRepo: LightningRepo,
     private val quickPayRepo: QuickPayRepo,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(QuickPayUiState())
     val uiState = _uiState.asStateFlow()
 
-    val lightningState = lightningRepo.lightningState
     private var session: QuickPaySession? = null
     private var resultJob: Job? = null
     private var isPayRequested = false
@@ -88,13 +85,11 @@ class QuickPayViewModel @Inject constructor(
             is QuickPayAlreadyPaidError -> SendFailureDetails(
                 message = context.getString(R.string.wallet__send_quickpay__already_paid),
                 failureType = toCompactFailureType(),
-                resetRoutingCachesOnRetry = false,
                 paymentRequest = paymentRequest,
             )
             is QuickPayConversionError -> SendFailureDetails(
                 message = context.getString(R.string.wallet__send_quickpay__currency_conversion),
                 failureType = toCompactFailureType(),
-                resetRoutingCachesOnRetry = false,
             )
             is QuickPayPaymentFailedError -> reason.toSendFailureDetails(context, paymentRequest ?: this.paymentRequest)
             else -> toSendFailureDetails(context, paymentRequest)

@@ -1651,7 +1651,6 @@
     <string name="settings__addr_type__settings_updated">Ustawienia zaktualizowane</string>
     <string name="settings__addr_type__title">Typ adresu</string>
     <string name="settings__adv__addr_type_currently_selected">Obecnie wybrany</string>
-    <string name="settings__adv__addr_type_node_starting">Węzeł Lightning się uruchamia. Spróbuj ponownie za chwilę.</string>
     <string name="settings__bg__intro_button">Włącz</string>
     <string name="settings__bg__keep_active_desc">Utrzymywanie aktywności Bitkit zapewnia bardziej niezawodne płatności. Gdy ta opcja jest włączona, Android może wyświetlać stałe powiadomienie.</string>
     <string name="settings__bg__keep_active_title">Utrzymuj Bitkit aktywny w tle</string>

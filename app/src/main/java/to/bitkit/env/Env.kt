@@ -159,16 +159,14 @@ internal object Env {
             Network.REGTEST -> "https://mempool.bitkit.stag0.blocktank.to/"
         }
 
-    /** The Electrum server the running node syncs from; null while no node runs or it uses Esplora. */
+    /** The Electrum server the settings name, which Savings uses; null until they were read. */
     val activeElectrumServerUrl = MutableStateFlow<String?>(null)
 
     /**
-     * Whether the node and Savings are on the chain Spark watches, so an on-chain funding of Spark from Savings or a
-     * hardware wallet reaches it. On regtest only a local fixture can share it: Savings syncs over Electrum, which
-     * Spark's hosted chain does not offer, and an Esplora server moves the node alone. The fixture shares it only while
-     * Spark reads its REST on [localHost], or on loopback forwarded there by `adb reverse`, and the node runs on its
-     * Electrum. Hardware wallets read the node's Electrum setting, so a server selected by a restore or in settings
-     * keeps it false.
+     * Whether Savings are on the chain Spark watches, so an on-chain funding of Spark from Savings or a
+     * hardware wallet reaches it. On regtest only a local fixture can share it: Savings and hardware wallets sync over
+     * Electrum, which Spark's hosted chain does not offer. The fixture shares it only while Spark reads its REST on
+     * [localHost], or on loopback forwarded there by `adb reverse`, and the settings name its Electrum.
      */
     fun sparkSharesNodeChain(
         network: Network,
@@ -187,7 +185,7 @@ internal object Env {
 
     val sparkSharesNodeChain: Boolean get() = sparkSharesChainWith(activeElectrumServerUrl.value)
 
-    /** [sparkSharesNodeChain] as the running node changes, for screens that show it. */
+    /** [sparkSharesNodeChain] as the settings change, for screens that show it. */
     val sparkSharesNodeChainFlow: Flow<Boolean> = activeElectrumServerUrl.map(::sparkSharesChainWith)
 
     private fun sparkSharesChainWith(nodeElectrumUrl: String?): Boolean =
@@ -330,7 +328,11 @@ internal object Env {
             return File(appStoragePath).resolve("logs").ensureDir()
         }
 
-    fun ldkStoragePath(walletIndex: Int) = storagePathOf(walletIndex, network.name.lowercase(), "ldk")
+    /** Where ldk-node of 3.2.x kept its files. It creates nothing: a file there says that ldk-node ran the wallet. */
+    fun ldkStoragePath(walletIndex: Int): String {
+        require(::appStoragePath.isInitialized) { "App storage path should be 'context.filesDir.absolutePath'." }
+        return Path(appStoragePath, network.name.lowercase(), "wallet$walletIndex", "ldk").toString()
+    }
 
     fun sparkStoragePath(walletIndex: Int) = storagePathOf(walletIndex, network.name.lowercase(), "spark")
 

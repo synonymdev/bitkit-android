@@ -1648,7 +1648,6 @@
     <string name="settings__addr_type__settings_updated">Paramètres mis à jour</string>
     <string name="settings__addr_type__title">Type d\'adresse</string>
     <string name="settings__adv__addr_type_currently_selected">Actuellement sélectionné</string>
-    <string name="settings__adv__addr_type_node_starting">Le nœud Lightning démarre. Veuillez réessayer dans un instant.</string>
     <string name="settings__bg__intro_button">Activer</string>
     <string name="settings__bg__keep_active_desc">Garder Bitkit actif rend les paiements plus fiables. Android peut afficher une notification permanente tant que cette option est activée.</string>
     <string name="settings__bg__keep_active_title">Garder Bitkit actif en arrière-plan</string>

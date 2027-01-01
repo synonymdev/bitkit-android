@@ -954,7 +954,6 @@
     <string name="settings__addr_type__settings_updated">Settings updated</string>
     <string name="settings__addr_type__title">Address Type</string>
     <string name="settings__adv__addr_type_currently_selected">Currently selected</string>
-    <string name="settings__adv__addr_type_node_starting">The Lightning node is starting. Please try again in a moment.</string>
     <string name="settings__adv__address_viewer">Address Viewer</string>
     <string name="settings__adv__coin_selection">Coin Selection</string>
     <string name="settings__adv__cs_auto">Autopilot</string>

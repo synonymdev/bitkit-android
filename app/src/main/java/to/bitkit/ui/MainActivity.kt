@@ -15,7 +15,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,9 +28,6 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -45,8 +41,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import to.bitkit.R
-import to.bitkit.androidServices.LightningNodeService
-import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SERVICE
 import to.bitkit.androidServices.LightningNodeService.Companion.CHANNEL_ID_NODE
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.models.NewTransactionSheetDetails
@@ -81,7 +75,6 @@ import to.bitkit.ui.utils.composableWithDefaultTransitions
 import to.bitkit.ui.utils.enableAppEdgeToEdge
 import to.bitkit.ui.utils.hwVendorOrNull
 import to.bitkit.ui.utils.isHwBootloader
-import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.ActivityListViewModel
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.BackupsViewModel
@@ -142,14 +135,11 @@ class MainActivity : FragmentActivity() {
             ) {
                 val scope = rememberCoroutineScope()
                 val isRecoveryMode by walletViewModel.isRecoveryMode.collectAsStateWithLifecycle()
-                val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-                val keepActive by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
                 val walletState by walletViewModel.walletState.collectAsStateWithLifecycle()
                 val walletExists = walletState.walletExists
                 val walletResetRecovery = walletState.walletResetRecovery
                 val isCheckingRNMigration by walletViewModel.isCheckingRNMigration.collectAsStateWithLifecycle()
                 val isRNMigrationUnavailable by walletViewModel.isRNMigrationUnavailable.collectAsStateWithLifecycle()
-                val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
                 val isCriticalUpdateRequired by appViewModel.isCriticalUpdateRequired.collectAsStateWithLifecycle()
                 val wipeState by appViewModel.wipeState.collectAsStateWithLifecycle()
                 val hazeState = rememberHazeState(blurEnabled = true)
@@ -158,25 +148,6 @@ class MainActivity : FragmentActivity() {
                 val isAuthenticated by appViewModel.isAuthenticated.collectAsState()
                 val focusManager = LocalFocusManager.current
                 val keyboardController = LocalSoftwareKeyboardController.current
-
-                LaunchedEffect(
-                    walletExists,
-                    isRecoveryMode,
-                    notificationsGranted,
-                    keepActive,
-                    restoreState,
-                    walletResetRecovery,
-                    wipeState.isGateUp,
-                ) {
-                    val canStartService = walletExists && notificationsGranted && keepActive && restoreState.isIdle()
-                    if (canStartService && !isRecoveryMode && !wipeState.isGateUp &&
-                        walletResetRecovery == WalletResetRecovery.Clear
-                    ) {
-                        tryStartForegroundService()
-                    } else {
-                        stopForegroundService()
-                    }
-                }
 
                 RootDestination(
                     wipeState = wipeState,
@@ -188,23 +159,7 @@ class MainActivity : FragmentActivity() {
                     wipeGate = { WipeGateScreen(isChannelMigrationPending = appViewModel::isChannelMigrationPending) },
                     walletResetRecovery = walletResetRecovery,
                     resetRecovery = { WalletResetRecoveryScreen(walletViewModel, appViewModel, settingsViewModel) },
-                    criticalUpdate = {
-                        val lifecycle = LocalLifecycleOwner.current.lifecycle
-                        DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
-                                val keptAliveByService = notificationsGranted &&
-                                    keepActive &&
-                                    appViewModel.isForegroundServiceRunning()
-                                if (walletExists && !isRecoveryMode && !keptAliveByService) {
-                                    walletViewModel.stop()
-                                }
-                            }
-                            lifecycle.addObserver(observer)
-                            onDispose { lifecycle.removeObserver(observer) }
-                        }
-                        CriticalUpdateScreen()
-                    },
+                    criticalUpdate = { CriticalUpdateScreen() },
                     migrationCheck = { SplashScreen() },
                     migrationRecovery = {
                         MigrationRecoveryScreen(onRetry = walletViewModel::refreshWalletResetRecovery)
@@ -409,33 +364,6 @@ class MainActivity : FragmentActivity() {
         // it is power-cycled, so release every link when the activity is going away for good. The
         // repository clears its session with the transport, off the main thread.
         if (isFinishing) hwWalletRepo.onActivityFinishing()
-        if (!settingsViewModel.notificationsGranted.value) {
-            stopForegroundService()
-        }
-    }
-
-    /**
-     * Attempts to start the LightningNodeService if it's not already running.
-     */
-    private fun tryStartForegroundService() {
-        runCatching {
-            Logger.debug("Attempting to start LightningNodeService", context = "MainActivity")
-            startForegroundService(
-                Intent(this, LightningNodeService::class.java).apply {
-                    action = ACTION_START_SERVICE
-                },
-            )
-        }.onFailure { error ->
-            Logger.error("Failed to start LightningNodeService", error, context = "MainActivity")
-        }
-    }
-
-    private fun stopForegroundService() {
-        runCatching {
-            stopService(Intent(this, LightningNodeService::class.java))
-        }.onFailure { error ->
-            Logger.error("Failed to stop LightningNodeService", error, context = "MainActivity")
-        }
     }
 }
 

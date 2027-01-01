@@ -13,11 +13,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.BalanceState
 import to.bitkit.models.HealthState
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.AppHealthState
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.LogsRepo
 import to.bitkit.repositories.SparkExitEarlierAddress
 import to.bitkit.repositories.SparkExitRepo
@@ -38,7 +36,6 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val sparkRepo = mock<SparkRepo>()
 
-    private val lightningState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
     private val balanceState = MutableStateFlow(BalanceState())
     private val healthState = MutableStateFlow(AppHealthState())
     private val sparkState = MutableStateFlow(SparkState())
@@ -46,19 +43,16 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(sparkRepo.state).thenReturn(sparkState)
     }
 
     @Test
-    fun `the spinner follows spark, not the node`() = test {
+    fun `the spinner follows spark`() = test {
         val sut = createViewModel()
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
         sparkState.value = SparkState(isSupported = true)
         advanceUntilIdle()
         assertEquals(SpendingStatus.CONNECTING, sut.uiState.value.status)
 
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         sparkState.value = SparkState(isSupported = true, hasStartFailed = true)
         advanceUntilIdle()
         assertEquals(SpendingStatus.UNREACHABLE, sut.uiState.value.status)
@@ -89,13 +83,9 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `keeps the spark wallet listed while the node restarts`() = test {
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+    fun `keeps a spark wallet that was read listed while spark is not ready`() = test {
         sparkState.value = SparkState(hasReadState = true, balanceSats = 21_000uL)
         val sut = createViewModel()
-        advanceUntilIdle()
-
-        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
 
         assertEquals(SpendingStatus.LISTED, sut.uiState.value.status)
@@ -125,7 +115,6 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(sparkRepo).refreshState()
-        verify(lightningRepo).sync()
         assertFalse(sut.uiState.value.isRefreshing)
     }
 

@@ -30,10 +30,8 @@ fun WalletConnectionRecoveryView(
     state: ConnectionRecoveryUiState,
     onBack: () -> Unit,
     onElectrum: (String) -> Unit,
-    onRgs: (String) -> Unit,
     onResetElectrum: () -> Unit,
-    onResetRgs: () -> Unit,
-    onSave: (Boolean) -> Unit,
+    onSave: () -> Unit,
     onRetry: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -58,30 +56,9 @@ fun WalletConnectionRecoveryView(
             )
             PrimaryButton(
                 text = stringResource(R.string.common__save),
-                onClick = { onSave(true) },
+                onClick = onSave,
                 enabled = !state.busy && state.owner != null && state.electrum.isNotBlank(),
                 modifier = Modifier.testTag("RecoveryElectrumSave")
-            )
-            VerticalSpacer(24.dp)
-            BodyM(stringResource(R.string.settings__rgs__server_url))
-            TextInput(
-                value = state.rgs,
-                onValueChange = onRgs,
-                enabled = !state.busy && state.owner != null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth().testTag("RecoveryRgsInput")
-            )
-            SecondaryButton(
-                text = stringResource(R.string.settings__es__button_reset),
-                onClick = onResetRgs,
-                enabled = !state.busy && state.owner != null,
-                modifier = Modifier.testTag("RecoveryRgsReset")
-            )
-            PrimaryButton(
-                text = stringResource(R.string.common__save),
-                onClick = { onSave(false) },
-                enabled = !state.busy && state.owner != null,
-                modifier = Modifier.testTag("RecoveryRgsSave")
             )
             VerticalSpacer(24.dp)
             if (state.saved) {

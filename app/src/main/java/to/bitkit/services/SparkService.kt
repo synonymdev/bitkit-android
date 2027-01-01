@@ -56,9 +56,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletGate
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.keychain.isWipePendingOrUnreadable
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import to.bitkit.ext.runSuspendCatching
@@ -83,7 +83,7 @@ import breez_sdk_spark.Network as SparkNetwork
 @Singleton
 class SparkService @Inject constructor(
     private val keychain: Keychain,
-    private val profileRemovalStore: ProfileRemovalStore,
+    private val walletGate: WalletGate,
 ) {
     companion object {
         /** When an invoice made at [timestamp] with [expiry] seconds to live expires, in epoch seconds. */
@@ -214,10 +214,6 @@ class SparkService @Inject constructor(
     /** Cross-chain sends run where [configure] registers their provider: on mainnet. */
     val isCrossChainEnabled: Boolean get() = sparkNetwork() == SparkNetwork.MAINNET
 
-    /** Set for the whole wallet wipe, so a start that races it cannot connect and recreate the deleted storage. */
-    @Volatile
-    var isWiping: Boolean = false
-
     /**
      * On regtest, an invoice that carries a Spark address is paid as a Spark transfer. Bitkit's own invoices carry
      * none, so two dev builds pay each other over Lightning through Spark's provider, as on mainnet.
@@ -230,12 +226,15 @@ class SparkService @Inject constructor(
      * Returns true, or false when it was already connected. Fails with [SparkError.ConnectFailed] only once Spark was
      * asked, and with another error when this phone refuses to connect.
      */
-    suspend fun connect(walletIndex: Int, isExiting: Boolean = false): Boolean = mutex.withLock {
+    suspend fun connect(
+        walletIndex: Int,
+        isExiting: Boolean = false,
+        isRestoring: Boolean = false,
+    ): Boolean = mutex.withLock {
         if (sdk != null) return@withLock false
-        if (isWiping) throw SparkError.WipeInProgress()
-        // A pending wallet reset outlives the wipe flag after a failed wipe or a restart, and keeps the wallet out.
-        profileRemovalStore.requireWalletAvailable()
-        if (keychain.isWipePendingOrUnreadable()) throw SparkError.WipeInProgress()
+        // Here once more, as a wipe can have begun since the caller asked: it waits for this lock before it deletes,
+        // and nothing may create the storage again after it did
+        walletGate.refusal()?.takeUnless { isRestoring && it is WalletBackupRestorePendingError }?.let { throw it }
         val network = sparkNetwork() ?: throw SparkError.Unsupported()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
@@ -472,7 +471,6 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
     class Unsupported : SparkError("Spark is not available on this network or build")
     class NotConnected : SparkError("Spark wallet is not connected")
     class ConnectFailed(cause: Throwable) : SparkError("Failed to connect the Spark wallet", cause)
-    class WipeInProgress : SparkError("Spark wallet cannot connect while the wallet is wiped")
     class WipeFailed(path: String) : SparkError("Failed to delete Spark storage at '$path'")
 
     /** An invoice Spark created that its own parser cannot read, so it cannot be remembered as the wallet's own. */
