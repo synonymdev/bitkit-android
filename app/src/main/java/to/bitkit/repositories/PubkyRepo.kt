@@ -390,6 +390,10 @@ class PubkyRepo @Inject constructor(
     private val completedProfileLoadVersion = AtomicLong()
     private var completedProfileSignInGeneration = -1L
     private var completedProfileWriteGeneration = -1L
+    private val completedProfileRetryVersion = AtomicLong()
+    private var completedProfileRetrySignInGeneration = -1L
+    private var completedProfileRetryWriteGeneration = -1L
+    private val pendingProfileRetrySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val loadContactsMutex = Mutex()
     private var contactRefresh: Pair<PubkySignIn, Deferred<Boolean>>? = null
     private var contactRefreshWaiters = 0
@@ -953,7 +957,11 @@ class PubkyRepo @Inject constructor(
         } else {
             currentSignIn()?.takeIf { _profile.value == null }?.let { signIn ->
                 scope.launch {
-                    if (!settingsStore.isPubkyProfileSetupPending.first()) loadProfile(signIn, onlyIfMissing = true)
+                    if (!settingsStore.isPubkyProfileSetupPending.first()) {
+                        loadProfile(signIn, onlyIfMissing = true)
+                    } else if (pendingProfileRetrySignIn.value == signIn) {
+                        refreshRecreatedProfile(signIn)
+                    }
                 }
             }
         }
@@ -1807,6 +1815,7 @@ class PubkyRepo @Inject constructor(
                 cacheMetadata(loaded.profile, isCurrentLoad)
                 endProfileSetup(isOnPubkyApp = loaded.revision != null, isCurrentLoad)
                 if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                pendingProfileRetrySignIn.compareAndSet(signIn, null)
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1830,6 +1839,7 @@ class PubkyRepo @Inject constructor(
                         }
                     }
                 }
+                updatePendingProfileRetry(signIn, isCurrentLoad, isTransientError = it !is PubkyProfileNotFoundError)
             }
             completedProfileSignInGeneration = signIn.generation
             completedProfileWriteGeneration = writeGeneration
@@ -1847,6 +1857,119 @@ class PubkyRepo @Inject constructor(
                 isOnPubkyApp && settingsStore.isPubkyProfileSetupPending.first()
             if (isEnded && isCurrentLoad()) settingsStore.setPubkyProfileSetupPending(false)
         }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
+    }
+
+    private suspend fun updatePendingProfileRetry(
+        signIn: PubkySignIn,
+        isCurrentLoad: () -> Boolean,
+        isTransientError: Boolean,
+    ) {
+        if (!isTransientError) {
+            pendingProfileRetrySignIn.compareAndSet(signIn, null)
+            return
+        }
+        val isPending = runSuspendCatching { settingsStore.isPubkyProfileSetupPending.first() }.getOrDefault(false)
+        if (isPending && isCurrentLoad()) pendingProfileRetrySignIn.value = signIn
+    }
+
+    // Safe read-only discovery after an offline restart with setup pending: checks pubky.app without creating,
+    // migrating, or republishing anything, and stops retrying once the server confirms no profile exists.
+    private suspend fun refreshRecreatedProfile(signIn: PubkySignIn) {
+        val loadVersion = completedProfileLoadVersion.get()
+        val retryVersion = completedProfileRetryVersion.get()
+        loadProfileMutex.withLock {
+            if (_profile.value != null || pendingProfileRetrySignIn.value != signIn || !isCurrent(signIn)) {
+                return@withLock
+            }
+            val writeGeneration = profileWriteGeneration.get()
+            val deletionAtStart = profileDeletionGeneration(signIn)
+            if (deletionAtStart % 2 != 0L) return@withLock
+            val fullLoadCompleted = completedProfileLoadVersion.get() != loadVersion &&
+                completedProfileSignInGeneration == signIn.generation &&
+                completedProfileWriteGeneration == writeGeneration
+            val retryCompleted = completedProfileRetryVersion.get() != retryVersion &&
+                completedProfileRetrySignInGeneration == signIn.generation &&
+                completedProfileRetryWriteGeneration == writeGeneration
+            if (fullLoadCompleted || retryCompleted) return@withLock
+            val isCurrentLoad = {
+                isCurrent(signIn) &&
+                    profileWriteGeneration.get() == writeGeneration &&
+                    deletionAtStart % 2 == 0L &&
+                    profileDeletionGeneration(signIn) == deletionAtStart
+            }
+            _isLoadingProfile.update { true }
+            try {
+                runSuspendCatching {
+                    withContext(ioDispatcher) {
+                        val fetched = pubkyService.fetchPubkyProfileWithRevision(signIn.publicKey)
+                            ?: return@withContext null
+                        val writes = profileWrites(signIn.publicKey)
+                        var missingCopy = writes.missingCopy
+                        val copyToCome = copyToCome(signIn.publicKey)
+                        var paykitRead = readCopyForLoad(signIn.publicKey)
+                        if (copyToCome != null && copyToCome(signIn.publicKey) == null && writes.missingCopy != null) {
+                            missingCopy = writes.missingCopy
+                            paykitRead = readCopyForLoad(signIn.publicKey)
+                        }
+                        val paykitData = paykitRead.getOrNull()
+                        val avatarPending = signIn.publicKey in pubkyStore.data.first().pubkyAppAvatarPending
+                        val pendingAvatar = paykitData?.image?.takeIf { avatarPending && it.isPaykitStorage() }
+                        val profile = PubkyProfile.fromPubkyProfile(signIn.publicKey, fetched.profile).let {
+                            it.copy(
+                                tags = paykitData?.tags.orEmpty(),
+                                imageUrl = it.imageUrl ?: pendingAvatar,
+                            )
+                        }
+                        val missing = missingCopy?.takeIf { it.profile === paykitData }
+                        LoadedProfile(
+                            profile,
+                            fetched.revision,
+                            tagsUnread = paykitRead.isFailure || missing != null || paykitData == null,
+                        )
+                    }
+                }.onSuccess { loaded ->
+                    if (loaded == null) {
+                        pendingProfileRetrySignIn.compareAndSet(signIn, null)
+                        return@onSuccess
+                    }
+                    val installed = synchronized(profileStateLock) {
+                        if (!isCurrentLoad()) return@synchronized false
+                        ownProfileRevision = loaded.revision
+                        tagsReadEpoch.incrementAndGet()
+                        tagsUnavailable = loaded.tagsUnread
+                        _profile.value = loaded.profile
+                        missingProfile.value = null
+                        true
+                    }
+                    if (!installed) {
+                        Logger.debug(
+                            "Skipped stale reconnect profile refresh for '${redacted(signIn.publicKey)}'",
+                            context = TAG,
+                        )
+                        return@onSuccess
+                    }
+                    pendingProfileRetrySignIn.compareAndSet(signIn, null)
+                    if (isCurrentLoad()) invalidateReadOnlyProfile()
+                    runSuspendCatching {
+                        updateStoreWhile(signIn) {
+                            it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + signIn.publicKey)
+                        }
+                    }.onFailure { Logger.warn("Failed to record pubky.app profile owner", it, context = TAG) }
+                    cacheMetadata(loaded.profile, isCurrentLoad)
+                    // Keep any recorded deletion marker and public-endpoint hold intact during background discovery.
+                    val hasDeletedRecord = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
+                        .getOrDefault(signIn.publicKey) != null
+                    if (!hasDeletedRecord) endProfileSetup(isOnPubkyApp = true, isCurrentLoad)
+                }.onFailure {
+                    Logger.warn("Failed to check recreated profile on reconnect", it, context = TAG)
+                }
+                completedProfileRetrySignInGeneration = signIn.generation
+                completedProfileRetryWriteGeneration = writeGeneration
+                completedProfileRetryVersion.incrementAndGet()
+            } finally {
+                _isLoadingProfile.update { false }
+            }
+        }
     }
 
     private suspend fun loadReadOnlyProfile() = withContext(ioDispatcher) {
@@ -4884,6 +5007,8 @@ class PubkyRepo @Inject constructor(
         if (profile == null) {
             ownProfileRevision = null
             tagsUnavailable = false
+        } else {
+            pendingProfileRetrySignIn.value = null
         }
         _profile.value = profile
         missingProfile.value = null
@@ -4927,6 +5052,7 @@ class PubkyRepo @Inject constructor(
         val generation = signInGeneration.incrementAndGet()
         val signIn = next?.let { PubkySignIn(it, generation) }
         unfinishedCreation.update { signIn.takeIf { isCreated } }
+        pendingProfileRetrySignIn.value = null
         _signIn.update { signIn }
         _awaitsSession.update { awaitsSession }
         // A lookup of the ended sign-in would drop its result, so the next one looks the contact up again.
