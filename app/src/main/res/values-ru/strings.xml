@@ -101,8 +101,6 @@
     <string name="hardware__passphrase_button">Кодовая Фраза</string>
     <string name="hardware__passphrase_title">Кодовая Фраза</string>
     <string name="lightning__balance">Баланс</string>
-    <string name="lightning__channel_opened_msg">Теперь вы можете платить кому угодно, где угодно, мгновенно.</string>
-    <string name="lightning__channel_opened_title">Баланс Расходов Готов</string>
     <string name="lightning__close_error">Перевод Не Удался</string>
     <string name="lightning__conn_button_export_logs">Экспортировать Логи</string>
     <string name="lightning__connection_closed__description">Средства на вашем балансе расходов были переведены в ваши сбережения.</string>
@@ -592,7 +590,6 @@
     <string name="security__reset_dialog_channel_migration">Ваши каналы Lightning из предыдущего приложения Bitkit ещё не полностью перенесены в этот кошелёк. Их данные остаются на этом устройстве, но сброс сейчас может затруднить восстановление этих средств.</string>
     <string name="security__reset_dialog_desc">Вы уверены, что хотите сбросить настройки своего кошелька Bitkit? У вас есть резервная копия фразы восстановления и данных кошелька?</string>
     <string name="security__reset_dialog_title">Сбросить Bitkit?</string>
-    <string name="security__reset_graph_confirm">Да,\nСбросить</string>
     <string name="security__reset_pending_text">Предыдущий сброс кошелька не завершён. Завершите его перед созданием или восстановлением кошелька. Храните фразу восстановления и резервную копию кошелька в безопасном месте.</string>
     <string name="security__reset_read_error">Не удалось прочитать состояние восстановления кошелька. Повторите попытку перед продолжением.</string>
     <string name="security__reset_text">Сначала сделайте резервную копию своего кошелька, чтобы избежать потери ваших средств и данных кошелька. Сброс перезапишет ваши текущие настройки Bitkit.</string>
@@ -760,7 +757,6 @@
     <string name="settings__quickpay__settings__text">Если включено, отсканированные счета ниже \${amount} будут оплачиваться автоматически без подтверждения или PIN-кода*.</string>
     <string name="settings__quickpay__settings__toggle">Включить QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay ускоряет оплату, автоматически оплачивая отсканированные QR-коды.</string>
-    <string name="settings__rgs__server_url">URL Сервера Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Читать Буфер Обмена для Удобства Использования</string>
     <string name="settings__security__hide_balance_on_open">Скрывать Баланс при Открытии</string>
     <string name="settings__security__pin">PIN-код</string>
@@ -1642,12 +1638,6 @@
     <string name="pubky_auth__signup_description">Создайте новый идентификатор Pubky на этом домашнем сервере. Продолжайте, только если доверяете ему.</string>
     <string name="pubky_auth__use_ring">Использовать Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit не может прочитать ключ этого pubky из Pubky Ring. Откройте Pubky Ring, чтобы одобрить этот запрос.</string>
-    <string name="security__reset_graph_button">Сбросить Граф Сети</string>
-    <string name="security__reset_graph_dialog_desc">Кэшированный граф сети Lightning будет очищен и загружен заново с нуля. Это может исправить ошибки «маршрут не найден». Bitkit перезапустится автоматически.</string>
-    <string name="security__reset_graph_dialog_title">Сбросить Граф Сети?</string>
-    <string name="security__reset_graph_error">Не удалось сбросить граф сети. Пожалуйста, попробуйте снова.</string>
-    <string name="security__reset_graph_success_description">Bitkit перезапустится через несколько секунд, чтобы загрузить новый граф сети.</string>
-    <string name="security__reset_graph_success_title">Граф Сети Сброшен</string>
     <string name="settings__addr__load_error">Кошелёк ещё запускается. Попробуйте снова через мгновение.</string>
     <string name="settings__addr_type__applying">Применение изменений…</string>
     <string name="settings__addr_type__changed">Тип Адреса Изменён</string>

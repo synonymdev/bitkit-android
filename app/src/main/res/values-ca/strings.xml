@@ -90,8 +90,6 @@
     <string name="hardware__passphrase_button">Frase de pas</string>
     <string name="hardware__passphrase_title">Frase de pas</string>
     <string name="lightning__balance">Saldo</string>
-    <string name="lightning__channel_opened_msg">Ara pots pagar a qualsevol persona, en qualsevol lloc, instantàniament.</string>
-    <string name="lightning__channel_opened_title">Saldo de despesa llest</string>
     <string name="lightning__close_error">Transferència fallida</string>
     <string name="lightning__conn_button_export_logs">Exportar Registres</string>
     <string name="lightning__connection_closed__title">Connexió tancada</string>
@@ -575,7 +573,6 @@
     <string name="security__reset_dialog_channel_migration">Els teus canals Lightning de l\'aplicació Bitkit anterior encara no s\'han acabat de traslladar a aquesta cartera. Les seves dades es queden en aquest dispositiu, però restablir ara pot fer més difícil recuperar aquests fons.</string>
     <string name="security__reset_dialog_desc">Estàs segur que vols restablir la teva cartera Bitkit? Tens una còpia de seguretat de la teva frase de recuperació i les dades de la cartera?</string>
     <string name="security__reset_dialog_title">Reiniciar Bitkit?</string>
-    <string name="security__reset_graph_confirm">Sí, reinicia</string>
     <string name="security__reset_pending_text">El restabliment anterior de la cartera no es va completar. Completa el restabliment abans de crear o restaurar una cartera. Desa en un lloc segur la frase de recuperació i la còpia de seguretat.</string>
     <string name="security__reset_read_error">No es pot llegir l’estat de recuperació de la cartera. Torna-ho a provar abans de continuar.</string>
     <string name="security__reset_text">Fes còpia de seguretat de la teva cartera primer per evitar la pèrdua dels teus fons i dades de la cartera. Restablir sobreescriurà la teva configuració actual de Bitkit.</string>
@@ -742,7 +739,6 @@
     <string name="settings__quickpay__settings__text">Si està habilitat, les factures escanejades per sota de ${amount} es pagaran automàticament sense requerir la teva confirmació o PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Habilitar QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay fa que pagar sigui més ràpid pagant automàticament els codis QR escanejats.</string>
-    <string name="settings__rgs__server_url">URL del servidor Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Llegir porta-retalls per facilitar l\'ús</string>
     <string name="settings__security__hide_balance_on_open">Amagar saldo en obrir</string>
     <string name="settings__security__pin">Codi PIN</string>
@@ -1627,12 +1623,6 @@
     <string name="pubky_auth__signup_description">Crea una nova identitat Pubky en aquest homeserver. Continua només si hi confies.</string>
     <string name="pubky_auth__use_ring">Utilitzar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit no pot llegir la clau d\'aquest pubky des de Pubky Ring. Obre Pubky Ring per aprovar aquesta sol·licitud.</string>
-    <string name="security__reset_graph_button">Restablir el graf de xarxa</string>
-    <string name="security__reset_graph_dialog_desc">Això esborra el graf de la xarxa Lightning desat a la memòria cau perquè es torni a descarregar des de zero. Pot solucionar els errors \"route not found\". Bitkit es reiniciarà automàticament.</string>
-    <string name="security__reset_graph_dialog_title">Restablir el graf de xarxa?</string>
-    <string name="security__reset_graph_error">No s\'ha pogut restablir el graf de xarxa. Torna-ho a provar.</string>
-    <string name="security__reset_graph_success_description">Bitkit es reiniciarà d\'aquí a uns segons per descarregar un graf de xarxa nou.</string>
-    <string name="security__reset_graph_success_title">Graf de xarxa restablert</string>
     <string name="settings__addr__load_error">La cartera encara s\'està iniciant. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="settings__addr_type__applying">Aplicant els canvis…</string>
     <string name="settings__addr_type__changed">Tipus d\'adreça canviat</string>

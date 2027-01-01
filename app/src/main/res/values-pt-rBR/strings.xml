@@ -93,8 +93,6 @@
     <string name="hardware__passphrase_button">Frase de Acesso</string>
     <string name="hardware__passphrase_title">Frase de Acesso</string>
     <string name="lightning__balance">Saldo</string>
-    <string name="lightning__channel_opened_msg">Agora é possível pagar qualquer pessoa, em qualquer lugar, instantaneamente.</string>
-    <string name="lightning__channel_opened_title">Saldo de Gastos Pronto</string>
     <string name="lightning__close_error">A Transferência Falhou</string>
     <string name="lightning__conn_button_export_logs">Exportar Logs</string>
     <string name="lightning__connection_closed__description">Os fundos de seu saldo de gastos foram transferidos para sua poupança.</string>
@@ -582,7 +580,6 @@
     <string name="security__reset_dialog_channel_migration">Seus canais Lightning do app Bitkit anterior ainda não terminaram de ser transferidos para esta carteira. Os dados deles continuam neste dispositivo, mas redefinir agora pode dificultar a recuperação desses fundos.</string>
     <string name="security__reset_dialog_desc">Você tem certeza de que deseja redefinir sua Bitkit? Você tem um backup de sua frase de recuperação e dos dados da carteira?</string>
     <string name="security__reset_dialog_title">Redefinir Bitkit?</string>
-    <string name="security__reset_graph_confirm">Sim, Redefinir</string>
     <string name="security__reset_pending_text">A redefinição anterior da carteira não foi concluída. Conclua-a antes de criar ou restaurar uma carteira. Guarde a frase de recuperação e o backup da carteira em um local seguro.</string>
     <string name="security__reset_read_error">Não foi possível ler o estado de recuperação da carteira. Tente novamente antes de continuar.</string>
     <string name="security__reset_text">Faça o backup da sua carteira primeiro para evitar a perda de fundos e dados da carteira. A redefinição substituirá a configuração atual da Bitkit.</string>
@@ -749,7 +746,6 @@
     <string name="settings__quickpay__settings__text">Se ativado, os invoices digitalizados abaixo de ${amount} serão pagos automaticamente sem a necessidade de confirmação ou PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Ativar o QuickPay</string>
     <string name="settings__quickpay__sheet__description">O QuickPay agiliza o pagamento pagando automaticamente códigos QR escaneados.</string>
-    <string name="settings__rgs__server_url">URL do Servidor de Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Ler área de transferência</string>
     <string name="settings__security__hide_balance_on_open">Ocultar saldo ao abrir o app</string>
     <string name="settings__security__pin">Código PIN</string>
@@ -1629,12 +1625,6 @@
     <string name="pubky_auth__signup_description">Crie uma nova identidade Pubky neste homeserver. Só continue se você confiar nele.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">A Bitkit não consegue ler a chave desta pubky no Pubky Ring. Abra o Pubky Ring para aprovar esta solicitação.</string>
-    <string name="security__reset_graph_button">Redefinir Grafo da Rede</string>
-    <string name="security__reset_graph_dialog_desc">Isso limpa o grafo da rede Lightning em cache para que ele seja baixado novamente do zero. Pode corrigir erros de “rota não encontrada”. A Bitkit será reiniciada automaticamente.</string>
-    <string name="security__reset_graph_dialog_title">Redefinir Grafo da Rede?</string>
-    <string name="security__reset_graph_error">Não foi possível redefinir o grafo da rede. Tente novamente.</string>
-    <string name="security__reset_graph_success_description">A Bitkit será reiniciada em alguns segundos para baixar um novo grafo da rede.</string>
-    <string name="security__reset_graph_success_title">Grafo da Rede Redefinido</string>
     <string name="settings__addr__load_error">A carteira ainda está iniciando. Tente novamente em instantes.</string>
     <string name="settings__addr_type__applying">Aplicando alterações…</string>
     <string name="settings__addr_type__changed">Tipo de Endereço Alterado</string>

@@ -91,8 +91,6 @@
     <string name="hardware__passphrase_button">Wachtwoordzin</string>
     <string name="hardware__passphrase_title">Wachtwoordzin</string>
     <string name="lightning__balance">Saldo</string>
-    <string name="lightning__channel_opened_msg">Je kunt nu overal, direct, iedereen betalen.</string>
-    <string name="lightning__channel_opened_title">Bestedingssaldo gereed</string>
     <string name="lightning__close_error">Overboeking mislukt</string>
     <string name="lightning__conn_button_export_logs">Logs exporteren</string>
     <string name="lightning__error_logs">Log-export mislukt</string>
@@ -575,7 +573,6 @@
     <string name="security__reset_dialog_channel_migration">Je Lightning-kanalen uit de vorige Bitkit-app zijn nog niet volledig naar deze wallet overgezet. Hun gegevens blijven op dit apparaat, maar als je nu reset, kan het moeilijker worden om dat geld terug te krijgen.</string>
     <string name="security__reset_dialog_desc">Weet je zeker dat je je Bitkit-wallet wilt resetten? Heb je een backup van je herstelzin en wallet-gegevens?</string>
     <string name="security__reset_dialog_title">Bitkit resetten?</string>
-    <string name="security__reset_graph_confirm">Ja, resetten</string>
     <string name="security__reset_pending_text">De vorige walletreset is niet voltooid. Voltooi de reset voordat je een wallet aanmaakt of herstelt. Bewaar je herstelzin en walletback-up veilig.</string>
     <string name="security__reset_read_error">De herstelstatus van de wallet kon niet worden gelezen. Probeer het opnieuw voordat je doorgaat.</string>
     <string name="security__reset_text">Maak eerst een back-up van je wallet om verlies van je geld en wallet-gegevens te voorkomen. Resetten overschrijft je huidige Bitkit-configuratie.</string>
@@ -742,7 +739,6 @@
     <string name="settings__quickpay__settings__text">Indien ingeschakeld, worden gescande facturen onder ${amount} automatisch betaald zonder bevestiging of pincode*.</string>
     <string name="settings__quickpay__settings__toggle">QuickPay inschakelen</string>
     <string name="settings__quickpay__sheet__description">QuickPay maakt afrekenen sneller door gescande QR-codes automatisch te betalen.</string>
-    <string name="settings__rgs__server_url">Rapid-Gossip-Sync Server URL</string>
     <string name="settings__security__clipboard">Klembord lezen voor gebruiksgemak</string>
     <string name="settings__security__hide_balance_on_open">Saldo verbergen bij openen</string>
     <string name="settings__security__pin">Pincode</string>
@@ -1625,12 +1621,6 @@
     <string name="pubky_auth__signup_description">Maak een nieuwe Pubky-identiteit aan op deze homeserver. Ga alleen verder als u deze vertrouwt.</string>
     <string name="pubky_auth__use_ring">Pubky Ring gebruiken</string>
     <string name="pubky_auth__use_ring_desc">Bitkit kan de sleutel voor deze pubky niet uit Pubky Ring lezen. Open Pubky Ring om dit verzoek goed te keuren.</string>
-    <string name="security__reset_graph_button">Netwerkgraaf resetten</string>
-    <string name="security__reset_graph_dialog_desc">Hiermee wordt de gecachte Lightning-netwerkgraaf gewist, zodat deze opnieuw volledig wordt gedownload. Dit kan fouten als “route not found” oplossen. Bitkit start automatisch opnieuw op.</string>
-    <string name="security__reset_graph_dialog_title">Netwerkgraaf resetten?</string>
-    <string name="security__reset_graph_error">Kon de netwerkgraaf niet resetten. Probeer het opnieuw.</string>
-    <string name="security__reset_graph_success_description">Bitkit start over enkele seconden opnieuw op om een nieuwe netwerkgraaf te downloaden.</string>
-    <string name="security__reset_graph_success_title">Netwerkgraaf gereset</string>
     <string name="settings__addr__load_error">Wallet wordt nog gestart. Probeer het zo opnieuw.</string>
     <string name="settings__addr_type__applying">Wijzigingen toepassen…</string>
     <string name="settings__addr_type__changed">Adrestype gewijzigd</string>

@@ -264,8 +264,6 @@
     <string name="hardware__verify_address_error">Address verification failed. Check the address on your device and try again.</string>
     <string name="hardware__wallet_mismatch">This device holds a different wallet than the one you paired. Connect the paired wallet, or add this one as a new hardware wallet.</string>
     <string name="lightning__balance">Balance</string>
-    <string name="lightning__channel_opened_msg">You can now pay anyone, anywhere, instantly.</string>
-    <string name="lightning__channel_opened_title">Spending Balance Ready</string>
     <string name="lightning__close_error">Transfer Failed</string>
     <string name="lightning__conn_button_export_logs">Export Logs</string>
     <string name="lightning__conn_onboarding_button">Get Started</string>
@@ -897,13 +895,6 @@
     <string name="security__reset_dialog_channel_migration">Your Lightning channels from the previous Bitkit app have not finished moving to this wallet yet. Their data stays on this device, but resetting now can make those funds harder to recover.</string>
     <string name="security__reset_dialog_desc">Are you sure you want to reset your Bitkit Wallet? Do you have a backup of your recovery phrase and wallet data?</string>
     <string name="security__reset_dialog_title">Reset Bitkit?</string>
-    <string name="security__reset_graph_button">Reset Network Graph</string>
-    <string name="security__reset_graph_confirm">Yes, Reset</string>
-    <string name="security__reset_graph_dialog_desc">This clears the cached Lightning network graph so it is downloaded again from scratch. It can fix \"route not found\" errors. Bitkit will restart automatically.</string>
-    <string name="security__reset_graph_dialog_title">Reset Network Graph?</string>
-    <string name="security__reset_graph_error">Could not reset the network graph. Please try again.</string>
-    <string name="security__reset_graph_success_description">Bitkit will restart in a few seconds to download a fresh network graph.</string>
-    <string name="security__reset_graph_success_title">Network Graph Reset</string>
     <string name="security__reset_pending_text">The previous wallet reset did not finish. Complete the reset before creating or restoring a wallet. Keep your recovery phrase and wallet backup safe.</string>
     <string name="security__reset_read_error">Wallet recovery state could not be read. Retry before continuing.</string>
     <string name="security__reset_text">Back up your wallet first to avoid loss of your funds and wallet data. Resetting will overwrite your current Bitkit setup.</string>
@@ -1099,7 +1090,6 @@
     <string name="settings__quickpay__settings__text">If enabled, scanned invoices below ${amount} will be paid automatically without requiring your confirmation or PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Enable QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay makes checking out faster by automatically paying scanned QR codes.</string>
-    <string name="settings__rgs__server_url">Rapid-Gossip-Sync Server URL</string>
     <string name="settings__security__clipboard">Read clipboard for ease of use</string>
     <string name="settings__security__section_backup">Back up or reset</string>
     <string name="settings__security__section_privacy">Privacy</string>

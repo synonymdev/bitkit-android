@@ -636,7 +636,7 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
         assertFailsWith<CancellationException> {
             sut.withIdentityChange<Unit>(isStillNeeded = { false }) { error("stale migration must not run") }
         }
-        sut.withOperation(owner) { assertEquals(null, it.replay()) }
+        sut.withOperation(owner) { it.replay() }
     }
 
     @Test

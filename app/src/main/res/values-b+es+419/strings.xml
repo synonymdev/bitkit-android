@@ -92,8 +92,6 @@
     <string name="hardware__passphrase_button">Frase de acceso</string>
     <string name="hardware__passphrase_title">Frase de acceso</string>
     <string name="lightning__balance">Saldo</string>
-    <string name="lightning__channel_opened_msg">Ahora puede pagar a cualquier persona, en cualquier lugar y al instante.</string>
-    <string name="lightning__channel_opened_title">Saldo de gastos listo</string>
     <string name="lightning__close_error">Transferencia fallida</string>
     <string name="lightning__conn_button_export_logs">Exportar logs</string>
     <string name="lightning__connection_closed__description">Los fondos de su saldo de gastos se han transferido a sus ahorros.</string>
@@ -581,7 +579,6 @@
     <string name="security__reset_dialog_channel_migration">Sus canales Lightning de la app Bitkit anterior aún no terminaron de trasladarse a esta billetera. Sus datos permanecen en este dispositivo, pero restablecerla ahora puede dificultar la recuperación de esos fondos.</string>
     <string name="security__reset_dialog_desc">Estás seguro de que quieres restablecer tu wallet de Bitkit? ¿Tienes una copia de tu frase de recuperación y los datos de tu billetera?</string>
     <string name="security__reset_dialog_title">¿Resetear Bitkit?</string>
-    <string name="security__reset_graph_confirm">Sí, Restaurar</string>
     <string name="security__reset_pending_text">El restablecimiento anterior de la billetera no se completó. Complétalo antes de crear o restaurar una billetera. Guarda tu frase de recuperación y la copia de seguridad en un lugar seguro.</string>
     <string name="security__reset_read_error">No se pudo leer el estado de recuperación de la billetera. Reinténtalo antes de continuar.</string>
     <string name="security__reset_text">Haz una copia de seguridad de tu wallet antes para evitar perder tus fondos y datos. Restablecer sobrescribirá tu configuración actual de Bitkit.</string>
@@ -748,7 +745,6 @@
     <string name="settings__quickpay__settings__text">Si se activa, las facturas escaneadas por debajo de ${amount} se pagarán automáticamente sin necesidad de su confirmación o PIN*.</string>
     <string name="settings__quickpay__settings__toggle">Activar QuickPay</string>
     <string name="settings__quickpay__sheet__description">QuickPay agiliza el proceso de pago pagando automáticamente códigos QR escaneados.</string>
-    <string name="settings__rgs__server_url">URL del servidor Rapid-Gossip-Sync</string>
     <string name="settings__security__clipboard">Lea el portapapeles para facilitar su uso</string>
     <string name="settings__security__hide_balance_on_open">Ocultar saldo al abrir</string>
     <string name="settings__security__pin">Código PIN</string>
@@ -1630,12 +1626,6 @@
     <string name="pubky_auth__signup_description">Cree una nueva identidad Pubky en este homeserver. Continúe solo si confía en él.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit no puede leer la clave de este pubky desde Pubky Ring. Abra Pubky Ring para aprobar esta solicitud.</string>
-    <string name="security__reset_graph_button">Restablecer grafo de red</string>
-    <string name="security__reset_graph_dialog_desc">Esto borra el grafo de la red Lightning guardado en caché para que se descargue de nuevo desde cero. Puede solucionar errores de “ruta no encontrada”. Bitkit se reiniciará automáticamente.</string>
-    <string name="security__reset_graph_dialog_title">¿Restablecer grafo de red?</string>
-    <string name="security__reset_graph_error">No se pudo restablecer el grafo de red. Inténtelo de nuevo.</string>
-    <string name="security__reset_graph_success_description">Bitkit se reiniciará en unos segundos para descargar un grafo de red nuevo.</string>
-    <string name="security__reset_graph_success_title">Grafo de red restablecido</string>
     <string name="settings__addr__load_error">La billetera aún se está iniciando. Vuelva a intentarlo en un momento.</string>
     <string name="settings__addr_type__applying">Aplicando cambios…</string>
     <string name="settings__addr_type__changed">Tipo de dirección cambiado</string>
