@@ -19410,6 +19410,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
 
+        whenever(paykitAllowanceRepo.beginManualPayment(any(), any(), anyOrNull()))
+            .thenReturn(Result.success("pending-attempt"))
         whenever(lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .doSuspendableAnswer {
                 val check = it.getArgument<suspend () -> Boolean>(4)
@@ -19425,6 +19427,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .failLightningPayment(eq(paymentHash), anyOrNull<PaykitPaymentRequestId>())
         verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
         verify(pendingPaymentRepo).track(paymentHash)
+        // Told before each try that can leave, so a wipe that stops one later never counts it as unsent.
+        val order = inOrder(paykitAllowanceRepo)
+        order.verify(paykitAllowanceRepo).manualLightningPaymentSent("pending-attempt", paymentHash)
+        order.verify(paykitAllowanceRepo, times(2)).paymentHandedOver("pending-attempt")
     }
 
     @Test

@@ -48,6 +48,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.runSuspendCatching
@@ -251,7 +252,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         whenever(payer.prepareProof(any(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         whenever(payer.associateLightningPayment(any(), any(), any(), any())).thenReturn(Result.success(Unit))
         whenever(
-            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         ).thenReturn(Result.success(PAYMENT_HASH))
         whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(true)
         whenever(payer.discardLightningProof(any(), any())).thenReturn(Result.success(Unit))
@@ -302,7 +303,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             fixtures.lightningIdentifier,
             PAYMENT_APP_ID,
         )
-        order.verify(payer).payLightning(any(), eq(INVOICE), isNull(), anyOrNull(), any())
+        order.verify(payer).payLightning(any(), eq(INVOICE), isNull(), anyOrNull(), any(), any())
         verify(sdk, never()).recordPaymentOutcome(any())
         // The proof delivered after the payment sends the queued acceptance with it.
         verify(sdk, never()).processOutboundPrivateMessages(any())
@@ -338,7 +339,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     fun `an automatic payment asks for a backup before it leaves the wallet`() = test {
         var backups = 0
         backgroundScope.launch { sut.spendBackups.collect { backups++ } }
-        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
             assertEquals(1, backups)
             assertEquals(Stage.SENDING, sut.localState(identity).journal.single().stage)
             Result.success(PAYMENT_HASH)
@@ -346,7 +347,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
 
-        verify(payer).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -364,13 +365,13 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
 
         // A 1 000 sat request may spend at most 10 sat (10 000 msat) on routing fees.
-        verify(payer).payLightning(any(), eq(INVOICE), isNull(), anyOrNull(), eq(10_000uL))
+        verify(payer).payLightning(any(), eq(INVOICE), isNull(), anyOrNull(), eq(10_000uL), any())
     }
 
     @Test
     fun `node settlement that arrives before the send call returns is kept`() = test {
         sut.activate(identity)
-        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
             sut.lightningPaymentSettled(PAYMENT_HASH, succeeded = true)
             Result.success(PAYMENT_HASH)
         }
@@ -389,7 +390,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
 
-        verify(payer).payLightning(any(), eq(INVOICE), eq(1_000uL), anyOrNull(), any())
+        verify(payer).payLightning(any(), eq(INVOICE), eq(1_000uL), anyOrNull(), any(), any())
     }
 
     @Test
@@ -414,7 +415,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         assertEquals(PaykitAllowanceAutoPayResult.DEFERRED, result)
         verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -444,7 +445,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
         assertTrue(selections.isEmpty())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -457,7 +458,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
             assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
             assertTrue(selections.isEmpty())
-            verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+            verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         }
 
     @Test
@@ -556,7 +557,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         val result = sut.autoPay(request, listOf(unbounded), identity)
 
         assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -565,7 +566,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         sut.autoPay(request, listOf(fixtures.allowance()), identity)
 
-        verify(payer).payLightning(any(), any(), anyOrNull(), eq(request.submissionDeadline(null)), any())
+        verify(payer).payLightning(any(), any(), anyOrNull(), eq(request.submissionDeadline(null)), any(), any())
     }
 
     @Test
@@ -997,7 +998,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
         verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
         verify(sdk, never()).reserveAutomaticPayment(any(), any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1015,7 +1016,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         val scope = PaymentRequestScope(request.counterparty, request.paymentRequestId)
         verify(sdk).markPaymentManualOnly(PaymentOccurrence(scope, billingPeriod = null))
         verify(sdk, never()).beginPaymentExecution(any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         assertEquals(emptyList(), sut.localState(identity).journal)
         assertEquals(listOf(limitReached), events)
     }
@@ -1029,7 +1030,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         val result = sut.autoPay(request, listOf(fixtures.allowance()), identity)
 
         assertEquals(PaykitAllowanceAutoPayResult.STARTED, result)
-        verify(payer).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1052,7 +1053,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
         assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
         verify(payer, never()).consumePaymentList(any(), any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1066,7 +1067,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(listOf(Stage.FAILED), sut.localState(identity).journal.map { it.stage })
         verify(payer, never()).consumePaymentList(any(), any(), any())
         verify(payer, never()).prepareProof(any(), any(), any(), anyOrNull())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1092,7 +1093,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         verify(payer).cancelProofPreparation(request)
         verify(payer).releasePaymentList(eq(request.counterparty), any(), any())
         assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1106,7 +1107,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
         verify(sdk, never()).beginPaymentExecution(any(), any())
         verify(payer, never()).consumePaymentList(any(), any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1120,13 +1121,13 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
         verify(payer).discardLightningProof(PAYMENT_HASH, request.id)
         verify(payer).releasePaymentList(any(), any(), any())
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
     fun `lightning send failure releases only a payment that never left`() = test {
         whenever(
-            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         ).thenReturn(Result.failure(TestAllowanceError("send")))
         whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(true, false)
 
@@ -1151,7 +1152,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     fun `a refused lightning payment is journaled unsent before its proof is cleared`() = test {
         sut.activate(identity)
         whenever(
-            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         ).thenReturn(Result.failure(TestAllowanceError("refused")))
         whenever(payer.submissionSentNothing(any())).thenReturn(true)
         var stageAtCleanup: Stage? = null
@@ -1170,7 +1171,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     fun `a payment list given back by a failed send stays given back after the node's failure event`() = test {
         sut.activate(identity)
         whenever(
-            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+            payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         ).thenReturn(Result.failure(TestAllowanceError("send")))
         whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(true)
 
@@ -1323,7 +1324,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     @Test
     fun `a payment list the node's failure event gave back during the send is not given back again`() = test {
         sut.activate(identity)
-        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
             sut.lightningPaymentSettled(PAYMENT_HASH, succeeded = false)
             Result.failure(TestAllowanceError("send"))
         }
@@ -1376,7 +1377,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             listOf(PaykitAllowanceEvent.PaidAutomatically(fixtures.counterpartyKey, 1_000uL, PAYMENT_HASH)),
             events.filterIsInstance<PaykitAllowanceEvent.PaidAutomatically>(),
         )
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -1877,7 +1878,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             ),
             sut.localState(identity).journal.associate { it.attemptId to it.stage },
         )
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
         verify(payer, never()).resolve(any(), any())
         assertEquals(emptyList(), reconciliations)
     }
@@ -1966,6 +1967,116 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             emptyList(),
             recordedOutcomes.filter { it.attemptId == attemptId && it.outcome == PaymentOutcome.FAILED },
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an automatic payment its wipe stopped before the send is recorded failed once the wallet is back`() = test {
+        sut.activate(identity)
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            walletSessions.end()
+            throw WalletSessionEnded()
+        }
+        launch {
+            walletSessions.runBound {
+                sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+            }
+        }
+        runCurrent()
+        assertEquals(emptyList(), recordedOutcomes)
+        assertEquals(listOf(Stage.SENDING), sut.localState(identity).journal.map { it.stage })
+        verify(sdk, never()).processOutboundPrivateMessages(any())
+
+        recoverInNextSession(AUTOMATIC_ATTEMPT_ID)
+
+        assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
+        assertEquals(listOf(Stage.FAILED), sut.localState(identity).journal.map { it.stage })
+        verify(payer).discardLightningProof(eq(PAYMENT_HASH), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a payment its wipe stopped after the handover stays uncertain`() = test {
+        sut.activate(identity)
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            it.getArgument<() -> Unit>(5).invoke()
+            walletSessions.end()
+            throw WalletSessionEnded()
+        }
+        launch {
+            walletSessions.runBound {
+                sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+            }
+        }
+        runCurrent()
+
+        recoverInNextSession(AUTOMATIC_ATTEMPT_ID)
+
+        assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.UNKNOWN)), recordedOutcomes)
+    }
+
+    @Test
+    fun `a manual lightning payment its wipe stopped before the send is recorded failed once the wallet is back`() =
+        test {
+            sut.activate(identity)
+            val sent = beginManualLightningPayment()
+            walletSessions.end()
+
+            recoverInNextSession(sent)
+
+            assertEquals(listOf(PaymentOutcomeReport(sent, PaymentOutcome.FAILED)), recordedOutcomes)
+        }
+
+    @Test
+    fun `a manual lightning payment its wipe stopped after the handover is not recorded failed`() = test {
+        sut.activate(identity)
+        val sent = beginManualLightningPayment()
+        sut.paymentHandedOver(sent)
+        walletSessions.end()
+
+        recoverInNextSession(sent)
+
+        assertEquals(emptyList(), recordedOutcomes)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an error arriving after the wipe records nothing and sends no acceptance`() = test {
+        sut.activate(identity)
+        whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(false)
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            it.getArgument<() -> Unit>(5).invoke()
+            walletSessions.end()
+            Result.failure(TestAllowanceError("late"))
+        }
+
+        launch {
+            walletSessions.runBound {
+                sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+            }
+        }
+        runCurrent()
+
+        assertEquals(emptyList(), recordedOutcomes)
+        verify(sdk, never()).processOutboundPrivateMessages(any())
+    }
+
+    private suspend fun beginManualLightningPayment(): String {
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        return attemptId
+    }
+
+    /** Restores the same wallet after the wipe, with the ledger still holding [attemptId] as submitted. */
+    private suspend fun recoverInNextSession(attemptId: String) {
+        walletSessions.open()
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+        recordedOutcomes.clear()
+        sut.recover(identity)
     }
 
     @Test
@@ -2249,7 +2360,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             ),
             reconciliation.outcomes,
         )
-        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+        verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any(), any())
     }
 
     @Test

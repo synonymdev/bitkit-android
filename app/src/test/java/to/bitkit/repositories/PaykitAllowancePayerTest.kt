@@ -46,6 +46,7 @@ class PaykitAllowancePayerTest : BaseUnitTest() {
     fun `a lightning payment checks its contact again right before submission`() = test {
         val request = mock<PaykitPaymentRequest>()
         var isAllowedAtSubmission: Boolean? = null
+        var handOvers = 0
         whenever(lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .doSuspendableAnswer {
                 isAllowedAtSubmission = it.getArgument<suspend () -> Boolean>(4).invoke()
@@ -54,11 +55,16 @@ class PaykitAllowancePayerTest : BaseUnitTest() {
         whenever(paymentRequestRepo.ensureAutomaticPaymentAllowed(request))
             .thenReturn(Result.failure(PaykitPaymentRequestError.RequestUnavailable))
 
-        val result = sut.payLightning(request, "lnbc1", null, null, 10_000uL)
+        val result = sut.payLightning(request, "lnbc1", null, null, 10_000uL) { handOvers++ }
 
         assertFalse(requireNotNull(isAllowedAtSubmission))
+        assertEquals(0, handOvers)
         assertTrue(result.exceptionOrNull() is ServiceError.PaymentStoppedAtSubmission)
         verify(lightningRepo).payInvoiceRecheckedAtSubmission(eq("lnbc1"), isNull(), isNull(), eq(10_000uL), any())
+
+        whenever(paymentRequestRepo.ensureAutomaticPaymentAllowed(request)).thenReturn(Result.success(Unit))
+        sut.payLightning(request, "lnbc1", null, null, 10_000uL) { handOvers++ }
+        assertEquals(1, handOvers)
     }
 
     @Test

@@ -1478,23 +1478,23 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun restartWithElectrumServer(newServerUrl: String): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun restartWithElectrumServer(newServerUrl: String): Result<Unit> = inSession {
         Logger.info("Changing ldk-node electrum server to: '$newServerUrl'", context = TAG)
 
         validateElectrumServer(newServerUrl).onFailure {
             Logger.warn("Rejected electrum server '$newServerUrl'", it, context = TAG)
-            return@withContext Result.failure(it)
+            return@inSession Result.failure(it)
         }
 
         configChangeMutex.withLock {
-            waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
+            waitForNodeToStop().onFailure { return@inSession Result.failure(it) }
 
             var stopRequests: Long? = null
             recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
                 whileStartPending {
                     stop().onFailure {
                         Logger.error("Failed to stop node during electrum server change", it, context = TAG)
-                        return@withContext Result.failure(it)
+                        return@inSession Result.failure(it)
                     }
                     // A stop requested from here on, during the change's first build included, wins over every start.
                     stopRequests = stopRequestCount.get()
@@ -1512,7 +1512,7 @@ class LightningRepo @Inject constructor(
                 runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
                     .onFailure {
                         Logger.error("Failed to persist electrum server '$newServerUrl'", it, context = TAG)
-                        return@withContext Result.failure(it)
+                        return@inSession Result.failure(it)
                     }
 
                 Logger.info("Successfully changed electrum server", context = TAG)
@@ -1520,23 +1520,23 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun restartWithRgsServer(newRgsUrl: String): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun restartWithRgsServer(newRgsUrl: String): Result<Unit> = inSession {
         Logger.info("Changing ldk-node RGS server to: '$newRgsUrl'", context = TAG)
 
         validateRgsUrl(newRgsUrl).onFailure {
             Logger.warn("RGS server unreachable at '$newRgsUrl'", it, context = TAG)
-            return@withContext Result.failure(it)
+            return@inSession Result.failure(it)
         }
 
         configChangeMutex.withLock {
-            waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
+            waitForNodeToStop().onFailure { return@inSession Result.failure(it) }
 
             var stopRequests: Long? = null
             recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
                 whileStartPending {
                     stop().onFailure {
                         Logger.error("Failed to stop node during RGS server change", it, context = TAG)
-                        return@withContext Result.failure(it)
+                        return@inSession Result.failure(it)
                     }
                     // A stop requested from here on, during the change's first build included, wins over every start.
                     stopRequests = stopRequestCount.get()
@@ -1657,9 +1657,9 @@ class LightningRepo @Inject constructor(
     suspend fun updateAddressType(
         selectedType: String,
         monitoredTypes: List<String>,
-    ): Result<Unit> = withContext(bgDispatcher) {
+    ): Result<Unit> = inSession {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@inSession Result.failure(AppError("Address type change already in progress"))
         }
         try {
             changeAddressType(selectedType, monitoredTypes)
@@ -1692,9 +1692,9 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = inSession {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@inSession Result.failure(AppError("Address type change already in progress"))
         }
         try {
             changeMonitoring(addressType, enabled)
@@ -1778,8 +1778,8 @@ class LightningRepo @Inject constructor(
         lightningService.listOnchainWalletAccounts().size > 1
     }
 
-    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
-        if (isChangingAddressType.get()) return@withContext Result.success(Unit)
+    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = inSession {
+        if (isChangingAddressType.get()) return@inSession Result.success(Unit)
 
         val settings = settingsStore.data.first()
         val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
@@ -1796,7 +1796,7 @@ class LightningRepo @Inject constructor(
             wouldLeaveNativeWitness
         }
 
-        if (toRemove.isEmpty()) return@withContext Result.success(Unit)
+        if (toRemove.isEmpty()) return@inSession Result.success(Unit)
 
         val newMonitored = monitored.filter { it !in toRemove }
         settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }

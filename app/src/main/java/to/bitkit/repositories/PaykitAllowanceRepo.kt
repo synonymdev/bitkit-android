@@ -806,6 +806,8 @@ class PaykitAllowanceRepo @Inject constructor(
     suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String) =
         executor.manualLightningPaymentSent(attemptId, paymentHash)
 
+    fun paymentHandedOver(attemptId: String) = executor.paymentHandedOver(attemptId)
+
     suspend fun manualLightningPaymentRefused(attemptId: String) = executor.manualLightningPaymentRefused(attemptId)
 
     /** [succeeded] null = outcome unknown (pending). */

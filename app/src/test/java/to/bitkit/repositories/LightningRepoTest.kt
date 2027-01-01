@@ -98,6 +98,8 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
@@ -6896,6 +6898,54 @@ class LightningRepoTest : BaseUnitTest() {
             any(),
             paymentDeadlineAt = anyOrNull()
         )
+    }
+
+    @Test
+    fun `an address type change a wipe stops writes nothing to the next wallet's settings`() = test {
+        startNodeForTesting()
+        val changing = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            changing.complete(Unit)
+            awaitCancellation()
+        }
+        val late = mutableListOf<WalletSession?>()
+        whenever(settingsStore.update(any())).doSuspendableAnswer {
+            // The store refuses work bound to a wiped wallet, and cannot tell any other work.
+            WalletSession.requireCallerActive()
+            late += WalletSession.ofCaller
+            Unit
+        }
+        val change = async { sut.updateAddressType("taproot", listOf("taproot")) }
+        changing.await()
+        late.clear()
+
+        walletSessions.end()
+        walletSessions.open()
+
+        assertTrue(change.await().exceptionOrNull() is WalletSessionEnded)
+        assertEquals(emptyList(), late)
+    }
+
+    @Test
+    fun `a server change a wipe stops is not saved for the next wallet`() = test {
+        startNodeForTesting()
+        val setup = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.stop()).thenReturn(Unit)
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            setup.complete(Unit)
+            release.await()
+        }
+        val change = async { sut.restartWithElectrumServer("ssl://new.example.com:50002") }
+        setup.await()
+
+        walletSessions.end()
+        walletSessions.open()
+        release.complete(Unit)
+
+        assertTrue(change.await().exceptionOrNull() is WalletSessionEnded)
+        verify(settingsStore, never()).update(any())
     }
 
     @Test
