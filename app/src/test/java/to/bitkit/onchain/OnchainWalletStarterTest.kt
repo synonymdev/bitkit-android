@@ -26,6 +26,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalScope
@@ -1195,6 +1196,22 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(1.minutes)
         assertEquals(3, count("scan"))
         assertEquals(1, told.count { !it.scanOwed })
+    }
+
+    @Test
+    fun `a sync looks for paid indexes, and neither its caller nor the next sync waits for that`() = starterTest {
+        val hold = Hold()
+        whenever { wallet.recordPaidIndexes() }.doSuspendableAnswer { hold.pass() }
+        givenStarted()
+        verify(wallet).recordPaidIndexes()
+        val syncs = count("sync")
+        assertTrue(sut.sync(OnchainSyncReason.RETRY).isSuccess)
+        assertEquals(syncs + 1, count("sync"))
+
+        syncError = IllegalStateException("offline")
+        assertTrue(sut.sync(OnchainSyncReason.RETRY).isFailure)
+        verify(wallet, times(2)).recordPaidIndexes()
+        hold.release()
     }
 
     @Test
