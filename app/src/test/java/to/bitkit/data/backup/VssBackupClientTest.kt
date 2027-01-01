@@ -130,7 +130,7 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `delete all deletes the named backups and lists nothing`() = test {
+    fun `delete all deletes the named backups, keeps the Spark exit data and lists nothing`() = test {
         setUpClient()
         val calls = mutableListOf<Pair<String, Any?>>()
         mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
@@ -145,16 +145,14 @@ class VssBackupClientTest : BaseUnitTest() {
         }.use {
             assertSetup()
 
-            assertEquals(7, sut.deleteAllKeys().getOrNull())
+            assertEquals(5, sut.deleteAllKeys().getOrNull())
         }
         val names = listOf(
             "ACTIVITY",
             "WALLET",
-            "USDT_RECOVERY",
             "SETTINGS",
             "WIDGETS",
             "METADATA",
-            "SPARK_EXIT",
             "BLOCKTANK",
         )
         assertEquals(names.map { Pair<String, Any?>("vssDelete", it) }, calls)
@@ -177,7 +175,9 @@ class VssBackupClientTest : BaseUnitTest() {
                 "monitors",
                 "LIGHTNING_CONNECTIONS",
                 "wallet",
+                "USDT_RECOVERY",
                 "USDT_RECOVERY_V1_a",
+                "SPARK_EXIT",
                 BackupRepo.rejectedExitKey(byteArrayOf(1)),
                 "",
             )
