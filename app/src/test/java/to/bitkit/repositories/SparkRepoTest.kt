@@ -7993,18 +7993,54 @@ class SparkRepoTest : BaseUnitTest() {
             .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
         val sut = createSut(store)
         sut.start(0).getOrThrow()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
         val sending = launch { sut.payInvoice("lnbc1", 100uL) }
         runCurrent()
 
         sending.cancel()
         runCurrent()
 
+        assertTrue(sut.holdsSend("hash"), "An earlier attempt's late failure could end the cancelled send")
+        sparkEvents.emit(SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        runCurrent()
+        assertTrue(sut.holdsSend("hash"))
+        assertTrue(events.none { it is Event.PaymentFailed })
         assertEquals(
             EarlierSend.Pending("hash"),
             sut.earlierLightningSend("lnbc1", "hash"),
             "A cancelled send released a retry Spark may resume to the node",
         )
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
+    }
+
+    @Test
+    fun `a cancelled spark send ends with its own failure`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        val sending = launch { sut.payInvoice("lnbc1", 100uL) }
+        runCurrent()
+        sending.cancel()
+        runCurrent()
+        assertTrue(sut.holdsSend("hash"))
+
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever(sparkService.listPayments()).thenReturn(listOf(failed))
+        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        runCurrent()
+
+        assertFalse(sut.holdsSend("hash"), "The send's own failure left it held")
+        assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
     }
 
     @Test
@@ -9482,6 +9518,218 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     /** A wallet closed inside Spark's send call, which keeps the send of "hash" as [attemptId] in doubt. */
+    @Test
+    fun `a retry stays pending when the earlier spark send comes back while its list is read`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(PaymentState.FAILED))
+        val sut = createSut(store)
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val listRead = CompletableDeferred<Unit>()
+        var isRetryReading = true
+        whenever { sparkService.listPayments() }.doSuspendableAnswer {
+            if (isRetryReading) {
+                isRetryReading = false
+                listRead.await()
+            }
+            listOf(returnedPayment().copy(id = "hash-0"))
+        }
+        val retry = async { sut.payInvoice("lnbc1", 100uL) }
+        runCurrent()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
+        listRead.complete(Unit)
+        advanceUntilIdle()
+
+        assertIs<PaymentPendingException>(retry.await().exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertFalse(sut.holdsSend("hash"))
+    }
+
+    @Test
+    fun `a spark send listed as pending stays pending when a later list lacks it`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val pending = sentPayment(fees = 0).copy(id = "random-id", status = PaymentStatus.PENDING)
+        whenever(sparkService.listPayments()).thenReturn(listOf(pending), emptyList())
+        val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+        assertIs<PaymentPendingException>(error, "A payment Spark listed as pending was forgotten")
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a held spark send stays pending when Spark listed another one as pending`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val pending = sentPayment(fees = 0).copy(id = "random-id", status = PaymentStatus.PENDING)
+        whenever(sparkService.listPayments()).thenReturn(listOf(pending), emptyList())
+        val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+        assertIs<PaymentPendingException>(error, "A payment Spark listed as pending was forgotten")
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertTrue(sut.holdsSend("hash"))
+    }
+
+    @Test
+    fun `a held spark send reads as paid once a list showed another one paid`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val paid = sentPayment(fees = 0).copy(id = "random-id")
+        whenever(sparkService.listPayments()).thenReturn(emptyList(), listOf(paid), emptyList())
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        // A list read after it can lack the paid one again.
+        assertTrue(sut.isToldPaid("hash"), "The paid send was forgotten")
+    }
+
+    @Test
+    fun `a retry stays pending when a later list shows another send pending`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        val pending = failed.copy(id = "random-id", status = PaymentStatus.PENDING)
+        whenever(sparkService.listPayments()).thenReturn(listOf(failed), listOf(failed, pending))
+        val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+        assertIs<PaymentPendingException>(error)
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a retry reads as paid when a later list shows another send paid`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever(sparkService.listPayments())
+            .thenReturn(listOf(failed), listOf(failed, sentPayment(fees = 0).copy(id = "random-id")))
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        // A list read after it can lack the paid one again.
+        assertTrue(sut.isToldPaid("hash"), "The paid send was forgotten")
+    }
+
+    @Test
+    fun `a retry sends nothing when the invoice is paid right before it goes out and no list shows it`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val authorization = CompletableDeferred<Boolean>()
+        val retry = async { sut.payInvoice("lnbc1", 100uL, onBeforeSend = { authorization.await() }) }
+        runCurrent()
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0).copy(id = "hash-1")))
+        runCurrent()
+        assertFalse(sut.holdsSend("hash"))
+        authorization.complete(true)
+        advanceUntilIdle()
+
+        assertIs<PaymentPendingException>(retry.await().exceptionOrNull(), "A paid invoice reads as failed")
+        assertTrue(sut.isToldPaid("hash"))
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a retry stays pending when the earlier spark send comes back right before it goes out`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(PaymentState.FAILED))
+        val sut = createSut(store)
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        whenever(sparkService.listPayments()).thenReturn(listOf(returnedPayment().copy(id = "hash-0")))
+        val authorization = CompletableDeferred<Boolean>()
+        val retry = async { sut.payInvoice("lnbc1", 100uL, onBeforeSend = { authorization.await() }) }
+        runCurrent()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
+        authorization.complete(true)
+        advanceUntilIdle()
+
+        assertIs<PaymentPendingException>(retry.await().exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertFalse(sut.holdsSend("hash"))
+    }
+
     private fun heldSendStore(attemptId: String = "attempt"): CacheStore =
         CacheStore(InMemoryDataStore(heldSendData(attemptId)), clock)
 
@@ -9498,6 +9746,39 @@ class SparkRepoTest : BaseUnitTest() {
     /** The send of [heldSendStore] as Spark lists one that came back before its provider took it. */
     private fun returnedPayment() =
         sentPayment(fees = 0).copy(id = "attempt", status = PaymentStatus.FAILED, details = null)
+
+    @Test
+    fun `a retry stays pending when its hold ends right before it goes out and no list shows why`() = test {
+        val store = heldSendStore(attemptId = "hash-0")
+        store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(PaymentState.FAILED))
+        val sut = createSut(store)
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        val authorization = CompletableDeferred<Boolean>()
+        val retry = async { sut.payInvoice("lnbc1", 100uL, onBeforeSend = { authorization.await() }) }
+        runCurrent()
+        whenever(sparkService.listPayments()).thenReturn(listOf(returnedPayment().copy(id = "hash-0")))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
+        authorization.complete(true)
+        advanceUntilIdle()
+
+        assertIs<PaymentPendingException>(retry.await().exceptionOrNull(), "An unlisted end reads as failed")
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertFalse(sut.holdsSend("hash"))
+    }
 
     @Test
     fun `a held spark send restored at launch reports its outcome once the node path asks for it again`() = test {
