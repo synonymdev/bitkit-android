@@ -12,7 +12,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -120,7 +119,6 @@ import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.receiveIndexesOfBackup
 import to.bitkit.onchain.toBackupField
 import to.bitkit.services.CoreService
-import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.SparkError
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -194,7 +192,6 @@ class BackupRepo @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
-    private val lightningService: LightningService,
     private val clock: Clock,
     private val db: AppDb,
     private val connectionRecovery: WalletConnectionRecovery,
@@ -697,22 +694,6 @@ class BackupRepo @Inject constructor(
                     }
                     .onFailure { Logger.error("Failed to mark Spark exit backup required", it, context = TAG) }
             }
-        }
-
-        // LIGHTNING_CONNECTIONS - Only display sync timestamp, ldk-node manages its own backups
-        @OptIn(FlowPreview::class)
-        owner.scope.launch {
-            lightningService.syncStatusChanged
-                .debounce(SYNC_STATUS_DEBOUNCE)
-                .collect {
-                    val lastSync = lightningService.status?.latestLightningWalletSyncTimestamp?.toLong()
-                        ?.let { it * 1000 } // Convert seconds to millis
-                        ?: return@collect
-                    if (shouldSkipBackup()) return@collect
-                    updateBackupStatus(BackupCategory.LIGHTNING_CONNECTIONS, owner.generation) {
-                        it.copy(required = lastSync, synced = lastSync, running = false)
-                    }
-                }
         }
     }
 
@@ -2479,7 +2460,7 @@ class BackupRepo @Inject constructor(
         }
         val requestedGeneration = synchronized(lifecycleLock) { BackupOwner(generation, native) }
         BackupCategory.entries
-            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
+            .filter { it.isUploaded }
             .forEach {
                 scheduleBackup(it, requestedGeneration = requestedGeneration)
             }
@@ -2630,7 +2611,6 @@ class BackupRepo @Inject constructor(
         private const val BACKUP_CHECK_INTERVAL = 60 * 1000L // 1 minute
         private const val FAILED_BACKUP_CHECK_TIME = 30 * 60 * 1000L // 30 minutes
         private const val FAILED_BACKUP_NOTIFICATION_INTERVAL = 10 * 60 * 1000L // 10 minutes
-        private const val SYNC_STATUS_DEBOUNCE = 500L // 500ms debounce for sync status updates
 
         /** First wait before retrying a backup that failed on a temporary storage error, doubled per retry. */
         private val TEMPORARY_FAILURE_RETRY_DELAY = 10.seconds

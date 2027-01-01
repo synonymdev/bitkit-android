@@ -1133,7 +1133,6 @@
     <string name="settings__status__internet__title">Internet</string>
     <string name="settings__status__lightning_connection__error">No open connections</string>
     <string name="settings__status__lightning_connection__pending">Opening...</string>
-    <string name="settings__status__lightning_connection__ready">Open</string>
     <string name="settings__status__lightning_connection__spark">Using Spark</string>
     <string name="settings__status__lightning_connection__title">Lightning Connection</string>
     <string name="settings__status__spark__error">Offline...</string>

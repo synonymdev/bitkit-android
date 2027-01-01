@@ -16,7 +16,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,7 +23,6 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.PaymentDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -66,16 +64,11 @@ class ActivityRepoTest : BaseUnitTest() {
     private val onchainStarter = idleOnchainStarter()
 
     private val coreService = mock<CoreService>()
-    private val lightningRepo = mock<LightningRepo>()
     private val transferRepo = mock<TransferRepo>()
     private val cacheStore = mock<CacheStore>()
     private val clock = mock<Clock>()
 
     private lateinit var sut: ActivityRepo
-
-    private val testPaymentDetails = mock<PaymentDetails> {
-        on { id } doReturn "payment1"
-    }
 
     private val testActivityV1 = mock<LightningActivity> {
         on { id } doReturn "activity1"
@@ -152,9 +145,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun setUp() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(coreService.activity).thenReturn(mock())
-        mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever { transferRepo.getChannelIdsByFundingTxId() }.thenReturn(Result.success(emptyMap()))
 
         sut = createSut()
@@ -164,7 +155,6 @@ class ActivityRepoTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         ioDispatcher = testDispatcher,
         coreService = coreService,
-        lightningRepo = lightningRepo,
         cacheStore = cacheStore,
         transferRepo = transferRepo,
         clock = clock,
@@ -300,25 +290,10 @@ class ActivityRepoTest : BaseUnitTest() {
         )
     }
 
-    private val importedPaymentLists = mutableListOf<List<PaymentDetails>>()
-
-    private fun mockPaymentImport() {
-        whenever {
-            coreService.activity.syncLdkNodePaymentsToActivities(any())
-        }.doSuspendableAnswer { invocation ->
-            val fetch = invocation.getArgument<suspend () -> List<PaymentDetails>>(0)
-            val payments = fetch()
-            importedPaymentLists.add(payments)
-            Unit
-        }
-    }
-
     private fun setupSyncActivitiesMocks(
         cacheData: AppCacheData,
     ) {
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
-        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
-        mockPaymentImport()
         whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
         whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
     }
@@ -342,24 +317,24 @@ class ActivityRepoTest : BaseUnitTest() {
 
     @Test
     fun `simultaneous activity syncs share one operation and its failure`() = test {
-        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
-        val failure = IllegalStateException("Node unavailable")
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val response = CompletableDeferred<Result<Unit>>()
+        val failure = IllegalStateException("Transfers unavailable")
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { response.await() }
         val calls = List(256) { async { sut.syncActivities() } }
         runCurrent()
-        assertTrue(sut.isSyncingLdkNodePayments.value)
-        verify(lightningRepo, times(1)).getPayments()
+        assertTrue(sut.isSyncing.value)
+        verify(transferRepo, times(1)).syncTransferStates()
         response.complete(Result.failure(failure))
         assertTrue(calls.awaitAll().all { it.exceptionOrNull() === failure })
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        assertFalse(sut.isSyncing.value)
         sut.syncActivities()
-        verify(lightningRepo, times(2)).getPayments()
+        verify(transferRepo, times(2)).syncTransferStates()
     }
 
     @Test
     fun `cancelled and timed out waiters cannot reset the active sync`() = test {
-        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val response = CompletableDeferred<Result<Unit>>()
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { response.await() }
         val owner = async { sut.syncActivities() }
         runCurrent()
         val cancelled = async { sut.syncActivities() }
@@ -369,10 +344,10 @@ class ActivityRepoTest : BaseUnitTest() {
         advanceTimeBy(40_001)
         runCurrent()
         assertTrue(waiting.await().isFailure)
-        assertTrue(sut.isSyncingLdkNodePayments.value)
+        assertTrue(sut.isSyncing.value)
         val later = async { sut.syncActivities() }
         runCurrent()
-        verify(lightningRepo, times(1)).getPayments()
+        verify(transferRepo, times(1)).syncTransferStates()
         owner.cancel()
         runCurrent()
         assertTrue(owner.isCancelled)
@@ -380,10 +355,10 @@ class ActivityRepoTest : BaseUnitTest() {
         val interrupted = later.await().exceptionOrNull()
         assertTrue(interrupted is AppError)
         assertTrue(interrupted.cause is CancellationException)
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        assertFalse(sut.isSyncing.value)
         response.complete(Result.failure(IllegalStateException("Unavailable")))
         sut.syncActivities()
-        verify(lightningRepo, times(2)).getPayments()
+        verify(transferRepo, times(2)).syncTransferStates()
     }
 
     @Test
@@ -397,49 +372,47 @@ class ActivityRepoTest : BaseUnitTest() {
         runCurrent()
         assertFalse(owner.isCompleted)
         assertTrue(waiting.none { it.isCompleted })
-        assertTrue(sut.isSyncingLdkNodePayments.value)
-        verify(lightningRepo, times(1)).getPayments()
+        assertTrue(sut.isSyncing.value)
+        verify(transferRepo, times(1)).syncTransferStates()
         transfers.complete(Result.success(Unit))
         assertTrue(owner.await().isSuccess)
         assertTrue(waiting.awaitAll().all { it.isSuccess })
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        assertFalse(sut.isSyncing.value)
         assertTrue(sut.syncActivities().isSuccess)
-        verify(lightningRepo, times(2)).getPayments()
+        verify(transferRepo, times(2)).syncTransferStates()
     }
 
     @Test
-    fun `fresh callers import payments added after the active snapshot`() = test {
+    fun `fresh callers wait for a sync that began after theirs was asked for`() = test {
         setupSyncActivitiesMocks(AppCacheData())
         val transfers = CompletableDeferred<Result<Unit>>()
-        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { transfers.await() }
+        val nextTransfers = CompletableDeferred<Result<Unit>>()
+        val responses = ArrayDeque(listOf(transfers, nextTransfers))
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { responses.removeFirst().await() }
         val owner = async { sut.syncActivities() }
         runCurrent()
-        val newPayments = listOf(testPaymentDetails)
-        val paymentResponse = CompletableDeferred<Result<List<PaymentDetails>>>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { paymentResponse.await() }
         val fresh = List(16) { async { sut.syncActivities(requireFresh = true) } }
         runCurrent()
         assertTrue(fresh.none { it.isCompleted })
-        verify(lightningRepo, times(1)).getPayments()
+        verify(transferRepo, times(1)).syncTransferStates()
         transfers.complete(Result.success(Unit))
         assertTrue(owner.await().isSuccess)
         runCurrent()
         assertTrue(fresh.none { it.isCompleted })
-        paymentResponse.complete(Result.success(newPayments))
+        nextTransfers.complete(Result.success(Unit))
         assertTrue(fresh.awaitAll().all { it.isSuccess })
-        assertEquals(newPayments, importedPaymentLists.last())
-        verify(lightningRepo, times(2)).getPayments()
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        verify(transferRepo, times(2)).syncTransferStates()
+        assertFalse(sut.isSyncing.value)
     }
 
     @Test
     fun `fresh callers retry after cancelled or failed refreshes`() = test {
         setupSyncActivitiesMocks(AppCacheData())
-        val responses = ArrayDeque<CompletableDeferred<Result<List<PaymentDetails>>>>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { responses.removeFirst().await() }
+        val responses = ArrayDeque<CompletableDeferred<Result<Unit>>>()
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { responses.removeFirst().await() }
         listOf(true, false).forEachIndexed { index, cancelOwner ->
-            val response = CompletableDeferred<Result<List<PaymentDetails>>>()
-            val nextResponse = CompletableDeferred<Result<List<PaymentDetails>>>()
+            val response = CompletableDeferred<Result<Unit>>()
+            val nextResponse = CompletableDeferred<Result<Unit>>()
             responses.addLast(response)
             responses.addLast(nextResponse)
             val owner = async { sut.syncActivities() }
@@ -451,45 +424,36 @@ class ActivityRepoTest : BaseUnitTest() {
             if (cancelOwner) owner.cancel() else response.complete(Result.failure(AppError("Unavailable")))
             runCurrent()
             assertFalse(fresh.isCompleted)
-            val payments = listOf(testPaymentDetails)
-            nextResponse.complete(Result.success(payments))
+            nextResponse.complete(Result.success(Unit))
             assertTrue(fresh.await().isSuccess)
             if (cancelOwner) assertTrue(owner.isCancelled) else assertTrue(owner.await().isFailure)
-            verify(lightningRepo, times(2 * (index + 1))).getPayments()
-            assertEquals(index + 1, importedPaymentLists.count { it == payments })
-            assertFalse(sut.isSyncingLdkNodePayments.value)
+            verify(transferRepo, times(2 * (index + 1))).syncTransferStates()
+            assertFalse(sut.isSyncing.value)
         }
     }
 
     @Test
     fun `syncActivities success flow`() = test {
-        val payments = listOf(testPaymentDetails)
-        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(payments))
-        whenever {
-            coreService.activity.getActivity(any<String>(), eq(WalletScope.default))
-        }.thenReturn(null)
-        mockPaymentImport()
-        whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
-        whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
+        setupSyncActivitiesMocks(AppCacheData())
 
         val result = sut.syncActivities()
 
         assertTrue(result.isSuccess)
-        verify(lightningRepo).getPayments()
-        verify(coreService.activity).syncLdkNodePaymentsToActivities(any())
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        verify(transferRepo).syncTransferStates()
+        verify(coreService.activity).allPossibleTags()
+        assertFalse(sut.isSyncing.value)
     }
 
     @Test
-    fun `syncActivities handles lightningRepo failure`() = test {
-        val exception = Exception("Lightning repo failed")
-        whenever { lightningRepo.getPayments() }.thenReturn(Result.failure(exception))
+    fun `syncActivities tells what failed`() = test {
+        val exception = Exception("Transfers failed")
+        whenever { transferRepo.syncTransferStates() }.thenReturn(Result.failure(exception))
 
         val result = sut.syncActivities()
 
         assertTrue(result.isFailure)
         assertEquals(exception, result.exceptionOrNull())
-        assertFalse(sut.isSyncingLdkNodePayments.value)
+        assertFalse(sut.isSyncing.value)
     }
 
     @Test
@@ -510,8 +474,7 @@ class ActivityRepoTest : BaseUnitTest() {
             )
         }.thenReturn(emptyList())
 
-        whenever { lightningRepo.sync() }.thenReturn(Result.success(Unit))
-        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
+        whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
 
         val result = sut.findActivityByPaymentId(
             paymentHashOrTxId = paymentId,
@@ -863,7 +826,7 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(coreService.activity.getActivity("detached-tx", WalletScope.default)).thenReturn(activity)
         whenever(coreService.activity.update(eq(activity.v1.id), any()))
             .thenThrow(RuntimeException("Core write failed"))
-        val result = sut.setContact("new-contact", "detached-tx", syncLdkPayments = false)
+        val result = sut.setContact("new-contact", "detached-tx")
         assertTrue(result.isFailure)
         verify(cacheStore, never()).setActivityContactDetached(any(), any(), eq(false))
     }
@@ -897,9 +860,9 @@ class ActivityRepoTest : BaseUnitTest() {
             }
             Unit
         }
-        assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isFailure)
+        assertTrue(sut.setContact(contact, "original-tx").isFailure)
         assertEquals(contact, original.v1.contact)
-        assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isSuccess)
+        assertTrue(sut.setContact(contact, "original-tx").isSuccess)
         verify(cacheStore, times(2)).setActivityContactDetached("original", WalletScope.default, false)
         verify(
             coreService.activity
@@ -907,9 +870,7 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact is set and cleared, and the rest of a sync is done, while the node does not answer`() = test {
-        val failure = Exception("Node stopped")
-        whenever { lightningRepo.getPayments() }.thenReturn(Result.failure(failure))
+    fun `a contact is set and cleared, and that of an unknown payment is left`() = test {
         val stored = createOnchainActivity(id = "id", txId = "txid")
         whenever(coreService.activity.getActivity("id", WalletScope.default)).thenReturn(stored)
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
@@ -922,11 +883,8 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(sut.clearContact("id").isSuccess)
         verify(coreService.activity).update(eq("id"), argThat { (this as Activity.Onchain).v1.contact == null })
 
-        assertEquals(failure, sut.syncActivities().exceptionOrNull())
-        verify(transferRepo).syncTransferStates()
-        verify(coreService.activity).allPossibleTags()
-
-        assertTrue(sut.setContact(contact, "unknown").isFailure, "a payment only the node knows")
+        assertTrue(sut.setContact(contact, "unknown").isSuccess)
+        verify(coreService.activity, times(2)).update(any(), any())
     }
 
     @Test
@@ -964,7 +922,6 @@ class ActivityRepoTest : BaseUnitTest() {
         val result = sut.setContact(
             contactPublicKey = contactPublicKey,
             forPaymentId = replacedTxId,
-            syncLdkPayments = false,
         )
 
         assertTrue(result.isSuccess)
@@ -1608,9 +1565,9 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreFromBackup does not wait for a sync blocked on node start`() = test {
-        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+    fun `restoreFromBackup does not wait for a sync that hangs`() = test {
+        val response = CompletableDeferred<Result<Unit>>()
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { response.await() }
         val sync = async { sut.syncActivities() }
         runCurrent()
 

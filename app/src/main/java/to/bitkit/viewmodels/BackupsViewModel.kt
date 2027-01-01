@@ -16,9 +16,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.BackupRepo
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import javax.inject.Inject
 
@@ -26,7 +24,6 @@ import javax.inject.Inject
 class BackupsViewModel @Inject constructor(
     private val cacheStore: CacheStore,
     private val backupRepo: BackupRepo,
-    private val lightningRepo: LightningRepo,
     private val vssClients: VssClientCoordinator,
     private val sparkRepo: SparkRepo,
 ) : ViewModel() {
@@ -53,16 +50,8 @@ class BackupsViewModel @Inject constructor(
         }
     }
 
-    fun observeAndSyncBackups() {
-        viewModelScope.launch {
-            lightningRepo.lightningState.collect { lightningState ->
-                when (lightningState.nodeLifecycleState) {
-                    NodeLifecycleState.Running -> backupRepo.startObservingBackups()
-                    else -> backupRepo.stopObservingBackups()
-                }
-            }
-        }
-    }
+    /** Observes for as long as this lives; a wipe ends it, and the next wallet's screens start it again. */
+    fun observeAndSyncBackups() = backupRepo.startObservingBackups()
 
     override fun onCleared() {
         backupRepo.stopObservingBackups()
@@ -82,7 +71,6 @@ class BackupsViewModel @Inject constructor(
 data class BackupCategoryUiState(
     val category: BackupCategory,
     val status: BackupItemStatus,
-    val disableRetry: Boolean = false,
 )
 
 // Stable, not immutable: BackupItemStatus holds a plain Set.
@@ -95,6 +83,5 @@ fun BackupCategory.toUiState(status: BackupItemStatus = BackupItemStatus()): Bac
     return BackupCategoryUiState(
         category = this,
         status = status,
-        disableRetry = this == BackupCategory.LIGHTNING_CONNECTIONS,
     )
 }

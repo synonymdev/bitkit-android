@@ -443,6 +443,16 @@ class PaykitAllowanceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment of this wallet that is kept open counts in its month alone`() {
+        val allowance = fixtures.allowance()
+        val kept = listOf(fixtures.capacityAttempt(sats = 50_000uL, at = "2026-09-10T10:00:00Z"))
+
+        assertFalse(PaykitAllowanceCapacity.fits(1uL, allowance, emptyList(), fixtures.now, kept))
+        val nextMonth = Instant.parse("2026-10-01T00:00:00Z")
+        assertTrue(PaykitAllowanceCapacity.fits(5_000uL, allowance, emptyList(), nextMonth, kept))
+    }
+
+    @Test
     fun `status and capacity ignore the subscription clock offset`() {
         SubscriptionClockOffset.setOffsetDays(365)
         assumeTrue(

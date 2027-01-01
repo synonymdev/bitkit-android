@@ -39,7 +39,6 @@ import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
-import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
@@ -58,7 +57,6 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.uByteList
 import to.bitkit.models.Network
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
@@ -642,11 +640,6 @@ class LightningService internal constructor(
         return true
     }
 
-    fun hasPublicChannels(nodeId: String): Boolean {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return node.networkGraph().node(nodeId)?.channels?.isNotEmpty() == true
-    }
-
     suspend fun sync() {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
@@ -671,15 +664,6 @@ class LightningService internal constructor(
             if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
             ServiceQueue.LDK.background(ldkQueue, block)
         }
-
-    suspend fun sign(message: String): String {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        val msg = runCatching { message.uByteList }.getOrNull() ?: throw ServiceError.InvalidNodeSigningMessage()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            node.signMessage(msg)
-        }
-    }
 
     // region peers
     /**
@@ -882,12 +866,6 @@ class LightningService internal constructor(
     val config: Config? get() = node?.config()
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
-
-    /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
-    suspend fun listPayments(): List<PaymentDetails>? {
-        val node = this.node ?: return null
-        return offLdkQueue(node) { node.listPayments() }
-    }
     // endregion
 
     // region debug

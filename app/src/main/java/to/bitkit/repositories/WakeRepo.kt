@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,8 +45,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
 /**
- * Registers this install with the wake gateway and keeps the registration in step, holds a presence lease while the
- * app is open, and unregisters on opt-out and wipe. Does nothing unless [WakeConfig] turns wakes on.
+ * Registers this install with the wake gateway by the key of its Pubky profile and keeps the registration in step,
+ * holds a presence lease while the app is open, and unregisters on opt-out and wipe. Does nothing unless [WakeConfig]
+ * turns wakes on.
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
@@ -56,7 +56,6 @@ class WakeRepo @Inject constructor(
     private val wakeService: WakeService,
     private val wakeConfig: WakeConfig,
     private val credentialStore: WakeCredentialStore,
-    private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
     private val firebaseMessaging: FirebaseMessaging,
     private val firebaseInstallations: FirebaseInstallations,
@@ -119,7 +118,7 @@ class WakeRepo @Inject constructor(
     private var isRegistrationSyncing = false
 
     /**
-     * Keeps the registration in step with the node, the opt-in and the Pubky identity from now on, checks again on
+     * Keeps the registration in step with the opt-in and the Pubky identity from now on, checks again on
      * each later return whether it reached [REGISTRATION_MAX_AGE], and holds a presence lease until [onAppBackground],
      * so the gateway holds back fallback alerts while the app is open.
      */
@@ -201,17 +200,17 @@ class WakeRepo @Inject constructor(
     private suspend fun sync(force: Boolean, registerWithFcm: Boolean): WakeSync {
         val gatewayUrl = wakeConfig.gatewayUrl
         if (gatewayUrl == null || !wakeConfig.isRegistrationEnabled) return WakeSync.Off
-        if (!wakeConfig.isOptedIn()) return optOut(gatewayUrl)
-        val nodeId = lightningRepo.getNodeId() ?: return WakeSync.Waiting
+        if (!wakeConfig.isOptedIn()) {
+            return if (unregisterHeldDevice(gatewayUrl)) WakeSync.Unregistered else WakeSync.NotOptedIn
+        }
         val pubkyIdentity = pubkyRepo.wakeIdentity().getOrElse {
             Logger.warn("Skipped wake registration until the Pubky identity can be read", it, context = TAG)
             return WakeSync.Waiting
-        }
+        } ?: return if (unregisterHeldDevice(gatewayUrl)) WakeSync.Unregistered else WakeSync.NoProfile
         val registration = PendingRegistration(
             gatewayUrl = gatewayUrl,
             pushToken = installationId(registerWithFcm),
             credentials = credentialStore.loadOrCreate(),
-            lightningIdentity = lightningWakeIdentity(nodeId),
             pubkyIdentity = pubkyIdentity,
         )
         val fingerprint = registration.fingerprint()
@@ -219,8 +218,14 @@ class WakeRepo @Inject constructor(
         val isFresh = !isRegistrationDue(nowSecs = clock.now().epochSeconds, lastSecs = state.lastTimestampSecs)
         if (!force && state.fingerprint == fingerprint && isFresh) return WakeSync.UpToDate
 
-        val accepted = register(registration)
-        credentialStore.updateRegistrationState { it.copy(fingerprint = fingerprint) }
+        val accepted = runSuspendCatching { register(registration) }.getOrElse {
+            val isHeldByNode = !state.isWithoutNode && (state.mayBeRegistered || state.fingerprint != null)
+            if (!isHeldByNode || it.wakeRejection() == null || it.isTransientWakeFailure()) throw it
+            Logger.info("Replacing the wake registration of an earlier version, its change was refused", context = TAG)
+            unregisterDevice(gatewayUrl, registration.credentials)
+            register(registration)
+        }
+        credentialStore.updateRegistrationState { it.copy(fingerprint = fingerprint, isWithoutNode = true) }
         if (presenceJob?.isActive == true) presenceRenewal.trySend(Unit)
         return WakeSync.Registered(deviceId = accepted.deviceId, unknownTopics = accepted.unknownTopics)
     }
@@ -256,37 +261,34 @@ class WakeRepo @Inject constructor(
             topics = TOPICS,
             timestampSecs = timestampSecs,
         )
-        val lightningProof = WakeIdentityProof(
-            identity = registration.lightningIdentity,
-            signature = lightningRepo.signMessage(request.message).getOrThrow(),
+        val proof = WakeIdentityProof(
+            identity = registration.pubkyIdentity,
+            signature = pubkyRepo.signWakeRegistration(registration.pubkyIdentity, request.message).getOrThrow(),
         )
-        val pubkyProof = registration.pubkyIdentity?.let {
-            WakeIdentityProof(
-                identity = it,
-                signature = pubkyRepo.signWakeRegistration(it, request.message).getOrThrow(),
-            )
-        }
         // The gateway may store this registration even when its answer is lost, so until an answer says otherwise
         // the last accepted content is unknown and an opt-out has something to unregister.
         credentialStore.updateRegistrationState {
             it.copy(lastTimestampSecs = timestampSecs, fingerprint = null, mayBeRegistered = true)
         }
-        return wakeService.register(registration.gatewayUrl, request, listOfNotNull(lightningProof, pubkyProof))
+        return wakeService.register(registration.gatewayUrl, request, listOf(proof))
     }
 
-    private suspend fun optOut(gatewayUrl: String): WakeSync {
+    /** Unregisters the device when the gateway may hold it, also one that an earlier version registered by its node. */
+    private suspend fun unregisterHeldDevice(gatewayUrl: String): Boolean {
         val state = credentialStore.registrationState()
-        if (!state.mayBeRegistered && state.fingerprint == null) return WakeSync.NotOptedIn
-        val credentials = credentialStore.load() ?: return WakeSync.NotOptedIn
+        if (!state.mayBeRegistered && state.fingerprint == null) return false
+        val credentials = credentialStore.load() ?: return false
         unregisterDevice(gatewayUrl, credentials)
-        return WakeSync.Unregistered
+        return true
     }
 
     private suspend fun unregisterDevice(gatewayUrl: String, credentials: WakeCredentials) {
         runSuspendCatching { wakeService.unregister(gatewayUrl, credentials.deviceSecret) }
             .recoverCatching { if (it.wakeRejection()?.status?.toInt() != HTTP_UNAUTHORIZED) throw it }
             .getOrThrow()
-        credentialStore.updateRegistrationState { it.copy(fingerprint = null, mayBeRegistered = false) }
+        credentialStore.updateRegistrationState {
+            it.copy(fingerprint = null, mayBeRegistered = false, isWithoutNode = true)
+        }
     }
 
     /**
@@ -295,12 +297,7 @@ class WakeRepo @Inject constructor(
      * nothing to send makes no request.
      */
     private suspend fun observeRegistration() {
-        val inputs = combine(
-            lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() },
-            wakeConfig.optedIn,
-            pubkyRepo.publicKey,
-        ) { isNodeRunning, isOptedIn, publicKey -> Triple(isNodeRunning, isOptedIn, publicKey) }
-            .distinctUntilChanged()
+        val inputs = combine(wakeConfig.optedIn, pubkyRepo.publicKey, ::Pair).distinctUntilChanged()
         combine(inputs, foregroundReturns) { _, _ -> }
             .collectLatest {
                 isRegistrationSyncing = true
@@ -385,10 +382,9 @@ class WakeRepo @Inject constructor(
         val gatewayUrl: String,
         val pushToken: String,
         val credentials: WakeCredentials,
-        val lightningIdentity: String,
-        val pubkyIdentity: String?,
+        val pubkyIdentity: String,
     ) {
-        val identities: List<String> get() = listOfNotNull(lightningIdentity, pubkyIdentity)
+        val identities: List<String> get() = listOf(pubkyIdentity)
 
         fun fingerprint(): String = wakeRegistrationFingerprint(gatewayUrl, pushToken, credentials, identities, TOPICS)
     }
@@ -402,10 +398,13 @@ sealed interface WakeSync {
     /** The user has not opted in, and nothing is registered. */
     data object NotOptedIn : WakeSync
 
-    /** The user opted out, so the registration was removed. */
+    /** The user opted out or has no Pubky profile, so the registration was removed. */
     data object Unregistered : WakeSync
 
-    /** Waiting for the node to run or the Pubky identity to be readable, which triggers the next attempt. */
+    /** The wallet has no Pubky profile, whose key registers a device, and nothing is registered. */
+    data object NoProfile : WakeSync
+
+    /** Waiting for the Pubky identity to be readable, which triggers the next attempt. */
     data object Waiting : WakeSync
 
     /** Nothing changed since the registration the gateway last accepted. */
@@ -440,8 +439,6 @@ internal fun nextRegistrationTimestamp(nowSecs: Long, lastSecs: Long?): Long =
  */
 internal fun isRegistrationDue(nowSecs: Long, lastSecs: Long?): Boolean =
     lastSecs == null || nowSecs - lastSecs >= WakeRepo.REGISTRATION_MAX_AGE.inWholeSeconds
-
-internal fun lightningWakeIdentity(nodeId: String): String = "ln:$nodeId"
 
 /** The `pk:` wake identity of a Pubky public key: the gateway wants the 52 bare characters, without `pubky`. */
 internal fun pubkyWakeIdentity(publicKey: String): String = "pk:${publicKey.removePrefix("pubky")}"

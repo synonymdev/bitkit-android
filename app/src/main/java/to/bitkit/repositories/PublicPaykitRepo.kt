@@ -608,14 +608,12 @@ class PublicPaykitRepo @Inject constructor(
         val includeLightning = isLightningPaymentOptionEnabled(settings)
         val includeOnchain = isOnchainPaymentOptionEnabled(settings)
 
-        // Only an invoice Spark can't make needs the node. Savings are published without it, and a later refresh adds
-        // the invoice.
-        val isNodeMissing = refresh && includeLightning && !lightningRepo.canReceiveWithSpark() &&
-            lightningRepo.executeWhenNodeRunning(operationName = "sync public Paykit endpoints") {
-                Result.success(Unit)
-            }.onFailure { if (!includeOnchain) throw it }.isFailure
+        // Savings are published without the invoice while Spark can't make one, and a later refresh adds it.
+        if (refresh && includeLightning) lightningRepo.awaitSparkReady()
+        val isInvoiceMissing = refresh && includeLightning && !lightningRepo.canReceive()
+        if (isInvoiceMissing && !includeOnchain) throw PublicPaykitError.RouteHintsUnavailable
         val endpoints = mutableListOf<Endpoint>()
-        if (includeLightning && !isNodeMissing) {
+        if (includeLightning && !isInvoiceMissing) {
             buildPublicBolt11Endpoint(forceRefreshLightning, lightningRefresh)?.let { endpoints += it }
         } else if (!includeLightning) {
             clearPublicBolt11Metadata()

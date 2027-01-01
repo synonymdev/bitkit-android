@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentProofRecord
@@ -30,10 +31,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
@@ -66,7 +63,6 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /** New proof kinds must be readable on both platforms before either platform writes them to a wallet backup. */
 @Serializable
@@ -1673,14 +1669,8 @@ class PaykitPaymentProofRepo @Inject constructor(
                 val publicKey = identityStatus.publicKey ?: return@runSuspendCatching
                 val identity = PubkyPublicKeyFormat.normalized(publicKey) ?: return@runSuspendCatching
                 val proofs = storedProofs.filter { PubkyPublicKeyFormat.matches(it.identity, identity) }
-                val payments = if (proofs.any { it.kind == PaykitPaymentProofKind.Lightning && it.proofData == null }) {
-                    lightningRepo.getPayments().getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-
                 proofs.forEach { proof ->
-                    runSuspendCatching { reconcileProof(proof, payments, attempt, proof in activityReady) }
+                    runSuspendCatching { reconcileProof(proof, attempt, proof in activityReady) }
                         .onSuccess {
                             if (it && proof.onchainWalletId == WalletScope.default) completedShopTxid = attempt?.txid
                         }
@@ -1704,7 +1694,6 @@ class PaykitPaymentProofRepo @Inject constructor(
 
     private suspend fun reconcileProof(
         proof: PendingPaykitPaymentProof,
-        payments: List<PaymentDetails>,
         attempt: OnchainSendAttempt?,
         activityReady: Boolean,
     ): Boolean {
@@ -1744,52 +1733,21 @@ class PaykitPaymentProofRepo @Inject constructor(
             proof.kind == PaykitPaymentProofKind.Onchain && proof.paymentStarted ->
                 reconcileOnchainProof(proof, attempt)
             proof.kind == PaykitPaymentProofKind.Lightning -> {
-                reconcileLightningProof(proof, payments)
+                reconcileLightningProof(proof)
                 false
             }
             else -> false
         }
     }
 
-    private suspend fun reconcileLightningProof(
-        proof: PendingPaykitPaymentProof,
-        payments: List<PaymentDetails>,
-    ) {
-        val paymentHash = proof.paymentIdentifier
-        if (paymentHash == null) return
-        val payment = payments.firstOrNull {
-            it.direction == PaymentDirection.OUTBOUND && it.id.equals(paymentHash, ignoreCase = true)
-        }
-        if (payment == null) {
-            reconcileSparkLightningProof(proof, paymentHash)
-            return
-        }
-        when (payment.status) {
-            PaymentStatus.PENDING -> Unit
-            // A Spark retry of an invoice the node failed shares its hash and decides the payment.
-            PaymentStatus.FAILED -> when (val send = lightningRepo.sparkLightningSend(paymentHash)) {
-                is SparkLightningSend.Found -> reconcileSparkLightningProof(proof, paymentHash, send)
-                SparkLightningSend.Unavailable -> Unit
-                SparkLightningSend.NotFound -> removeLightningProofsLocked(paymentHash)
-            }
-            PaymentStatus.SUCCEEDED -> completeLightningProofLocked(
-                proof,
-                paymentHash,
-                (payment.kind as? PaymentKind.Bolt11)?.preimage,
-            )
-        }
-    }
-
-    private suspend fun reconcileSparkLightningProof(
-        proof: PendingPaykitPaymentProof,
-        paymentHash: String,
-        read: SparkLightningSend.Found? = null,
-    ) {
-        val send = read ?: lightningRepo.sparkLightningSend(paymentHash) as? SparkLightningSend.Found ?: return
-        when (send.status) {
-            SparkPaymentStatus.PENDING -> Unit
-            SparkPaymentStatus.FAILED -> removeLightningProofsLocked(paymentHash)
-            SparkPaymentStatus.COMPLETED -> completeLightningProofLocked(proof, paymentHash, send.preimage)
+    private suspend fun reconcileLightningProof(proof: PendingPaykitPaymentProof) {
+        val paymentHash = proof.paymentIdentifier ?: return
+        val send = lightningRepo.lightningSend(paymentHash)
+        when (send.state) {
+            // Nothing knows of it: that proves neither that it was paid nor that it was not
+            null, PaymentState.PENDING -> Unit
+            PaymentState.FAILED -> removeLightningProofsLocked(paymentHash)
+            PaymentState.SUCCEEDED -> completeLightningProofLocked(proof, paymentHash, send.preimage)
         }
     }
 

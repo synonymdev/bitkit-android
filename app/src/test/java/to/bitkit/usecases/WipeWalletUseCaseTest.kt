@@ -71,7 +71,6 @@ import to.bitkit.data.profileRemovalCorruptionHandler
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainWalletService
@@ -747,9 +746,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should fail without wiping and restart observers when node stop fails while running`() = runTest {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+    fun `invoke should fail without wiping and restart observers when the stop fails`() = runTest {
         whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
 
         val result = sut.invoke(
@@ -767,6 +764,25 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertNull(profileRemovalStore.pendingAttempt())
         assertFalse(onWipeCalled)
         assertFalse(onSetWalletExistsStateCalled)
+    }
+
+    @Test
+    fun `no backup is made from a wallet whose local data may be half erased`() = runTest {
+        whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(RuntimeException("storage failed")))
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isFailure)
+
+        verify(onchainWallet).wipe(0)
+        verify(backupRepo, never()).startObservingBackups()
+
+        // The next run stops earlier, on the data the first one left
+        whenever { lightningRepo.stop() }.thenReturn(Result.failure(RuntimeException("stop failed")))
+        val attemptId = assertNotNull(profileRemovalStore.pendingAttempt())
+        val retry = sut.invoke(resetWalletState = {}, onSuccess = {}, expectedPendingAttemptId = attemptId)
+
+        assertTrue(retry.isFailure)
+        verify(onchainWallet).wipe(0)
+        verify(backupRepo, never()).startObservingBackups()
     }
 
     @Test

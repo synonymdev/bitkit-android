@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.paykit.AccountingAmount
 import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
@@ -32,14 +33,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.CacheStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAsset
@@ -52,11 +53,12 @@ import to.bitkit.services.PaykitSdkService
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /** The side effects of paying one request, kept apart so the admission logic is testable without a node. */
 @Singleton
@@ -66,13 +68,20 @@ class PaykitAllowancePayer @Inject constructor(
     private val paymentProofRepo: PaykitPaymentProofRepo,
     private val lightningRepo: LightningRepo,
     private val paymentRequestRepo: PaykitPaymentRequestRepo,
+    private val cacheStore: CacheStore,
+    private val backupRepo: Provider<BackupRepo>,
+    private val clock: Clock,
 ) {
+    private companion object {
+        const val TAG = "PaykitAllowancePayer"
+    }
+
     suspend fun resolve(
         request: PaykitPaymentRequest,
         eligibleIdentifiers: List<String>,
     ): Result<PrivatePaykitAllowancePayment?> = privatePaykitRepo.resolveAllowancePayment(request, eligibleIdentifiers)
 
-    /** Whether the channels or Spark can send [amountSats] now. */
+    /** Whether Spark can send [amountSats] now. */
     fun canPay(amountSats: ULong): Boolean = lightningRepo.canSend(amountSats)
 
     suspend fun consumePaymentList(
@@ -164,37 +173,33 @@ class PaykitAllowancePayer @Inject constructor(
         return PaymentOutcome.SUCCEEDED.takeIf { hasProof }
     }
 
-    /**
-     * True once the node and Spark can both list their payments, so a payment missing from both lists is one the
-     * wallet never sent.
-     */
-    suspend fun canListLightningPayments(): Boolean =
-        runSuspendCatching { lightningRepo.listPaymentsOrNull() }.getOrNull() != null &&
-            lightningRepo.canListSparkPayments()
+    /** True once the stored payments and Spark's are complete: Spark can list its own, and no restore runs. */
+    suspend fun canListLightningPayments(): Boolean = runSuspendCatching {
+        lightningRepo.canListSparkPayments() && !backupRepo.get().restoreInProgress.first()
+    }.getOrDefault(false)
+
+    /** Keeps when this version first ran, before it makes a payment. See [isUnknownSendUnsent]. */
+    suspend fun markFirstStart() {
+        runSuspendCatching {
+            if (cacheStore.data.first().sparkOnlySince == null) {
+                cacheStore.update { it.copy(sparkOnlySince = it.sparkOnlySince ?: clock.now().epochSeconds) }
+            }
+        }.onFailure { Logger.warn("Failed to save the first start of this version", it, context = TAG) }
+    }
 
     /**
-     * The status of an outbound payment from the node, else from Spark; null when neither knows it (or the node is
-     * not running). PENDING while Spark cannot list its payments, so a Spark send is never read as never sent.
+     * Whether a send started at [startedAt] that nothing knows was never made, so its request can be paid again. When
+     * it would not be on record, the payee's next invoice would pay it once more.
      */
-    suspend fun lightningPaymentStatus(paymentHash: String): PaymentStatus? {
-        val node = runSuspendCatching { lightningRepo.listPaymentsOrNull() }
-            .getOrNull()
-            ?.firstOrNull { it.direction == PaymentDirection.OUTBOUND && it.id.equals(paymentHash, ignoreCase = true) }
-            ?.status
-        // A Spark retry of an invoice the node failed shares its hash and decides the payment.
-        if (node != null && node != PaymentStatus.FAILED) return node
-        val spark = runSuspendCatching { lightningRepo.sparkLightningSend(paymentHash) }
-            .getOrDefault(SparkLightningSend.Unavailable)
-        return when (spark) {
-            SparkLightningSend.Unavailable -> PaymentStatus.PENDING
-            SparkLightningSend.NotFound -> node
-            is SparkLightningSend.Found -> when (spark.status) {
-                SparkPaymentStatus.COMPLETED -> PaymentStatus.SUCCEEDED
-                SparkPaymentStatus.PENDING -> PaymentStatus.PENDING
-                SparkPaymentStatus.FAILED -> PaymentStatus.FAILED
-            }
-        }
-    }
+    suspend fun isUnknownSendUnsent(startedAt: Instant): Boolean =
+        runSuspendCatching { cacheStore.data.first().recordsSends(startedAt.epochSeconds) }.getOrDefault(false)
+
+    /**
+     * The state of an outbound payment, null when nothing knows it. Pending while Spark cannot list its payments, so
+     * a send is never read as never sent.
+     */
+    suspend fun lightningPaymentState(paymentHash: String): PaymentState? =
+        runSuspendCatching { lightningRepo.lightningSend(paymentHash).state }.getOrDefault(PaymentState.PENDING)
 }
 
 /**
@@ -238,6 +243,12 @@ class PaykitAllowanceExecutor @Inject constructor(
     /** Requests an automatic payment is handling now, from its first check until it is handed to the node. */
     val inFlightRequestIds: StateFlow<Set<PaykitPaymentRequestId>> = _inFlightRequestIds.asStateFlow()
     private val liveAttemptIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** Live manual Lightning attempts whose send could not be saved: the journal calls them never sent. */
+    private val unsavedSendIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** Held from a reservation until its attempt is in [liveAttemptIds], so [attemptsView] never misses one. */
+    private val admissionMutex = Mutex()
 
     /** Requests whose live attempt already sent its acceptance on failure, so autoPay does not send it again. */
     private val acceptanceSentRequestIds = ConcurrentHashMap.newKeySet<PaykitPaymentRequestId>()
@@ -424,9 +435,10 @@ class PaykitAllowanceExecutor @Inject constructor(
         if (current != null && !current.requiresReconciliation) return@withContext current
 
         val history = current?.history ?: AllowanceAccountingHistory(emptyList(), emptyList(), emptyList())
-        val journal = localState(identity).journal.associateBy { it.attemptId }
-        val outcomes = history.occurrences.flatMap { it.attempts }.mapNotNull { attempt ->
-            verifiedOutcome(attempt, journal)?.let { PaymentOutcomeReport(attempt.attemptId, it) }
+        val attempts = history.occurrences.flatMap { it.attempts }
+        val view = attemptsView(identity)
+        val outcomes = attempts.mapNotNull { attempt ->
+            verifiedOutcome(attempt, view)?.let { PaymentOutcomeReport(attempt.attemptId, it) }
         }
         val reconciled = paykitSdkService.reconcileAllowanceAccounting(
             AllowanceAccountingReconciliation(
@@ -466,21 +478,20 @@ class PaykitAllowanceExecutor @Inject constructor(
             }
             // The ledger keeps every attempt, while the journal is trimmed and an iOS backup carries no totals.
             updateLocalState(identity) { it.withLedgerAutoPaid(state.history) }
-            // One read of the journal per pass: each attempt below is settled from this snapshot.
-            val journal = localState(identity).journal.associateBy { it.attemptId }
+            val view = attemptsView(identity)
             for (attempt in state.history.occurrences.flatMap { it.attempts }) {
-                if (attempt.attemptId in liveAttemptIds) continue
+                if (attempt.attemptId in view.liveIds) continue
+                val entry = view.journal[attempt.attemptId]
                 when (attempt.status) {
                     PaymentExecutionStatus.PREPARED -> {
                         // A ledger saved before the handoff still says prepared; the journal knows it was sent.
-                        val isSent = journal[attempt.attemptId]?.stage in SENT_STAGES
+                        val isSent = entry?.stage in SENT_STAGES
                         if (attempt.epoch == state.epoch && !isSent) {
                             record(attempt.attemptId, PaymentOutcome.FAILED, identity)
                         }
                     }
                     PaymentExecutionStatus.SUBMITTED, PaymentExecutionStatus.UNKNOWN -> {
-                        val entry = journal[attempt.attemptId]
-                        val outcome = if (entry != null && awaitsNode(entry)) {
+                        val outcome = if (entry != null && awaitsPaymentList(entry)) {
                             null
                         } else {
                             entry?.let { journalOutcome(it) }
@@ -574,6 +585,8 @@ class PaykitAllowanceExecutor @Inject constructor(
         return matching.filter { PaykitAllowanceCapacity.fits(amountSats, it, attempts, now, localAttempts) }
     }
 
+    suspend fun markFirstStart() = payer.markFirstStart()
+
     /** Settles journaled Lightning attempts whose outcome the node already knows, for events missed while inactive. */
     suspend fun settleOpenLightningAttempts(): Unit = withContext(ioDispatcher) {
         val identity = activeIdentity ?: return@withContext
@@ -582,35 +595,57 @@ class PaykitAllowanceExecutor @Inject constructor(
             .mapNotNull { it.paymentHash }
             .distinct()
         for (paymentHash in paymentHashes) {
-            when (payer.lightningPaymentStatus(paymentHash)) {
-                PaymentStatus.SUCCEEDED -> lightningPaymentSettled(paymentHash, succeeded = true)
-                PaymentStatus.FAILED -> lightningPaymentSettled(paymentHash, succeeded = false)
-                PaymentStatus.PENDING, null -> Unit
+            when (payer.lightningPaymentState(paymentHash)) {
+                PaymentState.SUCCEEDED -> lightningPaymentSettled(paymentHash, succeeded = true)
+                PaymentState.FAILED -> lightningPaymentSettled(paymentHash, succeeded = false)
+                PaymentState.PENDING, null -> Unit
             }
         }
     }
 
-    private suspend fun verifiedOutcome(
-        attempt: PaymentAttemptRecord,
-        journal: Map<String, JournalEntry>,
-    ): PaymentOutcome? = when (attempt.status) {
-        PaymentExecutionStatus.PREPARED -> PaymentOutcome.FAILED
-        PaymentExecutionStatus.SUCCEEDED, PaymentExecutionStatus.FAILED -> null
-        PaymentExecutionStatus.SUBMITTED, PaymentExecutionStatus.UNKNOWN -> journal[attempt.attemptId]
-            ?.let { journalOutcome(it) }
+    /**
+     * The attempts as one pass over the ledger sees them. Only its own end or the payment's event settles one of
+     * [liveIds], which this process is executing.
+     */
+    private class AttemptsView(val liveIds: Set<String>, val journal: Map<String, JournalEntry>)
+
+    /**
+     * To be taken after the ledger was read, so each attempt in it that still runs is live here. The journal is read
+     * last: an attempt is saved as sent before it stops being live, and an older reading would call it never sent.
+     */
+    private suspend fun attemptsView(identity: String): AttemptsView {
+        val liveIds = admissionMutex.withLock { liveAttemptIds.toSet() }
+        return AttemptsView(liveIds, localState(identity).journal.associateBy { it.attemptId })
+    }
+
+    private suspend fun verifiedOutcome(attempt: PaymentAttemptRecord, view: AttemptsView): PaymentOutcome? {
+        if (attempt.status == PaymentExecutionStatus.SUCCEEDED || attempt.status == PaymentExecutionStatus.FAILED) {
+            return null
+        }
+        val isLive = attempt.attemptId in view.liveIds
+        val entry = view.journal[attempt.attemptId]
+        return when {
+            // It can be about to leave the wallet, so no outcome is known: reported as failed it would be paid again
+            isLive && entry?.stage !in ENDED_STAGES -> null
+            entry != null -> journalOutcome(entry)
+            // A ledger restored from a backup can be older than the send that its journal entry knows of
+            attempt.status == PaymentExecutionStatus.PREPARED -> PaymentOutcome.FAILED
+            else -> null
+        }
     }
 
     private suspend fun journalOutcome(entry: JournalEntry): PaymentOutcome? = when (entry.stage) {
         Stage.FAILED -> PaymentOutcome.FAILED
         // The live journal is written before the node call, but a restored snapshot may predate the send,
         // so a node that knows the payment decides.
-        Stage.PREPARED, Stage.SUBMITTED -> if (awaitsNode(entry)) {
+        Stage.PREPARED, Stage.SUBMITTED -> if (awaitsPaymentList(entry)) {
             null
         } else {
-            when (entry.paymentHash?.let { payer.lightningPaymentStatus(it) }) {
-                PaymentStatus.SUCCEEDED -> PaymentOutcome.SUCCEEDED
-                PaymentStatus.PENDING -> null
-                PaymentStatus.FAILED, null -> PaymentOutcome.FAILED
+            when (entry.paymentHash?.let { payer.lightningPaymentState(it) }) {
+                PaymentState.SUCCEEDED -> PaymentOutcome.SUCCEEDED
+                PaymentState.PENDING -> null
+                PaymentState.FAILED -> PaymentOutcome.FAILED
+                null -> PaymentOutcome.FAILED.takeIf { entry.isNeverSent() }
             }
         }
         Stage.SUCCEEDED -> PaymentOutcome.SUCCEEDED
@@ -619,17 +654,25 @@ class PaykitAllowanceExecutor @Inject constructor(
             if (paymentHash == null) {
                 entry.transactionId?.let { payer.onchainPaymentOutcome(entry.requestId, it) }
             } else {
-                when (payer.lightningPaymentStatus(paymentHash)) {
-                    PaymentStatus.SUCCEEDED -> PaymentOutcome.SUCCEEDED
-                    PaymentStatus.FAILED -> PaymentOutcome.FAILED
-                    PaymentStatus.PENDING, null -> null
+                when (payer.lightningPaymentState(paymentHash)) {
+                    PaymentState.SUCCEEDED -> PaymentOutcome.SUCCEEDED
+                    PaymentState.FAILED -> PaymentOutcome.FAILED
+                    PaymentState.PENDING, null -> null
                 }
             }
         }
     }
 
-    // Before the node runs (a restore starts Pubky first) its empty list would read as never sent.
-    private suspend fun awaitsNode(entry: JournalEntry): Boolean =
+    /** Whether this attempt, whose payment nothing knows, sent nothing: it stopped before it had a payment to make. */
+    private suspend fun JournalEntry.isNeverSent(): Boolean {
+        if (paymentHash == null) return true
+        val isUnsent = payer.isUnknownSendUnsent(Instant.fromEpochMilliseconds(createdAtMillis))
+        if (!isUnsent) Logger.info("Kept attempt '$attemptId' open, an earlier version can have paid it", context = TAG)
+        return isUnsent
+    }
+
+    // Before the payments are known (a restore starts Pubky first) an empty list would read as never sent.
+    private suspend fun awaitsPaymentList(entry: JournalEntry): Boolean =
         (entry.stage == Stage.PREPARED || entry.stage == Stage.SUBMITTED) &&
             entry.paymentHash != null &&
             !payer.canListLightningPayments()
@@ -1005,11 +1048,13 @@ class PaykitAllowanceExecutor @Inject constructor(
     ): PaykitAllowanceAutoPayResult {
         val endpointIdentifier = payment.endpoint.methodId.rawValue
         val occurrence = PaymentOccurrence(request.scope(), billingPeriod = null)
-        val reservation = paykitSdkService.reserveAutomaticPayment(
-            occurrence = occurrence,
-            expectedAssociationRevision = association.revisions.lastOrNull()?.revision ?: 1uL,
-            checks = checks(request, endpointIdentifier, trustedTime(identity)),
-        )
+        val reservation = reserveLive {
+            paykitSdkService.reserveAutomaticPayment(
+                occurrence = occurrence,
+                expectedAssociationRevision = association.revisions.lastOrNull()?.revision ?: 1uL,
+                checks = checks(request, endpointIdentifier, trustedTime(identity)),
+            )
+        }
         val prepared = (reservation as? PaymentAttemptDecision.Ready)?.attempt
         if (prepared == null) {
             val reason = (reservation as? PaymentAttemptDecision.Blocked)?.reason
@@ -1026,13 +1071,18 @@ class PaykitAllowanceExecutor @Inject constructor(
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
-        liveAttemptIds.add(prepared.attemptId)
         try {
             return executeAutomaticAttempt(request, amountSats, payment, prepared, identity)
         } finally {
             liveAttemptIds.remove(prepared.attemptId)
         }
     }
+
+    /** From here on recovery leaves the attempt that [reserve] made alone, until it is taken out of the live ones. */
+    private suspend fun reserveLive(reserve: suspend () -> PaymentAttemptDecision): PaymentAttemptDecision =
+        admissionMutex.withLock {
+            reserve().also { if (it is PaymentAttemptDecision.Ready) liveAttemptIds.add(it.attempt.attemptId) }
+        }
 
     private suspend fun executeAutomaticAttempt(
         request: PaykitPaymentRequest,
@@ -1109,7 +1159,9 @@ class PaykitAllowanceExecutor @Inject constructor(
             return PaykitAllowanceAutoPayResult.MANUAL
         }
         runSuspendCatching { setStage(Stage.SUBMITTED, submitted.attemptId, identity) }.onFailure {
-            record(submitted.attemptId, PaymentOutcome.FAILED, identity)
+            if (it !is PaykitAllowanceError.AttemptEnded) {
+                record(submitted.attemptId, PaymentOutcome.FAILED, identity)
+            }
             throw it
         }
 
@@ -1147,8 +1199,10 @@ class PaykitAllowanceExecutor @Inject constructor(
         }
 
         runSuspendCatching { setStage(Stage.SENDING, attemptId, identity) }.onFailure {
-            payer.discardLightningProof(paymentHash, request.id)
-            failUnsent(attemptId, identity)
+            // An attempt that ended keeps its outcome, and one that paid its proof too
+            val stage = stageOf(attemptId, identity)
+            if (stage != Stage.SUCCEEDED) payer.discardLightningProof(paymentHash, request.id)
+            if (stage !in ENDED_STAGES) failUnsent(attemptId, identity)
             throw it
         }
         // Back up the spend now, so a wallet restored later still counts it.
@@ -1219,7 +1273,8 @@ class PaykitAllowanceExecutor @Inject constructor(
     /**
      * Reports a user-approved payment of an incoming request to the shared ledger before it leaves the wallet.
      * Fails with [PaykitAllowanceError.PaymentAlreadyRecorded] when another live attempt exists for the request,
-     * or this wallet's records show it already paid the request, so the same request is never paid twice.
+     * or this wallet's records show it already paid the request, so the same request is never paid twice, and with
+     * [PaykitAllowanceError.AttemptEnded] when the attempt was settled before it could be sent.
      * Any other problem leaves the payment unreported and returns null.
      * A Lightning payment passes its [paymentHash], so a backup taken before the send still lets the node settle it.
      */
@@ -1227,8 +1282,29 @@ class PaykitAllowanceExecutor @Inject constructor(
         request: PaykitPaymentRequest,
         paymentEndpointIdentifier: String,
         paymentHash: String? = null,
-    ): Result<String?> = withContext(ioDispatcher) {
+    ): Result<String?> {
         val identity = activeIdentity
+        var reserved: String? = null
+        try {
+            return withContext(ioDispatcher) {
+                startManualPayment(request, paymentEndpointIdentifier, paymentHash, identity) { reserved = it }
+            }
+        } catch (error: CancellationException) {
+            // Whoever asked never learns of the attempt, so nothing is sent for it
+            withContext(ioDispatcher + NonCancellable) {
+                reserved?.let { if (identity != null) failUnsentManualPayment(it, identity) }
+            }
+            throw error
+        }
+    }
+
+    private suspend fun startManualPayment(
+        request: PaykitPaymentRequest,
+        paymentEndpointIdentifier: String,
+        paymentHash: String?,
+        identity: String?,
+        onReserved: (attemptId: String) -> Unit,
+    ): Result<String?> {
         val amountSats = request.allowanceSats()
         if (
             identity == null ||
@@ -1236,12 +1312,12 @@ class PaykitAllowanceExecutor @Inject constructor(
             request.billingPeriod != null ||
             request.direction != PaykitPaymentRequestDirection.Incoming
         ) {
-            return@withContext Result.success(null)
+            return Result.success(null)
         }
         // A ledger read back older than this wallet's records may offer the request again; it is never paid twice.
         if (localState(identity).hasSentPayment(request.id)) {
             Logger.info("Stopped a manual payment: this wallet already paid the request", context = TAG)
-            return@withContext Result.failure(PaykitAllowanceError.PaymentAlreadyRecorded)
+            return Result.failure(PaykitAllowanceError.PaymentAlreadyRecorded)
         }
         val result = runSuspendCatching {
             reportManualPayment(
@@ -1250,12 +1326,15 @@ class PaykitAllowanceExecutor @Inject constructor(
                 paymentEndpointIdentifier,
                 paymentHash,
                 identity,
+                onReserved,
             )
         }
-        val error = result.exceptionOrNull() ?: return@withContext result
-        if (error is PaykitAllowanceError.PaymentAlreadyRecorded) return@withContext result
+        val error = result.exceptionOrNull() ?: return result
+        if (error is PaykitAllowanceError.PaymentAlreadyRecorded || error is PaykitAllowanceError.AttemptEnded) {
+            return result
+        }
         Logger.warn("Failed to report a manual payment to the allowance ledger: ${redacted(error)}", context = TAG)
-        Result.success(null)
+        return Result.success(null)
     }
 
     private suspend fun reportManualPayment(
@@ -1264,12 +1343,16 @@ class PaykitAllowanceExecutor @Inject constructor(
         paymentEndpointIdentifier: String,
         paymentHash: String?,
         identity: String,
+        onReserved: (attemptId: String) -> Unit,
     ): String? {
         ensureReconciled(identity)
-        val decision = paykitSdkService.reserveManualPayment(
-            occurrence = PaymentOccurrence(request.scope(), billingPeriod = null),
-            checks = checks(request, paymentEndpointIdentifier, trustedTime(identity)),
-        )
+        // Recovery leaves the attempt alone until finishManualPayment reports its outcome.
+        val decision = reserveLive {
+            paykitSdkService.reserveManualPayment(
+                occurrence = PaymentOccurrence(request.scope(), billingPeriod = null),
+                checks = checks(request, paymentEndpointIdentifier, trustedTime(identity)),
+            )
+        }
         val prepared = when (decision) {
             is PaymentAttemptDecision.Ready -> decision.attempt
             is PaymentAttemptDecision.Blocked if decision.reason == AllowanceAccountingBlock.PaymentAlreadyRecorded ->
@@ -1279,23 +1362,23 @@ class PaykitAllowanceExecutor @Inject constructor(
                 return null
             }
         }
-        // Recovery leaves the attempt alone until finishManualPayment reports its outcome.
-        liveAttemptIds.add(prepared.attemptId)
+        onReserved(prepared.attemptId)
         val attemptId = runSuspendCatching {
             beginManualAttempt(request, amountSats, paymentEndpointIdentifier, paymentHash, prepared, identity)
         }
         if (attemptId.getOrNull() == null) liveAttemptIds.remove(prepared.attemptId)
-        // Nothing was sent yet, so a failed journal write releases the attempt instead of blocking a retry.
         attemptId.onFailure {
-            runSuspendCatching { record(prepared.attemptId, PaymentOutcome.FAILED, identity) }
-                .onFailure {
-                    Logger.warn(
-                        "Failed to release a manual allowance attempt: ${redacted(it)}",
-                        context = TAG,
-                    )
-                }
+            if (it !is PaykitAllowanceError.AttemptEnded) failUnsentManualPayment(prepared.attemptId, identity)
         }
         return attemptId.getOrThrow()
+    }
+
+    /** Nothing was sent yet, so a failed journal write or a cancellation releases the attempt and blocks no retry. */
+    private suspend fun failUnsentManualPayment(attemptId: String, identity: String) {
+        liveAttemptIds.remove(attemptId)
+        if (stageOf(attemptId, identity) in ENDED_STAGES) return
+        runSuspendCatching { record(attemptId, PaymentOutcome.FAILED, identity) }
+            .onFailure { Logger.warn("Failed to release a manual allowance attempt: ${redacted(it)}", context = TAG) }
     }
 
     private suspend fun beginManualAttempt(
@@ -1336,13 +1419,34 @@ class PaykitAllowanceExecutor @Inject constructor(
         return prepared.attemptId
     }
 
-    suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String) {
-        val identity = activeIdentity ?: return
-        withContext(ioDispatcher) {
-            updateJournalEntry(attemptId, identity) {
-                it.copy(paymentHash = paymentHash.lowercase(), stage = Stage.SENT)
-            }
+    /**
+     * To be called right before a manual Lightning payment is sent. Returns true when the attempt was recorded as
+     * failed meanwhile: then nothing may be sent for it.
+     */
+    suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String): Boolean {
+        val identity = activeIdentity ?: run {
+            unsavedSendIds.add(attemptId)
+            return false
         }
+        return withContext(ioDispatcher) {
+            var hasFailed = false
+            updateJournalEntry(attemptId, identity) {
+                hasFailed = it.stage == Stage.FAILED
+                if (it.stage in ENDED_STAGES) it else it.copy(paymentHash = paymentHash.lowercase(), stage = Stage.SENT)
+            }
+            // Read back, as a failed save is only logged
+            if (stageOf(attemptId, identity) in UNSENT_STAGES) unsavedSendIds.add(attemptId)
+            hasFailed
+        }
+    }
+
+    /**
+     * To be called once a manual Lightning payment was handed over, or its send was cut off. From then on recovery
+     * settles the attempt by the hash that [manualLightningPaymentSent] saved, also when the payment's event never
+     * comes. When nothing was saved the attempt stays live, as recovery would call it never sent.
+     */
+    fun releaseManualLightningPayment(attemptId: String) {
+        if (attemptId !in unsavedSendIds) liveAttemptIds.remove(attemptId)
     }
 
     /**
@@ -1364,6 +1468,7 @@ class PaykitAllowanceExecutor @Inject constructor(
         transactionId: String? = null,
     ) {
         liveAttemptIds.remove(attemptId)
+        unsavedSendIds.remove(attemptId)
         val identity = activeIdentity ?: return
         withContext(ioDispatcher) {
             settleMutex.withLock {
@@ -1470,8 +1575,18 @@ class PaykitAllowanceExecutor @Inject constructor(
         }
     }
 
+    private fun stageOf(attemptId: String, identity: String): Stage? =
+        localState(identity).journal.firstOrNull { it.attemptId == attemptId }?.stage
+
+    /**
+     * Moves an attempt on before its next step. One that was settled meanwhile stays so and fails with
+     * [PaykitAllowanceError.AttemptEnded], and nothing is sent for it.
+     */
     private suspend fun setStage(stage: Stage, attemptId: String, identity: String) {
         updateLocalStateDurably(identity) { state ->
+            if (state.journal.any { it.attemptId == attemptId && it.stage in ENDED_STAGES }) {
+                throw PaykitAllowanceError.AttemptEnded
+            }
             state.copy(journal = state.journal.map { if (it.attemptId == attemptId) it.copy(stage = stage) else it })
         }
     }
@@ -1619,3 +1734,9 @@ private val CAPACITY_RULE_CODES = setOf(
 
 private fun AllowanceAccountingBlock?.isCapacityBlock(): Boolean =
     this is AllowanceAccountingBlock.SharedRule && code in CAPACITY_RULE_CODES
+
+/** Stages of an attempt whose outcome is known. */
+private val ENDED_STAGES = setOf(Stage.SUCCEEDED, Stage.FAILED)
+
+/** Stages of an attempt that no send is saved for. */
+private val UNSENT_STAGES = setOf(Stage.PREPARED, Stage.SUBMITTED)

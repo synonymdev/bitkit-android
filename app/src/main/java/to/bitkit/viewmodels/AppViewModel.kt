@@ -1308,11 +1308,6 @@ class AppViewModel @Inject constructor(
                 listOf(state.isFirstSyncOver, state.syncedOnce, lightning.nodeLifecycleState.isRunning())
             }.distinctUntilChanged().collect { consumePaymentReceivedInBackground() }
         }
-        viewModelScope.launch {
-            combine(onchainReadiness.state, settingsStore.data) { state, settings ->
-                state.isHistoryComplete && settings.pendingRestoreAddressTypePrune
-            }.distinctUntilChanged().collectLatest { isDue -> if (isDue) pruneAddressTypesAfterRestore() }
-        }
     }
 
     private suspend fun followListedTransactions(transactions: List<OnchainListedTransaction>) {
@@ -1794,7 +1789,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = resolution.requestId.counterparty,
                 forPaymentId = resolution.transactionId,
-                syncLdkPayments = false,
                 walletId = resolution.walletId,
             ).onFailure {
                 Logger.warn("Failed to associate a resolved Paykit payment with its contact", it, context = TAG)
@@ -3179,17 +3173,6 @@ class AppViewModel @Inject constructor(
             }
     }
 
-    /** Runs until the address types without a balance were looked at once with the whole history known. */
-    private suspend fun pruneAddressTypesAfterRestore() {
-        do {
-            delay(POST_RESTORE_PRUNE_DELAY_MS)
-        } while (!lightningRepo.pruneEmptyAddressTypesAfterRestore())
-        withContext(NonCancellable) {
-            settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
-            walletRepo.debounceSyncByEvent {}
-        }
-    }
-
     /** Whether the RN app's channel files can be the only copy of its channels, which a wipe then keeps. */
     suspend fun isChannelMigrationPending(): Boolean = withContext(bgDispatcher) {
         migrationService.shouldWarnAboutChannelsOnReset()
@@ -3263,7 +3246,6 @@ class AppViewModel @Inject constructor(
                 paykitPaymentProofRepo.failLightningPayment(paymentHash)
                 refreshIncomingPaykitPaymentRequests()
             }
-            refreshPaymentActivity(paymentHash)
             // A failed automatic Allowance payment falls back to the request's manual flow without a send error.
             if (isAutomaticAllowancePayment(paymentHash)) return
             if (pendingPaymentRepo.isPending(paymentHash)) {
@@ -3347,7 +3329,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = publicKey,
                 forPaymentId = paymentHash,
-                syncLdkPayments = false,
             )
         }
         if (!isSessionCurrent()) return
@@ -3388,7 +3369,6 @@ class AppViewModel @Inject constructor(
             success = true,
             feePaidMsat = event.feePaidMsat,
         ).wasQuickPay
-        refreshPaymentActivity(paymentHash)
         // An automatic Allowance payment settles headlessly; the allowance repo posts its notice and contact tag.
         if (isAutomaticAllowancePayment(paymentHash)) return
         if (!pendingPaymentRepo.isPending(paymentHash)) {
@@ -3412,14 +3392,6 @@ class AppViewModel @Inject constructor(
     private fun isQuickPayHandling(paymentHash: String): Boolean {
         if (_quickPayData.value == null || _currentSheet.value !is Sheet.Send) return false
         return _sendUiState.value.decodedInvoice?.paymentHash?.toHex() == paymentHash
-    }
-
-    private suspend fun refreshPaymentActivity(paymentHash: String) {
-        // Spark records its own sends; the node's record of the hash is an earlier attempt that would overwrite it.
-        if (lightningRepo.isSparkSend(paymentHash)) return
-        runSuspendCatching { activityRepo.handlePaymentEvent(paymentHash) }.onFailure {
-            Logger.warn("Failed to refresh payment activity for '$paymentHash'", it, context = TAG)
-        }
     }
 
     private suspend fun quickPaySettledAmountSats(
@@ -8176,16 +8148,20 @@ class AppViewModel @Inject constructor(
                 session,
             )
 
-            SendMethod.LIGHTNING -> proceedWithLightningPayment(
-                send,
-                paymentTerms,
-                incomingPaymentRequest,
-                preparedPaymentProofRequest,
-                contactPaymentContext,
-                amount,
-                allowanceAttemptId,
-                session,
-            )
+            SendMethod.LIGHTNING -> try {
+                proceedWithLightningPayment(
+                    send,
+                    paymentTerms,
+                    incomingPaymentRequest,
+                    preparedPaymentProofRequest,
+                    contactPaymentContext,
+                    amount,
+                    allowanceAttemptId,
+                    session,
+                )
+            } finally {
+                allowanceAttemptId?.let { paykitAllowanceRepo.releaseManualLightningPayment(it) }
+            }
         }
     }
 
@@ -8248,7 +8224,8 @@ class AppViewModel @Inject constructor(
 
     /**
      * Reports a manual payment of an incoming request to the allowance ledger, so an allowance never pays the same
-     * request again. Only a payment the ledger already holds stops this one; any other ledger failure is logged.
+     * request again. Only a payment the ledger already holds and an attempt that ended meanwhile stop this one; any
+     * other ledger failure is logged.
      */
     private suspend fun beginManualAllowancePayment(
         request: PaykitPaymentRequest?,
@@ -8264,6 +8241,7 @@ class AppViewModel @Inject constructor(
         return paykitAllowanceRepo.beginManualPayment(request, endpointIdentifier, paymentHash)
             .recoverCatching {
                 if (it is PaykitAllowanceError.PaymentAlreadyRecorded) throw it
+                if (it is PaykitAllowanceError.AttemptEnded) throw it
                 Logger.warn("Failed to report a manual payment to the allowance ledger", it, context = TAG)
                 null
             }
@@ -8271,7 +8249,10 @@ class AppViewModel @Inject constructor(
 
     private fun finishManualAllowancePayment(attemptId: String?, succeeded: Boolean?, transactionId: String? = null) {
         if (attemptId == null) return
-        viewModelScope.launch { paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId) }
+        // Also when the app is closed in the middle of the send: else the attempt stays open until the next start
+        viewModelScope.launch(NonCancellable) {
+            paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId)
+        }
     }
 
     private fun keepLnurlInvoice(invoice: LightningInvoice, session: Long) = _sendUiState.update {
@@ -9354,20 +9335,25 @@ class AppViewModel @Inject constructor(
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
         // The node's payment events settle this attempt by hash, like an automatic one.
-        allowanceAttemptId?.let { paykitAllowanceRepo.manualLightningPaymentSent(it, paymentHash) }
+        val hasAttemptFailed = allowanceAttemptId
+            ?.let { paykitAllowanceRepo.manualLightningPaymentSent(it, paymentHash) } == true
 
-        var authorizationError: Throwable? = null
+        var authorizationError: Throwable? = PaykitAllowanceError.AttemptEnded.takeIf { hasAttemptFailed }
         // A request's authorization has no side effects, so it is checked again right before submission.
-        val result = sendLightning(
-            decodedInvoice.bolt11,
-            paymentAmount,
-            incomingPaymentRequest?.submissionDeadline(paymentTerms),
-            rechecksAtSubmission = incomingPaymentRequest != null,
-        ) {
-            authorizationError = incomingPaymentRequest?.let {
-                paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
+        val result = if (hasAttemptFailed) {
+            Result.failure(PaymentAbortedBeforeSend())
+        } else {
+            sendLightning(
+                decodedInvoice.bolt11,
+                paymentAmount,
+                incomingPaymentRequest?.submissionDeadline(paymentTerms),
+                rechecksAtSubmission = incomingPaymentRequest != null,
+            ) {
+                authorizationError = incomingPaymentRequest?.let {
+                    paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
+                }
+                authorizationError == null
             }
-            authorizationError == null
         }
         // A refusal ends the request only when nothing left: a Spark resend refused after an earlier try stays pending.
         val sentNothing = result.exceptionOrNull()?.let { error ->
@@ -11488,7 +11474,6 @@ class AppViewModel @Inject constructor(
             activityRepo.setContact(
                 contactPublicKey = contactContext.publicKey,
                 forPaymentId = paymentHashOrTxId,
-                syncLdkPayments = walletId == WalletScope.default,
                 walletId = walletId,
             )
         }
@@ -12294,7 +12279,6 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
         private val SAVINGS_UNAVAILABLE_DELAY = 5.seconds
-        private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val AUTH_CHECK_INITIAL_DELAY_MS = 1000L
         private const val AUTH_CHECK_SPLASH_DELAY_MS = 500L
         private const val ADDRESS_VALIDATION_DEBOUNCE_MS = 1000L

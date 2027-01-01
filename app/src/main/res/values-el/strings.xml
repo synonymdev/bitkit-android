@@ -759,7 +759,6 @@
     <string name="settings__status__internet__title">Διαδίκτυο</string>
     <string name="settings__status__lightning_connection__error">Δεν υπάρχουν ανοιχτές συνδέσεις</string>
     <string name="settings__status__lightning_connection__pending">Άνοιγμα...</string>
-    <string name="settings__status__lightning_connection__ready">Ανοιχτή</string>
     <string name="settings__status__lightning_connection__title">Σύνδεση Lightning</string>
     <string name="settings__status__spark__exit">Αναγκαστική μεταφορά σε αποταμιεύσεις σε εξέλιξη...</string>
     <string name="settings__status__title">Κατάσταση εφαρμογής</string>

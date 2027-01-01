@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import android.content.Context
 import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.BroadcastException
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.IdentityStatus
@@ -44,10 +45,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.NodeException
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -107,7 +104,6 @@ import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 private val lenientJson = Json { ignoreUnknownKeys = true }
 
@@ -699,7 +695,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         verify(store, never()).load()
         verify(paykitSdkService, never()).identityStatus()
-        verify(lightningRepo, never()).getPayments()
+        verify(lightningRepo, never()).lightningSend(any())
     }
 
     @Test
@@ -849,16 +845,8 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `associated lightning proof completes after repository restart`() = test {
         val record = paymentRequestRecord()
         val request = paymentRequest(MethodId.Bolt11.rawValue)
-        val paymentKind = mock<PaymentKind.Bolt11> {
-            on { preimage } doReturn PREIMAGE
-        }
-        val payment = mock<PaymentDetails> {
-            on { id } doReturn PAYMENT_HASH
-            on { kind } doReturn paymentKind
-            on { direction } doReturn PaymentDirection.OUTBOUND
-            on { status } doReturn PaymentStatus.SUCCEEDED
-        }
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(payment)))
+        whenever(lightningRepo.lightningSend(PAYMENT_HASH))
+            .thenReturn(LightningSend(PAYMENT_HASH, PaymentState.SUCCEEDED, preimage = PREIMAGE))
         whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
         whenever(
             paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
@@ -871,7 +859,6 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         paymentProofRepo().reconcile()
 
-        verify(lightningRepo).getPayments()
         val proofCaptor = argumentCaptor<String>()
         verify(paykitSdkService).submitPaymentProof(
             counterparty = any(),
@@ -892,10 +879,9 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `lightning proof settles from spark when its event was missed`() = test {
+    fun `lightning proof settles once the payment is known as paid when its event was missed`() = test {
         val record = paymentRequestRecord()
         val request = paymentRequest(MethodId.Bolt11.rawValue)
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
         whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
         whenever(
             paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
@@ -904,13 +890,13 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
         repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
 
-        for (pending in listOf(SparkLightningSend.Unavailable, SparkLightningSend.NotFound)) {
-            whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(pending)
+        for (state in listOf(PaymentState.PENDING, null)) {
+            whenever(lightningRepo.lightningSend(PAYMENT_HASH)).thenReturn(LightningSend(PAYMENT_HASH, state))
             paymentProofRepo().reconcile()
             assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
         }
-        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
-            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, PREIMAGE))
+        whenever(lightningRepo.lightningSend(PAYMENT_HASH))
+            .thenReturn(LightningSend(PAYMENT_HASH, PaymentState.SUCCEEDED, preimage = PREIMAGE))
         paymentProofRepo().reconcile()
 
         val proofCaptor = argumentCaptor<String>()
@@ -1184,69 +1170,10 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a spark retry decides a lightning proof the node failed`() = test {
-        val record = paymentRequestRecord()
-        val request = paymentRequest(MethodId.Bolt11.rawValue)
-        val failed = mock<PaymentDetails> {
-            on { id } doReturn PAYMENT_HASH
-            on { direction } doReturn PaymentDirection.OUTBOUND
-            on { status } doReturn PaymentStatus.FAILED
-        }
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(failed)))
-        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
-        whenever(
-            paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
-        ).thenReturn(record)
-        val repo = paymentProofRepo()
-        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
-        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
-
-        val sparkPending = SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)
-        for (pending in listOf(SparkLightningSend.Unavailable, sparkPending)) {
-            whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(pending)
-            paymentProofRepo().reconcile()
-            assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
-        }
-        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
-            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, PREIMAGE))
-        paymentProofRepo().reconcile()
-
-        verify(paykitSdkService).submitPaymentProof(
-            any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any(),
-        )
-        assertTrue(storedProofs.isEmpty())
-    }
-
-    @Test
-    fun `a lightning proof the node failed is kept while spark reads its retry pending`() = test {
-        val failed = mock<PaymentDetails> {
-            on { id } doReturn PAYMENT_HASH
-            on { direction } doReturn PaymentDirection.OUTBOUND
-            on { status } doReturn PaymentStatus.FAILED
-        }
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(failed)))
+    fun `lightning proof is removed when the send failed`() = test {
         whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
-        val request = paymentRequest(MethodId.Bolt11.rawValue)
-        val repo = paymentProofRepo()
-        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
-        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
-        // Spark reads the retry pending, then, once its success event ended the hold, only the earlier failure.
-        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(
-            SparkLightningSend.Found(SparkPaymentStatus.PENDING, null),
-            SparkLightningSend.Found(SparkPaymentStatus.FAILED, null),
-        )
-
-        paymentProofRepo().reconcile()
-
-        assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
-    }
-
-    @Test
-    fun `lightning proof is removed when spark failed the send`() = test {
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
-        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
-            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
+        whenever(lightningRepo.lightningSend(PAYMENT_HASH))
+            .thenReturn(LightningSend(PAYMENT_HASH, PaymentState.FAILED))
         val request = paymentRequest(MethodId.Bolt11.rawValue)
         val repo = paymentProofRepo()
         repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
@@ -1462,7 +1389,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         )
         val record = paymentRequestRecord()
         whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(lightningRepo.lightningSend(PAYMENT_HASH)).thenReturn(LightningSend(PAYMENT_HASH, state = null))
         whenever(
             paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
         ).thenReturn(record)

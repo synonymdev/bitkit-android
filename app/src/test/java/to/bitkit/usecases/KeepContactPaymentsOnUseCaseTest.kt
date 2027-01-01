@@ -15,11 +15,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PrivatePaykitError
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
@@ -69,8 +67,6 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
         whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
         whenever(walletRepo.walletExists()).thenReturn(true)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(pubkyRepo.publicKey).thenReturn(publicKey)
         whenever { pubkyRepo.hasIdentity() }.thenReturn(true)
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("pubky-owner", 1L))

@@ -64,7 +64,7 @@ import kotlin.time.TimeSource
 /** Who asked for a sync. For the log. */
 enum class OnchainSyncReason {
     OPEN, NODE_STARTED, TIMER, NETWORK_BACK, FOREGROUND, PULL_TO_REFRESH, ADDRESS_PAID, SYNC_OWED, SCAN_ENDED,
-    ACCOUNT_ADDED, RETRY, SEND_REFUSED, SENT, SERVER_CHANGED, CANCEL, CHANNELS_GONE,
+    ACCOUNT_ADDED, RETRY, SEND_REFUSED, SENT, SERVER_CHANGED, CANCEL,
 }
 
 /** A screen under which no scan starts, see [OnchainWalletStarter.holdScan]. */

@@ -76,4 +76,6 @@ data class WakeRegistrationState(
      * answer was lost may still be stored there, so an opt-out has to unregister it.
      */
     val mayBeRegistered: Boolean = false,
+    /** False while the gateway can hold a registration that an earlier version made with the id of its node. */
+    val isWithoutNode: Boolean = false,
 )

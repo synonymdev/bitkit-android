@@ -23,6 +23,8 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -32,7 +34,6 @@ import to.bitkit.data.WakeCredentialStore
 import to.bitkit.data.WakeRegistrationState
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.json
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.services.WakeCredentials
 import to.bitkit.services.WakeService
 import to.bitkit.test.BaseUnitTest
@@ -55,18 +56,16 @@ class WakeRepoTest : BaseUnitTest() {
         private const val AUDIENCE = "wake.localhost"
         private const val PUSH_TOKEN = "cKz0-9_aBcDeFgHiJkLmNo"
         private const val NEW_INSTALLATION_ID = "dQw4-9_aBcDeFgHiJkLmNo"
-        private const val NODE_ID = "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"
         private const val PUBKY_KEY = "47cz1q7hnqtedgwnxt5k5pz5in1ji5oyx7r9fwr3fsc5ojppftry"
         private const val NOW_SECS = 1_790_000_000L
         private const val MESSAGE = "wake-register-v1"
-        private const val LN_SIGNATURE = "ln-signature"
         private const val PK_SIGNATURE = "pk-signature"
-        private const val LN_IDENTITY = "ln:$NODE_ID"
         private const val PK_IDENTITY = "pk:$PUBKY_KEY"
+        private const val OTHER_PK_IDENTITY = "pk:other"
 
         private val ACCEPTED = WakeRegistration(
             deviceId = "device-1",
-            identities = listOf(LN_IDENTITY),
+            identities = listOf(PK_IDENTITY),
             topics = WakeRepo.TOPICS,
             unknownTopics = emptyList(),
             serverTime = NOW_SECS.toULong(),
@@ -86,7 +85,6 @@ class WakeRepoTest : BaseUnitTest() {
     private val wakeService = mock<WakeService>()
     private val wakeConfig = mock<WakeConfig>()
     private val keychain = mock<Keychain>()
-    private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
     private val registerTask = mock<Task<Void>> {
@@ -152,15 +150,23 @@ class WakeRepoTest : BaseUnitTest() {
             )
         }
         whenever { wakeService.unregister(any(), any()) }.thenReturn(Unit)
-        whenever(lightningRepo.getNodeId()).thenReturn(NODE_ID)
-        whenever { lightningRepo.signMessage(MESSAGE) }.thenReturn(Result.success(LN_SIGNATURE))
-        whenever { pubkyRepo.wakeIdentity() }.thenReturn(Result.success(null))
-        whenever { pubkyRepo.signWakeRegistration(PK_IDENTITY, MESSAGE) }.thenReturn(Result.success(PK_SIGNATURE))
+        whenever { pubkyRepo.wakeIdentity() }.thenReturn(Result.success(PK_IDENTITY))
+        whenever { pubkyRepo.signWakeRegistration(any(), eq(MESSAGE)) }.thenReturn(Result.success(PK_SIGNATURE))
         whenever(firebaseMessaging.register()).thenReturn(registerTask)
         val installationId = installationIdTask(PUSH_TOKEN)
         whenever(firebaseInstallations.id).thenReturn(installationId)
         sut = createSut()
     }
+
+    /** What an earlier version left, which registered with the id of its node. */
+    private fun registeredWithNode() {
+        keychainValues[Keychain.Key.WAKE_CREDENTIALS.name] = json.encodeToString(CREDENTIALS)
+        keychainValues[Keychain.Key.WAKE_REGISTRATION.name] = json.encodeToString(
+            WakeRegistrationState(lastTimestampSecs = NOW_SECS, fingerprint = "node", mayBeRegistered = true),
+        )
+    }
+
+    private fun refused() = AppError(WakeException.GatewayRejected(409u, "identity_conflict", "refused", null, null))
 
     private fun replaceInstallationIdOnRegister(during: () -> Unit = {}) {
         var current = installationIdTask(PUSH_TOKEN)
@@ -183,7 +189,6 @@ class WakeRepoTest : BaseUnitTest() {
         wakeService = wakeService,
         wakeConfig = wakeConfig,
         credentialStore = WakeCredentialStore(dispatcher, keychain, wakeService),
-        lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         firebaseMessaging = firebaseMessaging,
         firebaseInstallations = firebaseInstallations,
@@ -191,12 +196,12 @@ class WakeRepoTest : BaseUnitTest() {
     )
 
     @Test
-    fun `a wallet without a Pubky identity registers ln alone`() = test {
+    fun `a wallet with a Pubky identity registers with it alone`() = test {
         val result = sut.syncRegistration().getOrThrow()
 
         assertEquals(WakeSync.Registered(deviceId = "device-1", unknownTopics = emptyList()), result)
-        assertEquals(listOf(listOf(LN_IDENTITY)), preparedIdentities)
-        assertEquals(listOf(listOf(WakeIdentityProof(LN_IDENTITY, LN_SIGNATURE))), sentProofs)
+        assertEquals(listOf(listOf(PK_IDENTITY)), preparedIdentities)
+        assertEquals(listOf(listOf(WakeIdentityProof(PK_IDENTITY, PK_SIGNATURE))), sentProofs)
         assertTrue(Keychain.Key.WAKE_CREDENTIALS.name in keychainValues, "Credentials are kept for the next launch")
     }
 
@@ -269,16 +274,80 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet with a Pubky identity registers ln and pk`() = test {
-        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(PK_IDENTITY))
+    fun `a wallet without a Pubky profile registers nothing`() = test {
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(null))
 
-        sut.syncRegistration().getOrThrow()
+        assertEquals(WakeSync.NoProfile, sut.syncRegistration().getOrThrow())
 
-        assertEquals(listOf(listOf(LN_IDENTITY, PK_IDENTITY)), preparedIdentities)
-        assertEquals(
-            listOf(listOf(WakeIdentityProof(LN_IDENTITY, LN_SIGNATURE), WakeIdentityProof(PK_IDENTITY, PK_SIGNATURE))),
-            sentProofs,
-        )
+        verify(wakeService, never()).register(any(), any(), any())
+        verify(wakeService, never()).unregister(any(), any())
+        verify(wakeService, never()).generateCredentials()
+    }
+
+    @Test
+    fun `a device registered by an earlier version is unregistered once without a Pubky profile`() = test {
+        registeredWithNode()
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(null))
+
+        assertEquals(WakeSync.Unregistered, sut.syncRegistration().getOrThrow())
+        assertEquals(WakeSync.NoProfile, sut.syncRegistration().getOrThrow())
+
+        verify(wakeService, times(1)).unregister(GATEWAY_URL, CREDENTIALS.deviceSecret)
+        verify(wakeService, never()).register(any(), any(), any())
+    }
+
+    @Test
+    fun `a device registered with its node id is changed to the Pubky identity`() = test {
+        registeredWithNode()
+
+        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow())
+
+        assertEquals(listOf(listOf(PK_IDENTITY)), preparedIdentities)
+        verify(wakeService, never()).unregister(any(), any())
+    }
+
+    @Test
+    fun `a refused change of a device registered with its node id is unregistered and registered anew`() = test {
+        registeredWithNode()
+        var attempts = 0
+        whenever(wakeService.register(any(), any(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) throw refused()
+            ACCEPTED
+        }
+
+        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow())
+
+        inOrder(wakeService) {
+            verify(wakeService).register(any(), any(), any())
+            verify(wakeService).unregister(GATEWAY_URL, CREDENTIALS.deviceSecret)
+            verify(wakeService).register(any(), any(), any())
+        }
+        assertEquals(WakeSync.UpToDate, sut.syncRegistration().getOrThrow())
+    }
+
+    @Test
+    fun `a device whose new registration is refused too is not replaced again`() = test {
+        registeredWithNode()
+        whenever(wakeService.register(any(), any(), any())).thenAnswer { throw refused() }
+
+        sut.syncUntilSettled()
+        verify(wakeService, times(2)).register(any(), any(), any())
+        sut.syncUntilSettled()
+
+        verify(wakeService, times(3)).register(any(), any(), any())
+        verify(wakeService, times(1)).unregister(any(), any())
+    }
+
+    @Test
+    fun `a change of a device registered with its node id that got no answer replaces nothing`() = test {
+        registeredWithNode()
+        whenever(wakeService.register(any(), any(), any())).thenAnswer { throw lost() }
+
+        assertTrue(sut.syncRegistration().isFailure)
+
+        verify(wakeService, times(1)).register(any(), any(), any())
+        verify(wakeService, never()).unregister(any(), any())
     }
 
     @Test
@@ -288,14 +357,6 @@ class WakeRepoTest : BaseUnitTest() {
         val result = sut.syncRegistration().getOrThrow()
 
         assertEquals(WakeSync.Waiting, result)
-        verify(wakeService, never()).register(any(), any(), any())
-    }
-
-    @Test
-    fun `registration waits for the node`() = test {
-        whenever(lightningRepo.getNodeId()).thenReturn(null)
-
-        assertEquals(WakeSync.Waiting, sut.syncRegistration().getOrThrow())
         verify(wakeService, never()).register(any(), any(), any())
     }
 
@@ -383,7 +444,7 @@ class WakeRepoTest : BaseUnitTest() {
                     WakeException.GatewayRejected(401u, "stale_timestamp", "stale", serverTimeSecs.toULong(), null),
                 )
             }
-            WakeRegistration("device-1", listOf(LN_IDENTITY), WakeRepo.TOPICS, emptyList(), NOW_SECS.toULong())
+            WakeRegistration("device-1", listOf(PK_IDENTITY), WakeRepo.TOPICS, emptyList(), NOW_SECS.toULong())
         }
 
         assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow())
@@ -441,7 +502,6 @@ class WakeRepoTest : BaseUnitTest() {
         sut.onAppForeground()
         sut.onAppBackground()
 
-        verify(lightningRepo, never()).lightningState
         verify(wakeService, never()).setPresence(any(), any(), any())
         verify(wakeService, never()).clearPresence(any(), any())
     }
@@ -521,16 +581,16 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `a change whose answer was lost is sent again when it is undone`() = test {
         sut.syncRegistration().getOrThrow()
-        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(PK_IDENTITY))
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(OTHER_PK_IDENTITY))
         whenever(wakeService.register(any(), any(), any())).thenAnswer { throw lost() }
         assertTrue(sut.syncRegistration().isFailure)
 
-        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(null))
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(PK_IDENTITY))
         whenever(wakeService.register(any(), any(), any())).thenReturn(ACCEPTED)
 
-        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow(), "The gateway may hold the pk change")
+        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow(), "The gateway may hold the other key")
         assertEquals(
-            listOf(listOf(LN_IDENTITY), listOf(LN_IDENTITY, PK_IDENTITY), listOf(LN_IDENTITY)),
+            listOf(listOf(PK_IDENTITY), listOf(OTHER_PK_IDENTITY), listOf(PK_IDENTITY)),
             preparedIdentities,
         )
     }
@@ -538,8 +598,6 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `a registration renews presence while the app is open, and not once it left`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
         whenever { wakeService.setPresence(any(), any(), any()) }.thenReturn(NOW_SECS + 90)
@@ -568,8 +626,6 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `a return to the foreground sends a registration that reached its max age while the app stayed alive`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
         whenever { wakeService.setPresence(any(), any(), any()) }.thenReturn(NOW_SECS + 90)
@@ -581,7 +637,7 @@ class WakeRepoTest : BaseUnitTest() {
         runCurrent()
         assertEquals(listOf(NOW_SECS), preparedTimestamps)
 
-        // The node keeps running in the background, so none of the observed inputs change.
+        // The process stays alive in the background, none of the observed inputs change.
         sut.onAppBackground()
         nowSecs += maxAgeSecs
         sut.onAppForeground()
@@ -600,8 +656,6 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `FCM's report of an observer retry waits as long as the gateway asked`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
         whenever(wakeService.setPresence(any(), any(), any())).thenReturn(NOW_SECS + 90)
@@ -635,8 +689,6 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `a return to the foreground leaves a retry to wait as long as the gateway asked`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
         whenever { wakeService.setPresence(any(), any(), any()) }.thenReturn(NOW_SECS + 90)
@@ -670,8 +722,6 @@ class WakeRepoTest : BaseUnitTest() {
     @Test
     fun `presence is renewed and cleared while the answer to an update is lost`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
         whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
         whenever { wakeService.setPresence(any(), any(), any()) }.thenReturn(NOW_SECS + 90)
@@ -680,7 +730,7 @@ class WakeRepoTest : BaseUnitTest() {
         sut.syncRegistration().getOrThrow()
         sut.onAppForeground()
         runCurrent()
-        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(PK_IDENTITY))
+        whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(OTHER_PK_IDENTITY))
         whenever(wakeService.register(any(), any(), any())).thenAnswer { throw lost() }
         assertTrue(sut.syncRegistration().isFailure)
 
@@ -723,13 +773,12 @@ class WakeRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN, NEW_INSTALLATION_ID), preparedTokens)
-        verify(lightningRepo, times(3)).getNodeId()
+        verify(pubkyRepo, times(3)).wakeIdentity()
         assertEquals(WakeSync.UpToDate, sut.syncRegistration().getOrThrow())
     }
 
     @Test
-    fun `wake identities use the bare keys the gateway expects`() {
-        assertEquals(LN_IDENTITY, lightningWakeIdentity(NODE_ID))
+    fun `the wake identity uses the bare key the gateway expects`() {
         assertEquals(PK_IDENTITY, pubkyWakeIdentity("pubky$PUBKY_KEY"))
     }
 }

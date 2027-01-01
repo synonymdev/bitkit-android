@@ -204,7 +204,6 @@ class MigrationServiceTest : BaseUnitTest() {
         whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
             assertEquals(ALL_ADDRESS_TYPE_STRINGS, settings.value.addressTypesToMonitor)
             assertEquals(DEFAULT_ADDRESS_TYPE_STRING, settings.value.selectedAddressType)
-            assertTrue(settings.value.pendingRestoreAddressTypePrune)
             Unit
         }
 
@@ -351,7 +350,7 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an import that stores no words leaves no clean-up of address types and no PIN behind`() = test {
+    fun `an import that stores no words leaves no PIN behind`() = test {
         givenOldWallet { null }
         whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
         whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
@@ -364,7 +363,6 @@ class MigrationServiceTest : BaseUnitTest() {
             service.finishInterruptedImport()
         }
 
-        assertFalse(settings.value.pendingRestoreAddressTypePrune)
         assertFalse(settings.value.isPinEnabled)
         verifyNoInteractions(keychain)
     }

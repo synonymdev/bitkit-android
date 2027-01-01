@@ -7,7 +7,6 @@ import com.synonym.paykit.AllowanceRecord
 import com.synonym.paykit.LinkedPeerRecord
 import com.synonym.paykit.LinkedPeerState
 import com.synonym.paykit.OutboundPrivateSendReport
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -16,7 +15,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -24,10 +22,8 @@ import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.clearInvocations
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -35,7 +31,6 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -72,8 +67,8 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     private val executorEvents = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 8)
     private val spendBackups = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     private val paymentEvents = MutableSharedFlow<PaymentEvent>(extraBufferCapacity = 8)
-    private val lightningState = MutableStateFlow(LightningState())
     private val isSparkSynced = MutableStateFlow(false)
+    private val isRestoring = MutableStateFlow(false)
     private val terms = fixtures.terms()
     private val clock = object : Clock {
         override fun now(): Instant = PaykitAllowanceFixtures.now
@@ -109,9 +104,10 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         whenever(executor.isHandling(any())).thenReturn(false)
         whenever(executor.classifyAboveLimit(any(), any(), any())).thenReturn(false)
         whenever(lightningRepo.paymentEvents).thenReturn(paymentEvents)
-        whenever(lightningRepo.lightningState).thenReturn(lightningState)
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
+        whenever(backupRepo.restoreInProgress).thenReturn(isRestoring)
         whenever(lightningRepo.isSparkSynced).thenReturn(isSparkSynced)
-        whenever(activityRepo.setContact(any(), any(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(activityRepo.setContact(any(), any(), any())).thenReturn(Result.success(Unit))
         whenever(sdk.listAllowances(any())).thenAnswer { records }
         whenever(sdk.linkedPeers()).thenReturn(emptyList())
         whenever(sdk.processOutboundPrivateMessages(any()))
@@ -1021,7 +1017,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `a request this wallet already paid stays off the pending requests`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.MANUAL)
         val request = fixtures.paymentRequest()
@@ -1039,7 +1035,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `every request of a pass stays hidden from its start`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.inFlightRequestIds).thenReturn(MutableStateFlow(emptySet()))
         val first = fixtures.paymentRequest()
@@ -1061,7 +1057,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a started request is released with its record loaded, before the pass ends`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.inFlightRequestIds).thenReturn(MutableStateFlow(emptySet()))
         val first = fixtures.paymentRequest()
@@ -1098,7 +1094,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a request the allowance waits on stays shown or hidden across polls`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.inFlightRequestIds).thenReturn(MutableStateFlow(emptySet()))
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.DEFERRED)
@@ -1118,7 +1114,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `a request deferred by a pass allowances were turned off during shows again`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.inFlightRequestIds).thenReturn(MutableStateFlow(emptySet()))
         val resolving = CompletableDeferred<Unit>()
@@ -1141,8 +1137,8 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a deferred request shows again while it waits for the node`() = test {
-        nodeReady()
+    fun `a deferred request shows again while it waits for spark`() = test {
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.inFlightRequestIds).thenReturn(MutableStateFlow(emptySet()))
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.DEFERRED)
@@ -1151,15 +1147,15 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         sut.processIncomingRequests(listOf(request))
         assertTrue(request.id in sut.handlingRequestIds.first())
 
-        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        whenever(lightningRepo.isSparkNotReady()).thenReturn(true)
         sut.processIncomingRequests(listOf(request))
 
-        assertFalse(request.id in sut.handlingRequestIds.first(), "A request waiting for the node stays in the bell")
+        assertFalse(request.id in sut.handlingRequestIds.first(), "A request waiting for Spark stays in the bell")
     }
 
     @Test
     fun `a request whose automatic payment failed is the user's to pay`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         val request = fixtures.paymentRequest()
         localState = PaykitAllowanceLocalState(
@@ -1202,7 +1198,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `a request found manual moves the pending filter`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.MANUAL)
         sut.activate(identity)
@@ -1229,7 +1225,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     fun `a slow activity update does not delay a spend backup`() = test {
         whenever(backupRepo.persistWalletBackup()).thenReturn(Result.success(Unit))
         val activityUpdate = CompletableDeferred<Unit>()
-        whenever(activityRepo.setContact(any(), any(), any(), any())).doSuspendableAnswer {
+        whenever(activityRepo.setContact(any(), any(), any())).doSuspendableAnswer {
             activityUpdate.await()
             Result.success(Unit)
         }
@@ -1243,7 +1239,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `covered request stays off the Send sheet until it is found manual`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.MANUAL)
         sut.activate(identity)
@@ -1274,7 +1270,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `started payment is reported and refreshes the allowances`() = test {
-        nodeReady()
+        sparkReady()
         records = listOf(fixtures.record())
         sut.activate(identity)
         val uncovered = fixtures.paymentRequest(id = "other", counterparty = fixtures.otherCounterpartyKey)
@@ -1288,43 +1284,16 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `covered request waits while the node's channels reconnect`() = test {
+    fun `covered request waits until spark runs and is paid then`() = test {
         records = listOf(fixtures.record())
         sut.activate(identity)
-        val reconnecting = mock<ChannelDetails> { on { isUsable } doReturn false }
-        lightningState.update {
-            it.copy(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(reconnecting))
-        }
         val request = fixtures.paymentRequest()
 
         assertFalse(sut.processIncomingRequests(listOf(request)))
         assertTrue(sut.isAutomaticallyHandling(request))
         verify(executor, never()).autoPay(any(), any(), any())
-    }
 
-    @Test
-    fun `covered request Spark can pay is paid while the node is stopped`() = test {
-        records = listOf(fixtures.record())
-        sut.activate(identity)
-        whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
-        val request = fixtures.paymentRequest()
-
-        sut.processIncomingRequests(listOf(request))
-
-        verify(executor).autoPay(eq(request), any(), eq(identity))
-    }
-
-    @Test
-    fun `covered request Spark can pay is paid while no channel is usable`() = test {
-        records = listOf(fixtures.record())
-        sut.activate(identity)
-        val reconnecting = mock<ChannelDetails> { on { isUsable } doReturn false }
-        lightningState.update {
-            it.copy(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(reconnecting))
-        }
-        whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
-        val request = fixtures.paymentRequest()
-
+        sparkReady()
         sut.processIncomingRequests(listOf(request))
 
         verify(executor).autoPay(eq(request), any(), eq(identity))
@@ -1370,26 +1339,8 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
         executorEvents.emit(PaykitAllowanceEvent.PaidAutomatically(fixtures.counterpartyKey, 1_000uL, TXID))
 
-        verify(activityRepo).setContact(eq(fixtures.counterpartyKey), eq(TXID), any(), any())
+        verify(activityRepo).setContact(eq(fixtures.counterpartyKey), eq(TXID), any())
         assertEquals(mapOf(entryKey to 1_000uL), sut.autoPaidSats.value)
-    }
-
-    @Test
-    fun `running node recovers attempts left open for it`() = test {
-        sut.activate(identity)
-        whenever(executor.activeIdentity).thenReturn(identity)
-        clearInvocations(executor)
-
-        nodeReady()
-
-        verify(executor).recover(identity)
-    }
-
-    @Test
-    fun `running node settles open lightning attempts`() = test {
-        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
-
-        verify(executor).settleOpenLightningAttempts()
     }
 
     @Test
@@ -1404,11 +1355,32 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         verify(executor).settleOpenLightningAttempts()
     }
 
+    @Test
+    fun `attempts left open are not settled while a restore runs`() = test {
+        isRestoring.value = true
+        sut.activate(identity)
+        whenever(executor.activeIdentity).thenReturn(identity)
+        clearInvocations(executor)
+
+        isSparkSynced.value = true
+        verify(executor, never()).recover(any())
+        verify(executor, never()).settleOpenLightningAttempts()
+
+        isRestoring.value = false
+        verify(executor).recover(identity)
+        verify(executor).settleOpenLightningAttempts()
+    }
+
+    @Test
+    fun `the first start of this version is kept`() = test {
+        verify(executor).markFirstStart()
+    }
+
     // endregion
 
     // region Helpers
 
-    private fun nodeReady() = lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+    private fun sparkReady() = whenever(lightningRepo.isSparkNotReady()).thenReturn(false)
 
     private fun group(vararg allowanceIds: String) = PaykitAllowanceLocalState.Group(
         id = "group-1",

@@ -792,7 +792,6 @@
     <string name="settings__status__electrum__pending">Łączenie...</string>
     <string name="settings__status__electrum__error">Nie można połączyć się z Electrum</string>
     <string name="settings__status__lightning_connection__title">Połączenie z Lightning</string>
-    <string name="settings__status__lightning_connection__ready">Otwarte</string>
     <string name="settings__status__lightning_connection__pending">Otwieranie...</string>
     <string name="settings__status__lightning_connection__error">Brak otwartych połączeń</string>
     <string name="settings__status__backup__title">Ostatnia kopia zapasowa</string>

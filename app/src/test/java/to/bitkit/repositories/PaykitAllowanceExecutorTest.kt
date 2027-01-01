@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.paykit.AccountingBillingPeriod
 import com.synonym.paykit.AllowanceAccountingBlock
 import com.synonym.paykit.AllowanceAccountingReconciliation
@@ -28,6 +29,8 @@ import com.synonym.paykit.PaymentRequestScope
 import com.synonym.paykit.PrivateStreamIntakeReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -35,7 +38,6 @@ import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeastOnce
@@ -111,8 +113,8 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val reservedAssociationRevisions = mutableListOf<ULong>()
     private val recordedOutcomes = mutableListOf<PaymentOutcomeReport>()
     private val reconciliations = mutableListOf<AllowanceAccountingReconciliation>()
-    private val nodeStatuses = mutableMapOf<String, PaymentStatus>()
-    private var nodeListsPayments = true
+    private val paymentStates = mutableMapOf<String, PaymentState>()
+    private var listsPayments = true
     private val events = mutableListOf<PaykitAllowanceEvent>()
     private var openPaymentConflict = Result.success<OnchainOpenPaymentConflict>(OnchainOpenPaymentConflict.None)
     private val openPayments = mock<OnchainOpenPaymentsRepo>()
@@ -263,8 +265,9 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         ).thenReturn(Result.success(PAYMENT_HASH))
         whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(true)
         whenever(payer.discardLightningProof(any(), any())).thenReturn(Result.success(Unit))
-        whenever(payer.lightningPaymentStatus(any())).thenAnswer { nodeStatuses[it.getArgument<String>(0)] }
-        whenever(payer.canListLightningPayments()).thenAnswer { nodeListsPayments }
+        whenever(payer.lightningPaymentState(any())).thenAnswer { paymentStates[it.getArgument<String>(0)] }
+        whenever(payer.canListLightningPayments()).thenAnswer { listsPayments }
+        whenever(payer.isUnknownSendUnsent(any())).thenReturn(true)
     }
 
     // region An open payment from Savings
@@ -1496,7 +1499,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             journalEntry("attempt-1", fixtures.paymentRequest(), Stage.SENT, paymentHash = PAYMENT_HASH)
                 .copy(paymentListVersion = 4uL),
         )
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.FAILED
+        paymentStates[PAYMENT_HASH] = PaymentState.FAILED
         var isRecovering = false
         whenever(sdk.recordPaymentOutcome(any())).doSuspendableAnswer {
             recordedOutcomes += it.getArgument<PaymentOutcomeReport>(0)
@@ -1523,12 +1526,12 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
                 .copy(paymentListVersion = 4uL),
         )
         var isSettling = false
-        whenever(payer.lightningPaymentStatus(PAYMENT_HASH)).doSuspendableAnswer {
+        whenever(payer.lightningPaymentState(PAYMENT_HASH)).doSuspendableAnswer {
             if (!isSettling) {
                 isSettling = true
                 sut.lightningPaymentSettled(PAYMENT_HASH, succeeded = false)
             }
-            PaymentStatus.FAILED
+            PaymentState.FAILED
         }
 
         sut.recover(identity)
@@ -1673,8 +1676,8 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             journalEntry("paid", request, Stage.UNKNOWN, paymentHash = paidHash),
             journalEntry("pending", request, Stage.SENT, paymentHash = pendingHash),
         )
-        nodeStatuses[paidHash] = PaymentStatus.SUCCEEDED
-        nodeStatuses[pendingHash] = PaymentStatus.PENDING
+        paymentStates[paidHash] = PaymentState.SUCCEEDED
+        paymentStates[pendingHash] = PaymentState.PENDING
         sut.activate(identity)
 
         sut.settleOpenLightningAttempts()
@@ -1690,7 +1693,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             occurrences = listOf(occurrence("sent-paid", PaymentExecutionStatus.SUBMITTED)),
         )
         seedJournal(journalEntry("sent-paid", request, Stage.SENT, paymentHash = PAYMENT_HASH))
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.SUCCEEDED
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
 
         sut.recover(identity)
 
@@ -1757,7 +1760,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             journal = listOf(journalEntry("restored", request, Stage.SUBMITTED, paymentHash = PAYMENT_HASH)),
         )
         seedJournal(*PaykitAllowanceStateBackup(captured).restored().journal.toTypedArray())
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.SUCCEEDED
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
 
         sut.recover(identity)
 
@@ -1772,7 +1775,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             occurrences = listOf(occurrence("restored", PaymentExecutionStatus.SUBMITTED)),
         )
         seedJournal(journalEntry("restored", request, Stage.SENT, paymentHash = PAYMENT_HASH))
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.FAILED
+        paymentStates[PAYMENT_HASH] = PaymentState.FAILED
 
         sut.recover(identity)
 
@@ -1804,18 +1807,40 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             journal = listOf(journalEntry("restored", request, Stage.SUBMITTED, paymentHash = PAYMENT_HASH)),
         )
         seedJournal(*PaykitAllowanceStateBackup(captured).restored().journal.toTypedArray())
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.SUCCEEDED
-        nodeListsPayments = false
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
+        listsPayments = false
 
         sut.recover(identity)
 
         assertTrue(recordedOutcomes.isEmpty(), "Nothing is settled before the node runs")
         assertEquals(Stage.SUBMITTED, sut.localState(identity).journal.single().stage)
 
-        nodeListsPayments = true
+        listsPayments = true
         sut.recover(identity)
 
         assertEquals(listOf(PaymentOutcome.SUCCEEDED), recordedOutcomes.map { it.outcome })
+    }
+
+    @Test
+    fun `an attempt with an unknown payment fails only when no earlier version can have paid it`() = test {
+        val request = fixtures.paymentRequest()
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence("restored", PaymentExecutionStatus.SUBMITTED)),
+        )
+        val entry = journalEntry("restored", request, Stage.SUBMITTED, paymentHash = PAYMENT_HASH)
+        seedJournal(entry)
+        whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(false)
+
+        sut.recover(identity)
+
+        assertFalse(recordedOutcomes.any { it.outcome == PaymentOutcome.FAILED })
+        verify(payer, never()).discardLightningProof(any(), any())
+
+        seedJournal(entry)
+        whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(true)
+        sut.recover(identity)
+
+        assertEquals(PaymentOutcomeReport("restored", PaymentOutcome.FAILED), recordedOutcomes.last())
     }
 
     @Test
@@ -2071,8 +2096,8 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             journalEntry("sent-paid", request, Stage.SENT, paymentHash = paidHash),
             journalEntry("sent-pending", request, Stage.SENT, paymentHash = pendingHash),
         )
-        nodeStatuses[paidHash] = PaymentStatus.SUCCEEDED
-        nodeStatuses[pendingHash] = PaymentStatus.PENDING
+        paymentStates[paidHash] = PaymentState.SUCCEEDED
+        paymentStates[pendingHash] = PaymentState.PENDING
 
         sut.recover(identity)
 
@@ -2152,6 +2177,139 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
         sut.finishManualPayment(checkNotNull(attemptId), PaymentOutcome.SUCCEEDED)
         assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.SUCCEEDED)), recordedOutcomes)
+    }
+
+    @Test
+    fun `a reconciliation knows no outcome of a payment in progress`() = test {
+        sut.activate(identity)
+        sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow()
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(MANUAL_ATTEMPT_ID, PaymentExecutionStatus.SUBMITTED)),
+            requiresReconciliation = true,
+        )
+        reconciliations.clear()
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), reconciliations.single().outcomes)
+        assertEquals(Stage.SUBMITTED, sut.localState(identity).journal.single().stage)
+    }
+
+    @Test
+    fun `a manual payment settled as failed before it is saved as sending is stopped`() = test {
+        sut.activate(identity)
+        whenever(sdk.beginPaymentExecution(any(), any())).doSuspendableAnswer {
+            sut.updateLocalState(identity) { state ->
+                state.copy(journal = state.journal.map { it.copy(stage = Stage.FAILED) })
+            }
+            PaymentAttemptDecision.Ready(
+                fixtures.attemptRecord(
+                    MANUAL_ATTEMPT_ID,
+                    mode = PaymentExecutionMode.MANUAL,
+                    allowanceId = null,
+                    status = PaymentExecutionStatus.SUBMITTED,
+                ),
+            )
+        }
+
+        val result = sut.beginManualPayment(fixtures.paymentRequest(), fixtures.onchainIdentifier)
+
+        assertIs<PaykitAllowanceError.AttemptEnded>(result.exceptionOrNull())
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+    }
+
+    @Test
+    fun `a manual payment cancelled while it begins is released`() = test {
+        sut.activate(identity)
+        val reached = CompletableDeferred<Unit>()
+        whenever(sdk.beginPaymentExecution(any(), any())).doSuspendableAnswer {
+            reached.complete(Unit)
+            awaitCancellation()
+        }
+        val payment = launch { sut.beginManualPayment(fixtures.paymentRequest(), fixtures.onchainIdentifier) }
+        reached.await()
+
+        payment.cancelAndJoin()
+
+        assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
+        // Not live any more: a ledger that did not hear of it is told again
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(MANUAL_ATTEMPT_ID, PaymentExecutionStatus.SUBMITTED)),
+        )
+        recordedOutcomes.clear()
+        sut.recover(identity)
+        assertEquals(listOf(PaymentOutcomeReport(MANUAL_ATTEMPT_ID, PaymentOutcome.FAILED)), recordedOutcomes)
+    }
+
+    @Test
+    fun `recovery settles a handed over manual lightning payment whose event never came`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier).getOrThrow(),
+        )
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        // Spark does not list it yet
+        sut.recover(identity)
+        assertEquals(emptyList(), recordedOutcomes.filter { it.outcome == PaymentOutcome.FAILED })
+
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
+        sut.recover(identity)
+        assertEquals(PaymentOutcomeReport(attemptId, PaymentOutcome.SUCCEEDED), recordedOutcomes.last())
+    }
+
+    @Test
+    fun `a handed over manual lightning payment whose send was not saved stays open`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        failSave = { true }
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        failSave = { false }
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), recordedOutcomes)
+    }
+
+    @Test
+    fun `a manual lightning payment handed over without an active identity stays open`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.activate(null)
+        assertFalse(sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH))
+        sut.releaseManualLightningPayment(attemptId)
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+
+        sut.recover(identity)
+
+        assertEquals(emptyList(), recordedOutcomes)
+    }
+
+    @Test
+    fun `a manual lightning payment settled as failed is not sent`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.lightningPaymentSettled(PAYMENT_HASH, succeeded = false)
+
+        assertTrue(sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH))
+        assertEquals(Stage.FAILED, sut.localState(identity).journal.single().stage)
     }
 
     // endregion
@@ -2261,7 +2419,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         accountingState = fixtures.accountingState(
             occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
         )
-        nodeStatuses[PAYMENT_HASH] = PaymentStatus.SUCCEEDED
+        paymentStates[PAYMENT_HASH] = PaymentState.SUCCEEDED
         val restarted = PaykitAllowanceExecutor(
             ioDispatcher = testDispatcher,
             paykitSdkService = sdk,
@@ -2448,7 +2606,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             ),
         )
         seedJournal(journalEntry("sent-paid", request, Stage.SENT, paymentHash = paidHash))
-        nodeStatuses[paidHash] = PaymentStatus.SUCCEEDED
+        paymentStates[paidHash] = PaymentState.SUCCEEDED
 
         sut.ensureReconciled(identity)
 
@@ -2466,6 +2624,69 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             reconciliation.outcomes,
         )
         verify(payer, never()).payLightning(any(), any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a manual on-chain attempt the journal knows as sent stays open when the ledger says prepared`() = test {
+        val request = fixtures.paymentRequest()
+        val ids = listOf("sending", "accepted", "not-seen", "never-left")
+        accountingState = fixtures.accountingState(
+            requiresReconciliation = true,
+            occurrences = ids.map { occurrence(it, PaymentExecutionStatus.PREPARED) },
+        )
+        fun onchain(id: String, stage: Stage, txid: String? = null) = journalEntry(id, request, stage).copy(
+            isAutomatic = false,
+            allowanceId = null,
+            paymentEndpointIdentifier = fixtures.onchainIdentifier,
+            transactionId = txid,
+        )
+        seedJournal(
+            onchain("sending", Stage.SENDING),
+            onchain("accepted", Stage.UNKNOWN, txid = "a".repeat(64)),
+            onchain("not-seen", Stage.UNKNOWN, txid = "b".repeat(64)),
+            onchain("never-left", Stage.PREPARED),
+        )
+        whenever(payer.onchainPaymentOutcome(request.id, "a".repeat(64))).thenReturn(PaymentOutcome.SUCCEEDED)
+
+        sut.ensureReconciled(identity)
+
+        assertEquals(
+            listOf(
+                PaymentOutcomeReport("accepted", PaymentOutcome.SUCCEEDED),
+                PaymentOutcomeReport("never-left", PaymentOutcome.FAILED),
+            ),
+            reconciliations.single().outcomes,
+        )
+    }
+
+    @Test
+    fun `a prepared attempt with a payment hash is looked up before a reconciliation settles it`() = test {
+        val request = fixtures.paymentRequest()
+        val ids = listOf("paid", "failed", "pending", "may-be-paid", "no-hash", "no-entry")
+        val hashes = ids.take(4).withIndex().associate { (index, id) -> id to "$index".repeat(64) }
+        accountingState = fixtures.accountingState(
+            requiresReconciliation = true,
+            occurrences = ids.map { occurrence(it, PaymentExecutionStatus.PREPARED) },
+        )
+        seedJournal(
+            *ids.dropLast(1).map { journalEntry(it, request, Stage.PREPARED, paymentHash = hashes[it]) }.toTypedArray(),
+        )
+        paymentStates[hashes.getValue("paid")] = PaymentState.SUCCEEDED
+        paymentStates[hashes.getValue("failed")] = PaymentState.FAILED
+        paymentStates[hashes.getValue("pending")] = PaymentState.PENDING
+        whenever(payer.isUnknownSendUnsent(fixtures.now)).thenReturn(false)
+
+        sut.ensureReconciled(identity)
+
+        assertEquals(
+            listOf(
+                PaymentOutcomeReport("paid", PaymentOutcome.SUCCEEDED),
+                PaymentOutcomeReport("failed", PaymentOutcome.FAILED),
+                PaymentOutcomeReport("no-hash", PaymentOutcome.FAILED),
+                PaymentOutcomeReport("no-entry", PaymentOutcome.FAILED),
+            ),
+            reconciliations.single().outcomes,
+        )
     }
 
     @Test

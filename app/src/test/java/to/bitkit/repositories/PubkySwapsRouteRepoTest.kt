@@ -1,10 +1,12 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PubkySwapException
 import com.synonym.bitkitcore.PubkySwapRestoreReport
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
 import com.synonym.bitkitcore.PubkySwapRouteStatus
+import com.synonym.bitkitcore.PubkySwapSentPayment
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
@@ -23,10 +25,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -51,7 +49,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 class PubkySwapsRouteRepoTest : BaseUnitTest() {
     companion object {
@@ -68,6 +65,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn contacts }
     private val paymentEvents = MutableSharedFlow<PaymentEvent>()
+    private val isSparkSynced = MutableStateFlow(true)
     private val lightningRepo = mock<LightningRepo> { on { paymentEvents } doReturn paymentEvents }
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
@@ -80,6 +78,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
+        whenever(lightningRepo.isSparkSynced).thenReturn(isSparkSynced)
         sut = PubkySwapsRouteRepo(
             ioDispatcher = testDispatcher,
             keychain = keychain,
@@ -365,8 +364,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             unfinishedPubkySwaps = listOf(SWAP_ID),
             pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
         )
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.FAILED))
         mockStatic(CORE).use { core ->
             sut.resumeUnfinishedSwaps()
             advanceUntilIdle()
@@ -379,20 +377,23 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun `resumeUnfinishedSwaps drops a swap whose hold payment failed over spark`() = test {
-        cacheData.value = AppCacheData(
-            unfinishedPubkySwaps = listOf(SWAP_ID),
-            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
-        )
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH))
-            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, preimage = null))
-        mockStatic(CORE).use { core ->
-            sut.resumeUnfinishedSwaps()
-            advanceUntilIdle()
+    fun `resumeUnfinishedSwaps keeps a swap whose hold payment is not known to have failed`() = test {
+        for (state in listOf(null, PaymentState.PENDING)) {
+            cacheData.value = AppCacheData(
+                unfinishedPubkySwaps = listOf(SWAP_ID),
+                pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+            )
+            whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(state))
+            mockStatic(CORE).use { core ->
+                core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                    .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u)))
+                sut.resumeUnfinishedSwaps()
+                runCurrent()
 
-            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
-            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+                core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, atLeast(1))
+                assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps, "$state")
+                sut.resetForWipe()
+            }
         }
     }
 
@@ -403,7 +404,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             unfinishedPubkySwaps = listOf(SWAP_ID),
             pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
         )
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.PENDING))))
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.PENDING))
         mockStatic(CORE).use { core ->
             var calls = 0
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
@@ -430,8 +431,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     fun `a restored swap stops once the hold payment bitkit-core reports fails`() = test {
         // A restore tracks the swap with no hold payment on record.
         cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.FAILED))
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
                 .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
@@ -455,8 +455,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `a restored swap's claim wait stops when its hold failed before the hash was on record`() = test {
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.FAILED))
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
                 .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
@@ -485,14 +484,11 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     fun `a restored swap's claim wait stops once a later lookup finds its hold failed`() = test {
         // A restore tracks the swap with no hold payment on record.
         cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
-        // Spark has not synced at the first lookup, and the node's history fails to load at the second.
-        whenever(lightningRepo.getPayments())
-            .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-            .thenReturn(Result.failure(AppError("history unavailable")))
-            .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH))
-            .thenReturn(SparkLightningSend.Unavailable)
-            .thenReturn(SparkLightningSend.NotFound)
+        // Spark has not synced at the first lookup, and the second fails.
+        whenever(lightningRepo.lightningSend(HOLD_HASH))
+            .thenReturn(holdPayment(PaymentState.PENDING))
+            .thenAnswer { throw AppError("history unavailable") }
+            .thenReturn(holdPayment(PaymentState.FAILED))
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
                 .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
@@ -512,8 +508,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `the send flow's claim wait leaves its hold payment to the send flow`() = test {
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
-        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.FAILED))
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
                 .thenReturn(swapPayment())
@@ -540,10 +535,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
         )
         val lookup = CompletableDeferred<Unit>()
-        whenever(lightningRepo.getPayments()).doSuspendableAnswer {
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).doSuspendableAnswer {
             lookup.await()
-            // A stale answer, read before the node failed the payment.
-            Result.success(listOf(holdPayment(PaymentStatus.PENDING)))
+            // A stale answer, read before the payment failed.
+            holdPayment(PaymentState.PENDING)
         }
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
@@ -551,7 +546,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             val claim = async { sut.awaitClaim(SWAP_ID) }
             runCurrent()
-            // The node's failure event drops the swap while the lookup is running.
+            // The failure event drops the swap while the lookup is running.
             sut.dropFailedSwap(SWAP_ID)
             lookup.complete(Unit)
             advanceUntilIdle()
@@ -564,7 +559,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `an advance keeps the hold payment the app recorded`() = test {
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.PENDING))))
+        whenever(lightningRepo.lightningSend(HOLD_HASH)).thenReturn(holdPayment(PaymentState.PENDING))
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
                 .thenReturn(swapPayment())
@@ -652,13 +647,65 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         assertEquals(listOf("other-swap"), cacheData.value.unfinishedPubkySwaps)
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `restoredSwaps gives the paid and the pending payments with a stored amount, once spark synced`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        isSparkSynced.value = false
+        val asked = mutableListOf<List<String>>()
+        val sent = mutableListOf<List<PubkySwapSentPayment>>()
+        restoring(asked, report(), sent = sent) {
+            whenever(lightningRepo.lightningSends()).thenReturn(
+                listOf(
+                    LightningSend("paid", PaymentState.SUCCEEDED, amountSats = 1_000uL),
+                    LightningSend("pending", PaymentState.PENDING, amountSats = 2_000uL),
+                    LightningSend("kept", PaymentState.PENDING),
+                    LightningSend("failed", PaymentState.FAILED, amountSats = 3_000uL),
+                    LightningSend("unknown", state = null, amountSats = 4_000uL),
+                )
+            )
+            backgroundScope.launch { sut.restoredSwaps().collect {} }
+            advanceUntilIdle()
+            assertTrue(asked.isEmpty())
+
+            isSparkSynced.value = true
+            advanceUntilIdle()
+        }
+
+        val expected = listOf(
+            PubkySwapSentPayment("paid", 1_000uL, settled = true),
+            PubkySwapSentPayment("pending", 2_000uL, settled = false),
+        )
+        assertEquals(listOf(expected), sent)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `restoredSwaps asks no provider while the payments cannot be listed, and asks them all later`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val asked = mutableListOf<List<String>>()
+        restoring(asked, report()) {
+            whenever(lightningRepo.lightningSends()).thenReturn(null, emptyList())
+            backgroundScope.launch { sut.restoredSwaps().collect {} }
+            runCurrent()
+            assertTrue(asked.isEmpty())
+
+            // Its next try
+            advanceTimeBy(1.minutes)
+            runCurrent()
+        }
+
+        assertEquals(listOf(listOf("provider-a")), asked)
+    }
+
     private suspend fun <T> restoring(
         asked: MutableList<List<String>>,
         vararg reports: PubkySwapRestoreReport,
+        sent: MutableList<List<PubkySwapSentPayment>> = mutableListOf(),
         block: suspend () -> T,
     ): T {
         whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qpayout"))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(lightningRepo.lightningSends()).thenReturn(emptyList())
         return mockStatic(CORE).use { core ->
             var call = 0
             core.`when`<Any> {
@@ -668,6 +715,8 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             }.thenAnswer {
                 @Suppress("UNCHECKED_CAST")
                 asked += it.arguments[0] as List<String>
+                @Suppress("UNCHECKED_CAST")
+                sent += it.arguments[1] as List<PubkySwapSentPayment>
                 reports[minOf(call++, reports.lastIndex)]
             }
             block()
@@ -717,19 +766,5 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         paymentHashHex = paymentHashHex,
     )
 
-    private fun holdPayment(status: PaymentStatus) = PaymentDetails(
-        id = HOLD_HASH,
-        kind = PaymentKind.Bolt11(
-            hash = HOLD_HASH,
-            preimage = null,
-            secret = null,
-            description = null,
-            bolt11 = "bolt11"
-        ),
-        amountMsat = 1_000_000uL,
-        feePaidMsat = null,
-        direction = PaymentDirection.OUTBOUND,
-        status = status,
-        latestUpdateTimestamp = 0uL,
-    )
+    private fun holdPayment(state: PaymentState?) = LightningSend(HOLD_HASH, state)
 }

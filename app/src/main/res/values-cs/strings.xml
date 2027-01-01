@@ -779,7 +779,6 @@
     <string name="settings__status__internet__title">Internet</string>
     <string name="settings__status__lightning_connection__error">Žádná otevřená spojení</string>
     <string name="settings__status__lightning_connection__pending">Otevírání...</string>
-    <string name="settings__status__lightning_connection__ready">Otevřít</string>
     <string name="settings__status__lightning_connection__title">Připojení lightning</string>
     <string name="settings__status__spark__exit">Probíhá vynucený převod do úspor...</string>
     <string name="settings__status__title">Stav aplikace</string>

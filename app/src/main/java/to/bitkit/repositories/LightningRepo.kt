@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Stable
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.ClosedChannelDetails
@@ -8,6 +9,7 @@ import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlException
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.OnchainWalletException
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.createWithdrawCallbackUrl
@@ -54,7 +56,6 @@ import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
-import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentHash
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PeerDetails
@@ -191,8 +192,9 @@ class LightningRepo @Inject constructor(
     /** Whether Spark is connected and can send and receive Lightning payments. */
     val isSparkReady: Flow<Boolean> get() = sparkRepo.state.map { it.isReady }.distinctUntilChanged()
 
-    /** Whether Spark synced its payments since it connected, so its payment list is complete. */
-    val isSparkSynced: Flow<Boolean> get() = sparkRepo.state.map { it.hasSynced }.distinctUntilChanged()
+    /** Whether Spark synced its payments since it connected, so its payment list is complete, or never runs here. */
+    val isSparkSynced: Flow<Boolean>
+        get() = sparkRepo.state.map { it.hasSynced || sparkRepo.canListPayments() }.distinctUntilChanged()
 
     /** How each journaled Spark contact withdrawal closed. */
     val sparkWithdrawalSettlements: Flow<SparkWithdrawalSettlement> get() = sparkRepo.withdrawalSettlements
@@ -963,25 +965,8 @@ class LightningRepo @Inject constructor(
         if (event.isOnchainPayment()) return
         handleLdkEvent(event)
         recordProbeOutcome(event)
-        val settledReceiveInvoice = when (event) {
-            is Event.PaymentReceived -> {
-                val invoice = invalidateSettledReceiveInvoice(event.paymentHash)
-                val paymentId = event.paymentId ?: event.paymentHash
-                runCatching { coreService.activity.handlePaymentEvent(paymentId) }
-                    .onFailure {
-                        if (it is CancellationException) {
-                            // Receipt admission can be revoked without cancelling the node listener.
-                            currentCoroutineContext().ensureActive()
-                            Logger.debug("Receipt admission ended for '$paymentId'", context = TAG)
-                        } else {
-                            Logger.error("Failed to record received payment", it, context = TAG)
-                        }
-                    }
-                invoice
-            }
-
-            else -> null
-        }
+        val settledReceiveInvoice =
+            (event as? Event.PaymentReceived)?.let { invalidateSettledReceiveInvoice(it.paymentHash) }
         val nodeEvent = event.toNodeEvent()
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(nodeEvent) }
@@ -2072,69 +2057,8 @@ class LightningRepo @Inject constructor(
     private suspend fun typesOn(): Set<AddressType> = settingsStore.data.first().withRequiredNativeSegwitMonitoring()
         .let { it.addressTypesToMonitor + it.selectedAddressType }.mapNotNull { it.toAddressType() }.toSet()
 
+    @VisibleForTesting
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()
-
-    /**
-     * Takes the address types without a balance away that a restore added. False when it could not look: while a type
-     * is being changed, the history of the wallet is not complete, no sync works, or the node has a channel or money of
-     * a closed one, or does not tell, and when it kept a type for an open payment. The caller asks again later then.
-     *
-     * The node pays a closed channel to the address type that was selected when the channel was opened, and savings
-     * would not show that money without the type. So the balances are read after a sync that began when the node had
-     * nothing left of any channel.
-     */
-    suspend fun pruneEmptyAddressTypesAfterRestore(): Boolean = withContext(bgDispatcher) {
-        val isSameWallet = notWipedSinceNow()
-        // Before the list is taken: it can stay so for months, and the user can change the types meanwhile
-        if (!isDoneWithChannels() || !onchainStarter.get().isHistoryComplete()) return@withContext false
-        // The first one can be a sync that already ran, the second one began after it
-        onchainStarter.get().sync(OnchainSyncReason.CHANNELS_GONE)
-        if (onchainStarter.get().sync(OnchainSyncReason.CHANNELS_GONE).isFailure) return@withContext false
-        // A change by the user has the list for itself, and so has this
-        if (!isChangingAddressType.compareAndSet(false, true)) return@withContext false
-        try {
-            // Asked again right before the balances are read: the wait can have been long
-            awaitNodeNotStarting() && isDoneWithChannels() &&
-                onchainStarter.get().isHistoryComplete() && removeEmptyAddressTypes(isSameWallet)
-        } finally {
-            isChangingAddressType.set(false)
-        }
-    }
-
-    /** True when the node has no channel and nothing of a closed one on its way. False also when it does not tell. */
-    private fun isDoneWithChannels(): Boolean {
-        val balances = if (getChannels()?.isEmpty() == true) lightningService.balances else null
-        return balances != null && balances.lightningBalances.isEmpty() &&
-            balances.pendingBalancesFromChannelClosures.isEmpty()
-    }
-
-    private suspend fun removeEmptyAddressTypes(isSameWallet: () -> Boolean): Boolean {
-        val settings = settingsStore.data.first()
-        val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-        val monitored = settings.addressTypesToMonitor
-
-        val empty = monitored.filter { typeStr ->
-            if (typeStr == DEFAULT_ADDRESS_TYPE_STRING) return@filter false
-            if (typeStr == settings.selectedAddressType) return@filter false
-            val type = typeStr.toAddressType() ?: return@filter false
-            val balance = getBalanceForAddressType(type).getOrNull() ?: return@filter false
-            if (balance != 0uL) return@filter false
-            val wouldLeaveNativeWitness = (selectedType in NATIVE_WITNESS_TYPES) ||
-                monitored.any { it != typeStr && it.toAddressType() in NATIVE_WITNESS_TYPES }
-            wouldLeaveNativeWitness
-        }
-        var isDone = true
-        for (typeStr in empty) {
-            // The settings can have changed while the balances were read, as by a restore
-            val current = settingsStore.data.first()
-            if (typeStr in current.addressTypesToMonitor && typeStr != current.selectedAddressType) {
-                // One that an open payment needs can go once that is confirmed
-                val error = dropAddressType(typeStr, isSameWallet).exceptionOrNull()
-                if (error is AddressTypeInOpenPaymentError || error is OnchainHistoryNotCompleteError) isDone = false
-            }
-        }
-        return isDone
-    }
 
     private fun isLastRequiredNativeWitnessWallet(addressType: AddressType, monitoredTypes: List<String>): Boolean {
         if (addressType !in NATIVE_WITNESS_TYPES) return false
@@ -2213,11 +2137,6 @@ class LightningRepo @Inject constructor(
         runSuspendCatching { lightningService.disconnectIdlePeers() }.also {
             syncState()
         }
-    }
-
-    /** Signs [message] with the node key as a Lightning signed message, zbase32 encoded. */
-    suspend fun signMessage(message: String): Result<String> = executeWhenNodeRunning("signMessage") {
-        runSuspendCatching { lightningService.sign(message) }
     }
 
     suspend fun newAddress(): Result<String> = withOnchainWallet("newAddress") {
@@ -2553,10 +2472,6 @@ class LightningRepo @Inject constructor(
         if (height == 0u) return@withContext 0u
         val tip = onchainReader.tipHeight() ?: return@withContext null
         if (tip < height) 0u else tip - height + 1u
-    }
-
-    suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
-        lightningService.listPayments()
     }
 
     suspend fun sendOnChain(
@@ -3441,12 +3356,6 @@ class LightningRepo @Inject constructor(
         return all.takeUnless { areTooMany }
     }
 
-    suspend fun getPayments(): Result<List<PaymentDetails>> = executeWhenNodeRunning("getPayments") {
-        val payments = lightningService.listPayments()
-            ?: return@executeWhenNodeRunning Result.failure(GetPaymentsError())
-        Result.success(payments)
-    }
-
     suspend fun getAddressBalance(address: String): Result<ULong> = withOnchainWallet("getAddressBalance") {
         runCatching {
             onchainBackend.addressBalanceSats(address)
@@ -3766,6 +3675,33 @@ class LightningRepo @Inject constructor(
     /** Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. */
     suspend fun sparkLightningSend(paymentHash: String): SparkLightningSend = sparkRepo.lightningSend(paymentHash)
 
+    /** What the wallet knows of its send of [paymentHash], see [StoredLightningPayments.send]. */
+    suspend fun lightningSend(paymentHash: String): LightningSend =
+        storedPayments.send(paymentHash, sparkRepo.lightningSend(paymentHash))
+
+    /** Every Lightning send of the wallet, or null while Spark or the stored ones cannot be listed. */
+    suspend fun lightningSends(): List<LightningSend>? {
+        val spark = sparkRepo.lightningSendStatuses() ?: return null
+        return runSuspendCatching { storedPayments.sends(spark) }
+            .onFailure { Logger.warn("Failed to list the stored Lightning sends", it, context = TAG) }
+            .getOrNull()
+    }
+
+    /**
+     * Payment hashes of the Lightning sends that were paid or can still be, or null while they can't be listed, so one
+     * the wallet may have made isn't read as never tried.
+     */
+    suspend fun attemptedLightningPaymentHashes(): Set<String>? {
+        val spark = sparkRepo.attemptedLightningPaymentHashes() ?: return null
+        val stored = runSuspendCatching { storedPayments.sends(emptyMap()) }
+            .onFailure { Logger.warn("Failed to list the stored Lightning sends", it, context = TAG) }
+            .getOrElse { return null }
+        return stored.filter { it.state != PaymentState.FAILED }.mapTo(mutableSetOf()) { it.paymentHash } + spark
+    }
+
+    /** Whether a payment to the invoice with [paymentHash] is stored as received, also one over an earlier node. */
+    suspend fun isLightningPaymentReceived(paymentHash: String): Boolean = storedPayments.isReceived(paymentHash)
+
     /** False while Spark is supported but its payment list is not complete yet, so a missing payment proves nothing. */
     fun canListSparkPayments(): Boolean = sparkRepo.canListPayments()
 
@@ -3871,25 +3807,6 @@ class LightningRepo @Inject constructor(
         val amountSats = maxSendSats.safe() - MAX_SEND_FEE_BUFFER_SATS.safe()
         return estimateRoutingFeesForAmount(bolt11, amountSats).map { it.safe() + MAX_SEND_FEE_BUFFER_SATS.safe() }
     }
-
-    /**
-     * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
-     * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
-     * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
-     * Says nothing about funds: [canSend] does.
-     */
-    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
-        val state = _lightningState.value
-        val canNodeSend = state.nodeLifecycleState.isRunning() && state.channels.any { it.isChannelReady }
-        if (!canNodeSend && sparkRepo.state.value.isUsable) return true
-        return hasPublicChannels(nodeId).getOrDefault(false)
-    }
-
-    /** Whether [nodeId] has a channel in the synced network graph, so a payment can route to it without hints. */
-    suspend fun hasPublicChannels(nodeId: String): Result<Boolean> =
-        executeWhenNodeRunning("hasPublicChannels") {
-            runCatching { lightningService.hasPublicChannels(nodeId) }
-        }
 
     // region probing
     suspend fun sendProbeForInvoice(bolt11: String, amountSats: ULong? = null): Result<ProbeDispatch> =

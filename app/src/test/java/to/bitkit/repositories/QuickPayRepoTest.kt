@@ -141,7 +141,6 @@ class QuickPayRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.isSparkSynced).thenReturn(sparkSynced)
-        whenever { lightningRepo.listPaymentsOrNull() }.thenReturn(null)
         whenever(currencyRepo.convertFiatToSats(5.0, USD)).thenAnswer { 1000uL }
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenAnswer { invocation ->
             val sats = invocation.getArgument<Long>(0)
@@ -809,7 +808,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun `lookup throw on duplicate still emits pending`() = test {
         val (bolt11, _) = testInvoice()
         stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
-        whenever { lightningRepo.listPaymentsOrNull() }.thenAnswer { error("uniffi") }
+        val sut = repo(paymentLookup = { error("uniffi") })
         val session = QuickPaySession()
         sut.attach(session).test {
             sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
@@ -839,7 +838,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         dispatched.await()
         clock.instant = Instant.parse("2026-08-16T12:00:00Z")
         paymentRows = listOf(succeededRow(hash))
-        sut.reconcileAgainstLdk()
+        sut.reconcile()
         assertNotNull(sut.reserveBound("other", 200u).getOrThrow())
         val hashes = cacheStore.data.first().quickPayLedger!!.records.map { it.invoicePaymentHash }
         assertTrue(hash in hashes)
@@ -1494,7 +1493,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         // the open record is what routes a disabled QuickPay to the observing screen
         assertTrue(reloaded.hasOpen(hash))
         paymentRows = listOf(failedRow(hash))
-        reloaded.reconcileAgainstLdk()
+        reloaded.reconcile()
         assertFalse(reloaded.hasOpen(hash))
         stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
         val session = QuickPaySession()
@@ -1556,7 +1555,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         settingsData.value = settingsData.value.copy(isQuickPayEnabled = false)
         assertTrue(reloaded.hasOpen(hash))
         paymentRows = listOf(succeededRow(hash))
-        reloaded.reconcileAgainstLdk()
+        reloaded.reconcile()
         assertFalse(reloaded.hasOpen(hash))
         stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
         val session = QuickPaySession()
@@ -2076,7 +2075,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(0, dataStore.refundFailuresRemaining)
         val refused = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
         paymentRows = listOf(succeededRow(hash))
-        sut.reconcileAgainstLdk()
+        sut.reconcile()
         assertFalse(sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
         assertEquals(listOf(refused), requireNotNull(cacheStore.data.first().quickPayLedger).records)
         paymentRows = null
@@ -2213,7 +2212,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             }
             dispatched.await()
             paymentRows = listOf(succeededRow(hash))
-            sut.reconcileAgainstLdk()
+            sut.reconcile()
             assertEquals(250L, spentCents())
             assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
             hold.complete(Result.success("pid"))
@@ -2334,9 +2333,7 @@ class QuickPayRepoTest : BaseUnitTest() {
 
     private fun repo(
         pendingPaymentRepo: PendingPaymentRepo = this.pendingPaymentRepo,
-        paymentLookup: QuickPayPaymentLookup = QuickPayPaymentLookup {
-            paymentRows ?: lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) }
-        },
+        paymentLookup: QuickPayPaymentLookup = QuickPayPaymentLookup { paymentRows },
     ): QuickPayRepo {
         return QuickPayRepo(
             cacheStore = cacheStore,

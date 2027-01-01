@@ -46,10 +46,8 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.widget.CalculatorValues
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.repositories.CurrencyRepo
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.QuickPayInvoiceParser
 import to.bitkit.repositories.QuickPayPaymentLookup
-import to.bitkit.repositories.QuickPayReconcileRow
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.annotations.CalculatorWidget
 import to.bitkit.test.annotations.DeviceIntegration
@@ -321,7 +319,6 @@ class CalculatorWidgetInputTest {
         }
 
         @Provides
-        fun provideQuickPayPaymentLookup(lightningRepo: LightningRepo): QuickPayPaymentLookup =
-            QuickPayPaymentLookup { lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) } }
+        fun provideQuickPayPaymentLookup(): QuickPayPaymentLookup = QuickPayPaymentLookup { null }
     }
 }

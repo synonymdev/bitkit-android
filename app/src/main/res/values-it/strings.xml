@@ -776,7 +776,6 @@
     <string name="settings__status__internet__title">Internet</string>
     <string name="settings__status__lightning_connection__error">Nessuna connessione aperta</string>
     <string name="settings__status__lightning_connection__pending">In apertura...</string>
-    <string name="settings__status__lightning_connection__ready">Aperta</string>
     <string name="settings__status__lightning_connection__title">Connessione Lightning</string>
     <string name="settings__status__spark__exit">Trasferimento forzato ai risparmi in corso...</string>
     <string name="settings__status__title">Stato dell\'app</string>

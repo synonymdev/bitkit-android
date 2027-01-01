@@ -27,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.PaymentDetails
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
@@ -68,14 +67,13 @@ class ActivityRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val coreService: CoreService,
-    private val lightningRepo: LightningRepo,
     private val cacheStore: CacheStore,
     private val transferRepo: TransferRepo,
     private val clock: Clock,
     private val onchainEventPump: Provider<OnchainEventPump>,
     private val onchainStarter: Provider<OnchainWalletStarter>,
 ) {
-    val isSyncingLdkNodePayments = MutableStateFlow(false)
+    val isSyncing = MutableStateFlow(false)
     private val syncMutex = Mutex()
     private var activeSync: CompletableDeferred<Result<Unit>>? = null
 
@@ -134,7 +132,7 @@ class ActivityRepo @Inject constructor(
             activeSync ?: CompletableDeferred<Result<Unit>>().also {
                 activeSync = it
                 ownsSync = true
-                isSyncingLdkNodePayments.update { true }
+                isSyncing.update { true }
             }
         }
         if (!ownsSync) {
@@ -145,16 +143,9 @@ class ActivityRepo @Inject constructor(
         var cancellation: CancellationException? = null
         val result = try {
             runSuspendCatching {
-                val lightning = syncLdkNodePayments()
-                // Without the node its payments are missing, and the on-chain ones still get what is owed to them
-                val rest = runSuspendCatching {
-                    boostPendingActivities(canSyncAgain = lightning.isSuccess)
-                    transferRepo.syncTransferStates().getOrThrow()
-                    getAllAvailableTags().getOrNull()
-                }
-                // The node's failure is the one to tell: what else fails then can follow from it
-                lightning.getOrThrow()
-                rest.getOrThrow()
+                boostPendingActivities()
+                transferRepo.syncTransferStates().getOrThrow()
+                getAllAvailableTags().getOrNull()
                 Unit
             }.onFailure { Logger.error("Failed to sync activities", it, context = TAG) }
         } catch (e: CancellationException) {
@@ -164,7 +155,7 @@ class ActivityRepo @Inject constructor(
             withContext(NonCancellable) {
                 syncMutex.withLock {
                     activeSync = null
-                    isSyncingLdkNodePayments.update { false }
+                    isSyncing.update { false }
                 }
                 notifyActivitiesChanged()
             }
@@ -172,20 +163,6 @@ class ActivityRepo @Inject constructor(
         sync.complete(result)
         cancellation?.let { throw it }
         result
-    }
-
-    /**
-     * Syncs `ldk-node` [PaymentDetails] list to `bitkit-core` [Activity] items.
-     */
-    suspend fun syncLdkNodePayments(): Result<Unit> = withContext(bgDispatcher) {
-        runSuspendCatching {
-            coreService.activity.syncLdkNodePaymentsToActivities(
-                payments = { lightningRepo.getPayments().getOrThrow() },
-            )
-            notifyActivitiesChanged()
-        }.onFailure {
-            Logger.error("Error syncing LDK payments:", it, context = TAG)
-        }
     }
 
     suspend fun getOnchainActivityByTxId(
@@ -286,11 +263,6 @@ class ActivityRepo @Inject constructor(
             current = replacements[key] ?: return current
         }
         return current
-    }
-
-    suspend fun handlePaymentEvent(paymentHash: String) {
-        coreService.activity.handlePaymentEvent(paymentHash)
-        notifyActivitiesChanged()
     }
 
     suspend fun notifyPaymentActivityChanged() = notifyActivitiesChanged()
@@ -472,15 +444,11 @@ class ActivityRepo @Inject constructor(
     suspend fun setContact(
         contactPublicKey: String,
         forPaymentId: String,
-        syncLdkPayments: Boolean = true,
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            // Without the node the activities that are stored already get their contact all the same
-            if (syncLdkPayments) syncLdkNodePayments()
-
             val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
-            val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
+            val activity = getActivityByPaymentId(forPaymentId, walletId)
             if (activity == null) {
                 Logger.warn(
                     "Skipped setting contact for payment because activity was not found",
@@ -505,14 +473,10 @@ class ActivityRepo @Inject constructor(
 
     suspend fun clearContact(
         forPaymentId: String,
-        syncLdkPayments: Boolean = true,
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            // Without the node the activities that are stored already get their contact all the same
-            if (syncLdkPayments) syncLdkNodePayments()
-
-            val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
+            val activity = getActivityByPaymentId(forPaymentId, walletId)
             if (activity == null) {
                 Logger.warn(
                     "Skipped clearing contact for payment because activity was not found",
@@ -548,19 +512,6 @@ class ActivityRepo @Inject constructor(
                 val updatedReplacement = Activity.Onchain(it.v1.copy(contact = normalizedKey, updatedAt = updatedAt))
                 updateActivity(updatedReplacement.rawId(), updatedReplacement).getOrThrow()
             }
-    }
-
-    private suspend fun findActivityForPaymentId(
-        forPaymentId: String,
-        syncLdkPayments: Boolean,
-        walletId: String = WalletScope.default,
-    ): Activity? {
-        val activity = getActivityByPaymentId(forPaymentId, walletId)
-        if (activity != null) return activity
-        if (!syncLdkPayments) return null
-
-        syncActivities(requireFresh = true).getOrThrow()
-        return getActivityByPaymentId(forPaymentId, walletId)
     }
 
     private suspend fun getActivityByPaymentId(
@@ -671,14 +622,15 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    private suspend fun boostPendingActivities(canSyncAgain: Boolean) = withContext(bgDispatcher) {
+    private suspend fun boostPendingActivities() = withContext(bgDispatcher) {
         cacheStore.data.first().pendingBoostActivities.map { pendingBoostActivity ->
             async {
                 findActivityByPaymentId(
                     paymentHashOrTxId = pendingBoostActivity.txId,
                     type = ActivityFilter.ONCHAIN,
                     txType = PaymentType.SENT,
-                    retry = canSyncAgain,
+                    // It would wait for the sync this is part of
+                    retry = false,
                 ).onSuccess { activityToUpdate ->
                     Logger.debug("boostPendingActivities = Activity found: ${activityToUpdate.rawId()}", context = TAG)
 

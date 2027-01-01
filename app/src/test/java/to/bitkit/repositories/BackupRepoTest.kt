@@ -27,7 +27,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -140,7 +139,6 @@ import to.bitkit.onchain.OnchainRevealFloorData
 import to.bitkit.onchain.OnchainRevealFloorStore
 import to.bitkit.onchain.OnchainWalletFloors
 import to.bitkit.services.ActivityBackupSnapshot
-import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PreActivityMetadataMerge
@@ -239,7 +237,6 @@ class BackupRepoTest : BaseUnitTest() {
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
-    private val lightningService = mock<LightningService>()
     private val clock = mock<Clock>()
     private val db = mock<AppDb>()
     private val transferDao = mock<TransferDao>()
@@ -8327,7 +8324,6 @@ class BackupRepoTest : BaseUnitTest() {
         whenever(paykitAllowanceStore.backupStateVersion).thenReturn(MutableStateFlow(0L))
         whenever(paykitOutboundDeliveryStore.backupStateVersion).thenReturn(MutableStateFlow(0L))
         whenever(preActivityMetadataRepo.preActivityMetadataChanged).thenReturn(MutableStateFlow(0L))
-        whenever(lightningService.syncStatusChanged).thenReturn(MutableSharedFlow())
     }
 
     @Test
@@ -8746,7 +8742,6 @@ class BackupRepoTest : BaseUnitTest() {
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
         preActivityMetadataRepo = preActivityMetadataRepo,
-        lightningService = lightningService,
         clock = clock,
         db = db,
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),

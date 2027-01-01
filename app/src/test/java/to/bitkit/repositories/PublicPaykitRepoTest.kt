@@ -858,22 +858,22 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `syncPublishedEndpoints publishes a spark invoice without waiting for the node`() = test {
+    fun `syncPublishedEndpoints publishes a spark invoice once spark is ready`() = test {
         settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
 
         val result = sut.syncPublishedEndpoints(publish = true)
 
         assertTrue(result.isSuccess)
-        verifyBlocking(lightningRepo, never()) { executeWhenNodeRunning<Unit>(any(), any(), any()) }
+        verifyBlocking(lightningRepo) { awaitSparkReady() }
         val captor = argumentCaptor<List<Endpoint>>()
         verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
         assertEquals(PUBLIC_BOLT11, captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
     }
 
     @Test
-    fun `syncPublishedEndpoints replaces a cached node invoice with a spark one while the node is down`() = test {
+    fun `syncPublishedEndpoints replaces a cached node invoice with a spark one`() = test {
         settingsFlow.value = settingsFlow.value.copy(
             publicPaykitOnchainEnabled = false,
             publicPaykitBolt11 = "lnbc1node",
@@ -881,7 +881,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
             publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
         )
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(lightningRepo.needsSparkInvoice("lnbc1node", "010203")).thenReturn(true)
 
         sut.syncPublishedEndpoints(publish = true).getOrThrow()
@@ -908,7 +908,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
                 expirySeconds = PUBLIC_BOLT11_EXPIRY_SECONDS,
             )
         ).thenReturn(Result.failure(AppError("spark unavailable")))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(lightningRepo.needsSparkInvoice("lnbc1node", "010203")).thenReturn(true)
 
         sut.syncPublishedEndpoints(publish = true).getOrThrow()
@@ -927,10 +927,8 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `syncPublishedEndpoints publishes the savings address alone while the node is down`() = test {
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(false)
-        val nodeError = AppError("node not running")
-        whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
+    fun `syncPublishedEndpoints publishes the savings address alone while spark cannot receive`() = test {
+        whenever(lightningRepo.canReceive()).thenReturn(false)
 
         sut.syncPublishedEndpoints(publish = true).getOrThrow()
 
@@ -943,7 +941,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     @Test
     fun `syncPublishedEndpoints publishes lightning alone while savings give no address`() = test {
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(addressReservationRepo.currentOrRotatedPublicAddress(any()))
             .thenReturn(Result.failure(OnchainWalletNotOpen()))
 
@@ -957,7 +955,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     @Test
     fun `syncPublishedEndpoints fails and publishes nothing when the address fails for another reason`() = test {
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
         val error = AppError("ledger unreadable")
         whenever(addressReservationRepo.currentOrRotatedPublicAddress(any())).thenReturn(Result.failure(error))
 
@@ -966,16 +964,14 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `syncPublishedEndpoints waits for the node when spark cannot receive`() = test {
+    fun `syncPublishedEndpoints fails when only lightning is offered and spark cannot receive`() = test {
         settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(false)
-        val nodeError = AppError("node not running")
-        whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
+        whenever(lightningRepo.canReceive()).thenReturn(false)
 
         val result = sut.syncPublishedEndpoints(publish = true)
 
-        assertEquals(nodeError, result.exceptionOrNull())
+        assertEquals(PublicPaykitError.RouteHintsUnavailable, result.exceptionOrNull())
         verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
     }
 

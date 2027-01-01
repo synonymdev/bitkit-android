@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
@@ -18,7 +19,10 @@ import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
@@ -28,6 +32,7 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val coreService = mock<CoreService> { on { activity } doReturn activityService }
     private val cacheData = MutableStateFlow(AppCacheData())
+    private var rowTime = NOW - 1
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val sut = StoredLightningPayments(
         coreService = coreService,
@@ -137,6 +142,113 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
         assertEquals(StoredLightningPayment.NotKnown, sut.status(HASH))
     }
 
+    @Test
+    fun `a send has the state of what is stored and of spark`() = test {
+        val cases = listOf(
+            // stored row, kept hash, spark, expected
+            Case(null, false, SparkLightningSend.NotFound, null),
+            Case(null, false, SparkLightningSend.Unavailable, PaymentState.PENDING),
+            Case(null, true, SparkLightningSend.NotFound, PaymentState.PENDING),
+            Case(null, false, sparkPaid, PaymentState.SUCCEEDED),
+            Case(null, false, sparkFailed, PaymentState.FAILED),
+            Case(PaymentState.FAILED, false, SparkLightningSend.NotFound, PaymentState.FAILED),
+            Case(PaymentState.FAILED, true, SparkLightningSend.NotFound, PaymentState.PENDING),
+            Case(PaymentState.FAILED, true, sparkFailed, PaymentState.PENDING),
+            Case(PaymentState.FAILED, true, sparkPaid, PaymentState.SUCCEEDED),
+            Case(PaymentState.FAILED, false, sparkPending, PaymentState.PENDING),
+            Case(PaymentState.PENDING, false, sparkFailed, PaymentState.FAILED),
+            Case(PaymentState.PENDING, false, SparkLightningSend.NotFound, PaymentState.PENDING),
+            Case(PaymentState.SUCCEEDED, true, sparkFailed, PaymentState.SUCCEEDED),
+        )
+        for (case in cases) {
+            store(case.row, kept = listOf(HASH).filter { case.isKept })
+
+            assertEquals(case.expected, sut.send(HASH.uppercase(), case.spark).state, "$case")
+        }
+    }
+
+    @Test
+    fun `on a restored wallet a failed row alone does not tell that the payment failed`() = test {
+        store(PaymentState.FAILED, restoredAt = NOW)
+        assertNull(sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(listOf(LightningSend(HASH, state = null)), sut.sends(emptyMap()))
+        assertEquals(PaymentState.FAILED, sut.send(HASH, sparkFailed).state)
+
+        store(PaymentState.FAILED, kept = listOf(HASH), restoredAt = NOW)
+        assertEquals(PaymentState.PENDING, sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(PaymentState.PENDING, sut.sends(emptyMap()).single().state)
+    }
+
+    @Test
+    fun `a failed row older than this version tells nothing where no node sends were kept`() = test {
+        store(PaymentState.FAILED, isSeeded = false)
+        assertNull(sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(listOf(LightningSend(HASH, state = null)), sut.sends(emptyMap()))
+        assertEquals(PaymentState.FAILED, sut.send(HASH, sparkFailed).state)
+
+        rowTime = NOW + 1
+        store(PaymentState.FAILED, isSeeded = false)
+        assertEquals(PaymentState.FAILED, sut.send(HASH, SparkLightningSend.NotFound).state)
+        assertEquals(PaymentState.FAILED, sut.sends(emptyMap()).single().state)
+
+        // On a restored wallet also a new row can hide an earlier send that the backup lacks
+        store(PaymentState.FAILED, restoredAt = NOW)
+        assertNull(sut.send(HASH, SparkLightningSend.NotFound).state)
+    }
+
+    @Test
+    fun `the sends are the stored ones, the kept ones and those of spark, once each`() = test {
+        store(PaymentState.SUCCEEDED, kept = listOf("kept"))
+
+        val spark = mapOf(HASH.uppercase() to SparkPaymentStatus.FAILED, "spark" to SparkPaymentStatus.PENDING)
+        val sends = sut.sends(spark)
+
+        val expected = setOf(
+            LightningSend(HASH, PaymentState.SUCCEEDED, amountSats = 1_000uL),
+            LightningSend("kept", PaymentState.PENDING),
+            LightningSend("spark", PaymentState.PENDING),
+        )
+        assertEquals(expected, sends.toSet())
+        assertEquals(expected.size, sends.size)
+    }
+
+    @Test
+    fun `the amount of a failed row is of an attempt that did not pay`() = test {
+        store(PaymentState.FAILED, kept = listOf(HASH))
+        assertNull(sut.sends(emptyMap()).single().amountSats)
+
+        store(PaymentState.PENDING)
+        assertEquals(1_000uL, sut.sends(emptyMap()).single().amountSats)
+    }
+
+    @Test
+    fun `the list of sends fails when the stored ones cannot be read`() = test {
+        whenever { activityService.get(filter = ActivityFilter.LIGHTNING, txType = PaymentType.SENT) }
+            .thenAnswer { throw IOException("disk") }
+
+        assertFailsWith<IOException> { sut.sends(emptyMap()) }
+    }
+
+    @Test
+    fun `only a paid received row is received`() = test {
+        store(PaymentState.SUCCEEDED, type = PaymentType.RECEIVED)
+        assertTrue(sut.isReceived(HASH.uppercase()))
+
+        store(PaymentState.PENDING, type = PaymentType.RECEIVED)
+        assertFalse(sut.isReceived(HASH))
+        store(PaymentState.SUCCEEDED)
+        assertFalse(sut.isReceived(HASH))
+        whenever { activityService.getActivity(HASH) }.thenAnswer { throw IOException("disk") }
+        assertFalse(sut.isReceived(HASH))
+    }
+
+    private data class Case(
+        val row: PaymentState?,
+        val isKept: Boolean,
+        val spark: SparkLightningSend,
+        val expected: PaymentState?,
+    )
+
     private suspend fun refusal(
         spark: SparkLightningSend = SparkLightningSend.NotFound,
         expiresAt: Long? = NOW + 1,
@@ -146,19 +258,30 @@ class StoredLightningPaymentsTest : BaseUnitTest() {
         row: PaymentState?,
         kept: List<String> = emptyList(),
         type: PaymentType = PaymentType.SENT,
+        restoredAt: Long? = null,
+        isSeeded: Boolean = true,
     ) {
-        cacheData.value = AppCacheData(ldkSendHashes = kept)
+        cacheData.value = AppCacheData(
+            ldkSendHashes = kept,
+            ldkSendHashesSeeded = isSeeded,
+            sparkOnlySince = NOW,
+            sparkRestoredAt = restoredAt,
+        )
         val activity = row?.let { state ->
             val payment = mock<LightningActivity> {
+                on { id } doReturn HASH
                 on { txType } doReturn type
                 on { status } doReturn state
                 on { value } doReturn 1_000uL
+                on { timestamp } doReturn rowTime.toULong()
                 on { fee } doReturn 2uL
                 on { preimage } doReturn null
             }
             Activity.Lightning(payment)
         }
         whenever { activityService.getActivity(HASH) }.thenReturn(activity)
+        whenever { activityService.get(filter = ActivityFilter.LIGHTNING, txType = PaymentType.SENT) }
+            .thenReturn(listOfNotNull(activity).filter { type == PaymentType.SENT })
     }
 
     private companion object {

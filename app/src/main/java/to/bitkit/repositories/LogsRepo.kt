@@ -23,9 +23,9 @@ import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
 import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.NodeChannels
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.NodeRecord
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.utils.BatterySettingsSnapshot
 import to.bitkit.utils.LogSource
 import to.bitkit.utils.Logger
@@ -49,6 +49,7 @@ class LogsRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val chatwootHttpClient: ChatwootHttpClient,
     private val lightningRepo: LightningRepo,
+    private val onchainReadiness: OnchainReadiness,
     private val cacheStore: CacheStore,
 ) {
     suspend fun postQuestion(email: String, message: String): Result<Unit> = withContext(bgDispatcher) {
@@ -152,7 +153,7 @@ class LogsRepo @Inject constructor(
                 allLogs.take(limit)
             }
 
-            // A node that stops meanwhile cannot say them, and the logs are wanted all the more then
+            // The logs are wanted all the more when the balance cannot be read
             val balance = runSuspendCatching { lightningRepo.getSupportBalance() }
                 .onFailure { Logger.warn("Could not read the balance for the support log", it, context = TAG) }
                 .getOrNull()
@@ -168,41 +169,15 @@ class LogsRepo @Inject constructor(
     }
 
     private fun createSupportSnapshot(balance: OnchainBalance?, nodeRecord: NodeRecord?): String {
-        val state = lightningRepo.lightningState.value
+        val savings = onchainReadiness.state.value
         val snapshot = SupportSnapshot(
             generatedAt = currentLogTimestamp(),
             platform = Env.platform,
             version = Env.version,
             network = Env.network.name,
-            nodeId = state.nodeId,
-            lifecycle = state.nodeLifecycleState.supportName(),
-            isSyncingWallet = state.isSyncingWallet,
             batterySettings = context.batterySettingsSnapshot(),
-            lastSuccessfulSyncAt = state.lastSuccessfulSyncAt?.toString(),
-            lastSyncError = state.lastSyncError?.javaClass?.simpleName,
-            blockHeight = state.nodeStatus?.currentBestBlock?.height?.toString(),
-            blockHash = state.nodeStatus?.currentBestBlock?.blockHash,
-            latestRgsSnapshotTimestamp = state.nodeStatus?.latestRgsSnapshotTimestamp?.toString(),
-            peers = state.peers.map {
-                SupportPeerSnapshot(
-                    nodeId = it.nodeId,
-                    address = it.address,
-                    isConnected = it.isConnected,
-                    isPersisted = it.isPersisted,
-                )
-            },
-            channels = state.channels.map {
-                SupportChannelSnapshot(
-                    channelId = it.channelId,
-                    counterpartyNodeId = it.counterpartyNodeId,
-                    isChannelReady = it.isChannelReady,
-                    isUsable = it.isUsable,
-                    isAnnounced = it.isAnnounced,
-                    channelValueSats = it.channelValueSats.toString(),
-                    outboundCapacityMsat = it.outboundCapacityMsat.toString(),
-                    inboundCapacityMsat = it.inboundCapacityMsat.toString(),
-                )
-            },
+            lastSavingsSyncAt = savings.lastSyncAt?.toString(),
+            isLastSavingsSyncFailed = savings.isLastSyncFailed,
             balances = balance?.let {
                 SupportBalanceSnapshot(
                     totalOnchainBalanceSats = it.totalSats.toString(),
@@ -320,54 +295,17 @@ internal fun String.withoutZipExtension(): String {
     return name
 }
 
-private fun NodeLifecycleState.supportName(): String = when (this) {
-    is NodeLifecycleState.Stopped -> "Stopped"
-    is NodeLifecycleState.Starting -> "Starting"
-    is NodeLifecycleState.Running -> "Running"
-    is NodeLifecycleState.Stopping -> "Stopping"
-    is NodeLifecycleState.Initializing -> "Initializing"
-    is NodeLifecycleState.ErrorStarting -> "ErrorStarting"
-}
-
 @Serializable
 private data class SupportSnapshot(
     val generatedAt: String,
     val platform: String,
     val version: String,
     val network: String,
-    val nodeId: String,
-    val lifecycle: String,
-    val isSyncingWallet: Boolean,
     val batterySettings: BatterySettingsSnapshot,
-    val lastSuccessfulSyncAt: String?,
-    val lastSyncError: String?,
-    val blockHeight: String?,
-    val blockHash: String?,
-    val latestRgsSnapshotTimestamp: String?,
-    val peers: List<SupportPeerSnapshot>,
-    val channels: List<SupportChannelSnapshot>,
+    val lastSavingsSyncAt: String?,
+    val isLastSavingsSyncFailed: Boolean,
     val balances: SupportBalanceSnapshot?,
     val earlierNode: SupportNodeSnapshot?,
-)
-
-@Serializable
-private data class SupportPeerSnapshot(
-    val nodeId: String,
-    val address: String,
-    val isConnected: Boolean,
-    val isPersisted: Boolean,
-)
-
-@Serializable
-private data class SupportChannelSnapshot(
-    val channelId: String,
-    val counterpartyNodeId: String,
-    val isChannelReady: Boolean,
-    val isUsable: Boolean,
-    val isAnnounced: Boolean,
-    val channelValueSats: String,
-    val outboundCapacityMsat: String,
-    val inboundCapacityMsat: String,
 )
 
 @Serializable

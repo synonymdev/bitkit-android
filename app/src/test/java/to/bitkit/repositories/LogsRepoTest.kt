@@ -26,6 +26,8 @@ import to.bitkit.models.FirstSparkReading
 import to.bitkit.models.NodeChannels
 import to.bitkit.models.NodeRecord
 import to.bitkit.models.SavedSpending
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainReadinessState
 import to.bitkit.utils.LogSource
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -33,10 +35,17 @@ import java.util.zip.ZipInputStream
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class LogsRepoTest {
     private companion object {
         const val SUPPORT_SNAPSHOT = """{"generatedAt":"test"}"""
+    }
+
+    private val onchainReadiness = mock<OnchainReadiness> {
+        on { state } doReturn MutableStateFlow(OnchainReadinessState(lastSyncAt = Instant.fromEpochSeconds(1)))
     }
 
     @get:Rule
@@ -128,7 +137,7 @@ class LogsRepoTest {
 
     @Test
     fun `the logs are zipped when the balance and the record cannot be read`() = runTest {
-        val lightningRepo = newLightningRepo()
+        val lightningRepo = mock<LightningRepo>()
         whenever { lightningRepo.getSupportBalance() }.doSuspendableAnswer { error("released") }
         val cacheStore = mock<CacheStore> { on { data } doReturn flow { error("store busy") } }
         val sut = newRepo(testScheduler, lightningRepo, cacheStore)
@@ -140,7 +149,7 @@ class LogsRepoTest {
 
     @Test
     fun `the snapshot has what an earlier version's node may have left, as an estimate`() = runTest {
-        val lightningRepo = newLightningRepo()
+        val lightningRepo = mock<LightningRepo>()
         val record = NodeRecord(
             spending = SavedSpending(9_000uL, foundAt = 100L, 2_000uL, 200L, FirstSparkReading.BALANCE),
             channels = NodeChannels(entries = 3, open = 2, notBlocktank = 1, unknownOrigin = 0),
@@ -150,6 +159,8 @@ class LogsRepoTest {
 
         val snapshot = newRepo(testScheduler, lightningRepo, cacheStore).zipLogs().getOrThrow().zipEntry()
 
+        assertFalse("nodeId" in snapshot)
+        assertTrue("\"lastSavingsSyncAt\"" in snapshot)
         val node = Json.parseToJsonElement(snapshot).jsonObject.getValue("earlierNode").jsonObject
         assertEquals("9000", node.getValue("savedSpendingSats").jsonPrimitive.content)
         assertEquals("100", node.getValue("savedSpendingFoundAt").jsonPrimitive.content)
@@ -163,16 +174,12 @@ class LogsRepoTest {
         assertEquals(listOf("order"), orders.map { it.jsonPrimitive.content })
     }
 
-    private fun newLightningRepo() = mock<LightningRepo> {
-        on { lightningState } doReturn MutableStateFlow(LightningState())
-    }
-
     private fun newRepo(scheduler: TestCoroutineScheduler, lightningRepo: LightningRepo, cache: CacheStore): LogsRepo {
         Env.initAppStoragePath(tempFolder.root.path)
         val powerManager = mock<PowerManager>()
         val context = mock<Context> { on { getSystemService(Context.POWER_SERVICE) } doReturn powerManager }
         val dispatcher = StandardTestDispatcher(scheduler)
-        return LogsRepo(context, dispatcher, dispatcher, mock(), lightningRepo, cache)
+        return LogsRepo(context, dispatcher, dispatcher, mock(), lightningRepo, onchainReadiness, cache)
     }
 
     /** The text of the first entry. */

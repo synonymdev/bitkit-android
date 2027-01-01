@@ -759,7 +759,6 @@
     <string name="settings__status__internet__title">الإنترنت</string>
     <string name="settings__status__lightning_connection__error">لا توجد اتصالات مفتوحة</string>
     <string name="settings__status__lightning_connection__pending">جارٍ الفتح...</string>
-    <string name="settings__status__lightning_connection__ready">مفتوح</string>
     <string name="settings__status__lightning_connection__title">اتصال Lightning</string>
     <string name="settings__status__spark__exit">جارٍ التحويل القسري إلى المدخرات...</string>
     <string name="settings__status__title">حالة التطبيق</string>

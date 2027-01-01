@@ -73,7 +73,6 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.UsdtPreference
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitUsdt
@@ -118,7 +117,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         private const val PRIVATE_BOLT11_EXPIRY_SECONDS = 86_400u
         private const val NOW_SECONDS = 1_700_000_000L
         private val PAYEE_NODE_ID = ByteArray(33) { 2 }
-        private val PAYEE_NODE_ID_HEX = "02".repeat(33)
     }
 
     private val paykitSdkService = mock<PaykitSdkService>()
@@ -141,9 +139,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private val cacheData = MutableStateFlow(PrivatePaykitCacheData())
     private val settingsData = MutableStateFlow(SettingsData(publicPaykitUsdtEnabled = false))
     private val onchainReadiness = readyOnchainReadiness()
-    private val lightningState = MutableStateFlow(
-        LightningState(nodeLifecycleState = NodeLifecycleState.Running),
-    )
 
     private lateinit var sut: PrivatePaykitRepo
 
@@ -166,7 +161,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
         }
-        whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(clock.now()).thenReturn(Instant.fromEpochSeconds(NOW_SECONDS))
         whenever(pubkyService.currentPublicKey()).thenReturn(OWN_KEY)
         whenever(paykitSdkService.hasPrivatePaymentAccess()).thenReturn(true)
@@ -220,9 +214,9 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { paymentRequestRepo.refreshEligibleTarget(any()) }
             .thenReturn(Result.success(PaykitPaymentRequestTargetCheck(null, isComplete = true)))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
         whenever { sparkRepo.receivedLightningPaymentHashes() }.thenReturn(emptySet())
-        whenever { sparkRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever { lightningRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever { lightningRepo.isLightningPaymentReceived(any()) }.thenReturn(false)
         whenever(coreService.getAddressUsage(any())).doSuspendableAnswer {
             it.getArgument<Collection<String>>(0).associateWith { address ->
                 Result.success(coreService.isAddressUsed(address))
@@ -604,14 +598,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
             }
             whenever(walletRepo.walletExists()).thenReturn(unavailable != "wallet")
-            lightningState.value = LightningState(
-                nodeLifecycleState = if (unavailable == "receive") {
-                    NodeLifecycleState.Stopped
-                } else {
-                    NodeLifecycleState.Running
-                },
-            )
-            // Neither the node nor savings: one of them is enough to go on
+            // Neither Spark nor savings: one of them is enough to go on
             onchainReadiness.update { it.copy(scanOwed = unavailable == "receive") }
 
             sut.handleOnchainActivity().getOrThrow()
@@ -2577,8 +2564,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             cacheData.value = PrivatePaykitCacheData(cleanupPending = caller == "cleanup retry")
             whenever(addressReservationRepo.currentOrRotatedPublicAddress(OWN_KEY))
                 .thenReturn(Result.success(PRIVATE_ADDRESS))
-            whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any()))
-                .thenReturn(Result.success(Unit))
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             val sdk = mock<PaykitSdk>()
@@ -3749,6 +3734,29 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(coreService.decode(refreshedInvoice))
             .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
         whenever(sparkRepo.receivedLightningPaymentHashes()).thenReturn(setOf("090909"))
+        clearInvocations(paykitSdkService)
+
+        sut.reconcileReceivedPayments().getOrThrow()
+        runCurrent()
+
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        assertEquals(
+            PublicPaykitRepo.serializePayload(refreshedInvoice),
+            publication.firstValue.single().reservations.single().payload,
+        )
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `received payment reconciliation rotates a private invoice paid over the node of an earlier version`() = test {
+        preparePrivateLightningContact()
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        whenever(lightningRepo.isLightningPaymentReceived("090909")).thenReturn(true)
         clearInvocations(paykitSdkService)
 
         sut.reconcileReceivedPayments().getOrThrow()
@@ -5212,7 +5220,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `bound request opens an invoice without route hints when the payee has public channels`() = test {
+    fun `bound request opens an invoice without route hints`() = test {
         PublicPaykitRepo.lightningRouteHintsValidator = { false }
         whenever {
             paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
@@ -5220,7 +5228,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
             Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
         )
-        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(true)
 
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
@@ -5242,7 +5249,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `bound request opens a routable invoice without route hints whatever its amount`() = test {
+    fun `bound request opens an invoice without route hints whatever its amount`() = test {
         PublicPaykitRepo.lightningRouteHintsValidator = { false }
         whenever {
             paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
@@ -5250,7 +5257,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val invoice = lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)
         whenever(coreService.decode(PRIVATE_BOLT11))
             .thenReturn(Scanner.Lightning(invoice.copy(amountSatoshis = 50_000uL)))
-        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(true)
 
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
@@ -5259,25 +5265,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `bound request ignores an invoice without route hints when the payee has no public channels`() = test {
-        PublicPaykitRepo.lightningRouteHintsValidator = { false }
-        whenever {
-            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
-        }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
-        whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
-            Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
-        )
-        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(false)
-
-        val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
-
-        assertEquals(PublicPaykitPaymentResult.NotOpened, result)
-        verifyBlocking(lightningRepo) { canRouteWithoutHints(PAYEE_NODE_ID_HEX) }
-        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
-    }
-
-    @Test
-    fun `bound request opens an invoice with route hints without a network graph lookup`() = test {
+    fun `bound request opens an invoice with route hints`() = test {
         whenever {
             paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
         }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
@@ -5288,7 +5276,6 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
         assertEquals(PRIVATE_BOLT11, assertIs<PublicPaykitPaymentResult.Opened>(result).paymentRequest)
-        verifyBlocking(lightningRepo, never()) { canRouteWithoutHints(any()) }
     }
 
     @Test
