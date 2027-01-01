@@ -2852,7 +2852,7 @@ class PaykitWalletService @Inject constructor(
             },
             load = loadInstalled,
             mayRead = { isCurrent() && allowed() },
-        )?.takeIf { allowed() && isCurrent() }
+        )?.takeIf { allowed() && isCurrent() }?.copy(isEarly = true)
     }
 
     /**

@@ -47,7 +47,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * What a push wake found: the [requests], the keys of all that are [listed], also of those left out of them, as of a
  * blocked contact, and the [offers], null while they can't be read. With [hasAll] no key is missing. Unless it
- * [isSure], a request may be left to an Allowance only because it can't be told whether one pays it.
+ * [isSure], a request may be left to an Allowance only because it can't be told whether one pays it. One that
+ * [isEarly] was read right after the app closed the wallet, which is only for an unlocked phone without a PIN.
  */
 data class PaykitWakeRead(
     val requests: List<PaykitIncomingRequest>,
@@ -55,6 +56,7 @@ data class PaykitWakeRead(
     val hasAll: Boolean = false,
     val offers: PaykitWakeOffers? = null,
     val isSure: Boolean = true,
+    val isEarly: Boolean = false,
 ) {
     companion object {
         /** How long a wallet may take to read the message a wake is for and list the requests. */
@@ -185,6 +187,8 @@ class PaykitRequestCheck @Inject constructor(
             if (requests.isWalletPaused) return
             // Wiped, signed out or switched meanwhile: these are not the user's any more.
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
+            // Locked since the early read: the next check tells it, as if there had been no early one.
+            check(!read.isEarly || !isLocked()) { "The phone was locked during an early check" }
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
             // Without what was reviewed before none is new for sure.
@@ -224,10 +228,12 @@ class PaykitRequestCheck @Inject constructor(
             backup.presentedAllowances(key).map { PaykitOffer.key(PaykitOffer.Kind.ALLOWANCE, it) }
     }.onFailure { Logger.warn("Failed to read the shown proposals", it, context = TAG) }.getOrNull()
 
+    private suspend fun isLocked(): Boolean = settingsStore.data.first().isPinEnabled || context.isScreenLocked
+
     private suspend fun canReadAfterShutdown(identity: String, session: Int, started: Int): Boolean {
         val settings = settingsStore.data.first()
-        return settings.notificationsGranted && !settings.isPinEnabled && context.areNotificationsEnabled() &&
-            walletService.canOpen() && !context.isScreenLocked && !isOnScreen && !requests.isWalletPaused &&
+        return settings.notificationsGranted && context.areNotificationsEnabled() && !isLocked() &&
+            walletService.canOpen() && !isOnScreen && !requests.isWalletPaused &&
             notifications.generation == session && pubkyRepo.publicKey.value == identity &&
             notifyMutex.withLock { generation == started }
     }

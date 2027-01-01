@@ -740,6 +740,34 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a phone locked after an early read is told once by the next check`() = test {
+        openWallet = mock()
+        val offer = subscription("c")
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            settings.value = settings.value.copy(isPinEnabled = true)
+            found().copy(isEarly = true)
+        }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            openWallet = null
+            listed = emptyList()
+            offers = listOf(offer)
+            throw WalletException.Closed()
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(notifiedRequests.load(ALICE).isEmpty())
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        verify(walletService).openForWake()
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+        assertEquals(setOf(offer.key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
     fun `a wake caught by shutdown recovers from closed error, changed wallet, and locked close`() = test {
         val offer = subscription("b")
         whenever(walletService.currentSignIn).thenReturn(7L)

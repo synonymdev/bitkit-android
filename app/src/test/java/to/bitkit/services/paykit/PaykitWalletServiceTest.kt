@@ -16597,7 +16597,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val result = read.await()
         assertEquals(1, loads)
-        assertNotNull(result)
+        assertTrue(assertNotNull(result).isEarly)
         verifyBlocking(wake) { shutdown() }
         verifyBlocking(wake, never()) { resumePayments() }
 
