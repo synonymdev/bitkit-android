@@ -344,6 +344,19 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a later choice keeps the record while a restore is owed`() = test {
+        sut.withOperation(sut.captureOwner()) { it.save(electrum = "ssl://chosen.example:50002") }
+
+        pending = true
+        sut.withOperation(sut.captureRuntimeOwner()) { it.forget() }
+        assertNotNull(record)
+
+        whenever(keychain.exists(any())).thenAnswer { throw AppError("keychain unavailable") }
+        assertFailsWith<AppError> { sut.withOperation(sut.captureRuntimeOwner()) { it.forget() } }
+        assertNotNull(record)
+    }
+
+    @Test
     fun `settings failure retains durable choice for restart replay`() = test {
         val unavailable = mock<SettingsStore>()
         whenever(unavailable.update(any())).thenAnswer { throw AppError("settings unavailable") }
