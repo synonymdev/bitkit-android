@@ -226,6 +226,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `receive/queued-lightning-receipts.xml` | Android only so far. Whether iOS keeps the first Received sheet open when a second Lightning payment settles is unverified. |
 | `security/pin-lock-on-resume.xml` | not ported yet — iOS already clears the PIN verification on entering the background, so the journey applies; it lands with the iOS side of synonymdev/bitkit-android#1298 |
 | `security/pin-result-long-label.xml` | not ported — the toggle exists on the iOS security success screen, but the overlap check is a follow-up |
+| `subscriptions/offer-during-shutdown.xml` | Android only. iOS has no WorkManager check racing the background wallet shutdown. |
 | `tags/activity-tag-length-cap.xml` | not ported — iOS has no 20-character cap on tag input |
 | `transfer/transfer-to-savings-returns-home.xml` | not ported — iOS already resets navigation to home on the same OK, so the journey has no iOS counterpart yet |
 | `lnurl/lnurl-pay-comment-note.xml` | not ported — bitkit-ios has not been checked for keeping the LNURL-pay comment on the activity |

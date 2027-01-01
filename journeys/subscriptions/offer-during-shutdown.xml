@@ -1,0 +1,17 @@
+<journey name="subscription offer during wallet shutdown">
+  <description>
+    Use two disposable contacts on regtest with staging notifications enabled, no PIN and the
+    Android screen unlocked. Neither contact needs funds. Use a controlled test fixture to deliver
+    a single subscription proposal as the receiver's foreground wallet shuts down. Record only
+    elapsed times and counts for wake, close, check completion and notification. If no open read
+    overlaps shutdown, report the missing race coverage. Never accept or pay the proposal.
+  </description>
+  <actions>
+    <action>Open the receiving wallet and send the Android app to the background</action>
+    <action>Deliver one proposal while the receiver's wallet is closing</action>
+    <action>Verify that the interrupted read completes with a fresh check in the same worker when shutdown finishes promptly</action>
+    <action>Verify exactly one notification appears for the proposal and record the time from wake to notification</action>
+    <action>Open the notification and verify the matching subscription review opens</action>
+    <action>Close the review without subscribing and verify the same proposal produces no further notification</action>
+  </actions>
+</journey>
