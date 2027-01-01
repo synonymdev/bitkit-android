@@ -366,7 +366,10 @@ class WalletConnectionRecovery @Inject constructor(
             keychain.delete(KEY, owner.walletIndex)
         }
 
-        /** Deletes the record when the user chose a server elsewhere, which it would undo. */
+        /**
+         * Deletes the record when the user chose a server elsewhere, which it would undo. On purpose it does not read
+         * first: a record this version cannot read goes too, as a later version could replay it over that choice.
+         */
         suspend fun forget() = settingsMutex.withLock {
             checkCurrent()
             keychain.delete(KEY, owner.walletIndex)
