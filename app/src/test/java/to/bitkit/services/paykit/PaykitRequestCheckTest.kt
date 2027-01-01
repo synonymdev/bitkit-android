@@ -18,6 +18,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -33,6 +34,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -668,6 +670,123 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertTrue(sut(WAKE).isSuccess)
 
         assertEquals(tried, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a wake caught by background shutdown tells a fresh offer once in the same check`() = test {
+        openWallet = mock()
+        val offer = subscription("a")
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            if (it.getArgument<suspend () -> Boolean>(2)()) found() else null
+        }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            openWallet = null
+            listed = emptyList()
+            offers = listOf(offer)
+            throw WalletException.Closed()
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        verify(walletService).readAfterShutdown(any(), eq(7L), any())
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+        assertEquals(setOf(offer.key), notifiedRequests.load(ALICE))
+
+        notificationManager.cancelAll()
+        assertTrue(check()(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `a wake caught by sign-out never opens the next wallet even under the same identity`() = test {
+        openWallet = mock()
+        var session = 7L
+        whenever(walletService.currentSignIn).thenAnswer { session }
+        whenever(requests.receivedRead(any())).thenAnswer {
+            session++
+            openWallet = null
+            alerts.clear()
+            throw WalletException.Closed()
+        }
+
+        sut(WAKE)
+
+        verify(walletService, never()).readAfterShutdown(any(), any(), any())
+        verify(walletService, never()).openForWake()
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(notifiedRequests.load(ALICE).isEmpty())
+    }
+
+    @Test
+    fun `a wake caught by shutdown leaves a locked app to the scheduler`() = test {
+        openWallet = mock()
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(requests.receivedRead(any())).thenAnswer {
+            settings.value = settings.value.copy(isPinEnabled = true)
+            openWallet = null
+            throw WalletException.Closed()
+        }
+
+        var allowed: Boolean? = null
+        whenever(walletService.readAfterShutdown(any(), eq(7L), any())).doSuspendableAnswer {
+            allowed = it.getArgument<suspend () -> Boolean>(2)()
+            null
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+
+        assertEquals(false, allowed)
+        assertTrue(notifications.allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `a wake caught by shutdown recovers from closed error, changed wallet, and locked close`() = test {
+        val offer = subscription("b")
+        whenever(walletService.currentSignIn).thenReturn(7L)
+        whenever(walletService.readAfterShutdown(anyOrNull(), eq(7L), any())).doSuspendableAnswer {
+            if (it.getArgument<suspend () -> Boolean>(2)()) found() else null
+        }
+
+        var onReceivedRead: () -> PaykitReceivedRead = {
+            openWallet = null
+            listed = emptyList()
+            offers = listOf(offer)
+            throw PaykitWalletClosedError()
+        }
+        whenever(requests.receivedRead(any())).thenAnswer { onReceivedRead() }
+
+        // 1. receivedRead throws PaykitWalletClosedError once shutdown nulls nativeWallet.
+        openWallet = mock()
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+
+        // 2. readOpen finishes after nativeWallet was nulled and throws IllegalStateException.
+        notificationManager.cancelAll()
+        notifiedRequests.save(ALICE, emptySet())
+        openWallet = mock()
+        onReceivedRead = {
+            openWallet = null
+            PaykitReceivedRead(emptyList(), hasAll = true)
+        }
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+
+        // 3. nativeWallet is already null while shutdown still holds mutex, so openForWake returns null.
+        notificationManager.cancelAll()
+        notifiedRequests.save(ALICE, emptySet())
+        openWallet = null
+        whenever(walletService.isClosingForBackground).thenReturn(true)
+        whenever(walletService.openForWake()).thenReturn(null)
+        assertTrue(sut(WAKE).isSuccess)
+        verify(walletService).readAfterShutdown(eq(null), eq(7L), any())
+        assertEquals(offer.key, tapped(notifications.allNotifications.single()))
+
+        // 4. An ordinary openForWake failure without an in-flight shutdown does not retry readAfterShutdown.
+        notificationManager.cancelAll()
+        notifiedRequests.save(ALICE, emptySet())
+        whenever(walletService.isClosingForBackground).thenReturn(false)
+        assertTrue(sut(WAKE).isFailure)
+        verify(walletService, times(1)).readAfterShutdown(eq(null), eq(7L), any())
     }
 
     @Test

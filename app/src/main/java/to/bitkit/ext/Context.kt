@@ -3,6 +3,7 @@ package to.bitkit.ext
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothManager
@@ -27,6 +28,9 @@ import to.bitkit.androidServices.LightningNodeService
 import java.io.InputStream
 
 // System Services
+
+val Context.isScreenLocked: Boolean
+    get() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
 
 val Context.notificationManager: NotificationManager
     get() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager

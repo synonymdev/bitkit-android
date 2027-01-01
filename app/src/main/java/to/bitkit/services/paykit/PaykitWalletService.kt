@@ -42,6 +42,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,8 +112,10 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -563,6 +566,10 @@ class PaykitWalletService @Inject constructor(
     // Moved on by every stop as it begins, so no payment of the wallet it closes goes out after it. Unlike the
     // generation it stays while a reset fails before it closed the wallet, which then goes on paying.
     private val closes = AtomicLong(0L)
+    private val shutdownCount = MutableStateFlow(0L)
+    private val closingForBackground = AtomicInteger(0)
+
+    internal val isClosingForBackground: Boolean get() = closingForBackground.get() > 0
 
     // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
     // profile, the user who turns Paykit off, and another pubky that signed in. A shutdown keeps it.
@@ -1493,6 +1500,11 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal suspend fun openForWake(
         load: suspend (PaykitEnrollmentState) -> NativeWallet,
+    ): PaykitWakeRead? = openForWake(beforeLoad = { true }, load = load)
+
+    private suspend fun openForWake(
+        beforeLoad: suspend () -> Boolean,
+        load: suspend (PaykitEnrollmentState) -> NativeWallet,
     ): PaykitWakeRead? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
@@ -1511,10 +1523,21 @@ class PaykitWalletService @Inject constructor(
             // A start opening the wallet holds the lock: the app has it, so the wake leaves it alone.
             if (!mutex.tryLock()) return@withContext null
             try {
-                if (!isCurrent() || nativeWallet != null) return@withContext null
-                val wallet = runSuspendCatching { load(enrollment) }
-                    .onFailure { Logger.warn("Failed to open Paykit for a wake: '${describe(it)}'", context = TAG) }
+                if (!isCurrent() || nativeWallet != null || !beforeLoad()) return@withContext null
+                lastShutdown = null
+                // Loading only reads the store, so cancellation must not leave a native writer behind.
+                val wallet = withContext(NonCancellable) {
+                    runSuspendCatching { load(enrollment) }
+                }.onFailure { Logger.warn("Failed to open Paykit for a wake: '${describe(it)}'", context = TAG) }
                     .getOrNull() ?: return@withContext null
+                if (!currentCoroutineContext().isActive) {
+                    shutdownWakeWallet(wallet)
+                    currentCoroutineContext().ensureActive()
+                }
+                if (!isCurrent()) {
+                    shutdownWakeWallet(wallet)
+                    return@withContext null
+                }
                 readForWake(wallet).takeIf { isCurrent() }
             } finally {
                 mutex.unlock()
@@ -1541,9 +1564,14 @@ class PaykitWalletService @Inject constructor(
      * can miss the message a push came for.
      */
     suspend fun awaitWakeRead() {
+        val wallet = nativeWallet ?: throw PaykitWalletClosedError()
+        val stopsBefore = shutdownCount.value
         val before = readsBegun.get()
         feedReads.trySend(Unit)
-        completeRead.first { it > before }
+        combine(completeRead, shutdownCount) { read, stops ->
+            read > before || stops != stopsBefore || nativeWallet !== wallet
+        }.first { it }
+        if (nativeWallet !== wallet) throw PaykitWalletClosedError()
     }
 
     // A receive can end on a sender whose record needs refreshing, even with no more pages.
@@ -1603,6 +1631,10 @@ class PaykitWalletService @Inject constructor(
         ).first()
     } finally {
         wakeWallet = null
+        shutdownWakeWallet(wallet)
+    }
+
+    private suspend fun shutdownWakeWallet(wallet: NativeWallet) {
         withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit after a wake: '${describe(it)}'", context = TAG) }
@@ -2142,6 +2174,7 @@ class PaykitWalletService @Inject constructor(
 
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
+        lastShutdown = null
         nativeWallet = wallet
         hasWithdrawnForWipe = false
         _mayOpenLater.update { false }
@@ -2773,7 +2806,43 @@ class PaykitWalletService @Inject constructor(
      * lists and the public endpoints stay up, which can be paid meanwhile.
      */
     suspend fun shutdown() {
-        stop { shutdownLocked(opensAgain = true) }
+        closingForBackground.incrementAndGet()
+        try {
+            stop { shutdownLocked(opensAgain = true, forBackground = true) }
+        } finally {
+            closingForBackground.decrementAndGet()
+        }
+    }
+
+    private var lastShutdown: WeakReference<NativeWallet>? = null
+
+    /** A wake lost its open wallet to an ordinary shutdown. Wait for its writer, never a replacement's. */
+    internal suspend fun readAfterShutdown(
+        closed: NativeWallet?,
+        signIn: Long,
+        allowed: suspend () -> Boolean,
+    ): PaykitWakeRead? {
+        fun isCurrent() = !isInUse && !isTearingDown && !isPaused.value &&
+            currentSignIn == signIn && !pubkyRepo.get().isSigningOut && !isWipeOrRestorePending()
+        // Strongly pin the matched closed wallet across session preparation so GC cannot clear lastShutdown.
+        val target = withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) {
+            if (!isCurrent()) return@withTimeoutOrNull null
+            mutex.withLock {
+                if (!isCurrent() || nativeWallet != null) return@withLock null
+                lastShutdown?.get()?.takeIf { closed == null || it === closed }
+            }
+        } ?: return null
+        if (!isCurrent() || !allowed()) return null
+        return openForWake(
+            beforeLoad = {
+                if (!isCurrent() || nativeWallet != null || lastShutdown?.get() !== target || !allowed()) {
+                    return@openForWake false
+                }
+                lastShutdown = null
+                true
+            },
+            load = loadInstalled,
+        )?.takeIf { allowed() && isCurrent() }
     }
 
     /**
@@ -3274,12 +3343,15 @@ class PaykitWalletService @Inject constructor(
         signingWallet: PaykitSigningWallet? = openSigningWallet,
         leaves: Boolean = false,
         opensAgain: Boolean = false,
+        forBackground: Boolean = false,
     ): Boolean {
+        lastShutdown = null
         val feed = feedJob
         feedJob = null
         feed?.cancel()
         val wallet = nativeWallet
         nativeWallet = null
+        shutdownCount.update { it + 1 }
         uncheckedOpen.update { null }
         openSigningWallet = null
         signingWallet?.close()
@@ -3293,6 +3365,9 @@ class PaykitWalletService @Inject constructor(
         requests.get().onReset()
         allowances.get().reload(keepsEntries = opensAgain)
         val hasLeft = wallet != null && runSuspendCatching { closeWallet(wallet, leaves) }
+            .onSuccess {
+                if (forBackground && !isTearingDown) lastShutdown = WeakReference(wallet)
+            }
             .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
             .getOrDefault(false)
         // An approval that runs still uses the store and the identity's key. One that takes too long loses the store.
@@ -4444,7 +4519,7 @@ class PaykitWalletService @Inject constructor(
             Logger.warn("Closed a Paykit wallet to enroll anew, as its app was removed", context = TAG)
             // Not awaited: the shutdown waits for the feed, which ends with this.
             scope.launch {
-                shutdown()
+                stop { shutdownLocked(opensAgain = true) }
                 // Of an app Ring approved for one made in Bitkit. A restored one's goes as the next open drops it.
                 state.ringSession?.takeUnless { state.isRestoredUnread }?.let { ringSignIn.revoke(it) }
                 startIfInUse()

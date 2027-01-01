@@ -13,6 +13,8 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletException
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -26,6 +28,7 @@ import to.bitkit.App
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.isScreenLocked
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.fcm.wakeForegroundInfo
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -169,7 +172,7 @@ class PaykitRequestCheck @Inject constructor(
         // The reminders go by the subscriptions instead.
         val posted = notifications.posted().filterNot(PaykitIncomingRequest::isPeriod).toSet()
         val postedOffers = notifications.postedOffers()
-        val read = read()
+        val read = read { canReadAfterShutdown(identity, session, started) }
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
         val offers = read.offers
@@ -221,11 +224,42 @@ class PaykitRequestCheck @Inject constructor(
             backup.presentedAllowances(key).map { PaykitOffer.key(PaykitOffer.Kind.ALLOWANCE, it) }
     }.onFailure { Logger.warn("Failed to read the shown proposals", it, context = TAG) }.getOrNull()
 
+    private suspend fun canReadAfterShutdown(identity: String, session: Int, started: Int): Boolean {
+        val settings = settingsStore.data.first()
+        return settings.notificationsGranted && !settings.isPinEnabled && context.areNotificationsEnabled() &&
+            walletService.canOpen() && !context.isScreenLocked && !isOnScreen && !requests.isWalletPaused &&
+            notifications.generation == session && pubkyRepo.publicKey.value == identity &&
+            notifyMutex.withLock { generation == started }
+    }
+
     // An open wallet, as while the node runs in the background, reads its feed again for this. A closed one opens for
     // this alone.
-    private suspend fun read(): PaykitWakeRead {
+    private suspend fun read(allowed: suspend () -> Boolean): PaykitWakeRead {
+        val signIn = walletService.currentSignIn
         val opened = walletService.nativeWallet
-            ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
+        if (opened == null) {
+            val closingForBackground = walletService.isClosingForBackground
+            walletService.openForWake()?.let { return it }
+            if ((closingForBackground || walletService.isClosingForBackground) &&
+                signIn != null && walletService.currentSignIn == signIn
+            ) {
+                walletService.readAfterShutdown(closed = null, signIn = signIn, allowed = allowed)?.let { return it }
+            }
+            error("Paykit couldn't be opened")
+        }
+        return runSuspendCatching { readOpen(opened) }.getOrElse {
+            val wasClosed = it is WalletException.Closed || it is PaykitWalletClosedError ||
+                (it is IllegalStateException && walletService.nativeWallet == null)
+            if (!wasClosed || signIn == null || walletService.currentSignIn != signIn ||
+                walletService.nativeWallet != null
+            ) {
+                throw it
+            }
+            walletService.readAfterShutdown(opened, signIn, allowed) ?: throw it
+        }
+    }
+
+    private suspend fun readOpen(opened: NativeWallet): PaykitWakeRead {
         val read = PaykitWakeRead.inTime(
             requests = {
                 // The store can still list requests that were paid or withdrawn since.

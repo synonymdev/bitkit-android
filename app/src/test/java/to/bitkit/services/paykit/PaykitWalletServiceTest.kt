@@ -16528,6 +16528,249 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake caught by shutdown gives up when the writer stays busy`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = openWallet()
+        val closing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(wallet.shutdown()).doSuspendableAnswer {
+            closing.complete(Unit)
+            release.await()
+        }
+        sut.runIfCurrent(wallet, isCurrent = true)
+        val signIn = assertNotNull(sut.currentSignIn)
+        sut.isInUse = false
+        val shutdown = launch { sut.shutdown() }
+        closing.await()
+
+        val cancelled = async(StandardTestDispatcher(testScheduler)) { sut.readAfterShutdown(wallet, signIn) { true } }
+        runCurrent()
+        cancelled.cancelAndJoin()
+        val started = testScheduler.currentTime
+        val unlock = launch {
+            delay(PaykitWakeRead.REST_TIMEOUT + 1.seconds)
+            release.complete(Unit)
+        }
+        val read = sut.readAfterShutdown(wallet, signIn) { true }
+        val elapsed = (testScheduler.currentTime - started).milliseconds
+        unlock.join()
+        shutdown.join()
+
+        assertTrue(cancelled.isCancelled)
+        assertEquals(PaykitWakeRead.REST_TIMEOUT, elapsed)
+        assertNull(read)
+    }
+
+    @Test
+    fun `a wake caught by shutdown waits for the writer and reads without paying`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        val wallet = openWallet()
+        val closing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(wallet.shutdown()).doSuspendableAnswer {
+            closing.complete(Unit)
+            release.await()
+        }
+        sut.runIfCurrent(wallet, isCurrent = true)
+        val signIn = assertNotNull(sut.currentSignIn)
+        sut.isInUse = false
+        val wake = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever(wake.receive()).thenReturn(report)
+        whenever(wake.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wake.requests()).thenReturn(requestList())
+        var loads = 0
+        sut.loadInstalled = {
+            loads++
+            wake
+        }
+
+        val shutdown = launch { sut.shutdown() }
+        closing.await()
+        val read = async { sut.readAfterShutdown(wallet, signIn) { true } }
+        runCurrent()
+        assertEquals(0, loads)
+        assertFalse(read.isCompleted)
+        release.complete(Unit)
+        shutdown.join()
+
+        val result = read.await()
+        assertEquals(1, loads)
+        assertNotNull(result)
+        verifyBlocking(wake) { shutdown() }
+        verifyBlocking(wake, never()) { resumePayments() }
+
+        val otherSignInWallet = openWallet()
+        sut.runIfCurrent(otherSignInWallet, isCurrent = true)
+        sut.isInUse = false
+        sut.shutdown()
+        assertEquals(signIn, sut.currentSignIn)
+        assertNull(sut.readAfterShutdown(otherSignInWallet, signIn + 1) { true })
+
+        val disallowedWallet = openWallet()
+        sut.runIfCurrent(disallowedWallet, isCurrent = true)
+        sut.isInUse = false
+        sut.shutdown()
+        assertEquals(signIn, sut.currentSignIn)
+        assertNull(sut.readAfterShutdown(disallowedWallet, signIn) { false })
+        assertEquals(1, loads)
+    }
+
+    @Test
+    fun `a wake whose sign-in ends during load closes the wallet without reading the feed`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        val wake = mock<NativeWallet>()
+        val opening = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val read = async {
+            service.openForWake {
+                opening.complete(Unit)
+                release.await()
+                wake
+            }
+        }
+        opening.await()
+
+        val signOut = launch { service.signOut() }
+        runCurrent()
+        release.complete(Unit)
+        val result = read.await()
+        signOut.join()
+
+        assertNull(result)
+        verifyBlocking(wake, never()) { receive() }
+        verifyBlocking(wake, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `a wake caught by shutdown keeps the writer through a slow open and closes it even on cancellation`() = test {
+        stubWakeEnrollment()
+        for (cancel in listOf(false, true)) {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = openWallet()
+            service.runIfCurrent(wallet, isCurrent = true)
+            val signIn = assertNotNull(service.currentSignIn)
+            service.isInUse = false
+            service.shutdown()
+            val wake = mock<NativeWallet>()
+            val wakeReport = report()
+            val wakeRequests = requestList()
+            whenever(wake.receive()).thenReturn(wakeReport)
+            whenever(wake.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wake.requests()).thenReturn(wakeRequests)
+            val opening = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            service.loadInstalled = {
+                opening.complete(Unit)
+                release.await()
+                wake
+            }
+
+            val read = async { service.readAfterShutdown(wallet, signIn) { true } }
+            opening.await()
+            if (cancel) read.cancel()
+            delay(PaykitWakeRead.REST_TIMEOUT + 1.seconds)
+            var secondWriter = false
+            service.openForWake {
+                secondWriter = true
+                wake
+            }
+            release.complete(Unit)
+            read.join()
+
+            assertFalse(secondWriter)
+            if (cancel) {
+                assertTrue(read.isCancelled)
+                verifyBlocking(wake, never()) { receive() }
+            } else {
+                assertNotNull(read.await())
+            }
+            verifyBlocking(wake) { shutdown() }
+            assertNull(service.readAfterShutdown(wallet, signIn) { true })
+        }
+    }
+
+    @Test
+    fun `a wake caught by shutdown cannot reopen a restored app the feed found removed`() = feedTest {
+        stubWakeEnrollment()
+        stubEnrollment(PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null))
+        val (service, wallet) = refusingWallet(removal())
+        val signIn = assertNotNull(service.currentSignIn)
+        runCurrent()
+        verifyBlocking(wallet) { shutdown() }
+        service.isInUse = false
+        var loaded = false
+        service.loadInstalled = {
+            loaded = true
+            mock()
+        }
+
+        assertNull(service.readAfterShutdown(wallet, signIn) { true })
+        assertFalse(loaded)
+    }
+
+    @Test
+    fun `a wake waiting on an open wallet's feed wakes with closed when shutdown closes it`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = openWallet()
+        service.runIfCurrent(wallet, isCurrent = true)
+        val waiting = async { runCatching { service.awaitWakeRead() } }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+
+        service.shutdown()
+        runCurrent()
+
+        assertIs<PaykitWalletClosedError>(waiting.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `a wake caught by shutdown never opens after a failed close`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = openWallet()
+        whenever(wallet.shutdown()).thenAnswer { throw WalletException.Closed() }
+        sut.runIfCurrent(wallet, isCurrent = true)
+        sut.isInUse = false
+        sut.shutdown()
+        var asked = false
+
+        val read = sut.readAfterShutdown(wallet, assertNotNull(sut.currentSignIn)) {
+            asked = true
+            true
+        }
+
+        assertNull(read)
+        assertFalse(asked)
+    }
+
+    @Test
+    fun `a wake caught by shutdown checks for a wipe after session preparation`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        val wallet = openWallet()
+        sut.runIfCurrent(wallet, isCurrent = true)
+        sut.isInUse = false
+        sut.shutdown()
+        var prepared = false
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            prepared = true
+            whenever(keychain.loadWipePending()).thenReturn("{}")
+            Result.success(Unit)
+        }
+        var loaded = false
+        sut.loadInstalled = {
+            loaded = true
+            mock()
+        }
+
+        assertNull(sut.readAfterShutdown(wallet, assertNotNull(sut.currentSignIn)) { true })
+        assertTrue(prepared)
+        assertFalse(loaded)
+    }
+
+    @Test
     fun `a wake returns the payable requests, also held ones, and shuts down without paying them`() = test {
         stubWakeEnrollment()
         val wallet = mock<NativeWallet>()
