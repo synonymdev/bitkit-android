@@ -36,6 +36,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
 import to.bitkit.di.RepoModule
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.Bolt11
 import to.bitkit.models.FxRate
@@ -315,7 +316,7 @@ class CalculatorWidgetInputTest {
 
         @Provides
         fun provideQuickPayInvoiceParser(): QuickPayInvoiceParser = QuickPayInvoiceParser { bolt11 ->
-            runCatching { Bolt11.parse(bolt11).paymentHash }.getOrNull()
+            runSuspendCatching { Bolt11.parse(bolt11).paymentHash }.getOrNull()
         }
 
         @Provides

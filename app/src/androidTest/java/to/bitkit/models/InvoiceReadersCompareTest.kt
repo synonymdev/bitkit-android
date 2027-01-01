@@ -19,7 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Compares ldk-node's reader of BOLT11 invoices with [readBolt11], over the real bitkit-core. The invoices are signed
+ * Compares ldk-node's reader of BOLT11 invoices with [Bolt11.parse], over the real bitkit-core. The invoices are signed
  * with throwaway keys, and the iOS app tests the same file.
  */
 @RunWith(AndroidJUnit4::class)
@@ -167,7 +167,7 @@ class InvoiceReadersCompareTest : BaseAndroidTest() {
     }
 
     private suspend fun readWithCore(text: String): CoreReading {
-        val values = readBolt11(text)
+        val values = Bolt11.parse(text)
         val invoice = (decode(text.lowercase()) as Scanner.Lightning).invoice
         return CoreReading(
             reading = Reading(

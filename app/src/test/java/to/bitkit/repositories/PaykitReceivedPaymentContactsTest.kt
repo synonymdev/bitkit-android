@@ -11,6 +11,7 @@ import com.synonym.paykit.PaymentRequestLocalRole
 import com.synonym.paykit.PaymentRequestRecord
 import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.mock
@@ -247,14 +248,14 @@ class PaykitReceivedPaymentContactsTest {
         assertEquals(setOf(BUYER, OTHER_BUYER), contacts.contactsForPaymentHash(HASH))
     }
 
-    private fun index(vararg records: PaymentRequestRecord) =
+    private suspend fun index(vararg records: PaymentRequestRecord) =
         PaykitReceivedPaymentContacts.from(records.toList(), Network.REGTEST) { value ->
             require(value == INVOICE || value == MAINNET_INVOICE)
             val network = if (value == INVOICE) Network.REGTEST else Network.BITCOIN
-            Bolt11(paymentHash = HASH, amountMsat = null, network = network, routeHintChannelIds = emptyList())
+            Bolt11(paymentHash = HASH, amountMsat = null, network = network)
         }
 
-    private fun withDecoder(block: () -> Unit) {
+    private fun withDecoder(block: suspend () -> Unit) = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { native ->
             for (address in listOf(ADDRESS, OTHER_ADDRESS, MAINNET_ADDRESS, TESTNET_ADDRESS) + LEGACY_ADDRESSES) {
                 val network = when (address) {

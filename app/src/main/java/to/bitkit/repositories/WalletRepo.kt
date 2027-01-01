@@ -1253,7 +1253,7 @@ class WalletRepo @Inject constructor(
         val paymentHash = if (bolt11.isEmpty()) {
             ""
         } else {
-            runCatching { Bolt11.parse(bolt11).paymentHash }
+            runSuspendCatching { Bolt11.parse(bolt11).paymentHash }
                 .onFailure { Logger.error("Failed to parse receive invoice", it, context = TAG) }
                 .getOrDefault("")
         }

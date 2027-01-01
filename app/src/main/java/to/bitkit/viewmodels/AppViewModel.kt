@@ -9527,7 +9527,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun PaykitPaymentRequest.acceptsLightningInvoice(invoice: LightningInvoice): Boolean =
         withContext(bgDispatcher) {
-            val amountMsats = runCatching { Bolt11.parse(invoice.bolt11).amountMsat }
+            val amountMsats = runSuspendCatching { Bolt11.parse(invoice.bolt11).amountMsat }
                 .getOrElse { return@withContext false }
             acceptsLightningInvoiceAmountMsats(amountMsats, paykitPaymentTerms, Clock.System.now())
         }

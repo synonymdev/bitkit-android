@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.validateBitcoinAddress
 import com.synonym.paykit.PaymentRequestLifecycleState
 import com.synonym.paykit.PaymentRequestLocalRole
 import com.synonym.paykit.PaymentRequestRecord
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Bolt11
 import to.bitkit.models.Network
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -17,10 +18,10 @@ internal data class PaykitReceivedPaymentContacts private constructor(
     companion object {
         val Empty = PaykitReceivedPaymentContacts(emptyMap(), emptyMap())
 
-        fun from(
+        suspend fun from(
             records: List<PaymentRequestRecord>,
             network: Network,
-            parseInvoice: (String) -> Bolt11 = Bolt11::parse,
+            parseInvoice: suspend (String) -> Bolt11 = { Bolt11.parse(it) },
         ): PaykitReceivedPaymentContacts {
             val addresses = mutableMapOf<String, MutableSet<String>>()
             val hashes = mutableMapOf<String, MutableSet<String>>()
@@ -33,7 +34,7 @@ internal data class PaykitReceivedPaymentContacts private constructor(
                 for ((identifier, payload) in acceptedEndpoints) {
                     val endpoint = PublicPaykitRepo.parseEndpoint(identifier, payload, network) ?: continue
                     val value = normalizeAddressCase(endpoint.value)
-                    runCatching {
+                    runSuspendCatching {
                         when {
                             endpoint.methodId.isOnchain && isValidAddress(value, network) -> {
                                 addresses.getOrPut(value) { mutableSetOf() }.add(contact)

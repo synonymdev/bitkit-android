@@ -10,6 +10,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.Bolt11
 import to.bitkit.models.Network
@@ -98,13 +99,13 @@ internal data class PaykitVerifiedUsdtReceive(
  * attributed to that counterparty. A payment two requests still claim is left alone.
  */
 internal object PaykitReceiptMatcher {
-    fun candidates(
+    suspend fun candidates(
         records: List<PaymentRequestRecord>,
         lightningReceives: Map<String, PaykitRecordedReceive>,
         onchainReceives: List<PaykitRecordedReceive>,
         usdtReceives: List<PaykitVerifiedUsdtReceive>,
         network: Network,
-        parseInvoice: (String) -> Bolt11 = Bolt11::parse,
+        parseInvoice: suspend (String) -> Bolt11 = { Bolt11.parse(it) },
     ): List<PaykitReceiptCandidate> {
         val onchainByTxid = onchainReceives.associateBy { it.paymentId }
         val found = mutableListOf<PaykitReceiptCandidate>()
@@ -195,12 +196,12 @@ internal object PaykitReceiptMatcher {
             record.state != PaymentRequestLifecycleState.INVALID_CONFLICT &&
             record.state != PaymentRequestLifecycleState.UNKNOWN
 
-    private fun embeddedEndpointReceives(
+    private suspend fun embeddedEndpointReceives(
         record: PaymentRequestRecord,
         lightningReceives: Map<String, PaykitRecordedReceive>,
         onchainReceives: List<PaykitRecordedReceive>,
         network: Network,
-        parseInvoice: (String) -> Bolt11,
+        parseInvoice: suspend (String) -> Bolt11,
     ): List<Pair<String, PaykitRecordedReceive>> {
         val terms = record.terms ?: return emptyList()
         val lightning = terms.paymentEndpoints.orEmpty()
@@ -208,7 +209,7 @@ internal object PaykitReceiptMatcher {
             .mapNotNull { (identifier, payload) ->
                 val endpoint = PublicPaykitRepo.parseEndpoint(identifier, payload, network)
                     ?.takeIf { it.methodId == MethodId.Bolt11 } ?: return@mapNotNull null
-                runCatching { parseInvoice(endpoint.value).paymentHash.lowercase() }.getOrNull()
+                runSuspendCatching { parseInvoice(endpoint.value).paymentHash.lowercase() }.getOrNull()
                     ?.let(lightningReceives::get)
                     ?.let { identifier to it }
             }
