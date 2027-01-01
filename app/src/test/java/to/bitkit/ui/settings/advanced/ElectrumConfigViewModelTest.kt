@@ -100,6 +100,7 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a failed sync of savings shows the server as not connected`() = test {
+        onchainReadiness.update { it.copy(lastSyncAt = Instant.fromEpochSeconds(1)) }
         sut = createSut()
         assertTrue(sut.uiState.value.isConnected)
 

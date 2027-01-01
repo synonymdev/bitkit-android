@@ -163,11 +163,11 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a sync or a scan that ended costs one settle and one balance, together with the events of its drain`() = test {
+    fun `a sync or a scan that ended costs one of each work, together with the events of its drain`() = test {
         runCurrent()
         rounds.emit(Unit)
         finish()
-        assertEquals(listOf("balance", "settle"), calls.sorted())
+        assertEquals(listOf("balance", "paykit []", "settle"), calls.sorted())
 
         calls.clear()
         sut.effects.listed(listOf(listed("tx1", isHistory = true)))

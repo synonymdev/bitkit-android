@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.wallets.send
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -8,6 +9,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
@@ -207,12 +209,14 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
         sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
         advanceUntilIdle()
 
-        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.failure(ServiceError.NodeNotSetup()))
+        val outputs = CompletableDeferred<Result<List<OnchainUtxo>>>()
+        whenever { lightningRepo.listSpendableOutputs() }.doSuspendableAnswer { outputs.await() }
         sut.loadUtxos(REQUIRED_AMOUNT, ADDRESS)
 
         val state = sut.uiState.value
         assertTrue(state.isLoading)
         assertEquals(error, state.loadError)
+        outputs.complete(Result.failure(error))
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoading)
     }
