@@ -1,6 +1,6 @@
 # Blocktank API Plugin
 
-A Claude Code plugin for the Blocktank staging API: mine blocks, deposit to regtest addresses, pay invoices from the LSP node, and look up existing orders and CJIT entries. Blocktank no longer opens channels, so the order, CJIT and gift creation routes and the channel close route are not covered.
+A Claude Code plugin for the Blocktank staging API: mine blocks, deposit to regtest addresses, pay invoices from the LSP node (not the app's own, which are Spark's), and look up existing orders and CJIT entries. Blocktank no longer opens channels, so the order, CJIT and gift creation routes and the channel close route are not covered.
 
 ## Setup
 

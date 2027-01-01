@@ -4,12 +4,11 @@
     the sent Lightning activity, and that it survives an app restart.
 
     Requires an LNURL-pay endpoint that issues description-hash invoices (LUD-06) and allows comments
-    (commentAllowed of at least 12), reachable from the same Lightning network as the app: an
-    lnurl-node `LNURL.createServer` backed by a local LND, as the bitkit-e2e-tests lnurl suite sets up
-    in test/specs/lnurl.e2e.ts. The endpoint also needs minSendable below maxSendable with 1,000 sats
+    (commentAllowed of at least 12), reachable over Lightning from Spark, which
+    pays it. Blocked on today's fixtures: an lnurl-node `LNURL.createServer` backed by a local LND makes such invoices,
+    but Spark has no route to that LND. Report the journey as blocked until an endpoint that Spark can pay exists. The endpoint also needs minSendable below maxSendable with 1,000 sats
     (1,000,000 msat) in range: a fixed amount goes straight to Confirm and skips the amount screen, so
-    the amount steps would fail, and the e2e suite's own pay ranges (149,500-200,999 msat) do not
-    cover 1,000 sats.
+    the amount steps would fail.
 
     The bitkit-docker lnurl-server is not usable here. It builds the invoice with a plain memo that
     already contains the comment, so the note reads "LNURL Payment &lt;id&gt; - thanks" on this branch
