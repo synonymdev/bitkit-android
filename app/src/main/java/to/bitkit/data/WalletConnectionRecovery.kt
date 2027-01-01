@@ -312,6 +312,8 @@ class WalletConnectionRecovery @Inject constructor(
 
         suspend fun save(electrum: String): SettingsData = settingsMutex.withLock {
             checkCurrent()
+            // Fails on a record it cannot read, such as one of a later version, and leaves it
+            read()
             val record = ConnectionChoices(
                 walletIndex = owner.walletIndex,
                 binding = checkNotNull(owner.binding) { "Connection edits require a credential-bound owner" },
