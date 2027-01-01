@@ -9,6 +9,7 @@ import breez_sdk_spark.ConversionStatus
 import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.FeePolicy
 import breez_sdk_spark.FetchClaimDepositQuoteResponse
+import breez_sdk_spark.ImportUnilateralExitStateResponse
 import breez_sdk_spark.InputType
 import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentDetails
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
@@ -89,11 +91,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -162,6 +166,15 @@ class SparkRepo @Inject constructor(
 
         /** Seconds a withdrawal quote must still hold to be reused, so it can't expire mid-send. */
         private const val QUOTE_EXPIRY_MARGIN_SECS = 30uL
+
+        /** Wait past the import millisecond so SQLite's strict timestamp pruning includes imported leaves. */
+        private val EXIT_IMPORT_SYNC_GAP = 5.milliseconds
+
+        /** Window after a reconciliation sync in which a queued SDK optimization event re-arms reconciliation. */
+        private val QUEUED_OPTIMIZATION_WINDOW = 5.seconds
+
+        /** Bounds reconciling imported exit state so slow operators never wedge the exit backup slot. */
+        private val EXIT_IMPORT_SYNC_TIMEOUT = 30.seconds
     }
 
     private val scope = appScope(bgDispatcher, TAG)
@@ -234,6 +247,52 @@ class SparkRepo @Inject constructor(
 
     /** Serialises the imports of staged exit data, so a restore and Spark's start never import it at once. */
     private val exitImportMutex = Mutex()
+
+    /** Serialises reconciling imported exit data so concurrent callers share one operator sync. */
+    private val exitReconcileMutex = Mutex()
+
+    /** An exit-state import whose leaves have not yet been reconciled against the Spark operators. */
+    private class UnreconciledExitImport(
+        val atSecs: ULong,
+        val walletGeneration: Long?,
+        val retriedAfterOptimization: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    /** Most recently cleared exit import, to re-arm if a queued optimization event drains right after sync. */
+    private class ReconciledExitImport(val import: UnreconciledExitImport, val clearedAtSecs: ULong)
+
+    /** Marks a balance read suppressed solely due to an overlapping import, so a 0-leaf completion refreshes once. */
+    private class SuppressedImportRead(val walletGeneration: Long?, val uncleanGenerationBefore: Long)
+
+    /** Atomic exit-state import batch and generation counters so reads and exports observe a single snapshot. */
+    private data class ImportBatchState(
+        val inFlight: Int = 0,
+        val batchUnclean: Boolean = false,
+        val generation: Long = 0,
+        val uncleanGeneration: Long = 0,
+        val cleanZeroLeafGeneration: Long = 0,
+    )
+
+    private data class ConnectSyncResult(val hasSynced: Boolean, val reconciledExitImport: Boolean)
+
+    private enum class ReconcileOutcome { AlreadyClean, Reconciled, Deferred }
+
+    private val unreconciledExitImport = AtomicReference<UnreconciledExitImport?>(null)
+    private val lastReconciledExitImport = AtomicReference<ReconciledExitImport?>(null)
+
+    /** Active exit-state imports and monotonic counters so concurrent reads never publish pre-marker stale leaves. */
+    private val exitImportBatch = AtomicReference(ImportBatchState())
+    private val suppressedImportRead = AtomicReference<SuppressedImportRead?>(null)
+
+    /** Coalesces background reconciliation requests while another reconciliation holds [exitReconcileMutex]. */
+    private val hasQueuedExitReconcile = AtomicBoolean(false)
+
+    /** Counts non-skipped optimization events and spend starts so overlapping leaf swaps reject a sync. */
+    private val optimizationEvents = AtomicLong(0)
+    private val spendStarts = AtomicLong(0)
+
+    /** Latest epoch second of leaf-swap activity (optimization or spend), to guard background syncs. */
+    private val lastLeafSwapActivityAtSecs = AtomicLong(0)
 
     /** Held while saved holds are taken back and while a send leaves flight, so neither reads the other halfway. */
     private val holdRestoreMutex = Mutex()
@@ -387,14 +446,16 @@ class SparkRepo @Inject constructor(
             _state.update { it.copy(isExiting = isExiting) }
             val connected = connect(walletIndex, isExiting)
             importRestoredExitState(walletIndex)
-            val synced = syncAfterConnecting()
-            if (connected) _exitStateGeneration.update { it + 1 }
-            refresh()
+            val sync = syncAfterConnecting()
+            val shouldSignalExitBackup = connected || sync.reconciledExitImport
+            runSuspendCatching { refresh() }
+                .also { if (shouldSignalExitBackup) _exitStateGeneration.update { it + 1 } }
+                .getOrThrow()
             // Only a full sync settles a pending withdrawal journal, so the sync runs until the journal clears. Only a
             // sync that saved every write marks the activities synced, so a failed write is redone on the next start.
             if (!hasSyncedActivities || cacheStore.data.first().pendingSparkWithdrawal != null) {
                 val walletGeneration = connectionRecovery.currentGeneration()
-                val isSaved = syncActivities(settleJournal = synced)
+                val isSaved = syncActivities(settleJournal = sync.hasSynced)
                 if (isSaved && connectionRecovery.isCurrentGeneration(walletGeneration)) hasSyncedActivities = true
             }
         }.onFailure {
@@ -415,14 +476,31 @@ class SparkRepo @Inject constructor(
      * The SDK starts syncing inside build(), before the listener exists, so its first Synced can be missed. A sync that
      * never reached Spark still returns, so only one that did, for which this is true, may drop an unlisted withdrawal.
      */
-    private suspend fun syncAfterConnecting(): Boolean {
+    private suspend fun syncAfterConnecting(): ConnectSyncResult {
         // Spark begins the sync only once asked, also while another one runs.
         val expected = expectedSync
+        val walletGeneration = connectionRecovery.currentGeneration()
+        val pending = unreconciledExitImport.get()
+        if (pending != null) delay(EXIT_IMPORT_SYNC_GAP)
+        val optimizationBefore = optimizationEvents.get()
+        val spendsBefore = spendStarts.get()
+        val idleBefore = !isOptimizing.value && spendsInFlight.value == 0
         val hasSynced = runSuspendCatching { sparkService.syncWallet() }
             .onFailure { Logger.warn("Failed to sync Spark after connecting", it, context = TAG) }
-            .isSuccess && keepSync()
-        if (hasSynced) expected.isOver = true
-        return hasSynced
+            .isSuccess && keepSync(reconcileUnreconciled = false)
+        var reconciled = false
+        if (hasSynced) {
+            expected.isOver = true
+            if (pending != null &&
+                idleBefore &&
+                canClearReconciledExitImport(walletGeneration, optimizationBefore, spendsBefore) &&
+                unreconciledExitImport.compareAndSet(pending, null)
+            ) {
+                recordReconciledExitImport(pending)
+                reconciled = true
+            }
+        }
+        return ConnectSyncResult(hasSynced = hasSynced, reconciledExitImport = reconciled)
     }
 
     /**
@@ -431,7 +509,13 @@ class SparkRepo @Inject constructor(
      */
     private fun syncAfterClaim(claimed: Set<Pair<String, UInt>>) {
         expectSync(claimed)
-        scope.launch { if (syncAfterConnecting()) refreshState() }
+        scope.launch { finishBackgroundConnectSync(syncAfterConnecting()) }
+    }
+
+    private suspend fun finishBackgroundConnectSync(sync: ConnectSyncResult) {
+        if (!sync.hasSynced) return
+        refreshState()
+        if (sync.reconciledExitImport) _exitStateGeneration.update { it + 1 }
     }
 
     /**
@@ -479,6 +563,12 @@ class SparkRepo @Inject constructor(
         hasRestoredAtStart = false
         hasSyncedActivities = false
         hasMergedRemoteExitState = false
+        unreconciledExitImport.set(null)
+        lastReconciledExitImport.set(null)
+        suppressedImportRead.set(null)
+        lastLeafSwapActivityAtSecs.set(0L)
+        hasQueuedExitReconcile.set(false)
+        isOptimizing.update { false }
         isLostForExit = false
         _depositClaims.update { emptyMap() }
         _claimChoices.update { emptyMap() }
@@ -513,7 +603,7 @@ class SparkRepo @Inject constructor(
             connect(walletIndex, isExiting)
             isLostForExit = false
             // The new connection's first Synced can be missed. Nothing has to wait for this one.
-            if (!isExiting) scope.launch { if (syncAfterConnecting()) refreshState() }
+            if (!isExiting) scope.launch { finishBackgroundConnectSync(syncAfterConnecting()) }
             refresh()
         }.onFailure {
             Logger.error("Failed to reconnect Spark with exit '$isExiting'", it, context = TAG)
@@ -602,9 +692,12 @@ class SparkRepo @Inject constructor(
 
     private suspend fun <T> spending(send: suspend () -> T): T {
         spendsInFlight.update { it + 1 }
+        spendStarts.incrementAndGet()
+        noteLeafSwapActivity()
         try {
             return send()
         } finally {
+            noteLeafSwapActivity()
             spendsInFlight.update { it - 1 }
         }
     }
@@ -614,26 +707,61 @@ class SparkRepo @Inject constructor(
     }
 
     private suspend fun onOptimization(event: AutoOptimizationEvent) {
+        if (event != AutoOptimizationEvent.Skipped) {
+            optimizationEvents.incrementAndGet()
+            noteLeafSwapActivity()
+            rearmExitImportIfQueuedOptimization()
+        }
         when (event) {
             is AutoOptimizationEvent.Started, is AutoOptimizationEvent.RoundCompleted -> {
                 isOptimizing.update { true }
                 stampOptimizationActivity()
             }
             AutoOptimizationEvent.Cancelled, is AutoOptimizationEvent.Failed -> {
-                isOptimizing.update { false }
-                stampOptimizationActivity()
+                try {
+                    stampOptimizationActivity()
+                } finally {
+                    isOptimizing.update { false }
+                }
             }
             AutoOptimizationEvent.Completed, AutoOptimizationEvent.Skipped -> {
-                isOptimizing.update { false }
-                cacheStore.update { it.copy(sparkOptimizationActivityAt = null) }
+                try {
+                    cacheStore.update { it.copy(sparkOptimizationActivityAt = null) }
+                } finally {
+                    isOptimizing.update { false }
+                }
+            }
+        }
+        if (event == AutoOptimizationEvent.Completed &&
+            unreconciledExitImport.get()?.retriedAfterOptimization?.compareAndSet(false, true) == true
+        ) {
+            reconcileImportedExitStateInBackground()
+        }
+    }
+
+    private fun rearmExitImportIfQueuedOptimization() {
+        if (unreconciledExitImport.get() != null) return
+        val recent = lastReconciledExitImport.getAndSet(null) ?: return
+        val nowSecs = clock.now().epochSeconds.toULong()
+        if (!connectionRecovery.isCurrentGeneration(recent.import.walletGeneration)) return
+        if (nowSecs > recent.clearedAtSecs + QUEUED_OPTIMIZATION_WINDOW.inWholeSeconds.toULong()) return
+        if (unreconciledExitImport.compareAndSet(null, recent.import)) {
+            _state.update {
+                if (!connectionRecovery.isCurrentGeneration(recent.import.walletGeneration)) return@update it
+                it.copy(isBalanceCurrent = false)
             }
         }
     }
 
     private suspend fun onOptimizationCutShort() {
         if (!isOptimizing.value) return
-        isOptimizing.update { false }
-        stampOptimizationActivity()
+        optimizationEvents.incrementAndGet()
+        noteLeafSwapActivity()
+        try {
+            stampOptimizationActivity()
+        } finally {
+            isOptimizing.update { false }
+        }
     }
 
     private suspend fun stampOptimizationActivity() {
@@ -1280,15 +1408,35 @@ class SparkRepo @Inject constructor(
     }
 
     /** Keeps that Spark synced, for the reads after it. False when its last sync didn't reach it. */
-    private suspend fun keepSync(): Boolean {
+    private suspend fun keepSync(reconcileUnreconciled: Boolean = true): Boolean {
         val walletGeneration = connectionRecovery.currentGeneration()
         val expected = expectedSync
         val syncedAt = lastSyncedAt() ?: return false
         if (expected.isMetBy(syncedAt)) expected.isOver = true
+        val reconciled = reconcileUnreconciled && !exitReconcileMutex.isLocked &&
+            clearReconciledExitImport(syncedAt, walletGeneration)
         _state.update {
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
             it.copy(hasSynced = true)
         }
+        if (reconciled && connectionRecovery.isCurrentGeneration(walletGeneration)) {
+            _exitStateGeneration.update { it + 1 }
+        }
+        return true
+    }
+
+    private suspend fun clearReconciledExitImport(syncedAt: ULong, walletGeneration: Long?): Boolean {
+        val recent = lastReconciledExitImport.get()
+        if (recent != null && syncedAt > recent.clearedAtSecs && !isOptimizing.value && spendsInFlight.value == 0) {
+            lastReconciledExitImport.compareAndSet(recent, null)
+        }
+        val pending = unreconciledExitImport.get() ?: return false
+        if (!canReconcileImportedExitState(walletGeneration)) return false
+        if (isOptimizing.value || spendsInFlight.value > 0 || hasRecentPersistedOptimization()) return false
+        val leafSwapAt = lastLeafSwapActivityAtSecs.get().coerceAtLeast(0L).toULong()
+        if (syncedAt <= maxOf(pending.atSecs, leafSwapAt)) return false
+        if (!unreconciledExitImport.compareAndSet(pending, null)) return false
+        recordReconciledExitImport(pending)
         return true
     }
 
@@ -2235,35 +2383,66 @@ class SparkRepo @Inject constructor(
 
     /**
      * The exit data backup, or null until Spark has connected and synced once, since an export taken before its
-     * first sync can miss what the wallet holds. Also null while an emergency exit runs: the operators stop reporting
-     * the leaves it moves, so the backup from before it is kept.
+     * first sync can miss what the wallet holds, or while imported exit data still awaits operator reconciliation.
+     * Also null while an emergency exit runs: the operators stop reporting the leaves it moves, so the backup from
+     * before it is kept.
      */
     suspend fun exitBackup(): Result<SparkExitBackupV1?> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val network = sparkService.networkName
-            if (!sparkService.isConnected || network == null || !_state.value.hasSynced) return@runSuspendCatching null
-            if (_state.value.isExiting || exitStore(walletIndex).isActive()) {
-                Logger.info("Skipped the Spark exit data backup while an exit runs", context = TAG)
+            val walletGeneration = connectionRecovery.currentGeneration()
+            val network = sparkService.networkName ?: return@runSuspendCatching null
+            if (!canExportExitBackup(network, walletGeneration)) return@runSuspendCatching null
+            if (unreconciledExitImport.get() != null && !reconcileImportedExitState()) {
                 return@runSuspendCatching null
             }
-            SparkExitBackupV1(createdAt = nowMillis(), network = network, exitState = sparkService.exportExitState())
+            val importGenBefore = exitImportBatch.get().generation
+            if (!canExportExitBackup(network, walletGeneration) || unreconciledExitImport.get() != null) {
+                return@runSuspendCatching null
+            }
+            val exitState = sparkService.exportExitState()
+            if (exitImportBatch.get().generation != importGenBefore ||
+                !canExportExitBackup(network, walletGeneration) ||
+                unreconciledExitImport.get() != null
+            ) {
+                return@runSuspendCatching null
+            }
+            SparkExitBackupV1(createdAt = nowMillis(), network = network, exitState = exitState)
         }
+    }
+
+    private fun canExportExitBackup(network: String, walletGeneration: Long?): Boolean {
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return false
+        if (exitImportBatch.get().inFlight > 0) return false
+        if (!sparkService.isConnected || sparkService.networkName != network || !_state.value.hasSynced) return false
+        if (_state.value.isExiting || exitStore(walletIndex).isActive()) {
+            Logger.info("Skipped the Spark exit data backup while an exit runs", context = TAG)
+            return false
+        }
+        return true
     }
 
     /**
      * Merges the exit data backup already stored, [remote], or none, into Spark before the first upload replaces it,
-     * so that upload holds everything the stored one did. Spark must be connected.
+     * so that upload holds everything the stored one did. Spark must be connected. Imported leaves can include leaves
+     * already spent on the operators, so a non-empty import is reconciled with a wallet sync before export.
      */
     suspend fun mergeRemoteExitBackup(remote: SparkExitBackupV1?): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
+            val walletGeneration = connectionRecovery.currentGeneration()
             if (remote != null && remote.network == sparkService.networkName) {
-                val merged = runSuspendCatching { sparkService.importExitState(remote.exitState) }.getOrElse {
+                val merged = runSuspendCatching {
+                    importExitStateTracked(walletGeneration) { sparkService.importExitState(remote.exitState) }
+                }.getOrElse {
                     // Spark checks the version and parses the payload without the operators, so this one never passes.
                     throw if (it is SdkException.InvalidInput) SparkError.ExitStateUnimportable(it) else it
                 }
                 Logger.info("Merged stored Spark exit data: '${merged.importedLeaves}' leaves", context = TAG)
             }
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@runSuspendCatching
             hasMergedRemoteExitState = true
+            if (unreconciledExitImport.get() != null && !reconcileImportedExitState()) {
+                throw SparkExitBackupDeferred()
+            }
         }
     }
 
@@ -2284,7 +2463,13 @@ class SparkRepo @Inject constructor(
         if (!sparkService.isConnected || network == null) return@withContext StagedExitImport.Pending
         val staged = file.readText()
         importRestoredExitState(walletIndex).fold(
-            onSuccess = { StagedExitImport.Imported },
+            onSuccess = {
+                if (unreconciledExitImport.get() != null && !reconcileImportedExitState()) {
+                    StagedExitImport.Pending
+                } else {
+                    StagedExitImport.Imported
+                }
+            },
             onFailure = {
                 if (it is SdkException.InvalidInput) {
                     StagedExitImport.Rejected(staged, network)
@@ -2356,7 +2541,10 @@ class SparkRepo @Inject constructor(
     private suspend fun importRestoredExitState(walletIndex: Int): Result<Unit> = exitImportMutex.withLock {
         val file = File(Env.sparkExitRestorePath(walletIndex))
         if (!file.exists()) return@withLock Result.success(Unit)
-        runSuspendCatching { sparkService.importExitState(file.readText()) }
+        val walletGeneration = connectionRecovery.currentGeneration()
+        runSuspendCatching {
+            importExitStateTracked(walletGeneration) { sparkService.importExitState(file.readText()) }
+        }
             .onSuccess {
                 file.delete()
                 Logger.info(
@@ -2367,6 +2555,263 @@ class SparkRepo @Inject constructor(
             }
             .onFailure { Logger.error("Failed to import Spark exit data", it, context = TAG) }
             .map {}
+    }
+
+    private suspend fun importExitStateTracked(
+        walletGeneration: Long?,
+        import: suspend () -> ImportUnilateralExitStateResponse,
+    ): ImportUnilateralExitStateResponse {
+        exitImportBatch.updateAndGet {
+            ImportBatchState(
+                inFlight = it.inFlight + 1,
+                batchUnclean = if (it.inFlight == 0) false else it.batchUnclean,
+                generation = it.generation + 1,
+                uncleanGeneration = it.uncleanGeneration,
+                cleanZeroLeafGeneration = it.cleanZeroLeafGeneration,
+            )
+        }
+        var importedLeaves: UInt? = null
+        return try {
+            import().also {
+                importedLeaves = it.importedLeaves
+                if (it.importedLeaves > 0u) noteUnreconciledExitImport(walletGeneration)
+            }
+        } finally {
+            val isUnclean = importedLeaves != 0u
+            val hasUnreconciled = unreconciledExitImport.get() != null
+            val after = exitImportBatch.updateAndGet {
+                val remaining = it.inFlight - 1
+                val unclean = it.batchUnclean || isUnclean
+                val isCleanZeroLeaf = remaining == 0 && !unclean && !hasUnreconciled
+                ImportBatchState(
+                    inFlight = remaining,
+                    batchUnclean = unclean,
+                    generation = it.generation + 1,
+                    uncleanGeneration = if (isUnclean) it.uncleanGeneration + 1 else it.uncleanGeneration,
+                    cleanZeroLeafGeneration = if (isCleanZeroLeaf) {
+                        it.cleanZeroLeafGeneration + 1
+                    } else {
+                        it.cleanZeroLeafGeneration
+                    },
+                )
+            }
+            if (after.inFlight == 0) {
+                val isCleanZeroLeaf = !after.batchUnclean && !hasUnreconciled && unreconciledExitImport.get() == null
+                if (isCleanZeroLeaf) {
+                    scheduleRefreshAfterCleanImport()
+                } else {
+                    suppressedImportRead.set(null)
+                }
+            }
+        }
+    }
+
+    private fun noteSuppressedImportRead(walletGeneration: Long?, batchBefore: ImportBatchState) {
+        suppressedImportRead.set(SuppressedImportRead(walletGeneration, batchBefore.uncleanGeneration))
+        val batch = exitImportBatch.get()
+        if (batch.inFlight == 0 &&
+            batch.cleanZeroLeafGeneration != batchBefore.cleanZeroLeafGeneration &&
+            !batch.batchUnclean &&
+            batch.uncleanGeneration == batchBefore.uncleanGeneration &&
+            unreconciledExitImport.get() == null
+        ) {
+            scheduleRefreshAfterCleanImport()
+        }
+    }
+
+    private fun scheduleRefreshAfterCleanImport() {
+        val suppressed = suppressedImportRead.getAndSet(null) ?: return
+        val walletGeneration = suppressed.walletGeneration
+        val uncleanGenerationBefore = suppressed.uncleanGenerationBefore
+        if (!isCleanImportRefreshAllowed(walletGeneration, uncleanGenerationBefore)) return
+        scope.launch {
+            refreshStateIfCleanImport(walletGeneration, uncleanGenerationBefore)
+        }
+    }
+
+    private suspend fun refreshStateIfCleanImport(
+        walletGeneration: Long?,
+        uncleanGenerationBefore: Long,
+    ) {
+        if (!isCleanImportRefreshAllowed(walletGeneration, uncleanGenerationBefore)) return
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                refreshMutex.withLock {
+                    val batch = exitImportBatch.get()
+                    if (!isCleanImportRefreshAllowed(walletGeneration, uncleanGenerationBefore, batch)) return@withLock
+                    if (batch.inFlight > 0) {
+                        noteSuppressedImportRead(walletGeneration, batch)
+                        return@withLock
+                    }
+                    runSuspendCatching {
+                        readState(walletGeneration = walletGeneration, batchBefore = batch)
+                    }.onFailure {
+                        _state.update { state ->
+                            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update state
+                            state.copy(isBalanceCurrent = false)
+                        }
+                    }.getOrThrow()
+                }
+            }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
+        }
+    }
+
+    private fun isCleanImportBatch(batch: ImportBatchState, uncleanGenerationBefore: Long): Boolean =
+        batch.uncleanGeneration == uncleanGenerationBefore &&
+            !batch.batchUnclean &&
+            unreconciledExitImport.get() == null
+
+    private fun isCleanImportRefreshAllowed(
+        walletGeneration: Long?,
+        uncleanGenerationBefore: Long,
+        batch: ImportBatchState = exitImportBatch.get(),
+    ): Boolean = connectionRecovery.isCurrentGeneration(walletGeneration) &&
+        sparkService.isConnected &&
+        isCleanImportBatch(batch, uncleanGenerationBefore)
+
+    private fun noteUnreconciledExitImport(walletGeneration: Long?) {
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        val pending = UnreconciledExitImport(clock.now().epochSeconds.toULong(), walletGeneration)
+        lastReconciledExitImport.set(null)
+        unreconciledExitImport.set(pending)
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) {
+            unreconciledExitImport.compareAndSet(pending, null)
+            return
+        }
+        _state.update {
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
+            it.copy(isBalanceCurrent = false)
+        }
+    }
+
+    private fun recordReconciledExitImport(pending: UnreconciledExitImport) {
+        lastReconciledExitImport.set(ReconciledExitImport(pending, clock.now().epochSeconds.toULong()))
+    }
+
+    private fun noteLeafSwapActivity() {
+        lastLeafSwapActivityAtSecs.accumulateAndGet(clock.now().epochSeconds, ::maxOf)
+    }
+
+    private fun hasLeafSwapActivity(optimizationBefore: Long, spendsBefore: Long): Boolean =
+        isOptimizing.value || spendsInFlight.value > 0 ||
+            optimizationEvents.get() != optimizationBefore || spendStarts.get() != spendsBefore
+
+    private suspend fun hasRecentPersistedOptimization(): Boolean {
+        val activityAt = cacheStore.data.first().sparkOptimizationActivityAt ?: return false
+        return clock.now() - Instant.fromEpochMilliseconds(activityAt) < COUNTER_SWAP_GRACE
+    }
+
+    private suspend fun canClearReconciledExitImport(
+        walletGeneration: Long?,
+        optimizationBefore: Long,
+        spendsBefore: Long,
+    ): Boolean = canReconcileImportedExitState(walletGeneration) &&
+        !hasLeafSwapActivity(optimizationBefore, spendsBefore) &&
+        !hasRecentPersistedOptimization()
+
+    private fun isImportOverlapping(batchBefore: ImportBatchState): Boolean {
+        val current = exitImportBatch.get()
+        return batchBefore.inFlight > 0 || current.inFlight > 0 || current.generation != batchBefore.generation
+    }
+
+    private fun isExitImportUnreconciled(
+        suppressedByImport: Boolean,
+        unreconciledBefore: UnreconciledExitImport?,
+    ): Boolean = suppressedByImport || unreconciledBefore != null || unreconciledExitImport.get() != null
+
+    private fun finishImportReadState(
+        walletGeneration: Long?,
+        suppressedByImport: Boolean,
+        batchBefore: ImportBatchState,
+        unreconciledBefore: UnreconciledExitImport?,
+        isUnreconciled: Boolean,
+    ) {
+        if (!isUnreconciled) {
+            suppressedImportRead.set(null)
+            return
+        }
+        val current = exitImportBatch.get()
+        val overlappedUnclean = (batchBefore.inFlight > 0 && batchBefore.batchUnclean) ||
+            current.uncleanGeneration != batchBefore.uncleanGeneration ||
+            current.batchUnclean
+        if (!suppressedByImport ||
+            overlappedUnclean ||
+            unreconciledBefore != null ||
+            unreconciledExitImport.get() != null
+        ) {
+            return
+        }
+        noteSuppressedImportRead(walletGeneration, batchBefore)
+    }
+
+    private fun canReconcileImportedExitState(walletGeneration: Long?): Boolean =
+        sparkService.isConnected &&
+            connectionRecovery.isCurrentGeneration(walletGeneration) &&
+            !_state.value.isExiting &&
+            !exitStore(walletIndex).isActive()
+
+    /**
+     * Reconciles imported exit leaves against the Spark operators so spent leaves cannot remain in local storage,
+     * inflate the displayed balance on the next payment, or be re-exported to backup storage. A single
+     * [EXIT_IMPORT_SYNC_TIMEOUT] bounds mutex wait, idle wait, and operator sync outside [refreshMutex], so slow
+     * operators never block wallet startup, payments, or other backup categories.
+     */
+    private suspend fun reconcileImportedExitState(
+        signalExitBackup: Boolean = false,
+        onLockAcquired: () -> Unit = {},
+    ): Boolean {
+        val walletGeneration = connectionRecovery.currentGeneration()
+        val outcome = withTimeoutOrNull(EXIT_IMPORT_SYNC_TIMEOUT) {
+            exitReconcileMutex.withLock {
+                onLockAcquired()
+                reconcileImportedExitStateLocked(walletGeneration)
+            }
+        } ?: run {
+            Logger.warn("Timed out reconciling imported Spark exit data", context = TAG)
+            ReconcileOutcome.Deferred
+        }
+        if (outcome == ReconcileOutcome.AlreadyClean) return canReconcileImportedExitState(walletGeneration)
+        if (outcome != ReconcileOutcome.Reconciled || !canReconcileImportedExitState(walletGeneration)) return false
+        runSuspendCatching { refresh() }.onFailure {
+            Logger.warn("Failed to refresh Spark after reconciling imported exit data", it, context = TAG)
+        }
+        if (signalExitBackup && canReconcileImportedExitState(walletGeneration)) {
+            _exitStateGeneration.update { it + 1 }
+        }
+        return true
+    }
+
+    private suspend fun reconcileImportedExitStateLocked(walletGeneration: Long?): ReconcileOutcome {
+        val pending = unreconciledExitImport.get() ?: return ReconcileOutcome.AlreadyClean
+        if (!canReconcileImportedExitState(walletGeneration)) return ReconcileOutcome.Deferred
+        combine(isOptimizing, spendsInFlight) { optimizing, spends -> !optimizing && spends == 0 }.first { it }
+        if (!canReconcileImportedExitState(walletGeneration) || hasRecentPersistedOptimization()) {
+            return ReconcileOutcome.Deferred
+        }
+        // Wait past the import millisecond so SQLite's strict `added_at < refresh_started_at` pruning hits it.
+        delay(EXIT_IMPORT_SYNC_GAP)
+        val optimizationBefore = optimizationEvents.get()
+        val spendsBefore = spendStarts.get()
+        val idleBefore = !isOptimizing.value && spendsInFlight.value == 0
+        if (!idleBefore || hasRecentPersistedOptimization()) return ReconcileOutcome.Deferred
+        if (!canReconcileImportedExitState(walletGeneration) ||
+            hasLeafSwapActivity(optimizationBefore, spendsBefore)
+        ) {
+            return ReconcileOutcome.Deferred
+        }
+        val synced = runSuspendCatching { sparkService.syncWallet() }
+            .onFailure { Logger.warn("Failed to reconcile imported Spark exit data", it, context = TAG) }
+            .isSuccess
+        if (!synced || !canReconcileImportedExitState(walletGeneration)) return ReconcileOutcome.Deferred
+        if (hasLeafSwapActivity(optimizationBefore, spendsBefore) || hasRecentPersistedOptimization()) {
+            Logger.info("Deferred Spark exit reconciliation while leaf activity overlapped sync", context = TAG)
+            return ReconcileOutcome.Deferred
+        }
+        if (!keepSync(reconcileUnreconciled = false)) return ReconcileOutcome.Deferred
+        if (unreconciledExitImport.compareAndSet(pending, null)) {
+            recordReconciledExitImport(pending)
+        }
+        return if (unreconciledExitImport.get() == null) ReconcileOutcome.Reconciled else ReconcileOutcome.Deferred
     }
 
     suspend fun refreshState(): Result<Unit> = withContext(bgDispatcher) {
@@ -2380,19 +2825,23 @@ class SparkRepo @Inject constructor(
             .getOrThrow()
     }
 
-    private suspend fun readState() {
-        // Before the first read, so that nothing of a wallet wiped meanwhile is shown after its wipe.
-        val walletGeneration = connectionRecovery.currentGeneration()
+    private suspend fun readState(
+        walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        batchBefore: ImportBatchState = exitImportBatch.get(),
+    ) {
         // Looked up first, as a sync that ends during this read may not be in what it reads.
         val hadSynced = _state.value.hasSynced
         val syncBefore = expectedSync.takeIf { it.isOver }
+        val unreconciledBefore = unreconciledExitImport.get()
         val info = sparkService.getInfo()
         info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
         val payments = listPayments()
         // The balance and the payments have to be of the same moment, and no sync may have failed meanwhile.
         val infoAfter = runSuspendCatching { sparkService.getInfo() }.getOrNull()
-        val isBalanceCurrent = syncBefore != null && info.lastSyncError == null &&
+        val suppressedByImport = isImportOverlapping(batchBefore)
+        val isUnreconciled = isExitImportUnreconciled(suppressedByImport, unreconciledBefore)
+        val isBalanceCurrent = !isUnreconciled && syncBefore != null && info.lastSyncError == null &&
             infoAfter?.lastSyncError == null && infoAfter?.balanceSats == info.balanceSats
         bestEffort("keep Spark's withdrawals") { keepWithdrawals(payments, walletGeneration) }
         val claimedPayments = payments
@@ -2429,27 +2878,20 @@ class SparkRepo @Inject constructor(
         // A withdrawal to a Paykit contact is recorded as an on-chain send: it is no Transfer to Savings.
         val transfers = withdrawals.filter { (_, activity) -> activity?.txType != PaymentType.SENT }
             .map { (withdrawal, _) -> withdrawal }.toImmutableList()
-        val failedAt = withdrawalFailedAtSecs
-        val hasSyncedSince = failedAt != null && info.lastSyncError == null && (info.lastSyncedAt ?: 0uL) > failedAt
-        if (info.balanceSats > 0uL || hasSyncedSince) withdrawalFailedAtSecs = null
-        val withdrewAllAt = withdrewAllAtSecs
-        if (withdrewAllAt != null && info.balanceSats > 0uL && (info.lastSyncedAt ?: 0uL) > withdrewAllAt) {
-            withdrewAllAtSecs = null
-        }
+        clearWithdrawalMarkers(info.balanceSats, info.lastSyncedAt, info.lastSyncError, isUnreconciled)
         val isStale = withdrawalFailedAtSecs != null || info.lastSyncError != null
         _state.update {
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
+            val balanceSats = balanceForState(it, info.balanceSats, isUnreconciled)
             it.copy(
                 // A refresh that read an SDK disconnected meanwhile leaves the readiness its reconnect set.
                 isReady = sparkService.isConnected || it.isReady,
-                hasReadState = true,
-                hasReadSinceSync = hadSynced && it.hasSynced,
+                hasReadState = it.hasReadState || !isUnreconciled,
+                hasReadSinceSync = !isUnreconciled && hadSynced && it.hasSynced,
                 isBalanceCurrent = isBalanceCurrent && syncBefore === expectedSync && goneOutputs.isEmpty(),
-                balanceSats = info.balanceSats,
+                balanceSats = balanceSats,
                 // An exit moves the balance to savings, so a zero read during one keeps nothing.
-                keptBalanceSats = it.shownBalanceSats.takeIf { kept ->
-                    info.balanceSats == 0uL && isStale && withdrewAllAtSecs == null && kept > 0uL && !it.isExiting
-                },
+                keptBalanceSats = keptBalanceForState(it, balanceSats, isStale),
                 pendingDepositSats = pending.sumOf { deposit -> deposit.amountSats },
                 deposits = (pending + claimed).toImmutableList(),
                 withdrawals = transfers,
@@ -2457,6 +2899,13 @@ class SparkRepo @Inject constructor(
             ).withBroadcastDeposits()
         }
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        finishImportReadState(
+            walletGeneration = walletGeneration,
+            suppressedByImport = suppressedByImport,
+            batchBefore = batchBefore,
+            unreconciledBefore = unreconciledBefore,
+            isUnreconciled = isUnreconciled,
+        )
         unclaimedOutputs = pendingOutputs
         // A sync already waited for can have read the balance before the claim, unless that claim asked for it.
         val isAskedFor = syncBefore == null && expectedSync.claimed.containsAll(goneOutputs)
@@ -2473,6 +2922,30 @@ class SparkRepo @Inject constructor(
         // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
         resumeSentDeposits()
     }
+
+    private fun clearWithdrawalMarkers(
+        reportedSats: ULong,
+        lastSyncedAt: ULong?,
+        lastSyncError: SyncError?,
+        isUnreconciled: Boolean,
+    ) {
+        val syncedAt = lastSyncedAt ?: 0uL
+        val failedAt = withdrawalFailedAtSecs
+        val hasSyncedSince = failedAt != null && lastSyncError == null && syncedAt > failedAt
+        if ((!isUnreconciled && reportedSats > 0uL) || hasSyncedSince) withdrawalFailedAtSecs = null
+        val withdrewAllAt = withdrewAllAtSecs
+        if (!isUnreconciled && withdrewAllAt != null && reportedSats > 0uL && syncedAt > withdrewAllAt) {
+            withdrewAllAtSecs = null
+        }
+    }
+
+    private fun balanceForState(previous: SparkState, reportedSats: ULong, isUnreconciled: Boolean): ULong =
+        if (isUnreconciled && previous.hasReadState) minOf(previous.balanceSats, reportedSats) else reportedSats
+
+    private fun keptBalanceForState(previous: SparkState, balanceSats: ULong, isStale: Boolean): ULong? =
+        previous.shownBalanceSats.takeIf { kept ->
+            balanceSats == 0uL && isStale && withdrewAllAtSecs == null && kept > 0uL && !previous.isExiting
+        }
 
     /** Records the [payments] whose activity wasn't saved yet, or was saved without its fee. */
     private suspend fun recordUnsaved(payments: List<Payment>, walletGeneration: Long?) {
@@ -3279,6 +3752,7 @@ class SparkRepo @Inject constructor(
         if (payment.sendHash(PaymentStatus.COMPLETED) == null) {
             refreshAfter(payment)
             settlePayment(payment, walletGeneration)
+            if (payment.status == PaymentStatus.COMPLETED) reconcileImportedExitStateInBackground()
             return
         }
         // Nothing about a completed send depends on the refresh, so whoever waits for the send hears of it first. What
@@ -3288,6 +3762,26 @@ class SparkRepo @Inject constructor(
             runSuspendCatching { settlePayment(payment, walletGeneration) }.also { refreshAfter(payment) }.getOrThrow()
         } finally {
             isReadingAfterSend.value = false
+        }
+        reconcileImportedExitStateInBackground()
+    }
+
+    private fun reconcileImportedExitStateInBackground() {
+        if (unreconciledExitImport.get() == null) return
+        if (!hasQueuedExitReconcile.compareAndSet(false, true)) return
+        scope.launch {
+            var lockAcquired = false
+            try {
+                reconcileImportedExitState(
+                    signalExitBackup = true,
+                    onLockAcquired = {
+                        lockAcquired = true
+                        hasQueuedExitReconcile.set(false)
+                    },
+                )
+            } finally {
+                if (!lockAcquired) hasQueuedExitReconcile.set(false)
+            }
         }
     }
 
