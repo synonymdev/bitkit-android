@@ -330,17 +330,15 @@ class VssBackupClient @Inject constructor(
 
         /**
          * The backups a debug delete may take away. The Lightning node's data is in the same store and can be the only
-         * way back to money of a closed channel. USDT recovery operations and set-aside Spark exits can be needed to
-         * get money back as well.
+         * way back to money of a closed channel. USDT recovery operations and Spark exit data, the current one and the
+         * set-aside ones, can be needed to get money back as well. While an exit runs its data is not uploaded again.
          */
         val DELETABLE_KEYS: Set<String> = setOf(
             BackupCategory.ACTIVITY,
             BackupCategory.WALLET,
-            BackupCategory.USDT_RECOVERY,
             BackupCategory.SETTINGS,
             BackupCategory.WIDGETS,
             BackupCategory.METADATA,
-            BackupCategory.SPARK_EXIT,
             BackupCategory.BLOCKTANK,
         ).map { it.name }.toSet()
     }
