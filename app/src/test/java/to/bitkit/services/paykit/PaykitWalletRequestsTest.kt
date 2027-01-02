@@ -47,6 +47,7 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletRestoreState
@@ -198,6 +199,7 @@ class PaykitWalletRequestsTest {
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
+    private val noticesSeen = mutableListOf<List<WalletNotice>>()
 
     /** How many reads of the feed the wallet answered with its records listed. */
     private var readsAnswered = 0
@@ -319,6 +321,7 @@ class PaykitWalletRequestsTest {
         onReading = { _, _ -> looks++ },
         onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
+        onNotices = { noticesSeen += it },
         savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
@@ -2689,6 +2692,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a read for a push message asks last whether it still may`() = runTest {
+        assertNotNull(sut.receiveForWake(wallet) { true })
+        verify(wallet).receive()
+
+        // The phone is locked while the app gets ready for the read.
+        val before = looks
+        assertNull(sut.receiveForWake(wallet) { looks == before })
+
+        verify(wallet).receive()
+    }
+
+    @Test
     fun `a payment that still confirms is asked for by each read and backed up once, and again once it is credited`() =
         runTest {
             val news = changesSeen()
@@ -2747,6 +2762,55 @@ class PaykitWalletRequestsTest {
                 assertEquals(3, storeChanges, "$name, by the wallet opened anew")
             }
         }
+
+    @Test
+    fun `a notice that Paykit adds as it credits nothing is looked at right after that`() = runTest {
+        val notice = mock<WalletNotice>()
+        for (isSubscription in listOf(false, true)) {
+            val name = "subscription: $isSubscription"
+            var standing = emptyList<WalletNotice>()
+            whenever(wallet.notices()).thenAnswer { standing }
+            whenever(wallet.payeeActivity()).thenAnswer { activityList(paidRecord(isSubscription)) }
+            whenever(wallet.confirmPayment(RECORD, null)).thenReturn(null)
+            sut.followOrders(wallet)
+            noticesSeen.clear()
+
+            whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+                standing = listOf(notice)
+                null
+            }
+            sut.followOrders(wallet)
+            assertEquals(listOf(listOf(notice)), noticesSeen, name)
+
+            whenever(wallet.payeeActivity()).thenReturn(activityList(paidRecord(isSubscription, isCredited = true)))
+            sut.followOrders(wallet)
+            assertEquals(1, noticesSeen.size, "$name, nothing was asked")
+        }
+    }
+
+    @Test
+    fun `what Paykit credited nothing for is forgotten once its receipt comes, and when the wallet closes`() = runTest {
+        for (isSubscription in listOf(false, true)) {
+            val name = "subscription: $isSubscription"
+            var receipt: String? = null
+            whenever(wallet.payeeActivity()).thenAnswer { activityList(paidRecord(isSubscription)) }
+            whenever(wallet.confirmPayment(RECORD, null)).thenAnswer { receipt }
+            sut.onReset()
+            storeChanges = 0
+            repeat(2) { sut.followOrders(wallet) }
+            assertEquals(1, storeChanges, name)
+
+            sut.onReset()
+            sut.followOrders(wallet)
+            assertEquals(2, storeChanges, "$name, once the wallet closed")
+
+            receipt = "receipt"
+            sut.followOrders(wallet)
+            receipt = null
+            sut.followOrders(wallet)
+            assertEquals(4, storeChanges, "$name, once its receipt came")
+        }
+    }
 
     @Test
     fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {

@@ -1590,10 +1590,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     // A receive can end on a sender whose record needs refreshing, even with no more pages.
-    private suspend fun receiveForWake(wallet: NativeWallet): Boolean {
+    private suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): Boolean {
         var lookedUp = false
         repeat(WAKE_READS) {
-            val report = requests.get().receiveAside(wallet)
+            // Asked here as well, since a look at the requests and Allowances comes before each read.
+            if (!mayRead()) return false
+            val report = requests.get().receiveForWake(wallet, mayRead) ?: return false
             // Paykit tells of it once, so the next opening registers again.
             pushRegistration.get().onFeedRead(report.generation, isLost = report.hasLostPush())
             storeBackups.onRead(wallet, report)
@@ -1605,8 +1607,9 @@ class PaykitWalletService @Inject constructor(
                 if (report.sendersAwaited == 0u) return PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE
                 if (lookedUp || it == WAKE_READS - 1) return false
                 lookedUp = true
+                if (!mayRead()) return false
                 // A flush can read the feed on its own, just like a record edit.
-                requests.get().editingRecord(wallet) { wallet.flush() }
+                requests.get().editingRecord(wallet) { if (mayRead()) wallet.flush() }
             }
         }
         return false
@@ -1646,7 +1649,7 @@ class PaykitWalletService @Inject constructor(
         if (mayRead()) {
             // The app that opens meanwhile waits for the wallet, and reads the feed itself.
             merge(
-                flow<PaykitWakeRead?> { emit(readOnWake(wallet)) },
+                flow<PaykitWakeRead?> { emit(readOnWake(wallet, mayRead)) },
                 startsUnderway.filter { it > 0 && isInUse }.map { null },
             ).first()
         } else {
@@ -1664,30 +1667,35 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun readOnWake(wallet: NativeWallet): PaykitWakeRead? {
+    private suspend fun readOnWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): PaykitWakeRead? {
         var isRead = false
         val read = runSuspendCatching {
             PaykitWakeRead.inTime(
                 requests = {
-                    isRead = receiveForWake(wallet)
+                    isRead = receiveForWake(wallet, mayRead)
                     // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
                     if (checkPause(wallet)) isRead = false
-                    if (isRead) requestsOnWake(wallet) else null
+                    // Asked before each step, as each takes time. What isn't read now is left to the next read.
+                    if (isRead && !mayRead()) isRead = false
+                    if (isRead) requestsOnWake(wallet, mayRead)?.takeIf { mayRead() } else null
                 },
                 unpaid = { unpaidOnWake(wallet, it) },
-                offers = { offersOnWake(wallet) },
+                offers = { if (mayRead()) offersOnWake(wallet) else null },
             )
         }.onFailure {
             if (isFromPause(it)) pause()
             Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
         }.getOrNull()
         // The reminders of what ended go without the requests as well.
-        if (read == null && isRead && !isPaused.value) runSuspendCatching { subscriptionsOnWake(wallet) }
+        if (read == null && isRead && !isPaused.value) {
+            runSuspendCatching { if (mayRead()) subscriptionsOnWake(wallet) }
+        }
         return read
     }
 
-    private suspend fun requestsOnWake(wallet: NativeWallet): PaykitWakeRead {
+    private suspend fun requestsOnWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): PaykitWakeRead? {
         val blocked = blockedOn(wallet)
+        if (!mayRead()) return null
         val nowMs = nowMillis()
         val list = wallet.requests().whole(wallet)
         val incoming = list.entries.mapNotNull { request ->

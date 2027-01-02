@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -3632,18 +3633,22 @@ class AppViewModel @Inject constructor(
         }
         if (session != sendSession) return null
         _sendUiState.update { it.copy(isLoading = false) }
-        if (activeContactPayment !== payment) return null
+
         // An amount left or changed meanwhile is told nothing, neither where it goes nor that this isn't known.
-        if (resets != amountResets || _sendUiState.value.enteredAmount != amount) return null
+        fun isLeft() = session != sendSession || activeContactPayment !== payment ||
+            resets != amountResets || _sendUiState.value.enteredAmount != amount
+
+        if (isLeft()) return null
         val ways = asked.getOrElse {
             Logger.warn("Failed to read where a contact is paid now", it, context = TAG)
-            toastContactFailure(paykitRequests.failureMessage(payment.publicKey, it))
+            val message = paykitRequests.failureMessage(payment.publicKey, it)
+            if (!isLeft()) toastContactFailure(message)
             return null
         }
         val previewed = payment.previewed(ways, state)
         if (!previewed.hasSameEndpoints(payment)) {
             val route = readPaykitRoute(previewed)
-            if (session != sendSession || activeContactPayment !== payment) return null
+            if (isLeft()) return null
             if (route.isUnanswered) {
                 toastContactFailure(R.string.wallet__payment_request_identity_unconfirmed)
                 return null
@@ -8651,6 +8656,9 @@ class AppViewModel @Inject constructor(
                         // A failure can be an earlier attempt's, after which this one can still go through.
                         outcome(update.event)
                             ?.takeIf { it.isSuccess || !lightningRepo.canStillPay(hash, update.isOfSpark) }
+                            // Asked last, as it can turn out to be an earlier attempt's meanwhile.
+                            // This one's has its own reason.
+                            ?.takeIf { it.isSuccess || update == attempt.failureUpdate.value }
                             ?.let { WatchResult.Complete(it) }
                             ?: WatchResult.Continue()
                     }
@@ -8660,7 +8668,22 @@ class AppViewModel @Inject constructor(
                 val left = watch(attempt.failureUpdate.filterNotNull())
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
                 val lookUp = async {
-                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)?.let(::outcome)
+                    val settled = lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)
+                    // Once the failure told before proved to be an earlier attempt's, this one's own is still to come.
+                    val isOutdated = includesFailure && attempt.failure == null && settled is Event.PaymentFailed
+                    val event = if (isOutdated) {
+                        // It can wait for a wallet sync, and the payment is shown as pending once the watches end.
+                        merge(
+                            flow { emit(lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)) },
+                            flow {
+                                joinAll(told, left)
+                                emit(null)
+                            },
+                        ).first()
+                    } else {
+                        settled
+                    }
+                    event?.let(::outcome)
                 }
                 // The first that says how it ended, so nothing has to look it up any more.
                 listOf(told, left, lookUp).map { flow { emit(it.await()) } }.merge()

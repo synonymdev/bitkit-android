@@ -24,6 +24,7 @@ import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.Toast
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.ProbeError
 import to.bitkit.repositories.ProbeOutcome
@@ -167,6 +168,8 @@ class ProbingToolViewModel @Inject constructor(
                     .onFailure { handleProbeFailure(startTime, it) }
             } catch (error: LnurlPayInvoiceMismatchError) {
                 handleProbeFailure(startTime, error)
+            } catch (error: LnurlInvoiceTimeoutError) {
+                handleProbeFailure(startTime, error)
             } finally {
                 _uiState.update { it.copy(isLoading = false) }
             }
@@ -255,7 +258,7 @@ class ProbingToolViewModel @Inject constructor(
                 else -> null
             }
         }.getOrElse {
-            if (it is LnurlPayInvoiceMismatchError) throw it
+            if (it is LnurlPayInvoiceMismatchError || it is LnurlInvoiceTimeoutError) throw it
             null
         }
     }

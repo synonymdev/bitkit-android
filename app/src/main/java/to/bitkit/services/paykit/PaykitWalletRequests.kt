@@ -33,6 +33,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.ShownDestination
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException
@@ -170,6 +171,8 @@ class PaykitWalletRequests internal constructor(
     private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
+    /** The notices that stand once Paykit was asked to credit a payment, for what it added to be backed up. */
+    private val onNotices: (List<WalletNotice>) -> Unit = {},
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
     /** A read of the wallet's feed brought private payment lists of these contacts. */
@@ -445,6 +448,7 @@ class PaykitWalletRequests internal constructor(
         onReading = { wallet, isAlone -> automaticPayments.get().onReading(wallet, isAlone) },
         onReadAnswered = { automaticPayments.get().onRead() },
         onStoreRead = storeBackups::onRead,
+        onNotices = storeBackups::onNotices,
         savedContacts = { contactLists.get().contacts(it) },
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
         isListSender = { contactLists.get().hasSentList(it) },
@@ -3843,6 +3847,10 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receiveAside(wallet: NativeWallet): WalletReceiveReport = reading(wallet) { wallet.receive() }
 
+    /** As [receiveAside] for a push message. Null, without a read, once [mayRead], which is asked last, says no. */
+    suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): WalletReceiveReport? =
+        reading(wallet) { if (mayRead()) wallet.receive() else null }
+
     /**
      * Runs the [edit] of the record of [wallet], which can be open for that alone. Before the first one Paykit can read
      * the feed by itself, and more than once, so the look before it counts as one that missed something.
@@ -4218,12 +4226,14 @@ class PaykitWalletRequests internal constructor(
         // The orders follow their records first, so a payment credited next finds its own.
         var isChanged = follow(records, wallet, decided)
         var isStale = false
+        var isAsked = false
         // Both from before the asks, as either can change while one is under way.
         val reconciliation = reconciliations.get()
         val isReadWhole = wasLastReadWhole(wallet)
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { record ->
+                isAsked = true
                 val asked = UnconfirmedCredit(WeakReference(wallet), record.creditState(), reconciliation)
                 runSuspendCatching { wallet.confirmPayment(record.record, null) }.also {
                     keepChecked(it.getOrNull(), record, wallet)
@@ -4245,6 +4255,7 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.recurring }.flatMap { request -> request.periods.filter { it.paid && !it.credited } }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { period ->
+                isAsked = true
                 val asked = UnconfirmedCredit(WeakReference(wallet), period.creditState(), reconciliation)
                 runSuspendCatching { wallet.confirmPayment(period.record, null) }.onSuccess {
                     if (!isNewAnswer(it, period.record, asked)) return@onSuccess
@@ -4259,6 +4270,7 @@ class PaykitWalletRequests internal constructor(
                     )
                 }
             }
+        if (isAsked) checkNotices(wallet)
         // A confirmation leaves the records read above stale.
         val current = if (isStale) ownActivity(wallet) else records
         keepPeriodReceipts(current)
@@ -4268,6 +4280,10 @@ class PaykitWalletRequests internal constructor(
         keepMissedReceipts(current, wallet)
         closePaidOutside(wallet, current)
     }
+
+    // Right after Paykit was asked, as the wallet can close, with its last backup, before the feed is read again.
+    private suspend fun checkNotices(wallet: NativeWallet) = runSuspendCatching { onNotices(wallet.notices()) }
+        .onFailure { Logger.warn("Failed to read notices: '${PaykitWalletService.describe(it)}'", context = TAG) }
 
     // What a later read can show otherwise of a record whose payment arrived. Kotlin compares byte arrays by identity,
     // so two reads of a record never compare equal as a whole.
@@ -4292,8 +4308,12 @@ class PaykitWalletRequests internal constructor(
     // Without a [receipt] Paykit credits nothing, as while the payment confirms. Every read asks again, but only the
     // first such answer counts as a change until the record changes or the wallet opens anew. A notice that Paykit adds
     // with a later one is backed up by itself, see [PaykitStoreBackups.onNotices].
-    private fun isNewAnswer(receipt: String?, record: ByteArray, asked: UnconfirmedCredit): Boolean =
-        receipt != null || uncredited.put(record.toHex(), asked)?.isSameAs(asked) != true
+    private fun isNewAnswer(receipt: String?, record: ByteArray, asked: UnconfirmedCredit): Boolean {
+        val key = record.toHex()
+        if (receipt == null) return uncredited.put(key, asked)?.isSameAs(asked) != true
+        uncredited.remove(key)
+        return true
+    }
 
     /** Paykit finished reconciling the wallet, which can lift maybe_credited: each credit is asked about once more. */
     fun onReconciled() {
@@ -4679,6 +4699,7 @@ class PaykitWalletRequests internal constructor(
         stalledHistory.set(null)
         verifiedPayments.clear()
         usdtTransfers.clear()
+        uncredited.clear()
         listOf(incomingExpiry, dueChange, sentExpiry, askedReload).forEach { it.reset() }
         readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }
