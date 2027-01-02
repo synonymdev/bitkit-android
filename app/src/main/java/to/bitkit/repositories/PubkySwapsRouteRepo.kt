@@ -41,6 +41,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.awaitWipeDrain
@@ -133,7 +134,7 @@ class PubkySwapsRouteRepo @Inject constructor(
         lightningSpendableSats: ULong,
         onchainSpendableSats: ULong,
         provider: String? = null,
-    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase ->
+    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase, _ ->
         val candidates = provider?.let(::listOf) ?: candidates()
         Logger.debug("Routing Paykit payment via '${candidates.map(PubkyPublicKeyFormat::redacted)}'", context = TAG)
         pubkySwapsRoutePaykitPayment(
@@ -221,7 +222,7 @@ class PubkySwapsRouteRepo @Inject constructor(
      */
     private suspend fun restoreSwaps(
         run: RestoreRun
-    ): Result<RestoredPubkySwaps> = withSecrets { mnemonic, passphrase ->
+    ): Result<RestoredPubkySwaps> = withSecrets { mnemonic, passphrase, wallet ->
         val providers = candidates().filterNot { bare(it) in run.restoredProviders }
         if (providers.isEmpty()) return@withSecrets RestoredPubkySwaps(emptyList(), emptyList())
         // One address for the whole run, so restores asked again reveal no unused addresses.
@@ -235,7 +236,7 @@ class PubkySwapsRouteRepo @Inject constructor(
         // bitkit-core asks at most MAX_RESTORE_PROVIDERS providers at once, so a contact past them gets its own call.
         providers.chunked(MAX_RESTORE_PROVIDERS).forEach { chunk ->
             val report = runSuspendCatching {
-                recording {
+                recording(wallet) {
                     pubkySwapsRestore(
                         providers = chunk,
                         sentPayments = sentPayments,
@@ -311,8 +312,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         (Env.pubkySwapsProviders + pubkyRepo.contacts.value.map { it.publicKey }).distinct()
 
     /** Commits the quote and keeps its swap until its claim confirms or it fails, so a later start resumes it. */
-    suspend fun commit(quoteId: String): Result<PubkySwapRoutePayment> = withSecrets { mnemonic, passphrase ->
-        recording { pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase) }.also {
+    suspend fun commit(quoteId: String): Result<PubkySwapRoutePayment> = withSecrets { mnemonic, passphrase, wallet ->
+        recording(wallet) { pubkySwapsCommitRoute(quoteId, Env.electrumServerUrl, mnemonic, passphrase) }.also {
             committed.add(it.swapId)
             track(listOf(it.swapId))
         }
@@ -585,24 +586,34 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
     }
 
-    private suspend fun advance(swapId: String): Result<PubkySwapRouteStatus> = withSecrets { mnemonic, passphrase ->
-        recording { pubkySwapsAdvance(swapId, mnemonic, passphrase) }
-    }
+    private suspend fun advance(swapId: String): Result<PubkySwapRouteStatus> =
+        withSecrets { mnemonic, passphrase, wallet ->
+            recording(wallet) { pubkySwapsAdvance(swapId, mnemonic, passphrase) }
+        }
 
-    private suspend fun <T> recording(call: suspend () -> T): T {
+    // [wallet] is the value of [wipes] from before the secrets were read.
+    private suspend fun <T> recording(wallet: Long, call: suspend () -> T): T {
         val running = scope.async(start = CoroutineStart.LAZY) { call() }
         recordCalls.add(running)
         running.invokeOnCompletion { recordCalls.remove(running) }
+        // Only once it is listed: a wipe beginning now waits for the call, and one that began before is seen here.
+        if (wipes.value != wallet || keychain.isWipePendingOrUnreadable()) {
+            running.cancel()
+            throw PubkySwapWalletWipedException()
+        }
         running.start()
         return running.await()
     }
 
-    private suspend fun <T> withSecrets(block: suspend (String, String?) -> T): Result<T> = withContext(ioDispatcher) {
+    private suspend fun <T> withSecrets(
+        block: suspend (mnemonic: String, passphrase: String?, wallet: Long) -> T,
+    ): Result<T> = withContext(ioDispatcher) {
         runSuspendCatching {
+            val wallet = wipes.value
             val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
                 ?: throw ServiceError.MnemonicNotFound()
             val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-            block(mnemonic, passphrase)
+            block(mnemonic, passphrase, wallet)
         }
     }
 }
@@ -619,6 +630,9 @@ data class RestoredPubkySwaps(
     val known: List<String>,
     val incompleteProviders: List<String> = emptyList(),
 )
+
+/** The wallet was wiped, or is being wiped, before the swap call started, so the call never starts. */
+class PubkySwapWalletWipedException : AppError("Wallet wiped before the swap call started")
 
 /** The swap's hold payment failed, so the provider never funds its lockup and the swap is not advanced further. */
 class PubkySwapHoldFailedException(swapId: String) : AppError("Hold payment of swap '$swapId' failed")

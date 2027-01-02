@@ -848,6 +848,47 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a swap call whose secrets were read as the wipe began never starts, and the next wallet's does`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                sut.resetForWipe()
+                null
+            }
+
+            val claim = sut.claimTxid(SWAP_ID)
+
+            assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            // The refused call holds up no wipe.
+            sut.awaitStoppedWork()
+
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(null)
+            assertEquals(Result.success(CLAIM_TXID), sut.claimTxid(SWAP_ID))
+        }
+    }
+
+    @Test
+    fun `no swap call starts while a wipe is pending`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
+                .thenReturn(swapPayment())
+            whenever(keychain.loadWipePending()).thenReturn("intent")
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+            assertIs<PubkySwapWalletWipedException>(sut.commit("quote").exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
+            core.verify({ runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }, never())
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `a wipe landing as the claim wait ends leaves the swap for the restored wallet to advance`() = test {
         // The wait lets go of its hold payment watch once the poll completed, just before it hands the swap over to
