@@ -11,7 +11,7 @@ object PubkyPublicKeyFormat {
     private const val zBase32FinalSymbolDataMask = 0b10000
 
     /** Z-base-32 characters in a raw 32-byte key. */
-    private const val rawKeyLength = 52
+    const val rawKeyLength = 52
 
     private const val pubkyPrefix = "pubky"
     private const val KEY_BYTES = 32
@@ -29,6 +29,10 @@ object PubkyPublicKeyFormat {
             .take(maximumInputLength)
     }
 
+    /**
+     * The key the user typed, pasted or opened as a link, with the prefix. Use [normalizedStored] for a key from
+     * storage, Pubky Ring or a library.
+     */
     fun normalized(input: String): String? {
         // Longer input is no key, never a key with extra text cut off.
         if (input.trim().length > maximumInputLength) return null
@@ -36,20 +40,41 @@ object PubkyPublicKeyFormat {
         // At any length, or a prefixed key cut to the length of a bare one reads as another key. This also refuses the
         // rare bare key that starts with the same letters, which still works with the prefix.
         val rawKey = trimmed.removePrefix(pubkyPrefix)
+        return prefixedOrNull(rawKey)
+    }
+
+    /**
+     * [publicKey] with the prefix, for a key no user typed. It is whole, so its length tells whether it is bare, also
+     * when a bare one starts with the letters of the prefix.
+     */
+    fun normalizedStored(publicKey: String): String? {
+        if (publicKey.trim().length > maximumInputLength) return null
+        return prefixedOrNull(bare(bounded(publicKey)))
+    }
+
+    /** [publicKey], a whole key as for [normalizedStored], without the prefix. */
+    fun bare(publicKey: String): String =
+        if (publicKey.length == rawKeyLength) publicKey else publicKey.removePrefix(pubkyPrefix)
+
+    private fun prefixedOrNull(rawKey: String): String? {
         if (rawKey.length != rawKeyLength || rawKey.any { it !in zBase32Alphabet }) return null
         return pubkyPrefix + rawKey
     }
 
-    fun canonicalized(input: String): String? {
-        val publicKey = normalized(input) ?: return null
+    fun canonicalized(input: String): String? = normalized(input)?.let(::withoutUnusedBits)
+
+    /** As [canonicalized], for a key no user typed: see [normalizedStored]. */
+    fun canonicalizedStored(publicKey: String): String? = normalizedStored(publicKey)?.let(::withoutUnusedBits)
+
+    private fun withoutUnusedBits(publicKey: String): String {
         val lastCharacterValue = zBase32Alphabet.indexOf(publicKey.last())
         val canonicalLastCharacter = zBase32Alphabet[lastCharacterValue and zBase32FinalSymbolDataMask]
         return publicKey.dropLast(1) + canonicalLastCharacter
     }
 
-    /** The 32 key bytes of [publicKey], as Paykit takes an identity; null when it is no Pubky key. */
+    /** The 32 key bytes of the stored [publicKey], as Paykit takes an identity; null when it is no Pubky key. */
     fun toBytes(publicKey: String): ByteArray? {
-        val rawKey = canonicalized(publicKey)?.removePrefix(pubkyPrefix) ?: return null
+        val rawKey = canonicalizedStored(publicKey)?.removePrefix(pubkyPrefix) ?: return null
         val bytes = ByteArray(KEY_BYTES)
         var buffer = 0
         var bits = 0
@@ -89,15 +114,18 @@ object PubkyPublicKeyFormat {
         return encoded.toString()
     }
 
-    /** Whether both name the same key, whatever case, prefix or unused final-symbol bits each was written with. */
+    /**
+     * Whether both name the same key, whatever case, prefix or unused final-symbol bits each was written with. Takes
+     * stored keys: one the user typed goes through [canonicalized] first.
+     */
     fun matches(lhs: String?, rhs: String?): Boolean {
-        val canonicalLhs = lhs?.let(::canonicalized) ?: return false
-        val canonicalRhs = rhs?.let(::canonicalized) ?: return false
+        val canonicalLhs = lhs?.let(::canonicalizedStored) ?: return false
+        val canonicalRhs = rhs?.let(::canonicalizedStored) ?: return false
         return canonicalLhs == canonicalRhs
     }
 
     fun display(input: String): String {
-        val rawKey = bounded(input).removePrefix(pubkyPrefix)
+        val rawKey = bare(bounded(input))
         return if (rawKey.length > displayEdgeLength * 2) {
             "${rawKey.take(displayEdgeLength)}...${rawKey.takeLast(displayEdgeLength)}"
         } else {
@@ -106,7 +134,7 @@ object PubkyPublicKeyFormat {
     }
 
     fun redacted(input: String): String {
-        val normalizedInput = normalized(input) ?: input.trim()
+        val normalizedInput = normalizedStored(input) ?: input.trim()
         return normalizedInput.ellipsisMiddle(redactedLength)
     }
 }

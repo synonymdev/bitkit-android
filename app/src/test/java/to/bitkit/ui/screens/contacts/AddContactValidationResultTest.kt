@@ -29,6 +29,18 @@ class AddContactValidationResultTest {
     }
 
     @Test
+    fun `resolveAddContactValidation refuses 52 characters that start with the prefix`() {
+        val input = "pubky" + "b".repeat(46) + "y"
+
+        for (ownPublicKey in listOf(null, "pubky$input")) {
+            assertEquals(
+                AddContactValidationResult.InvalidKey,
+                resolveAddContactValidation(input = input, ownPublicKey = ownPublicKey),
+            )
+        }
+    }
+
+    @Test
     fun `resolveAddContactValidation returns own key for self`() {
         assertEquals(
             AddContactValidationResult.OwnKey,

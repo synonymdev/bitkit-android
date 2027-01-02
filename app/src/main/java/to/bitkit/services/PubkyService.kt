@@ -586,7 +586,7 @@ class PubkyService @Inject constructor(
 
     // A missing directory lists as an empty page; a page ending at the cursor is a repeat and ends the listing.
     private suspend fun listLegacyPaths(publicKey: String, directory: String): List<String> {
-        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalizedStored(publicKey)) { "Invalid Pubky public key" }
         val uri = "pubky://${rawKey.removePrefix("pubky")}$directory"
         val paths = mutableListOf<String>()
         var cursor: String? = null
@@ -608,7 +608,7 @@ class PubkyService @Inject constructor(
         capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)
 
     private fun publicFileUri(publicKey: String): String {
-        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalizedStored(publicKey)) { "Invalid Pubky public key" }
         return "pubky://${rawKey.removePrefix("pubky")}$BITKIT_PROFILE_COPY_PATH"
     }
 
