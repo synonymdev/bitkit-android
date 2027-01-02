@@ -1003,6 +1003,8 @@ class SparkExitRepo @Inject constructor(
                         record = requoted
                         _state.update { it.copy(record = record) }
                     }
+                    // A wipe during the requote waits for this lock, and nothing gives Spark back to the next wallet.
+                    if (!isStarting(createdAt)) return@withLock false
                     // Under the lock, so a cancel can't release Spark between the check and taking it off Lightning.
                     sparkRepo.setExiting(true, reconnect = true)
                     true
@@ -1500,6 +1502,7 @@ class SparkExitRepo @Inject constructor(
      */
     suspend fun cancel(): Result<SparkExitCancel> = withContext(bgDispatcher) {
         runSuspendCatching {
+            val wipe = wipeCount
             // Runs to its end once begun, so a cancel that settled the transfer always releases Spark.
             withContext(NonCancellable) {
                 tickMutex.withLock {
@@ -1508,8 +1511,8 @@ class SparkExitRepo @Inject constructor(
                         .getOrElse { throw SparkExitCancelUnreadable() }
                     // A refused start's accepted savings payment the record lost is kept first, so it stops the cancel.
                     // A wipe waiting for this lock deletes the exit, and Spark never reconnects for it.
-                    val record = _state.value.record?.takeUnless { isWriteClosed }
-                        ?.let { keepAcceptedSavingsSend(it, attempt) }
+                    checkNotWiped(wipe)
+                    val record = _state.value.record?.let { keepAcceptedSavingsSend(it, attempt) }
                         ?: throw SparkExitError("No Spark exit to cancel")
                     val address = requireNotNull(record.funding.firstOrNull()?.address) {
                         "No Spark exit funding address"
@@ -1520,6 +1523,7 @@ class SparkExitRepo @Inject constructor(
                     val chain = requireNotNull(chain) { "No chain host for this network" }
                     val utxos = runSuspendCatching { chain.utxos(address) }
                         .getOrElse { throw SparkExitCancelUnreadable() }
+                    checkNotWiped(wipe)
                     record.transferId?.let { transferRepo.markSettled(it) }
                     val outcome = if (utxos.isEmpty()) {
                         // Its address stays listed, and is read for a late payment in the foreground for four weeks.

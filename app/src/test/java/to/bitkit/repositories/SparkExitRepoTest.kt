@@ -829,6 +829,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         utxos: String? = "[]",
         txCount: Int = 0,
         awaitTip: suspend () -> Unit = {},
+        awaitUtxos: suspend () -> Unit = {},
         readUtxos: () -> String? = { utxos },
     ) = HttpClient(
         MockEngine.create {
@@ -836,7 +837,10 @@ class SparkExitRepoTest : BaseUnitTest() {
             addHandler { request ->
                 val url = request.url.toString()
                 when {
-                    url.endsWith("/address/$funding/utxo") && readUtxos() != null -> respond(readUtxos().orEmpty())
+                    url.endsWith("/address/$funding/utxo") && readUtxos() != null -> {
+                        awaitUtxos()
+                        respond(readUtxos().orEmpty())
+                    }
                     url.endsWith("/address/$funding") -> respond(addressStats(txCount))
                     url.endsWith("/blocks/tip/height") -> {
                         awaitTip()
@@ -1734,6 +1738,46 @@ class SparkExitRepoTest : BaseUnitTest() {
             assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists(), "the next wallet lists its address")
             verify(sparkRepo, never()).holdForExit()
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a wipe while the start quotes again never takes spark off lightning`() = test {
+        val sdk = FakeSparkExitRecovering()
+        val sut = quotedSut(sdk)
+        sut.loadQuote().getOrThrow()
+        val requote = CompletableDeferred<Unit>()
+        sdk.onPrepare = { requote.await() }
+
+        val start = async { sut.start(fundFromSavings = false) }
+        runCurrent()
+        assertFalse(start.isCompleted, "the start never quoted again")
+        wiped.emit(0)
+        runCurrent()
+        requote.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+        verify(sparkRepo, never()).setExiting(any(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a wipe while a cancel reads the funding address ends the cancel`() = test {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(awaitingRecord())
+        val read = CompletableDeferred<Unit>()
+        val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitUtxos = { read.await() }))
+        sut.load().getOrThrow()
+
+        val cancel = async { sut.cancel() }
+        runCurrent()
+        assertFalse(cancel.isCompleted, "the cancel never read the address")
+        wiped.emit(0)
+        runCurrent()
+        read.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(cancel.await().exceptionOrNull())
+        verify(sparkRepo, never()).setExiting(any(), any())
+        verify(cacheStore, never()).update(any())
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
