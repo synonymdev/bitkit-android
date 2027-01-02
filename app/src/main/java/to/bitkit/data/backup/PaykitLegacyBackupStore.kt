@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.repositories.OnchainSendAttempt
@@ -40,12 +41,21 @@ class PaykitLegacyBackupStore @Inject constructor(
 
     /**
      * The settlement IDs of the USDT transfers that paid a v0.1 request. One that came too late, too early or with too
-     * little paid none. Whether a receipt is verified says nothing, as a restore cleared it. Fails while the fields
-     * aren't captured yet or can't be read, as nobody knows then.
+     * little paid none. Whether a receipt is verified says nothing, as a restore cleared it.
+     *
+     * Until the fields are captured, what v0.1 kept on this phone tells. A wallet with neither has none, unless its
+     * restore is unfinished. Fails then, and while the records can't be read, as nobody knows.
      */
     fun paidUsdtTransfers(): Set<String> {
-        val kept = checkNotNull(load()) { "Paykit v0.1 backup fields not captured yet" }
-        val usdt = kept.paymentState?.usdt?.takeIf { it !is JsonNull } ?: return emptySet()
+        // First, as a restore keeps the fields before it ends.
+        keychain.requireWalletRestoreComplete()
+        val kept = load()
+        val usdt = if (kept != null) {
+            kept.paymentState?.usdt
+        } else {
+            keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
+        }
+        if (usdt == null || usdt is JsonNull) return emptySet()
         return json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts
             .filter { it.paidRequest }
             .mapTo(mutableSetOf()) { it.paymentId.lowercase() }

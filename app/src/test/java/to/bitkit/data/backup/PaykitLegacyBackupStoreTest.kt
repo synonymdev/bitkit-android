@@ -3,6 +3,7 @@ package to.bitkit.data.backup
 import kotlinx.serialization.SerializationException
 import org.junit.Test
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.di.json
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -34,6 +35,35 @@ class PaykitLegacyBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new wallet has none before its backup was ever read`() {
+        assertEquals(emptySet(), sut.paidUsdtTransfers())
+    }
+
+    @Test
+    fun `an updated wallet knows its own v0 1 usdt payments before its backup was read`() {
+        values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] =
+            """{"attempts":[],"receipts":[${receipt("42161:0xaa:0")},${receipt("short", underpaid = true)}]}"""
+
+        assertEquals(setOf("42161:0xaa:0"), sut.paidUsdtTransfers())
+    }
+
+    @Test
+    fun `nobody knows which usdt transfers paid until the restore is finished`() {
+        val pendingKeys = listOf(
+            Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
+            Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name,
+        )
+        for (key in pendingKeys) {
+            values[key] = ""
+            assertFailsWith<WalletBackupRestorePendingError>(key) { sut.paidUsdtTransfers() }
+            values -= key
+        }
+
+        keep("""{"receipts":[${receipt("42161:0xaa:0")}]}""")
+        assertEquals(setOf("42161:0xaa:0"), sut.paidUsdtTransfers())
+    }
+
+    @Test
     fun `a wallet without v0 1 usdt payments has none`() {
         values[Keychain.Key.PAYKIT_LEGACY_BACKUP.name] = "{}"
         assertEquals(emptySet(), sut.paidUsdtTransfers())
@@ -43,8 +73,11 @@ class PaykitLegacyBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nobody knows which usdt transfers paid while the records are missing or unreadable`() {
-        assertFailsWith<IllegalStateException> { sut.paidUsdtTransfers() }
+    fun `nobody knows which usdt transfers paid while the records are unreadable`() {
+        for (local in listOf("not json", """{"receipts":[{"paymentId":"42161:0xaa:0"}]}""")) {
+            values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = local
+            assertFailsWith<SerializationException>(local) { sut.paidUsdtTransfers() }
+        }
 
         keep("""{"receipts":[{"paymentId":"42161:0xaa:0"}]}""")
         assertFailsWith<SerializationException> { sut.paidUsdtTransfers() }

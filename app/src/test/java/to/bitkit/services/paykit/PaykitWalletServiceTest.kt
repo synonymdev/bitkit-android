@@ -1835,15 +1835,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a usdt transfer that paid a v0 1 request is refused`() = test {
+    fun `an updated wallet refuses a usdt transfer that paid a v0 1 request, and a new one confirms it`() = test {
         whenever(requests.journal).thenReturn(mock())
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
-        whenever(legacyBackup.paidUsdtTransfers()).thenReturn(setOf("42161:0x${"cd".repeat(32)}:1"))
+        val records = mutableMapOf<String, String>()
+        val legacyBackup = PaykitLegacyBackupStore(memoryKeychain(records), Json)
         val usdt = mock<PaykitUsdtRail>()
         whenever(usdt.ownAddress()).thenReturn("0xown")
         whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
 
-        assertNull(createSut(testDispatcher).paymentMethod(usdt).verify(usdtProof()))
+        val method = createSut(testDispatcher, legacyBackup = legacyBackup).paymentMethod(usdt)
+
+        assertEquals(9_000uL, method.verify(usdtProof()))
+
+        fun receipt(logIndex: Int) =
+            """{"paymentId":"42161:0x${"cd".repeat(32)}:$logIndex","underpaid":false,"afterExpiry":false}"""
+        records[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt(2)}]}"""
+        assertEquals(9_000uL, method.verify(usdtProof()))
+
+        records[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt(1)}]}"""
+        assertNull(method.verify(usdtProof()))
     }
 
     /** The contacts kept after Bob's payment to Alice was checked. [meanwhile] runs before the server answers. */
@@ -17360,6 +17371,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
         storeBackups: PaykitStoreBackups = this.storeBackups,
         requests: PaykitWalletRequests = this.requests,
+        legacyBackup: PaykitLegacyBackupStore = this.legacyBackup,
         timeSource: TimeSource = TimeSource.Monotonic,
     ) = PaykitWalletService(
         store = store,
