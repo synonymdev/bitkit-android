@@ -1053,8 +1053,6 @@ class SparkRepo @Inject constructor(
             // The paired watch may be paying the invoice under a key Spark does not list yet: it stays pending here.
             if (isOpenOnWatch(paymentHash, local)) {
                 Logger.info("Skipped Spark send of '$paymentHash', open on the watch", context = TAG)
-                // What came back was this phone's send, and the watch's may still go through.
-                returnedSends.remove(paymentHash.lowercase())
                 throw PaymentPendingException(paymentHash)
             }
             // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
@@ -1232,7 +1230,10 @@ class SparkRepo @Inject constructor(
             .getOrDefault(emptyList())
         if (sends.isEmpty()) return false
         val failed = local.orEmpty().filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
-        return LinkGuards.pendingSend(sends, paymentHash, failed, clock.now().epochSeconds) != null
+        val isOpen = LinkGuards.pendingSend(sends, paymentHash, failed, clock.now().epochSeconds) != null
+        // What came back was this phone's send, and the watch's may still go through.
+        if (isOpen) returnedSends.remove(paymentHash.lowercase())
+        return isOpen
     }
 
     /**
@@ -3513,8 +3514,11 @@ class SparkRepo @Inject constructor(
             // may be an earlier attempt's, settles nothing yet.
             ?.takeUnless { it.status == PaymentStatus.FAILED && isHeldFrom(it, held) }
         val returned = if (payments != null && latest == null) returnedFailure(paymentHash) else null
+        // The paired watch may still pay the invoice, whatever became of this phone's sends of it.
+        val outcome = (listed?.toNodeEvent() ?: returned)
+            ?.takeUnless { it is Event.PaymentFailed && isOpenOnWatch(paymentHash, payments) }
         // Asked again and last, as a retry can go out and be paid while the list is read.
-        val event = toldSuccess(paymentHash) ?: listed?.toNodeEvent() ?: returned
+        val event = toldSuccess(paymentHash) ?: outcome
         event.takeIf { connectionRecovery.isCurrentGeneration(walletGeneration) }
     }
 

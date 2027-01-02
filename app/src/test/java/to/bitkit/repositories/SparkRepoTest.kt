@@ -10805,6 +10805,35 @@ class SparkRepoTest : BaseUnitTest() {
         verify(sparkService, never()).send(any(), anyOrNull())
     }
 
+    @Test
+    fun `a send that came back fails nothing once the node's retry found the watch's send of its invoice`() = test {
+        val sut = startedForRetry(keyedSendStore())
+        whenever(sparkService.listPayments()).thenReturn(listOf(returnedPayment().copy(id = "hash-0")))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        watchGuards.sends = listOf(open("hash-1"))
+
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        assertNull(sut.settledSendEvent("hash"))
+
+        // The watch's send ended, and Spark's list doesn't show how yet.
+        watchGuards.sends = emptyList()
+        assertNull(sut.settledSendEvent("hash"))
+    }
+
+    @Test
+    fun `a send listed as failed fails nothing while the watch's send of its invoice is open`() = test {
+        val sut = startedForRetry(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        whenever(sparkService.listPayments()).thenReturn(listOf(failedAttempt()))
+        watchGuards.sends = listOf(open("hash-1"))
+
+        assertNull(sut.settledSendEvent("hash"))
+
+        // Spark lists the watch's send as failed too.
+        whenever(sparkService.listPayments()).thenReturn(listOf(failedAttempt(), failedAttempt().copy(id = "hash-1")))
+        assertIs<Event.PaymentFailed>(sut.settledSendEvent("hash"))
+    }
+
     private fun heldSendStore(attemptId: String = "attempt"): CacheStore =
         CacheStore(InMemoryDataStore(heldSendData(attemptId)), clock)
 
