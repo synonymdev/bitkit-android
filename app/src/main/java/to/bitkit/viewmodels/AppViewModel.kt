@@ -1015,11 +1015,10 @@ class AppViewModel @Inject constructor(
 
     fun setIsAuthenticated(value: Boolean) {
         if (value && wipeState.value.isGateUp) return
+        // Counted first, so whoever the lock resumes sees it.
+        if (!value) lockGeneration++
         _isAuthenticated.value = value
-        if (!value) {
-            lockGeneration++
-            return
-        }
+        if (!value) return
 
         markDeferredScanUnlocked()
 
@@ -2959,6 +2958,7 @@ class AppViewModel @Inject constructor(
         receiptAdmission: Deferred<Boolean>? = null,
         receiptAtStart: Long? = receiptVisit.takeUnless { isReceiptVisible },
         linkSignIn: PubkySignIn? = null,
+        timesAppWasLeft: Int = pubkyRepo.timesAppWasLeft,
     ): Job? {
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return null
         if (isUsdtPaymentInput(data.trim()) && hasActiveUsdtSend()) return null
@@ -2977,6 +2977,7 @@ class AppViewModel @Inject constructor(
             admission = admission,
             receiptAtStart = receiptAtStart,
             linkSignIn = linkSignIn,
+            timesAppWasLeft = timesAppWasLeft,
         )
         if (receiptAdmission == null) {
             admission.invokeOnCompletion {
@@ -3114,7 +3115,9 @@ class AppViewModel @Inject constructor(
         var waitedSignIn = if (isContactLink) pubkyRepo.currentSignIn() else null
         if (scan.linkSignIn != null && scan.linkSignIn != waitedSignIn) return false
         onSignIn(waitedSignIn)
-        fun deferContactLink() = isContactLink && deferLockedScan(scan, waitedSignIn)
+        val lockBeforeWait = lockGeneration
+        fun deferContactLink(lockedSince: Long? = null) =
+            isContactLink && deferLockedScan(scan, waitedSignIn, lockedSince)
 
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
             if (!isContactLink && !showPubkyAuthWaitToastIfRestoring(scan.walletGeneration)) return false
@@ -3126,7 +3129,8 @@ class AppViewModel @Inject constructor(
                 if (!isContactLink) awaitPubkyAuthIdentity()
                 waitedSignIn = waitedSignIn ?: pubkyRepo.currentSignIn()
                 onSignIn(waitedSignIn)
-                awaitContactDataForDeeplink(isContactLink, PubkyContactLink.publicKey(uri))
+                val key = PubkyContactLink.publicKey(uri)
+                awaitContactDataForDeeplink(isContactLink, key, waitsForUseSince = scan.timesAppWasLeft)
             } ?: false
             // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
             // identity that left.
@@ -3135,9 +3139,9 @@ class AppViewModel @Inject constructor(
                 return false
             }
             if (isContactLink && isInitializationReady) onContactsLoaded(AwaitedContacts(waitedSignIn))
-            // Locked meanwhile: no toast over the lock screen; the scan is deferred here, so it waits for the unlock
-            // and tries again.
-            if (!isInitializationReady && deferContactLink()) return false
+            // Locked meanwhile, even if unlocked again by now: no toast; the scan is deferred here, so it tries again
+            // once unlocked.
+            if (!isInitializationReady && deferContactLink(lockedSince = lockBeforeWait)) return false
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
                 if (!isContactLink) {
@@ -3202,7 +3206,11 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean, key: String?): Boolean {
+    private suspend fun awaitContactDataForDeeplink(
+        isContactLink: Boolean,
+        key: String?,
+        waitsForUseSince: Int? = null,
+    ): Boolean {
         if (!isContactLink || pubkyRepo.publicKey.value == null || !arePaykitPaymentsOn()) return true
         // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
@@ -3211,10 +3219,26 @@ class AppViewModel @Inject constructor(
         // The contacts Bitkit keeps itself need no wallet.
         if (pubkyRepo.keepsRingContacts()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
-        if (!pubkyRepo.awaitContactsAvailable()) return false
+        if (!awaitContactsAvailable(waitsForUseSince)) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
         pubkyRepo.awaitContactsRead()
         return pubkyRepo.refreshContacts()
+    }
+
+    // Only a link waits until the wallet may be open. It gives up in recovery, behind the wipe gate, or once the app
+    // locks, as the link then waits for the unlock.
+    private suspend fun awaitContactsAvailable(waitsForUseSince: Int?): Boolean {
+        if (waitsForUseSince == null) return pubkyRepo.awaitContactsAvailable()
+        return merge(
+            flow { emit(pubkyRepo.awaitContactsAvailable(waitsForUseSince)) },
+            combine(
+                lightningRepo.isRecoveryMode,
+                wipeCoordinator.state,
+                _isAuthenticated,
+            ) { isRecovery, wipe, isUnlocked -> isRecovery || wipe.isGateUp || !isUnlocked }
+                .filter { it }
+                .map { false },
+        ).first()
     }
 
     private suspend fun isPaykitUiEnabledFromSettings() =
@@ -5233,8 +5257,12 @@ class AppViewModel @Inject constructor(
         toastManager.dismiss(waitToast)
     }
 
-    private fun deferLockedScan(scan: DeferredScan, restoredSignIn: PubkySignIn?): Boolean {
-        if (_isAuthenticated.value) return false
+    private fun deferLockedScan(
+        scan: DeferredScan,
+        restoredSignIn: PubkySignIn?,
+        lockedSince: Long? = null,
+    ): Boolean {
+        if (_isAuthenticated.value && (lockedSince == null || lockedSince == lockGeneration)) return false
 
         synchronized(deferredScanLock) {
             if (deferredScan == null || (scan.isPubkyAuth && deferredScan?.isPubkyAuth == false)) {
@@ -5362,6 +5390,7 @@ class AppViewModel @Inject constructor(
             receiptAdmission = pending.admission,
             receiptAtStart = pending.receiptAtStart,
             linkSignIn = pending.linkSignIn,
+            timesAppWasLeft = pending.timesAppWasLeft,
         )
     }
 
@@ -10652,6 +10681,8 @@ private data class DeferredScan(
     val admission: Deferred<Boolean>,
     val receiptAtStart: Long?,
     val linkSignIn: PubkySignIn?,
+    /** [PubkyRepo.timesAppWasLeft] as the scan came in: a contact link stops waiting once the app is left later. */
+    val timesAppWasLeft: Int,
 ) {
     val isPubkyAuth: Boolean get() = allowPubkyAuth && PubkyAuthRequest.isProtocolUrl(data)
 }

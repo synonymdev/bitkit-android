@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -389,6 +390,21 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             verifyBlocking(paykitWalletService, times(1)) { start() }
             verifyBlocking(paykitWalletService, never()) { shutdown() }
         }
+
+    @Test
+    fun `each leave of the app is counted, which a launch is not`() = test {
+        started()
+        advanceUntilIdle()
+        verify(paykitWalletService, never()).timesAppWasLeft = 1
+
+        sut.onForeground()
+        advanceUntilIdle()
+        sut.onBackground()
+        advanceUntilIdle()
+
+        verify(paykitWalletService).timesAppWasLeft = 1
+        verify(paykitWalletService, atLeastOnce()).isInUse = false
+    }
 
     @Test
     fun `the paykit wallet shuts down off screen only once the node is off too`() = test {

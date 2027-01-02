@@ -2178,6 +2178,22 @@ class PaykitWalletService @Inject constructor(
         _isInUse.first { it }
     }
 
+    private val _timesAppWasLeft = MutableStateFlow(0)
+
+    /** How often the last screen of the app was left, as [PaykitWalletStarter] counts. */
+    var timesAppWasLeft: Int
+        get() = _timesAppWasLeft.value
+        set(value) = _timesAppWasLeft.update { value }
+
+    /**
+     * As [awaitInUse], but false once the app was left since [timesAppWasLeft] read [since] and the wallet isn't in
+     * use: it then waits for the app to come back.
+     */
+    suspend fun awaitInUseUnlessLeft(since: Int): Boolean =
+        combine(_isInUse, _timesAppWasLeft) { isUsed, times -> isUsed to (times != since) }
+            .first { (isUsed, isLeft) -> isUsed || isLeft }
+            .first
+
     /** Opens the wallet of an identity that became active; one that did before is opened by [PaykitWalletStarter]. */
     fun startIfInUse() {
         if (isInUse) launchStart()

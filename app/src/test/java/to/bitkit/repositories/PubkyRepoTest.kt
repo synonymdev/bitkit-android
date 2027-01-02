@@ -193,6 +193,7 @@ class PubkyRepoTest : BaseUnitTest() {
         on { ringShop } doReturn ringShop
         on { isPaused } doReturn isWalletPaused
         onBlocking { isAccountLost() } doReturn false
+        onBlocking { awaitInUseUnlessLeft(any()) } doReturn true
     }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
@@ -9137,6 +9138,74 @@ class PubkyRepoTest : BaseUnitTest() {
             underWay.complete()
             assertTrue(earlier.await())
         }
+
+    @Test
+    fun `contacts wait until the wallet may be open, then start it once`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val inUse = CompletableDeferred<Boolean>()
+        whenever(paykitWalletService.awaitInUseUnlessLeft(0)).doSuspendableAnswer { inUse.await() }
+        walletStart = {
+            openWallet()
+            Job().apply { complete() }
+        }
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+        verify(paykitWalletService, never()).launchStart()
+
+        inUse.complete(true)
+
+        assertTrue(wait.await())
+        verify(paykitWalletService).launchStart()
+    }
+
+    @Test
+    fun `contacts wait no further once a start of a wallet in use fails`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+
+        assertTrue(wait.isCompleted)
+        assertFalse(wait.await())
+        verify(paykitWalletService).launchStart()
+    }
+
+    @Test
+    fun `contacts start nothing once the app was left before the wallet was in use`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.awaitInUseUnlessLeft(0)).thenReturn(false)
+
+        assertFalse(sut.awaitContactsAvailable(waitsForUseSince = 0))
+
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `contacts stop waiting for the wallet to be in use once the sign-in ends`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.awaitInUseUnlessLeft(0)).doSuspendableAnswer { awaitCancellation() }
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+
+        sut.wipeLocalState()
+
+        assertFalse(wait.await())
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `contacts stop waiting for the wallet to be in use once another sign-in starts`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.awaitInUseUnlessLeft(0)).doSuspendableAnswer { awaitCancellation() }
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+
+        assertFalse(wait.await())
+    }
 
     @Test
     fun `contacts allow the start no signer restore and wait no longer once it ends without opening`() = test {
