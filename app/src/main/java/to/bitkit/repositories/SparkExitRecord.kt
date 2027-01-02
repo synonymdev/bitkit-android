@@ -191,6 +191,8 @@ data class SparkExitRecord(
     val fundingPaymentMissingSince: UInt? = null,
     /** The user cancelled the exit after funding had reached its address; the leftover sweep sends it back. */
     val isCancelled: Boolean = false,
+    /** When the exit ended: until Spark synced since, its balance can still hold the leaves the exit paid out. */
+    val endedAt: Long? = null,
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -861,6 +863,7 @@ object SparkExitJson {
             leafSats = read { leafSatsFromJson(o) }.orEmpty(),
             landedSweepTxid = read { o.stringOrNull("landedSweepTxid") },
             sweptLeftover = read { sweptLeftoverFromJson(o) }.orEmpty(),
+            endedAt = read { o.millisOrNull("endedAt") },
         )
     }
 
@@ -1127,6 +1130,7 @@ object SparkExitJson {
         r.fundingPaymentSeenAtHeight?.let { put("fundingPaymentSeenAtHeight", it.toLong()) }
         r.fundingPaymentMissingSince?.let { put("fundingPaymentMissingSince", it.toLong()) }
         if (r.isCancelled) put("isCancelled", true)
+        r.endedAt?.let { put("endedAt", it) }
         putSatsByTxid("earlierReceivedSats", r.earlierReceivedSats)
         putSatsByTxid("earlierExitSats", r.earlierExitSats)
         putSatsByTxid("earlierReturnedFundingSats", r.earlierReturnedFundingSats)
@@ -1245,6 +1249,7 @@ object SparkExitJson {
         fundingPaymentSeenAtHeight = o.ulongOrNull("fundingPaymentSeenAtHeight")?.toUInt(),
         fundingPaymentMissingSince = o.ulongOrNull("fundingPaymentMissingSince")?.toUInt(),
         isCancelled = o.booleanOrNull("isCancelled") ?: false,
+        endedAt = o.millisOrNull("endedAt"),
         earlierReceivedSats = o.objectOrNull("earlierReceivedSats")
             ?.mapValues { it.value.jsonPrimitive.content.toULong() }
             .orEmpty(),

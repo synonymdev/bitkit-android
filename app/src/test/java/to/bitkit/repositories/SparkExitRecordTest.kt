@@ -129,6 +129,7 @@ class SparkExitRecordTest {
                 feeBumpBuiltAtHeight = 1_004u,
                 earlierReceivedSats = mapOf("sweep-0" to 90_000uL),
                 earlierExitSats = mapOf("sweep-1" to 80_000uL),
+                endedAt = 1_700_000_200_000L,
             )
 
             assertEquals(record, SparkExitJson.decode(SparkExitJson.encode(record)))
@@ -240,6 +241,7 @@ class SparkExitRecordTest {
             "feeBumpBuiltAtHeight",
             "earlierReceivedSats",
             "earlierExitSats",
+            "endedAt",
         ).forEach { assertFalse(it in json, it) }
         assertEquals(
             JsonPrimitive(20_000),
@@ -299,7 +301,7 @@ class SparkExitRecordTest {
     fun `a salvaged record that had ended stays ended and one with nothing to rebuild from is not salvaged`() {
         val leftover = listOf(SparkExitRecord.Leftover("change", 1u, 3_514uL))
         val ended = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
-            .copy(leftover = leftover, fundingStrategy = SparkExitRecord.PER_NODE)
+            .copy(leftover = leftover, fundingStrategy = SparkExitRecord.PER_NODE, endedAt = 41L)
         val done = SparkExitJson.encode(ended).replace("\"version\":1", "\"version\":9")
 
         val salvaged = assertNotNull(SparkExitJson.salvage(done, nowMillis = 42L))
@@ -310,6 +312,7 @@ class SparkExitRecordTest {
         assertEquals(leftover, salvaged.leftover)
         assertTrue(salvaged.isLeftoverSweepPending)
         assertEquals(SparkExitRecord.PER_NODE, salvaged.fundingStrategy)
+        assertEquals(41L, salvaged.endedAt)
         assertNull(SparkExitJson.salvage("{", nowMillis = 42L))
         assertNull(SparkExitJson.salvage("""{"version":2,"network":"regtest"}""", nowMillis = 42L))
     }

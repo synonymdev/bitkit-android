@@ -383,6 +383,19 @@ object SparkExitMath {
     }
 
     /**
+     * What of Spark's [balanceSats] is still on Spark after [record]'s exit: once it is done its leaves count in
+     * savings, so until Spark synced since ([lastSyncedAt], in epoch seconds) only what the exit left there counts.
+     */
+    fun balanceAfterExit(balanceSats: ULong, lastSyncedAt: ULong?, record: SparkExitRecord?): ULong {
+        val done = record?.takeIf { it.phase == SparkExitRecord.Phase.Done && it.leafTotalSats != null }
+        val endedAt = done?.endedAt ?: return balanceSats
+        if (lastSyncedAt != null && lastSyncedAt > (endedAt / 1_000).toULong()) return balanceSats
+        val live = staysOnSparkSats(balanceSats, done) ?: 0uL
+        val floor = (done.outsideSats ?: 0uL).safe() + done.leftBehindLeafSats.safe()
+        return minOf(balanceSats, maxOf(live, floor))
+    }
+
+    /**
      * [sats] less the lost leaves it still holds. Spark's balance keeps a leaf an older state claimed until a later
      * sync drops it, so each lost leaf, largest first, is taken out only while what is left still covers it.
      */

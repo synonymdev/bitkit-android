@@ -1246,7 +1246,7 @@ class SparkExitDriver(
 
     private suspend fun end(ended: SparkExitRecord, unchanged: SparkExitRecord): SparkExitRecord {
         val leftover = leftover(ended) ?: return unchanged
-        return ended.copy(leftover = leftover)
+        return ended.copy(leftover = leftover, endedAt = nowMillis())
     }
 
     private suspend fun broadcastReady(record: SparkExitRecord): SparkExitRecord {

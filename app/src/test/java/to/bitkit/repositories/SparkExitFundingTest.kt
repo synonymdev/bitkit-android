@@ -626,6 +626,24 @@ class SparkExitFundingTest {
     }
 
     @Test
+    fun `until spark synced after an exit only what the exit left there counts`() {
+        val done = SparkExitFixtures.record(SparkExitRecord.Phase.Done).copy(
+            leafTotalSats = 100_000uL,
+            outsideSats = 20_000uL,
+            leftBehindLeaves = listOf(SparkExitRecord.LeftBehindLeaf("leaf-2", 8_000uL, "its refund cannot pay")),
+            endedAt = 1_000_500L,
+        )
+
+        assertEquals(28_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_000uL, done), "the exited leaves count")
+        assertEquals(35_000uL, SparkExitMath.balanceAfterExit(127_000uL, 1_000uL, done), "a late claim is hidden")
+        assertEquals(28_000uL, SparkExitMath.balanceAfterExit(28_000uL, null, done), "the leaves had left already")
+        assertEquals(120_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_001uL, done), "spark synced since")
+
+        val cancelled = done.copy(phase = SparkExitRecord.Phase.Failed("Cancelled"), isCancelled = true)
+        assertEquals(120_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_000uL, cancelled), "nothing was exited")
+    }
+
+    @Test
     fun `a forgotten exit gives its funding address back when it was the last one used`() {
         assertEquals(3, SparkExitMath.fundingIndexAfterForget(kept = 4, index = 3u), "a late payment goes unwatched")
         assertEquals(6, SparkExitMath.fundingIndexAfterForget(kept = 6, index = 3u))

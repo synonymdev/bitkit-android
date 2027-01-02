@@ -930,6 +930,7 @@ class SparkExitDriverTest : BaseUnitTest() {
 
         assertEquals(Phase.Done, record.phase)
         assertFalse(record.isActive)
+        assertEquals(now, record.endedAt)
         assertEquals(listOf(SparkExitRecord.Leftover("change", 0u, 700uL)), record.leftover)
         assertTrue(chain.broadcasts.isEmpty())
         assertEquals(record, saved.last())
