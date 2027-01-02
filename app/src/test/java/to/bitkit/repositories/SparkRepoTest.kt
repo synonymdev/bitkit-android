@@ -4932,6 +4932,63 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed import during the repeated balance read still reconciles a received payment`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        clearInvocations(sparkService)
+
+        val firstRead = CompletableDeferred<Unit>()
+        val repeatedRead = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
+            when (++reads) {
+                1 -> firstRead.await()
+                2 -> repeatedRead.await()
+            }
+            emptyList()
+        }
+        whenever { sparkService.importExitState("duplicate") }
+            .thenReturn(ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u))
+        whenever { sparkService.importExitState("partial") }.doSuspendableAnswer {
+            sdkBalance = 3_507uL
+            throw SdkException.Generic("partial write")
+        }
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            releaseSync.await()
+            sdkBalance = 1_644uL
+        }
+
+        sdkBalance = 1_644uL
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment().copy(amount = BigInteger.valueOf(100))))
+        runCurrent()
+        assertEquals(1, reads)
+        sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "duplicate"), 0)
+            .getOrThrow()
+        firstRead.complete(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+        verify(sparkService, never()).syncWallet()
+
+        val partial = SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "partial")
+        assertTrue(sut.mergeRemoteExitBackup(partial).isFailure)
+        repeatedRead.complete(Unit)
+        runCurrent()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        releaseSync.complete(Unit)
+        advanceUntilIdle()
+        verify(sparkService).syncWallet()
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+    }
+
+    @Test
     fun `a suppressed read finishing after a zero-leaf import refreshes once without updating a wiped wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         var sdkBalance = 1_544uL

@@ -2811,7 +2811,7 @@ class SparkRepo @Inject constructor(
     private fun noteSuppressedImportRead(
         walletGeneration: Long?,
         batchBefore: ImportBatchState,
-        fromCompletedPayment: Boolean = false,
+        fromCompletedPayment: Boolean,
     ) {
         suppressedImportRead.updateAndGet { prev ->
             val preservePayment = prev != null && prev.fromCompletedPayment && prev.walletGeneration == walletGeneration
@@ -2854,7 +2854,7 @@ class SparkRepo @Inject constructor(
     private suspend fun refreshStateIfCleanImport(
         walletGeneration: Long?,
         uncleanGenerationBefore: Long,
-        fromCompletedPayment: Boolean = false,
+        fromCompletedPayment: Boolean,
     ) {
         if (!isCleanImportRefreshAllowed(walletGeneration, uncleanGenerationBefore)) {
             if (fromCompletedPayment) reconcileImportedExitStateAfterCredit(walletGeneration)
@@ -2874,7 +2874,7 @@ class SparkRepo @Inject constructor(
                         return@withLock
                     }
                     runSuspendCatching {
-                        readState(walletGeneration = walletGeneration, batchBefore = batch)
+                        readState(walletGeneration, fromCompletedPayment, batch)
                     }.onFailure {
                         _state.update { state ->
                             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update state
@@ -2958,6 +2958,7 @@ class SparkRepo @Inject constructor(
         batchBefore: ImportBatchState,
         unreconciledBefore: UnreconciledExitImport?,
         isUnreconciled: Boolean,
+        fromCompletedPayment: Boolean,
     ) {
         if (!isUnreconciled) {
             suppressedImportRead.set(null)
@@ -2974,7 +2975,7 @@ class SparkRepo @Inject constructor(
         ) {
             return
         }
-        noteSuppressedImportRead(walletGeneration, batchBefore)
+        noteSuppressedImportRead(walletGeneration, batchBefore, fromCompletedPayment)
     }
 
     private fun canReconcileImportedExitState(walletGeneration: Long?): Boolean =
@@ -3052,14 +3053,17 @@ class SparkRepo @Inject constructor(
         runSuspendCatching { refresh() }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
     }
 
-    private suspend fun refresh() = refreshMutex.withLock {
-        runSuspendCatching { readState() }
+    private suspend fun refresh(completedPaymentWallet: Long? = null) = refreshMutex.withLock {
+        val walletGeneration = connectionRecovery.currentGeneration()
+        if (completedPaymentWallet != null && completedPaymentWallet != walletGeneration) return@withLock
+        runSuspendCatching { readState(walletGeneration, fromCompletedPayment = completedPaymentWallet != null) }
             .onFailure { _state.update { it.copy(isBalanceCurrent = false) } }
             .getOrThrow()
     }
 
     private suspend fun readState(
-        walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        walletGeneration: Long?,
+        fromCompletedPayment: Boolean,
         batchBefore: ImportBatchState = exitImportBatch.get(),
     ) {
         // Looked up first, as a sync that ends during this read may not be in what it reads.
@@ -3146,6 +3150,7 @@ class SparkRepo @Inject constructor(
             batchBefore = batchBefore,
             unreconciledBefore = unreconciledBefore,
             isUnreconciled = isUnreconciled,
+            fromCompletedPayment = fromCompletedPayment,
         )
         unclaimedOutputs = pendingOutputs
         // A sync already waited for can have read the balance before the claim, unless that claim asked for it.
@@ -4084,7 +4089,7 @@ class SparkRepo @Inject constructor(
 
     private suspend fun onPayment(payment: Payment, walletGeneration: Long?) {
         if (payment.sendHash(PaymentStatus.COMPLETED) == null) {
-            refreshAfter(payment)
+            refreshAfter(payment, walletGeneration)
             settlePayment(payment, walletGeneration)
             if (payment.status == PaymentStatus.COMPLETED) reconcileImportedExitStateAfterCredit(walletGeneration)
             return
@@ -4093,7 +4098,9 @@ class SparkRepo @Inject constructor(
         // goes by the balance after it waits, see [awaitBalanceAfterSend].
         isReadingAfterSend.value = true
         try {
-            runSuspendCatching { settlePayment(payment, walletGeneration) }.also { refreshAfter(payment) }.getOrThrow()
+            runSuspendCatching { settlePayment(payment, walletGeneration) }
+                .also { refreshAfter(payment, walletGeneration) }
+                .getOrThrow()
         } finally {
             isReadingAfterSend.value = false
         }
@@ -4141,8 +4148,9 @@ class SparkRepo @Inject constructor(
     }
 
     // The event carries its outcome, so a failed balance read never holds back its settlement.
-    private suspend fun refreshAfter(payment: Payment) {
-        runSuspendCatching { refresh() }
+    private suspend fun refreshAfter(payment: Payment, walletGeneration: Long?) {
+        val completedPaymentWallet = walletGeneration.takeIf { payment.status == PaymentStatus.COMPLETED }
+        runSuspendCatching { refresh(completedPaymentWallet) }
             .onFailure { Logger.warn("Failed to refresh Spark after payment '${payment.id}'", it, context = TAG) }
     }
 
