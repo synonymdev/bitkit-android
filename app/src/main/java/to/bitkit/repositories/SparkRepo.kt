@@ -321,6 +321,10 @@ class SparkRepo @Inject constructor(
     /** Held from a Lightning send's balance check until Spark's balance lacks it, so no two pass on the same sats. */
     private val sendTurn = Mutex()
 
+    /** The sync that ends a pending send's turn, cancelled with Spark's connection, as no other one answers it. */
+    @Volatile
+    private var sendTurnSync: Job? = null
+
     /** When a Lightning send's call last ended without a payment, in epoch seconds, which can cut short a leaf swap. */
     @Volatile
     private var sendCutShortAtSecs: Long? = null
@@ -638,6 +642,7 @@ class SparkRepo @Inject constructor(
         exitImportBatch.updateAndGet { it.copy(batchUnclean = false, overlappedCredit = null) }
         lastLeafSwapActivityAtSecs.set(0L)
         sendCutShortAtSecs = null
+        sendTurnSync?.cancel()
         noticeRun = null
         noticeWallet = null
         noticeSync.value = null
@@ -678,6 +683,7 @@ class SparkRepo @Inject constructor(
         }
         runSuspendCatching {
             onOptimizationCutShort()
+            sendTurnSync?.cancel()
             sparkService.disconnect()
             expectSync()
             connect(walletIndex, isExiting)
@@ -816,16 +822,15 @@ class SparkRepo @Inject constructor(
 
     /** Spark's balance lacks a payment it told as pending only once it synced after that. The payer doesn't wait. */
     private fun endSendTurnOnceSynced() {
-        scope.launch {
-            try {
-                withTimeoutOrNull(SEND_TURN_WAIT) {
-                    runSuspendCatching { sparkService.syncWallet() }
-                        .onFailure { Logger.warn("Failed to sync Spark after a pending send", it, context = TAG) }
-                }
-            } finally {
-                sendTurn.unlock()
+        val sync = scope.launch {
+            withTimeoutOrNull(SEND_TURN_WAIT) {
+                runSuspendCatching { sparkService.syncWallet() }
+                    .onFailure { Logger.warn("Failed to sync Spark after a pending send", it, context = TAG) }
             }
         }
+        sendTurnSync = sync
+        // Also when it is cancelled before it starts.
+        sync.invokeOnCompletion { sendTurn.unlock() }
     }
 
     private fun ensureNotExiting() {
