@@ -3128,6 +3128,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion cancelled right before the request leaves nothing of it open`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var isCancelled = false
+        val deletion = launch(start = CoroutineStart.LAZY) { sut.deleteProfile() }
+        // The last call before the profile goes, which notices no cancellation itself.
+        whenever(paykitWalletService.onDeletionEnded(any())).thenAnswer {
+            isCancelled = true
+            deletion.cancel()
+        }
+
+        deletion.join()
+
+        assertTrue(isCancelled)
+        assertNull(deletedProfile.value)
+        verify(paykitWalletService).resumePublicEndpoints()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
     fun `a profile deletion cancelled before the request stays cancelled when the record cannot be read`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer {

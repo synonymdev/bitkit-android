@@ -2655,11 +2655,12 @@ class PubkyRepo @Inject constructor(
             // Whom the wallet has besides these is known only once it is asked.
             whileDeleting(_contacts.value.map { it.publicKey }) { deleteAllContacts(signIn) }
             profileWrites(signIn.publicKey).mutex.withLock {
+                // First, so a deletion cancelled before its request leaves nothing of it open.
+                currentCoroutineContext().ensureActive()
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRings) {
                         progress.mayBeDeleted = true
-                        currentCoroutineContext().ensureActive()
                         whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
                         // Only the request's success changes the sharing preference.
                         val isRecorded = withContext(NonCancellable) { markDeletion(DeletionMark.Deleted(signIn)) }
