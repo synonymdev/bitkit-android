@@ -43,6 +43,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
@@ -85,7 +86,9 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private fun createSut() = SparkRepo(
+    private fun createSut(
+        connectionRecovery: WalletConnectionRecovery = connectionRecoveryFixture(settingsStore),
+    ) = SparkRepo(
         bgDispatcher = testDispatcher,
         sparkService = sparkService,
         activityRepo = { activityRepo },
@@ -98,7 +101,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),
-        connectionRecovery = connectionRecoveryFixture(settingsStore),
+        connectionRecovery = connectionRecovery,
     )
 
     @Before
@@ -337,6 +340,23 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertNull(sut.heldUsdtSend(RECIPIENT))
         release.complete(UsdtSpendingFixtures.payment())
         hanging.join()
+    }
+
+    @Test
+    fun `a quote of a wiped wallet is paid by no next wallet`() = test {
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared())
+        val connectionRecovery = connectionRecoveryFixture(settingsStore)
+        val sut = createSut(connectionRecovery)
+        val reviewed = sut
+            .quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+            .getOrThrow()
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+
+        assertIs<SparkError.SendRefused>(sut.sendUsdt(reviewed).exceptionOrNull())
+
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test

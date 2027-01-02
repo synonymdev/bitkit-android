@@ -857,6 +857,12 @@ class SparkRepo @Inject constructor(
         if (_state.value.isExiting) throw SparkError.SendRefused("Spark is in an emergency exit")
     }
 
+    /** Refuses what the wallet of [walletGeneration] was to send once it was wiped, so the next one never does. */
+    private fun ensureSameWallet(walletGeneration: Long?) {
+        if (connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        throw SparkError.SendRefused("The wallet was wiped before its send")
+    }
+
     private suspend fun onOptimization(event: AutoOptimizationEvent, generation: Long?) {
         val wasOptimizing = isOptimizing.value
         if (event != AutoOptimizationEvent.Skipped) {
@@ -1252,6 +1258,7 @@ class SparkRepo @Inject constructor(
                         if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
                         ensurePaymentDeadline(paymentDeadlineAt)
                         ensureNotExiting()
+                        ensureSendWallet(paymentHash, walletGeneration)
                     }.onFailure {
                         // An earlier attempt can be paid meanwhile, which then is this retry's result too.
                         val paid = paidSend(paymentHash, walletGeneration)
@@ -1593,6 +1600,7 @@ class SparkRepo @Inject constructor(
             runCatching {
                 ensurePaymentDeadline(paymentDeadlineAt)
                 ensureNotExiting()
+                ensureSendWallet(paymentHash, walletGeneration)
             }.isSuccess
         }
         repeat(LEAF_SELECTION_RETRIES) {
@@ -2205,14 +2213,17 @@ class SparkRepo @Inject constructor(
         confirmedFeeSats: ULong,
         onSend: suspend () -> Unit = {},
     ): Result<Unit> = withContext(bgDispatcher) {
+        val walletGeneration = connectionRecovery.currentGeneration()
         runSuspendCatching {
             ensureNotExiting()
             val prepared = prepareWithdrawAll(address)
             if (prepared.feeSats() > confirmedFeeSats) throw SparkError.WithdrawalFeeChanged()
             val payment = spending {
-                // Preparing suspends, so an exit can start meanwhile, and so does [onSend].
+                // Preparing suspends, so an exit or a wipe can start meanwhile, and so does [onSend].
+                ensureSameWallet(walletGeneration)
                 ensureNotExiting()
                 onSend()
+                ensureSameWallet(walletGeneration)
                 ensureNotExiting()
                 sparkService.send(prepared.response)
             }
@@ -2220,13 +2231,15 @@ class SparkRepo @Inject constructor(
             (payment.details as? PaymentDetails.Withdraw)?.txId?.let { withdrawalTxids += it }
             Unit
         }.onSuccess {
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@onSuccess
             withdrawalFailedAtSecs = null
             withdrewAllAtSecs = clock.now().epochSeconds.toULong()
             runSuspendCatching { refresh() }
                 .onFailure { Logger.warn("Failed to refresh Spark after its withdrawal", it, context = TAG) }
         }.onFailure {
-            withdrawalFailedAtSecs = clock.now().epochSeconds.toULong()
             Logger.error("Failed to withdraw from Spark", it, context = TAG)
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@onFailure
+            withdrawalFailedAtSecs = clock.now().epochSeconds.toULong()
         }
     }
 
@@ -2433,12 +2446,14 @@ class SparkRepo @Inject constructor(
                         throw SparkError.SendRefused("Spark balance can't cover the withdrawal")
                     }
                     val earlierTxids = withdrawalTxidsTo(address)
+                    ensureSameWallet(walletGeneration)
                     // The proof onBeforeSend starts has no journal yet, so the attempt reads as in flight from here on
                     // and a reconcile meanwhile never drops that proof as unsent.
                     sends.isWithdrawing = true
                     if (!onBeforeSend()) throw PaymentAbortedBeforeSend()
                     // A quote can expire while the request and its allowance are checked.
                     ensurePaymentDeadline(paymentDeadlineAt)
+                    ensureSameWallet(walletGeneration)
                     val opened = PendingSparkWithdrawal(
                         address,
                         amountSats,
@@ -2470,6 +2485,7 @@ class SparkRepo @Inject constructor(
                         runCatching {
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
+                            ensureSameWallet(walletGeneration)
                         }.onFailure {
                             bestEffort("close Spark withdrawal journal") { clearJournal(opened) }
                             throw it
@@ -2552,6 +2568,7 @@ class SparkRepo @Inject constructor(
         isMaximum: Boolean = false,
     ): Result<UsdtSpendingQuote> = withContext(bgDispatcher) {
         runSuspendCatching {
+            val walletGeneration = connectionRecovery.currentGeneration()
             ensureNotExiting()
             val prepared = runSuspendCatching {
                 sparkService.prepareCrossChain(recipient, route, amountSats, FeePolicy.FEES_INCLUDED)
@@ -2559,7 +2576,9 @@ class SparkRepo @Inject constructor(
                 .getOrElse { throw it.toUsdtSpendingError() }
             // An exit can have started during the quote.
             ensureNotExiting()
-            prepared.toUsdtSpendingQuote(recipient, destination, usdtAmount, isMaximum).also {
+            ensureSameWallet(walletGeneration)
+            val quote = prepared.toUsdtSpendingQuote(recipient, destination, usdtAmount, isMaximum)
+            quote.copy(walletGeneration = walletGeneration).also {
                 // A quote that takes more than asked, fees included, isn't what the user reviewed.
                 if (it.debitSats > amountSats) throw UsdtSpendingError.RouteUnavailable()
             }
@@ -2575,6 +2594,8 @@ class SparkRepo @Inject constructor(
      */
     suspend fun sendUsdt(quote: UsdtSpendingQuote): Result<UsdtSpendingPayment> = withContext(bgDispatcher) {
         runSuspendCatching {
+            val walletGeneration = quote.walletGeneration ?: connectionRecovery.currentGeneration()
+            ensureSameWallet(walletGeneration)
             ensureNotExiting()
             val nowSecs = clock.now().epochSeconds.toULong()
             quote.expiresAt?.let { if (it <= nowSecs) throw UsdtSpendingError.QuoteExpired() }
@@ -2584,7 +2605,7 @@ class SparkRepo @Inject constructor(
                 usdtSendHold(quote.recipient)?.let { throw it }
                 // A caller that left before the journal is written sends nothing.
                 currentCoroutineContext().ensureActive()
-                withContext(NonCancellable) { sendJournaledUsdt(quote) }
+                withContext(NonCancellable) { sendJournaledUsdt(quote, walletGeneration) }
             } finally {
                 isSendingUsdt.set(false)
             }
@@ -2593,8 +2614,8 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun sendJournaledUsdt(quote: UsdtSpendingQuote): UsdtSpendingPayment {
-        val walletGeneration = connectionRecovery.currentGeneration()
+    private suspend fun sendJournaledUsdt(quote: UsdtSpendingQuote, walletGeneration: Long?): UsdtSpendingPayment {
+        ensureSameWallet(walletGeneration)
         val journal = PendingUsdtSpendingSend(
             quoteId = quote.id,
             recipient = quote.recipient,
@@ -2607,6 +2628,7 @@ class SparkRepo @Inject constructor(
         val sent = spending {
             runSuspendCatching {
                 ensureNotExiting()
+                ensureSameWallet(walletGeneration)
                 sparkService.send(quote.prepared, idempotencyKey = journal.transferId)
             }
         }
