@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -8664,7 +8665,14 @@ class AppViewModel @Inject constructor(
                     // Once the failure told before proved to be an earlier attempt's, this one's own is still to come.
                     val isOutdated = includesFailure && attempt.failure == null && settled is Event.PaymentFailed
                     val event = if (isOutdated) {
-                        lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
+                        // It can wait for a wallet sync, and the payment is shown as pending once the watches end.
+                        merge(
+                            flow { emit(lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)) },
+                            flow {
+                                joinAll(told, left)
+                                emit(null)
+                            },
+                        ).first()
                     } else {
                         settled
                     }
