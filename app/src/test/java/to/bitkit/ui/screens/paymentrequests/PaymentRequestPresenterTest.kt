@@ -77,12 +77,14 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     private val paying = MutableStateFlow(emptySet<String>())
+    private val dismissed = MutableStateFlow<List<String>>(emptyList())
     private var hasAllRecurring = true
 
     // What the lists leave out, as of a blocked contact.
     private var hidden = emptySet<String>()
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn paying
+        on { dismissed } doReturn dismissed
         onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
         onBlocking { periodDestinations(any()) } doReturn emptyList()
         onBlocking { recurringRequests() } doReturn emptyList()
@@ -933,6 +935,42 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         assertEquals(listOf(due(1uL).key, due(2uL).key, payable().key), shown.map { it.key })
         assertEquals(3, sut.payableCount.first())
+    }
+
+    @Test
+    fun `a period dismissed after it was read doesn't open, and the next one does`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL), due(2uL))) }
+        whenever(requests.periodDestinations(any())).thenAnswer {
+            dismissed.value = listOf(due(1uL).key)
+            emptyList<PaykitDestination>()
+        }
+        val shown = mutableListOf<String>()
+
+        presenter().presentNext({ true }) { request, _ -> shown += request.key }
+
+        assertEquals(listOf(due(2uL).key), shown)
+    }
+
+    @Test
+    fun `a tapped period dismissed after it was read is told to be gone`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL))) }
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter()
+        sut.open(due(1uL).key)
+
+        sut.presentNext(
+            areAllowancesOn = { false },
+            canPresent = {
+                dismissed.value = listOf(due(1uL).key)
+                true
+            },
+        ) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened)
     }
 
     @Test

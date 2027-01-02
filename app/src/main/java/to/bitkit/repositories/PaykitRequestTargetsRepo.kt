@@ -233,7 +233,7 @@ class PaykitRequestTargetsRepo internal constructor(
         }.onFailure { Logger.warn("Failed to remember which contacts have an app", it, context = TAG) }
     }
 
-    private fun PubkySignIn.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+    private fun PubkySignIn.identity() = PubkyPublicKeyFormat.canonicalizedStored(publicKey) ?: publicKey
 
     private suspend fun hasAppOrNull(publicKey: String): Boolean? = runSuspendCatching { hasApp(publicKey) }
         .onFailure {
@@ -242,7 +242,7 @@ class PaykitRequestTargetsRepo internal constructor(
         }.getOrNull()
 
     private suspend fun hasApp(publicKey: String): Boolean {
-        val key = PubkyPublicKeyFormat.normalized(publicKey) ?: return false
+        val key = PubkyPublicKeyFormat.normalizedStored(publicKey) ?: return false
         val bytes = runSuspendCatching {
             pubkyService.fetchFile("pubky://${key.removePrefix("pubky")}$APPS_PATH", APPS_MAX_BYTES)
         }.getOrElse { if (it is PubkyFileNotFoundError) return false else throw it }

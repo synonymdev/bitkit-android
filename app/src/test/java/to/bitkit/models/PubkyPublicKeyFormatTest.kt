@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -47,6 +48,41 @@ class PubkyPublicKeyFormatTest {
         assertNull(PubkyPublicKeyFormat.normalized("${key}x"))
         assertNull(PubkyPublicKeyFormat.canonicalized("${key}x"))
         assertEquals(key, PubkyPublicKeyFormat.normalized("  $key  "))
+    }
+
+    @Test
+    fun `a prefixed key cut to the length of a bare one is not read as another key`() {
+        val cut = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg".dropLast(5)
+
+        assertEquals(52, cut.length)
+        assertNull(PubkyPublicKeyFormat.normalized(cut))
+        assertNull(PubkyPublicKeyFormat.canonicalized(cut.uppercase()))
+        assertFalse(PubkyPublicKeyFormat.matches(PubkyPublicKeyFormat.canonicalized(cut), cut))
+    }
+
+    @Test
+    fun `a stored bare key that starts with the letters of the prefix is read whole`() {
+        val bare = "pubky" + "b".repeat(46) + "y"
+        val prefixed = "pubky$bare"
+
+        assertEquals(prefixed, PubkyPublicKeyFormat.normalizedStored(bare))
+        assertEquals(prefixed, PubkyPublicKeyFormat.normalizedStored(prefixed))
+        assertEquals(prefixed, PubkyPublicKeyFormat.canonicalizedStored(bare))
+        assertEquals(bare, PubkyPublicKeyFormat.bare(bare))
+        assertEquals(bare, PubkyPublicKeyFormat.bare(prefixed))
+        assertTrue(PubkyPublicKeyFormat.matches(bare, bare))
+        assertTrue(PubkyPublicKeyFormat.matches(bare, prefixed))
+        assertContentEquals(PubkyPublicKeyFormat.toBytes(prefixed), assertNotNull(PubkyPublicKeyFormat.toBytes(bare)))
+        assertEquals(PubkyPublicKeyFormat.display(prefixed), PubkyPublicKeyFormat.display(bare))
+        assertNull(PubkyPublicKeyFormat.normalizedStored("${prefixed}y"))
+        assertNull(PubkyPublicKeyFormat.normalizedStored("pubkyshort"))
+    }
+
+    @Test
+    fun `a key that starts with the letters of the prefix is accepted with the prefix`() {
+        val prefixedKey = "pubkypubky" + "y".repeat(47)
+
+        assertEquals(prefixedKey, PubkyPublicKeyFormat.normalized(prefixedKey))
     }
 
     @Test
