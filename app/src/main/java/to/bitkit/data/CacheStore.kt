@@ -580,9 +580,10 @@ class CacheStore internal constructor(
                 .filter { it in listing.live || data.isLdkSendUncertain(it, failedAt[it]) }
                 .toSet() - open
             val sinceHeights = data.ldkUnlistedSinceHeights
+            val allExpiries = data.ldkSendExpiries.withLater(listedExpiries)
             val (kept, expiries) = withoutSettled(
                 hashes = hashes.toList(),
-                expiries = data.ldkSendExpiries.withLater(listedExpiries),
+                expiries = allExpiries,
                 listing = listing,
                 uncertain = uncertain,
             ) { hash -> sinceHeights[hash]?.let { outlook?.isOver(hash, it) } == true }
@@ -596,6 +597,7 @@ class CacheStore internal constructor(
                 ldkUnlistedSinceHeights = unlisted
                     .mapNotNull { hash -> (sinceHeights[hash] ?: outlook?.height)?.let { hash to it } }
                     .toMap(),
+                ldkOverSends = data.ldkOverSends + allExpiries.filterKeys { it in uncertain && it !in kept },
                 ldkFailedSends = data.ldkFailedSends intersect kept.toSet() - open,
                 ldkSendHashesCompleteAt = when {
                     sends == null -> completeAt
@@ -847,6 +849,13 @@ data class AppCacheData(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkUnlistedSinceHeights: Map<String, Long> = mapOf(),
     /**
+     * The invoice expiry in epoch seconds of each of the [ldkUncertainSends] that ended here because nothing can move
+     * it anymore, by hash, so another phone's copy that still holds it doesn't start its wait again. Written only when
+     * there are any, as the backup leaves them out: each phone judges this by its own node.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ldkOverSends: Map<String, Long> = mapOf(),
+    /**
      * The node's ID, which the recovery phrase sets, so it is known before the node runs. Null before it first ran and
      * after a wipe. Written only when known, as the backup leaves it out.
      */
@@ -875,12 +884,34 @@ data class AppCacheData(
     }
 
     /**
+     * With the [ldkUncertainSends] of the [stored] copy too, as another phone's send may be out without this one's node
+     * knowing. What the node had before one isn't known here, so it is left unset. One that was over here stays ended
+     * unless its invoice expires later than that one's. The same again changes nothing.
+     */
+    fun withUncertainSendsOf(stored: AppCacheData): AppCacheData {
+        val held = stored.ldkUncertainSends.filterTo(mutableSetOf()) { hash ->
+            val overExpiry = ldkOverSends[hash]
+            hash in ldkUncertainSends || overExpiry == null || (stored.ldkSendExpiries[hash] ?: 0L) > overExpiry
+        }
+        val added = held - ldkUncertainSends
+        val expiries = stored.ldkSendExpiries.filterKeys { it in held }
+            .mapValues { (hash, expiresAt) -> maxOf(expiresAt, ldkSendExpiries[hash] ?: expiresAt) }
+        return copy(
+            ldkSendHashes = (ldkSendHashes + held).distinct(),
+            ldkSendExpiries = ldkSendExpiries + expiries,
+            ldkUncertainSends = ldkUncertainSends + held,
+            ldkUnlistedSinceHeights = ldkUnlistedSinceHeights - added,
+            ldkFailedSends = ldkFailedSends - added,
+        )
+    }
+
+    /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
      * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
      * number of channels, when the node's sends were complete, which failed, what the node had before the uncertain
-     * ones and since when it lacks them, the node's ID and the deposits this install sent. The receive address stays,
-     * since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a restored install
-     * needs to record and settle it.
+     * ones, since when it lacks them and which are over, the node's ID and the deposits this install sent. The receive
+     * address stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a
+     * restored install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -900,6 +931,7 @@ data class AppCacheData(
         ldkFailedSends = setOf(),
         ldkFailedBeforeUncertain = mapOf(),
         ldkUnlistedSinceHeights = mapOf(),
+        ldkOverSends = mapOf(),
         nodeId = null,
     )
 
