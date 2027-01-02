@@ -796,7 +796,7 @@ class AppViewModel @Inject constructor(
     val pubkyPublicKey = pubkyRepo.publicKey
     private var sheetTransitionJob: Job? = null
 
-    // A sheet can update its contents in place. Only a new presentation supersedes a contact scan.
+    // A sheet can update its contents in place. Only a new presentation supersedes a contact or withdrawal scan.
     @Volatile
     private var sheetVisit = 0L
 
@@ -6283,6 +6283,8 @@ class AppViewModel @Inject constructor(
         if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
 
         val session = sendSession
+        // No Send began and no sheet opened since the scan
+        val isCurrent = { session == sendSession && contactSource.visit == sheetVisit }
         val fromMainScanner = isMainScanner
 
         SamRockSetupRequest.parse(input)?.let {
@@ -6332,7 +6334,7 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
         }
-        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration, session)
+        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration, isCurrent)
     }
 
     private suspend fun handleContactScan(
@@ -6501,7 +6503,7 @@ class AppViewModel @Inject constructor(
         fromMainScanner: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
-        session: Long,
+        isCurrent: () -> Boolean,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
         if (activeHardwareWalletId != null && scan != null && scan !is Scanner.OnChain) {
@@ -6526,7 +6528,7 @@ class AppViewModel @Inject constructor(
             )
             is Scanner.LnurlPay -> onScanLnurlPay(scan.data, fromMainScanner, suppressQuickPay, walletGeneration)
             is Scanner.LnurlWithdraw -> handleNonPaymentScan {
-                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration, session)
+                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration, isCurrent)
             }
             is Scanner.LnurlAuth -> handleNonPaymentScan {
                 onScanLnurlAuth(scan.data, fromMainScanner, walletGeneration)
@@ -7247,12 +7249,12 @@ class AppViewModel @Inject constructor(
         data: LnurlWithdrawData,
         fromMainScanner: Boolean,
         walletGeneration: Long?,
-        session: Long,
+        isCurrent: () -> Boolean,
     ) {
         Logger.debug("LNURL: $data", context = TAG)
 
-        // Another Send can open during the decoding and the waits, which this one must neither close nor fill.
-        if (session != sendSession) return
+        // Another sheet can open during the decoding and the waits, which this one must neither close nor replace.
+        if (!isCurrent()) return
 
         val isFixed = data.isFixedAmount()
         val minWithdrawable = data.minWithdrawableSat()
@@ -7266,7 +7268,7 @@ class AppViewModel @Inject constructor(
         val leastMsats = if (isFixed) data.maxWithdrawable else satsToMsat(minWithdrawable)
         val canReceive = showingNodeWait { lightningRepo.awaitCanReceive(leastMsats) }
         requireCurrentPaymentPreparation(walletGeneration)
-        if (session != sendSession) return
+        if (!isCurrent()) return
         if (!canReceive) {
             Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
             rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_no_capacity)
@@ -7285,17 +7287,23 @@ class AppViewModel @Inject constructor(
 
         if (data.hasOneAmount()) {
             delay(TRANSITION_SCREEN_MS)
-            if (session != sendSession) return
             navigateToSendRoute(
                 fromMainScanner,
                 SendRoute.WithdrawConfirm,
                 SendEffect.NavigateToWithdrawConfirm,
                 walletGeneration,
+                isCurrent,
             )
             return
         }
 
-        navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        navigateToSendRoute(
+            fromMainScanner,
+            SendRoute.Amount,
+            SendEffect.NavigateToAmount,
+            walletGeneration,
+            isCurrent,
+        )
     }
 
     private fun rejectLnurlWithdrawScan(@StringRes description: Int) {
@@ -7325,8 +7333,9 @@ class AppViewModel @Inject constructor(
         route: SendRoute,
         effect: SendEffect,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        isCurrent: () -> Boolean = { true },
     ) {
-        if (!canPrepareSend(walletGeneration)) return
+        if (!canPrepareSend(walletGeneration) || !isCurrent()) return
         if (fromMainScanner) {
             if (isScanCurrent(walletGeneration)) showSheet(Sheet.Send(route)) { canPrepareSend(walletGeneration) }
             return

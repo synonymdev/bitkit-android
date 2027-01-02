@@ -16946,6 +16946,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal scanned from home leaves any sheet opened while it waits alone`() = test {
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        for (sheet in listOf(Sheet.Receive(), Sheet.ActivityDateRangeSelector)) {
+            for (arrives in listOf(true, false)) {
+                val canReceive = CompletableDeferred<Boolean>()
+                whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+                clearInvocations(lightningRepo)
+                scanFromHome("lnurl1range")
+                verify(lightningRepo).awaitCanReceive(1_000_000uL)
+
+                sut.showSheet(sheet)
+                runCurrent()
+                canReceive.complete(arrives)
+                advanceUntilIdle()
+
+                assertEquals(sheet, sut.currentSheet.value, "$sheet $arrives")
+                assertNull(sut.sendUiState.value.lnurl, "$sheet $arrives")
+                sut.hideSheet()
+                runCurrent()
+            }
+        }
+    }
+
+    @Test
     fun `a withdrawal refused while a hardware wallet's send loads its rates leaves that send open`() = test {
         val canReceive = CompletableDeferred<Boolean>()
         whenever(coreService.decode("lnurl1range"))
@@ -17042,6 +17067,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a fixed withdrawal scanned from home doesn't replace a receive opened before its confirm shows`() = test {
+        whenever(coreService.decode("lnurl1fixed"))
+            .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))
+        scanFromHome("lnurl1fixed")
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+
+        val sheet = Sheet.Receive()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
     }
 
     @Test
