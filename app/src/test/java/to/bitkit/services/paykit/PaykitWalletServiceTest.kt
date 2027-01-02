@@ -2052,6 +2052,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val storeVersion = MutableStateFlow(0L)
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         whenever(requests.storeVersion).thenReturn(storeVersion)
+        whenever(requests.dismissed).thenReturn(MutableStateFlow(emptyList()))
         whenever(requests.changes).thenReturn(changes)
         whenever(requests.paying).thenReturn(MutableStateFlow(emptySet()))
         whenever(requests.onStoreReplaced()).thenAnswer { storeVersion.value++ }
