@@ -7831,6 +7831,72 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an on-chain send is told of while it syncs, until its attempt is recorded`() = test {
+        val (repo, store) = feeReviewRepo()
+        val synced = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { synced.await() }
+        whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+
+        val send = launch { repo.sendOnChain("bcrt1qpayee", 1_000uL) }
+        runCurrent()
+        assertNull(store.current())
+        assertTrue(repo.isPreparingOnchainSend("BCRT1QPAYEE"))
+        assertFalse(repo.isPreparingOnchainSend("bcrt1qother"))
+
+        synced.complete(Unit)
+        runCurrent()
+        assertEquals("bcrt1qpayee", store.current()?.address)
+        assertFalse(repo.isPreparingOnchainSend("bcrt1qpayee"))
+        assertTrue(send.isActive)
+        send.cancelAndJoin()
+    }
+
+    @Test
+    fun `an on-chain send that failed before its attempt was recorded is no longer told of`() = test {
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val synced = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { synced.await() }
+
+        val send = async { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        synced.completeExceptionally(AppError("no sync"))
+        assertIs<SyncUnhealthyError>(send.await().exceptionOrNull())
+        assertFalse(sut.isPreparingOnchainSend("address"))
+    }
+
+    @Test
+    fun `a cancelled on-chain send is no longer told of, another to the same address still is`() = test {
+        sut.setInitNodeLifecycleState()
+        val cancelled = launch { sut.sendOnChain("address", 1_000uL) }
+        val other = launch { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+
+        cancelled.cancelAndJoin()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        other.cancelAndJoin()
+        assertFalse(sut.isPreparingOnchainSend("address"))
+    }
+
+    @Test
+    fun `a wipe leaves no on-chain send of the wallet before to be told of`() = test {
+        sut.setInitNodeLifecycleState()
+        val send = launch { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+
+        assertTrue(send.isActive)
+        assertFalse(sut.isPreparingOnchainSend("address"))
+        send.cancelAndJoin()
+    }
+
+    @Test
     fun `onPrepared gets the txid before broadcast, and its failure releases the send undispatched`() = test {
         val attempt = pendingSendAttempt()
         val repo = prepareGuardedSend(attempt)

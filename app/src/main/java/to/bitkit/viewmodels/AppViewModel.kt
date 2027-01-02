@@ -4576,8 +4576,12 @@ class AppViewModel @Inject constructor(
     private suspend fun showOnchainSendOfCode(session: Long): Boolean {
         val state = _sendUiState.value
         if (state.payMethod != SendMethod.LIGHTNING || state.unifiedInvoice() == null) return false
+        val isPreparing = lightningRepo.isPreparingOnchainSend(state.address)
         if (showEarlierOnchainSend(session, state.address)) return true
-        if (hasOpenHardwareSend(state.address) != true) return false
+        if (!isPreparing) {
+            withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { hwWalletRepo.walletsLoaded.first { it } }
+            if (hasOpenHardwareSend(state.address) != true) return false
+        }
         if (session == sendSession) {
             notifySendUnresolved()
             returnToReview()
@@ -4587,6 +4591,8 @@ class AppViewModel @Inject constructor(
 
     /** Whether a payment to [address] that a hardware wallet signed may still go out: null when that can't be told. */
     private suspend fun hasOpenHardwareSend(address: String): Boolean? {
+        // The list is empty until it was read.
+        if (!hwWalletRepo.walletsLoaded.value) return null
         val records = hwWalletRepo.wallets.value.map { hwRetainedSendRepo.record(it.id) }
         val isOpen = records.any { it.getOrNull()?.run { !observed && this.address.isSameAddress(address) } == true }
         return if (isOpen || records.all { it.isSuccess }) isOpen else null
@@ -4596,15 +4602,24 @@ class AppViewModel @Inject constructor(
      * Whether the [address] of a code was paid on-chain or may still be, so QuickPay doesn't pay its invoice without a
      * review. Also when that can't be told, or not within [EARLIER_SEND_TIMEOUT].
      */
-    private suspend fun mayBePaidOnchain(address: String): Boolean = withTimeoutOrNull(EARLIER_SEND_TIMEOUT) {
-        runSuspendCatching {
-            lightningRepo.currentOnchainSendAttempt()?.address.isSameAddress(address) ||
-                hasOpenHardwareSend(address) != false || coreService.activity.hasSentOnchainTo(address)
-        }.getOrElse {
-            Logger.warn("Failed to look for an on-chain payment of a code", it, context = TAG)
-            true
+    private suspend fun mayBePaidOnchain(address: String): Boolean {
+        // Left behind at the limit, as a read in the core queue can't be stopped.
+        val asked = viewModelScope.async(bgDispatcher) { askPaidOnchain(address) }
+        return try {
+            withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() } ?: true
+        } finally {
+            asked.cancel()
         }
-    } ?: true
+    }
+
+    private suspend fun askPaidOnchain(address: String): Boolean = runSuspendCatching {
+        lightningRepo.isPreparingOnchainSend(address) ||
+            lightningRepo.currentOnchainSendAttempt()?.address.isSameAddress(address) ||
+            hasOpenHardwareSend(address) != false || coreService.activity.hasSentOnchainTo(address)
+    }.getOrElse {
+        Logger.warn("Failed to look for an on-chain payment of a code", it, context = TAG)
+        true
+    }
 
     /**
      * How a reviewed payment from Savings is made: at the fee the user approved, from the coins it is for. A fee that

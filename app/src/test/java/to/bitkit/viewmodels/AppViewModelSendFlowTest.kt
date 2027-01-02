@@ -416,6 +416,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyContactsLoadVersion = MutableStateFlow(0L)
     private val hwReceivedTxs = MutableSharedFlow<HwWalletReceivedTx>()
     private val hwWallets = MutableStateFlow(persistentListOf<HwWallet>())
+    private val hwWalletsLoaded = MutableStateFlow(true)
     private val needsPairingCode = MutableStateFlow(false)
     private val pairingCodeRequestId = MutableStateFlow<Long?>(null)
     private val settingsData = MutableStateFlow(SettingsData())
@@ -843,6 +844,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.isOfEarlierAttempt(any(), any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
+        whenever(hwWalletRepo.walletsLoaded).thenReturn(hwWalletsLoaded)
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
         whenever(hwWalletRepo.pairingCodeRequestId).thenReturn(pairingCodeRequestId)
         whenever(coreService.activity).thenReturn(activityService)
@@ -11931,6 +11933,100 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever(hwRetainedSendRepo.record(HARDWARE_WALLET_ID))
                 .thenReturn(Result.success(record.copy(observed = true)))
             assertSwipePaysOverLightning(bolt11, name)
+        }
+    }
+
+    @Test
+    fun `a code is reviewed until the hardware wallets are loaded, and its swipe waits for them`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(hwRetainedSendRepo.record(HARDWARE_WALLET_ID)).thenReturn(Result.success(NEAR_MAX_RETAINED))
+        enableQuickPay()
+        hwWalletsLoaded.value = false
+
+        scanPayableCode("lnbcrt1neverloaded")
+        assertReviewsOverLightning("lnbcrt1neverloaded", "never loaded")
+        assertSwipePaysOverLightning("lnbcrt1neverloaded", "never loaded")
+
+        val bolt11 = "lnbcrt1loadedlate"
+        scanPayableCode(bolt11)
+        assertReviewsOverLightning(bolt11, "loaded late")
+        clearInvocations(toastManager)
+        sut.sendEffect.test {
+            confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+            hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+            hwWalletsLoaded.value = true
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        verify(toastManager).enqueue(check { assertEquals("SendPendingToast", it.testTag) })
+        verify(lightningRepo, never()).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a code whose address savings is about to pay is not paid by QuickPay or its swipe`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        enableQuickPay()
+        val bolt11 = "lnbcrt1savingspreparing"
+        whenever(lightningRepo.isPreparingOnchainSend(REGTEST_ADDRESS)).thenReturn(true)
+        scanPayableCode(bolt11)
+        assertReviewsOverLightning(bolt11, "preparing")
+        clearInvocations(toastManager)
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verify(toastManager).enqueue(check { assertEquals("SendPendingToast", it.testTag) })
+
+        whenever(lightningRepo.isPreparingOnchainSend(REGTEST_ADDRESS)).thenReturn(false)
+        val recorded = savingsSend(evidence = OnchainSendEvidence.Pending)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(recorded)
+        assertSwipeShowsSavingsSend(bolt11, "recorded since")
+        scanPayableCode(bolt11)
+        assertReviewsOverLightning(bolt11, "recorded")
+        assertSwipeShowsSavingsSend(bolt11, "recorded")
+
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(null)
+        scanPayableCode(bolt11)
+        assertOpensQuickPay(bolt11, "ended")
+    }
+
+    @Test
+    fun `a savings payment recorded while a code is looked for is found`() = test {
+        enableQuickPay()
+        val bolt11 = "lnbcrt1savingsrecordedmeanwhile"
+        // Recorded as soon as either was asked once.
+        var isRecorded = false
+        whenever(lightningRepo.isPreparingOnchainSend(REGTEST_ADDRESS)).thenAnswer {
+            !isRecorded.also { isRecorded = true }
+        }
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer {
+            savingsSend().takeIf { isRecorded }.also { isRecorded = true }
+        }
+
+        scanPayableCode(bolt11)
+        assertReviewsOverLightning(bolt11, "scan")
+
+        isRecorded = false
+        assertSwipeShowsSavingsSend(bolt11, "swipe")
+    }
+
+    @Test
+    fun `a code is reviewed when the look for its payment takes too long and can't be stopped`() = test {
+        enableQuickPay()
+        val bolt11 = "lnbcrt1lookblocked"
+        val silent = CompletableDeferred<Unit>()
+        whenever(activityService.hasSentOnchainTo(any())).doSuspendableAnswer {
+            withContext(NonCancellable) { silent.await() }
+            false
+        }
+
+        try {
+            scanPayableCode(bolt11)
+            assertReviewsOverLightning(bolt11, "blocked")
+            assertSwipePaysOverLightning(bolt11, "blocked")
+        } finally {
+            silent.complete(Unit)
         }
     }
 
