@@ -908,8 +908,11 @@ class SparkRepo @Inject constructor(
         isReadingAfterSend.first { !it }
     }
 
-    /** A withdrawal's debit already holds its fees, so it is weighed against the whole balance. */
-    fun canWithdraw(debitSats: ULong): Boolean = _state.value.isReady && _state.value.balanceSats >= debitSats
+    /**
+     * A withdrawal's debit already holds its fees, so it is weighed against the whole balance. Nothing can be withdrawn
+     * while an emergency exit spends that.
+     */
+    fun canWithdraw(debitSats: ULong): Boolean = _state.value.isUsable && _state.value.balanceSats >= debitSats
 
     /**
      * Creates a Spark invoice and remembers it as this wallet's own, which [isOwnInvoice] then recognises. An invoice
@@ -2129,7 +2132,8 @@ class SparkRepo @Inject constructor(
                 // Spark charges its fee and the L1 broadcast fee on top of what reaches the contact.
                 val speed = quote.speedMedium
                 val debitSats = amountSats.safe() + (speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()).safe()
-                if (quote.isEstimate) return@runSuspendCatching null
+                // An exit can have started during the quote, which can take minutes.
+                if (quote.isEstimate || !_state.value.isUsable) return@runSuspendCatching null
                 if (!canWithdraw(debitSats)) throw SparkError.WithdrawalOverBalance()
                 ServiceRouteLeg(
                     service = ROUTE_SERVICE,

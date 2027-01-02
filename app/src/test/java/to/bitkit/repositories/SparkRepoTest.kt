@@ -1771,6 +1771,24 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `offers no withdrawal to a Paykit contact during an emergency exit`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        assertTrue(sut.canWithdraw(20_500uL))
+        val prepared = sparkService.prepareSend(contactEndpoint.value, 20_000uL)
+        // It starts while the withdrawal is quoted.
+        whenever { sparkService.prepareSend(eq(contactEndpoint.value), eq(20_000uL), anyOrNull()) }.thenAnswer {
+            sut.holdForExit()
+            prepared
+        }
+
+        assertNull(sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).getOrThrow())
+        assertFalse(sut.canWithdraw(1uL))
+        clearInvocations(sparkService)
+        assertNull(sut.withdrawalRouteLeg(contactEndpoint, 20_000uL).getOrThrow())
+        verify(sparkService, never()).prepareSend(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
     fun `quotes a withdrawal to a Paykit contact as a route leg`() = test {
         val sut = readySpark(balanceSats = 50_000uL)
 
