@@ -797,8 +797,8 @@ class AppViewModel @Inject constructor(
     private var sheetTransitionJob: Job? = null
 
     // A sheet can update its contents in place. Only a new presentation supersedes a contact or withdrawal scan.
-    @Volatile
-    private var sheetVisit = 0L
+    private val sheetVisits = MutableStateFlow(0L)
+    private val sheetVisit: Long get() = sheetVisits.value
 
     @Volatile
     private var receiptVisit = 0L
@@ -7282,9 +7282,9 @@ class AppViewModel @Inject constructor(
 
         val leastMsats = if (isFixed) data.maxWithdrawable else satsToMsat(minWithdrawable)
         var canReceive = false
-        // Ended with its Send, as the wait would cover the recipient step of the next one
+        // Ended with its Send or sheet, as the wait would cover what opened since
         showingNodeWait {
-            waitUnless({ sendSessions.first { !isCurrent() } }) {
+            waitUnless({ combine(sendSessions, sheetVisits) { _, _ -> }.first { !isCurrent() } }) {
                 canReceive = lightningRepo.awaitCanReceive(leastMsats)
             }
         }
@@ -9583,7 +9583,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun beginSheetVisit() {
-        sheetVisit++
+        sheetVisits.update { it + 1 }
         _contactScan.value?.cancel()
     }
 
