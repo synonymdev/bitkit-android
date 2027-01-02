@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.PaymentKind
 import to.bitkit.data.SettingsStore
@@ -27,6 +28,7 @@ import to.bitkit.models.toAddressType
 import to.bitkit.models.toBalance
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.SparkExitMath
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
@@ -54,7 +56,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
         savingsLimitsFrom: BalanceState? = null,
     ): Result<BalanceState> = withContext(bgDispatcher) {
         runSuspendCatching {
-            val (balanceDetails, walletTxids) = getBalancesWithWalletTxids()
+            val (balanceDetails, walletTxids, exit) = getBalancesWithWalletTxids()
             val channels = lightningRepo.getChannels().orEmpty()
             val activeTransfers = transferRepo.activeTransfers.first()
 
@@ -74,7 +76,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val maxSendOnchainSats = savingsLimitsFrom?.maxSendOnchainSats
                 ?: getMaxSendAmount(balanceDetails, rates)
             val spark = sparkRepo.state.value
-            val exit = sparkExitRepo.state.value
             val sparkSats = spark.shownSpendingSats.safe() + (exit.outsideExitSats ?: 0uL).safe()
             val sparkExitSats = getSparkExitSats(activeTransfers, exit)
             val unheldSweepSats = getUnheldSweepSats(balanceDetails, walletTxids)
@@ -100,6 +101,13 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 sparkBalanceSats = sparkSats.takeUnless { hasExit },
                 sparkPendingDepositSats = spark.pendingDepositSats.takeUnless { hasExit },
             )
+
+            // A payment of the exit that went out or confirmed meanwhile can be in the balances read before. Payments
+            // only add up. An exit started meanwhile took over what the one before it still has on its way.
+            val latest = sparkExitRepo.state.value
+            if (latest.record?.transferId != exit.record?.transferId || sentToSavings(latest) != sentToSavings(exit)) {
+                return@runSuspendCatching invoke(savingsLimitsFrom).getOrThrow()
+            }
 
             val height = lightningRepo.lightningState.value.block()?.height
             Logger.verbose("Active transfers at block height=$height: ${jsonLogOf(activeTransfers)}", context = TAG)
@@ -150,25 +158,42 @@ class DeriveBalanceStateUseCase @Inject constructor(
     /**
      * Listing payments waits for a running wallet sync while balances are read at once, so the balances are read
      * between two listings and kept only when both listings match: a sweep the wallet holds is then in both or neither.
+     * So is a Spark exit's payment, for which the exit is read once, after the balances.
      */
-    private suspend fun getBalancesWithWalletTxids(): Pair<BalanceDetails, Set<String>> {
+    private suspend fun getBalancesWithWalletTxids(): WalletRead {
         val balances = lightningRepo.getBalancesAsync().getOrThrow()
-        if (balances.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
-            return balances to emptySet()
-        }
+        val hasSweep = balances.pendingBalancesFromChannelClosures.any { it.latestSpendingTxid() != null }
+        val exit = sparkExitRepo.state.value
+        if (!hasSweep && !isAwaitingSavings(exit)) return WalletRead(balances, emptySet(), exit)
         var txids = getWalletTxids()
         repeat(SNAPSHOT_TRIES) {
             val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
             val txidsAfter = getWalletTxids()
-            if (txidsAfter == txids) return balancesBetween to txids
+            if (txidsAfter == txids) {
+                sparkExitRepo.noteSavings(txids)
+                return WalletRead(balancesBetween, txids, sparkExitRepo.state.value.withHeld(txids))
+            }
             txids = txidsAfter
         }
         error("The wallet's payments changed on every read of the balances")
     }
 
+    private fun sentToSavings(exit: SparkExitState) = exit.record?.let { SparkExitMath.sentToSavings(it) }.orEmpty()
+
+    private suspend fun isAwaitingSavings(exit: SparkExitState): Boolean =
+        exit.isAwaitingSavings && transferRepo.activeTransfers.first().any { it.id == exit.record?.transferId }
+
     private suspend fun getWalletTxids(): Set<String> {
         val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
-        return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
+        val exitTxids = sentToSavings(sparkExitRepo.state.value).keys.map { it.lowercase() }.toSet()
+        // A payment the mempool dropped stays listed.
+        return payments.mapNotNull { it.kind as? PaymentKind.Onchain }
+            .filterNot {
+                it.status is ConfirmationStatus.Unconfirmed && it.txid.lowercase() in exitTxids &&
+                    !lightningRepo.walletKnowsTransaction(it.txid)
+            }
+            .map { it.txid.lowercase() }
+            .toSet()
     }
 
     /**
@@ -194,7 +219,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
     /**
      * A Spark emergency exit has no channel: what it still brings to savings is in transfer until the exit settles
-     * it. The running exit's own transfer counts only that, not funding nobody paid or value savings already has.
+     * it. The exit's own transfer counts only that, not funding nobody paid or value savings already has.
      */
     private fun getSparkExitSats(transfers: List<TransferEntity>, exit: SparkExitState): ULong {
         return transfers
@@ -288,6 +313,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
             .also { if (it.isFresh) rates.fresh = it.rates }.rates
         return lightningRepo.estimateSendAllFee(speed = speed, feeRates = feeRates)
     }
+
+    private data class WalletRead(val balances: BalanceDetails, val txids: Set<String>, val exit: SparkExitState)
 
     /** The rates the fee service gave during one read, for both savings limits. */
     private class ReadRates(var fresh: FeeRates? = null)

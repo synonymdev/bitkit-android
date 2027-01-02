@@ -245,6 +245,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
+import to.bitkit.repositories.withoutEndedExit
 import to.bitkit.security.PinResult
 import to.bitkit.security.PinVerifier
 import to.bitkit.security.WipeCoordinator
@@ -482,9 +483,9 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The transfers under way, null while they can't be read, which is tried again. */
+    /** The transfers under way that hold a payment back, null while they can't be read, which is tried again. */
     private val knownTransfers: Flow<List<TransferEntity>?>
-        get() = transferRepo.activeTransfers
+        get() = sparkExitRepo.withoutEndedExit(transferRepo.activeTransfers)
             .map<List<TransferEntity>, List<TransferEntity>?> { it }
             .retryWhen { error, attempt ->
                 Logger.warn("Failed to read the transfers under way", error, context = TAG)
@@ -1651,6 +1652,7 @@ class AppViewModel @Inject constructor(
     private suspend fun handleSyncCompleted(event: Event.SyncCompleted) {
         // Recorded before suspending, so a node restart that follows clears it.
         recordOnchainSync(event)
+        if (isOnchainSync(event)) noteSparkExitSync()
         val settings = settingsStore.data.first()
         val isNeeded = settings.pendingRestoreAddressTypePrune || settings.pendingRestoreActivitySeen ||
             migrationService.isShowingMigrationLoading.value || migrationService.isRestoringFromRNRemoteBackup.value ||
@@ -1689,6 +1691,15 @@ class AppViewModel @Inject constructor(
 
     private fun recordOnchainSync(event: Event.SyncCompleted) {
         if (isOnchainSync(event)) onchainSyncedSinceStart[event.syncType] = event.syncedBlockHeight
+    }
+
+    /** Tells a Spark exit whose payments savings doesn't list yet how far all its wallets synced. */
+    private fun noteSparkExitSync() {
+        if (sparkExitRepo.state.value.arrivingSats == 0uL) return
+        viewModelScope.launch {
+            runSuspendCatching { allOnchainWalletsSyncedHeight()?.let { sparkExitRepo.noteSavingsSync(it) } }
+                .onFailure { Logger.warn("Failed to note the savings sync for the Spark exit", it, context = TAG) }
+        }
     }
 
     private suspend fun allOnchainWalletsSyncedHeight(): UInt? {

@@ -117,6 +117,8 @@ class SparkExitRecordTest {
                 stallConfirmedCount = 3,
                 unverifiedRebuiltAtHeight = 1_001u,
                 stoppedLeafSince = mapOf("leaf-2" to 1_002u),
+                unlistedSince = mapOf("sweep-0" to 1_011u),
+                neverListed = setOf("sweep-0"),
                 retrySince = 1_003u,
                 retriedAt = 1_009u,
                 exitStateSnapshot = "exit-state",
@@ -126,6 +128,7 @@ class SparkExitRecordTest {
                 isFeeBumpPending = true,
                 feeBumpBuiltAtHeight = 1_004u,
                 earlierReceivedSats = mapOf("sweep-0" to 90_000uL),
+                earlierExitSats = mapOf("sweep-1" to 80_000uL),
             )
 
             assertEquals(record, SparkExitJson.decode(SparkExitJson.encode(record)))
@@ -225,6 +228,8 @@ class SparkExitRecordTest {
             "stallConfirmedCount",
             "unverifiedRebuiltAtHeight",
             "stoppedLeafSince",
+            "unlistedSince",
+            "neverListed",
             "retrySince",
             "retriedAt",
             "exitStateSnapshot",
@@ -234,6 +239,7 @@ class SparkExitRecordTest {
             "isFeeBumpPending",
             "feeBumpBuiltAtHeight",
             "earlierReceivedSats",
+            "earlierExitSats",
         ).forEach { assertFalse(it in json, it) }
         assertEquals(
             JsonPrimitive(20_000),

@@ -218,7 +218,10 @@ class FakeSparkExitRecovering : SparkExitRecovering {
     /** Responses the next prepares return, in order, before [preparedResponse]. */
     val preparedResponses = ArrayDeque<PrepareRecoverFundsResponse>()
 
+    var onPrepare: suspend () -> Unit = {}
+
     override suspend fun prepare(request: PrepareRecoverFundsRequest): PrepareRecoverFundsResponse {
+        onPrepare()
         prepareRequests += request
         prepareErrors.removeFirstOrNull()?.let { throw it }
         return preparedResponses.removeFirstOrNull() ?: preparedResponse

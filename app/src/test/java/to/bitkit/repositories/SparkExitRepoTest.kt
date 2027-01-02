@@ -40,11 +40,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentKind
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.atMost
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -161,6 +165,82 @@ class SparkExitRepoTest : BaseUnitTest() {
         verify(transferRepo, never()).markSettled("transfer-1")
         verify(transferRepo, never()).markSettled("close")
         verify(work).schedulePeriodic()
+    }
+
+    @Test
+    fun `an ended exit's transfer settles once savings lists its payments, also after a restart`() = test {
+        givenEndedExit()
+        val beforeRestart = createSut()
+        beforeRestart.load(0).getOrThrow()
+        beforeRestart.noteSavings(setOf("coop", "other"))
+        assertEquals(90_000uL, beforeRestart.state.value.inTransferSats)
+
+        val sut = createSut()
+        sut.load(0).getOrThrow()
+        sut.noteSavings(emptySet())
+        assertEquals(120_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        sut.noteSavings(setOf("coop", "sweep"))
+
+        assertEquals(0uL, sut.state.value.inTransferSats)
+        verify(transferRepo).markSettled("transfer-1")
+        verify(transferRepo, atLeastOnce()).markSettled("orphan")
+
+        // Once settled, a later read of the balances writes nothing.
+        whenever(transferRepo.isSettled(any())).thenReturn(Result.success(true))
+        sut.noteSavings(setOf("coop", "sweep"))
+        verify(transferRepo).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a payment savings never lists stops counting once all synced past the tip it was first missed at`() = test {
+        givenEndedExit()
+        val lightningRepo = mock<LightningRepo>()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
+        val spark = mock<SparkService> { on { networkName } doReturn "regtest" }
+        suspend fun restarted(http: HttpClient = fundingChain()) =
+            createSut(sparkService = spark, httpClient = http, lightningRepo = lightningRepo)
+                .also { it.load(0).getOrThrow() }
+
+        // Without the exit's chain, whose tip is 1,000, nothing is decided.
+        val offline = restarted(HttpClient(MockEngine { throw IOException("unreachable") }))
+        offline.noteSavingsSync(2_000u)
+        offline.noteSavingsSync(2_001u)
+        assertEquals(120_000uL, offline.state.value.inTransferSats)
+
+        val behind = restarted()
+        listOf(898u, 899u, 1_000u).forEach { behind.noteSavingsSync(it) }
+        assertEquals(120_000uL, behind.state.value.inTransferSats, "savings had not synced past the exit's block")
+
+        val sut = restarted()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
+        sut.noteSavingsSync(1_001u)
+        assertEquals(120_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        // A payment the mempool dropped stays listed, though the wallet no longer holds it.
+        val dropped = mock<PaymentDetails> {
+            on { kind } doReturn PaymentKind.Onchain(txid = "sweep", status = ConfirmationStatus.Unconfirmed)
+        }
+        whenever(lightningRepo.walletKnowsTransaction("sweep")).thenReturn(false)
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(dropped))
+        sut.noteSavingsSync(1_001u)
+
+        assertEquals(0uL, sut.state.value.inTransferSats, "the restart forgot the height it was first missed at")
+        verify(transferRepo).markSettled("transfer-1")
+        assertEquals(0uL, restarted().state.value.inTransferSats, "a restart counts it again before the next sync")
+    }
+
+    /** An exit that ended with two confirmed payments, next to a transfer no exit owns. */
+    private suspend fun givenEndedExit() {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done)
+                .copy(earlierReceivedSats = mapOf("coop" to 30_000uL, "sweep" to 90_000uL)),
+        )
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer("transfer-1"), transfer("orphan"))))
+        whenever(transferRepo.isSettled(any())).thenReturn(Result.success(false))
+        whenever(transferRepo.markSettled(any())).thenReturn(Result.success(Unit))
     }
 
     @Test
@@ -756,6 +836,8 @@ class SparkExitRepoTest : BaseUnitTest() {
     private fun fundingChain(
         utxos: String? = "[]",
         txCount: Int = 0,
+        awaitTip: suspend () -> Unit = {},
+        awaitUtxos: suspend () -> Unit = {},
         readUtxos: () -> String? = { utxos },
     ) = HttpClient(
         MockEngine.create {
@@ -763,9 +845,15 @@ class SparkExitRepoTest : BaseUnitTest() {
             addHandler { request ->
                 val url = request.url.toString()
                 when {
-                    url.endsWith("/address/$funding/utxo") && readUtxos() != null -> respond(readUtxos().orEmpty())
+                    url.endsWith("/address/$funding/utxo") && readUtxos() != null -> {
+                        awaitUtxos()
+                        respond(readUtxos().orEmpty())
+                    }
                     url.endsWith("/address/$funding") -> respond(addressStats(txCount))
-                    url.endsWith("/blocks/tip/height") -> respond("1000")
+                    url.endsWith("/blocks/tip/height") -> {
+                        awaitTip()
+                        respond("1000")
+                    }
                     url.endsWith("/fee-estimates") -> respond("""{"1":9,"3":6,"144":1}""")
                     else -> throw IOException("unreachable '$url'")
                 }
@@ -787,6 +875,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         reads: MutableList<Int>,
         isDown: Boolean = false,
         coins: Map<Int, Int> = emptyMap(),
+        awaitCoins: suspend () -> Unit = {},
     ) = HttpClient(
         MockEngine.create {
             dispatcher = testDispatcher
@@ -800,11 +889,14 @@ class SparkExitRepoTest : BaseUnitTest() {
                         reads += index
                         respond(addressStats(txCount = if (index in used) 1 else 0))
                     }
-                    url.endsWith("/utxo") && coinIndex != null -> respond(
-                        coins[coinIndex]?.let {
-                            """[{"txid":"${"ab".repeat(32)}","vout":0,"value":$it,"status":{"confirmed":true}}]"""
-                        } ?: "[]"
-                    )
+                    url.endsWith("/utxo") && coinIndex != null -> {
+                        awaitCoins()
+                        respond(
+                            coins[coinIndex]?.let {
+                                """[{"txid":"${"ab".repeat(32)}","vout":0,"value":$it,"status":{"confirmed":true}}]"""
+                            } ?: "[]"
+                        )
+                    }
                     url.endsWith("/utxo") -> respond("[]")
                     url.endsWith("/blocks/tip/height") -> respond("1000")
                     url.endsWith("/fee-estimates") -> respond("""{"1":9,"3":6,"144":1}""")
@@ -950,6 +1042,41 @@ class SparkExitRepoTest : BaseUnitTest() {
             cache.sparkExitFundingRecoveryPending,
             "the coin-holding address is never looked for again",
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a scan after a restore that ends after a wipe writes nothing into the next wallet`() = test {
+        val key = "${Env.network.name.lowercase()}/wallet0"
+        val restored = AppCacheData(
+            sparkExitNextFundingIndexes = mapOf(key to 3),
+            sparkExitFundingRecoveryPending = setOf(key),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(restored))
+        // The next wallet's cache, which its own restore left pending.
+        var cache = restored
+        whenever(cacheStore.update(any())).thenAnswer {
+            cache = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cache)
+            Unit
+        }
+        listOf(mapOf(2 to 5_000), emptyMap()).forEach { coins ->
+            val read = CompletableDeferred<Unit>()
+            val http = scanChain(setOf(0, 1, 2), mutableListOf(), coins = coins, awaitCoins = { read.await() })
+            val sut = scannedSut(http)
+            sut.load(0).getOrThrow()
+            val scan = async { sut.refreshEarlierAddresses() }
+            runCurrent()
+            assertFalse(scan.isCompleted, "the scan never read the coins")
+
+            wiped.emit(0)
+            runCurrent()
+            read.complete(Unit)
+            scan.await()
+
+            assertEquals(emptyList(), sut.state.value.earlierAddresses)
+            assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists(), "the wiped wallet's address is listed")
+            assertEquals(restored, cache, "the next wallet's own scan is skipped")
+        }
     }
 
     @Test
@@ -1423,6 +1550,28 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel tried again weeks later watches the address for four weeks from then`() = test {
+        val store = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(0)))
+        val first = SparkExitEarlierAddress(
+            address = funding,
+            path = "m/84'/1'/7797'/0/0",
+            kind = SparkExitEarlierAddress.Kind.CANCELLED_FUNDING,
+            sats = 8_000uL,
+            atMillis = 1_800_000_000_000L,
+        )
+        store.add(first)
+        val retriedAt = first.atMillis + 21.days.inWholeMilliseconds
+
+        store.add(first.copy(sats = null, atMillis = retriedAt))
+
+        val listed = store.load().single()
+        assertTrue(listed.isWatched(retriedAt + 27.days.inWholeMilliseconds), "a late payment to it is never seen")
+        assertEquals(8_000uL, listed.sats)
+        // A backup's older entry, as after a restore, takes none of that back.
+        assertEquals(listOf(listed), store.add(first))
+    }
+
+    @Test
     fun `a late payment to a cancelled exit's address shows with its balance for four weeks`() = test {
         val now = 1_800_000_000_000L
         val kind = SparkExitEarlierAddress.Kind.CANCELLED_FUNDING
@@ -1509,6 +1658,327 @@ class SparkExitRepoTest : BaseUnitTest() {
             paykitAttemptId = anyOrNull(),
         )
         verify(sparkRepo, never()).setExiting(true, true)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a savings sync or tick that began with an ended exit never writes it over one that starts`() = test {
+        val ended = SparkExitFixtures.record(Phase.Done).copy(
+            earlierReceivedSats = mapOf("sweep" to 90_000uL),
+            funding = listOf(SparkExitRecord.Funding(index = 0u, address = funding, pubkey = "02ab")),
+            leftover = listOf(SparkExitRecord.Leftover("f0", 0u, 5_035uL)),
+        )
+        whenever(lightning.listPaymentsOrNull()).thenReturn(emptyList())
+        listOf("sync", "tick").forEach { name ->
+            val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+            store.save(ended)
+            var tip = CompletableDeferred(Unit)
+            val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitTip = { tip.await() }))
+            sut.load().getOrThrow()
+            sut.loadQuote().getOrThrow()
+            tip = CompletableDeferred()
+
+            val writing = async { if (name == "sync") sut.noteSavingsSync(1_001u) else sut.tick().getOrThrow() }
+            runCurrent()
+            assertFalse(writing.isCompleted, "the $name never read the tip")
+            val start = async { sut.start(fundFromSavings = false) }
+            runCurrent()
+            tip.complete(Unit)
+            writing.await()
+
+            assertTrue(start.await().isSuccess, name)
+            val started = assertNotNull(sut.state.value.record)
+            assertTrue(started.isActive, name)
+            assertEquals(started.createdAt, store.load()?.createdAt, name)
+            sut.onAppBackgrounded()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a start that waits while a wipe runs leaves nothing in the next wallet`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(
+            SparkExitFixtures.record(Phase.Done).copy(
+                funding = listOf(SparkExitRecord.Funding(index = 0u, address = funding, pubkey = "02ab")),
+                leftover = listOf(SparkExitRecord.Leftover("f0", 0u, 5_035uL)),
+                transferId = "ended",
+            ),
+        )
+        var tip = CompletableDeferred(Unit)
+        val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitTip = { tip.await() }))
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        tip = CompletableDeferred()
+        val tick = async { sut.tick() }
+        runCurrent()
+        assertFalse(tick.isCompleted, "the tick never read the tip")
+        val spends = CompletableDeferred<Unit>()
+        whenever(sparkRepo.awaitSpendsIdle()).doSuspendableAnswer { spends.await() }
+
+        // The wipe is in line for the lock before the start, which gets it once the wipe is over.
+        val start = async { sut.start(fundFromSavings = true) }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        spends.complete(Unit)
+        runCurrent()
+        assertFalse(start.isCompleted, "the start never waited")
+        clearInvocations(cacheStore)
+        tip.complete(Unit)
+        tick.await()
+
+        assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+        runCurrent()
+        assertNull(store.load(), "the wiped wallet's exit was saved into the next one")
+        assertEquals(SparkExitState(), sut.state.value)
+        assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists())
+        verify(cacheStore, never()).update(any())
+        verify(transferRepo).markSettled("transfer-1")
+        verify(sparkRepo).releaseExitHold()
+        verify(sparkRepo, never()).setExiting(any(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a start whose wallet is wiped while it reads the send journal holds and lists nothing`() = test {
+        val endedAddress = "bcrt1qendedexit"
+        val ended = SparkExitFixtures.record(Phase.Done).copy(
+            funding = listOf(SparkExitRecord.Funding(index = 5u, address = endedAddress, pubkey = "02ab")),
+        )
+        listOf(savingsSendTo(endedAddress), null).forEach { attempt ->
+            SparkExitStore(File(Env.sparkExitRecordPath(0))).save(ended)
+            val sut = quotedSut(FakeSparkExitRecovering())
+            sut.load().getOrThrow()
+            sut.loadQuote().getOrThrow()
+            val journal = CompletableDeferred<Unit>()
+            whenever(lightning.currentOnchainSendAttempt()).doSuspendableAnswer {
+                journal.await()
+                attempt
+            }
+
+            val start = async { sut.start(fundFromSavings = false) }
+            runCurrent()
+            assertFalse(start.isCompleted, "the start never read the journal")
+            wiped.emit(0)
+            runCurrent()
+            journal.complete(Unit)
+
+            assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+            assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists(), "the next wallet lists its address")
+            verify(sparkRepo, never()).holdForExit()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a wipe while the start quotes again never takes spark off lightning`() = test {
+        val sdk = FakeSparkExitRecovering()
+        val sut = quotedSut(sdk)
+        sut.loadQuote().getOrThrow()
+        val requote = CompletableDeferred<Unit>()
+        sdk.onPrepare = { requote.await() }
+
+        val start = async { sut.start(fundFromSavings = false) }
+        runCurrent()
+        assertFalse(start.isCompleted, "the start never quoted again")
+        wiped.emit(0)
+        runCurrent()
+        requote.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+        verify(sparkRepo, never()).setExiting(any(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a wipe while a cancel reads the funding address ends the cancel`() = test {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(awaitingRecord())
+        val read = CompletableDeferred<Unit>()
+        val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitUtxos = { read.await() }))
+        sut.load().getOrThrow()
+
+        val cancel = async { sut.cancel() }
+        runCurrent()
+        assertFalse(cancel.isCompleted, "the cancel never read the address")
+        wiped.emit(0)
+        runCurrent()
+        read.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(cancel.await().exceptionOrNull())
+        verify(sparkRepo, never()).setExiting(any(), any())
+        verify(cacheStore, never()).update(any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a higher fee paid while the wallet is wiped never changes the next wallet's exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(runningRecord())
+        val payment = CompletableDeferred<Unit>()
+        stubFunding {
+            payment.await()
+            Result.success(OnchainSendOutcome.Accepted("bump"))
+        }
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+
+        val bump = async { sut.payHigherFee(SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 6_000uL, 6_400uL)) }
+        runCurrent()
+        assertFalse(bump.isCompleted, "savings never paid")
+        wiped.emit(0)
+        runCurrent()
+        val next = runningRecord().let { it.copy(createdAt = it.createdAt + 1) }
+        store.save(next)
+        sut.load().getOrThrow()
+        payment.complete(Unit)
+        bump.await()
+        sut.onAppBackgrounded()
+
+        val stored = assertNotNull(store.load())
+        assertEquals(next.createdAt, stored.createdAt)
+        assertEquals(2uL, stored.feeRateSatPerVbyte)
+        assertNull(stored.fundingPaymentTxid)
+    }
+
+    /** An ended exit that paid savings in two payments, replaced by a new one once savings held the first. */
+    private suspend fun secondExit(isFirstSettled: Boolean = false): SparkExitRepo {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done).copy(
+                transferId = "ended",
+                earlierReceivedSats = mapOf("coop" to 30_000uL, "sweep" to 90_000uL),
+            ),
+        )
+        val sut = quotedSut(FakeSparkExitRecovering())
+        whenever(transferRepo.isSettled("ended")).thenReturn(Result.success(isFirstSettled))
+        sut.load().getOrThrow()
+        if (!isFirstSettled) sut.noteSavings(setOf("coop"))
+        sut.loadQuote().getOrThrow()
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+        return sut
+    }
+
+    @Test
+    fun `a second exit keeps what the first still has on its way in transfer until savings holds it`() = test {
+        val sut = secondExit()
+
+        val both = assertNotNull(sut.state.value.inTransferSats)
+        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
+        sut.noteSavings(setOf("coop", "sweep"))
+
+        assertEquals(both - 90_000uL, sut.state.value.inTransferSats)
+        assertEquals(0uL, sut.state.value.arrivingSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a second exit tried again after its start failed keeps what the first has on its way`() = test {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done)
+                .copy(transferId = "ended", earlierReceivedSats = mapOf("sweep" to 90_000uL)),
+        )
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        // Fails once the new exit is saved, so the file has that one and the screen still the first.
+        whenever(cacheStore.update(any())).thenThrow(IllegalStateException("disk full")).thenReturn(Unit)
+        assertTrue(sut.start(fundFromSavings = false).isFailure)
+
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+
+        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
+    }
+
+    @Test
+    fun `a second exit counts nothing of a first one whose transfer ended`() = test {
+        // After a restart nothing tells yet that savings holds its payments but the settled transfer.
+        assertEquals(0uL, secondExit(isFirstSettled = true).state.value.arrivingSats)
+    }
+
+    @Test
+    fun `a second exit is refused while the first one's transfer can't be read`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val ended = SparkExitFixtures.record(Phase.Done)
+            .copy(transferId = "ended", earlierReceivedSats = mapOf("sweep" to 90_000uL))
+        store.save(ended)
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        whenever(transferRepo.isSettled("ended")).thenReturn(Result.failure(IllegalStateException("database locked")))
+
+        assertTrue(sut.start(fundFromSavings = false).isFailure, "the first exit's money counts twice or not at all")
+
+        assertEquals("ended", assertNotNull(store.load()).transferId)
+        // The same database could not settle a transfer made for the refused exit.
+        verify(transferRepo, never())
+            .createTransfer(any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
+        verify(sparkRepo, never()).holdForExit()
+    }
+
+    @Test
+    fun `cancelling a second exit keeps what the first still has on its way in transfer`() = test {
+        val sut = secondExit()
+
+        assertEquals(SparkExitCancel.Cancelled, sut.cancel().getOrThrow())
+
+        assertFalse(sut.state.value.isExiting)
+        assertFalse(sut.state.value.showsResult, "a new exit can't start")
+        assertEquals(90_000uL, sut.state.value.inTransferSats)
+        verify(transferRepo, never()).markSettled("transfer-1")
+
+        sut.noteSavings(setOf("sweep"))
+
+        assertEquals(0uL, sut.state.value.inTransferSats)
+        verify(transferRepo).markSettled("transfer-1")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a wiped wallet's late quote leaves the next wallet's settling`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        whenever(sparkRepo.needsSettling()).thenReturn(true)
+        val gates = listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>())
+        var settles = 0
+        whenever(sparkRepo.settleForExit()).doSuspendableAnswer {
+            gates[settles++].await()
+            Result.success(Unit)
+        }
+        val wipedQuote = async { sut.loadQuote() }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        val nextQuote = async { sut.loadQuote() }
+        runCurrent()
+        gates[0].complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(wipedQuote.await().exceptionOrNull())
+        assertTrue(sut.state.value.isSettling)
+
+        gates[1].complete(Unit)
+        nextQuote.await().getOrThrow()
+        assertFalse(sut.state.value.isSettling)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quote that ends after a wipe never reaches the next wallet`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        val gate = CompletableDeferred<Unit>()
+        whenever(sparkRepo.settleForExit()).doSuspendableAnswer {
+            gate.await()
+            Result.success(Unit)
+        }
+        val quote = async { sut.loadQuote() }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        gate.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(quote.await().exceptionOrNull())
+        assertNull(sut.state.value.pending)
+        assertNull(sut.state.value.fundingAddress)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2578,6 +3048,33 @@ class SparkExitRepoTest : BaseUnitTest() {
 
         assertIs<SparkExitCancelUnreadable>(sut.cancel().exceptionOrNull())
         assertNotNull(store.load())
+    }
+
+    @Test
+    fun `a cancel that can't list the funding address keeps the exit and its transfer`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord().copy(transferId = "transfer-1"))
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        File(Env.sparkExitEarlierAddressesPath(0)).apply { mkdirs() }.resolve("blocker").writeText("x")
+
+        assertIs<SparkExitCancelUnreadable>(sut.cancel().exceptionOrNull())
+
+        assertNotNull(store.load(), "a late payment goes unwatched")
+        verify(transferRepo, never()).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a cancel cut off as it gives the funding address back keeps the exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord())
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        whenever(cacheStore.update(any())).thenThrow(IllegalStateException("killed"))
+
+        assertTrue(sut.cancel().isFailure)
+
+        assertNotNull(store.load(), "the next exit skips the address")
     }
 
     private fun balances(spendable: ULong) = BalanceDetails(

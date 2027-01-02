@@ -111,6 +111,10 @@ data class SparkExitRecord(
     val unverifiedRebuiltAtHeight: UInt? = null,
     /** The tip at which each of the exit's leaves was first seen stopped by the operators' watchtower. */
     val stoppedLeafSince: Map<String, UInt> = emptyMap(),
+    /** By txid, the height savings has to sync past before a payment it didn't list counts as never coming. */
+    val unlistedSince: Map<String, UInt> = emptyMap(),
+    /** The txids of the payments that count as never coming. */
+    val neverListed: Set<String> = emptySet(),
     /** The tip at which a build first found nothing to build while a leaf may still move. */
     val retrySince: UInt? = null,
     /** The tip of the last of those builds. */
@@ -148,6 +152,8 @@ data class SparkExitRecord(
     val feeBumpBuiltAtHeight: UInt? = null,
     /** What confirmed SWEEP and COOPERATIVE steps of replaced generations paid to [destination], by txid. */
     val earlierReceivedSats: Map<String, ULong> = emptyMap(),
+    /** What the exit this one replaced paid savings that savings didn't hold yet when this one started, by txid. */
+    val earlierExitSats: Map<String, ULong> = emptyMap(),
     /** The fee funding confirmed SWEEP steps of replaced generations returned to [destination], by txid. */
     val earlierReturnedFundingSats: Map<String, ULong> = emptyMap(),
     /** Each quoted leaf's value, so a leaf the first build leaves behind before any recovery lists it keeps it. */
@@ -846,6 +852,9 @@ object SparkExitJson {
             earlierReceivedSats = read {
                 o.objectOrNull("earlierReceivedSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
             }.orEmpty(),
+            earlierExitSats = read {
+                o.objectOrNull("earlierExitSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
+            }.orEmpty(),
             earlierReturnedFundingSats = read {
                 o.objectOrNull("earlierReturnedFundingSats")?.mapValues { it.value.jsonPrimitive.content.toULong() }
             }.orEmpty(),
@@ -1032,29 +1041,7 @@ object SparkExitJson {
         if (r.isRedoAsk) put("isRedoAsk", true)
     }
 
-    /** What the exit keeps to pace and bound its rebuilds and waits, each left out at its default. */
-    private fun JsonObjectBuilder.putRebuildState(r: SparkExitRecord) {
-        if (r.stallRebuilds > 0) put("stallRebuilds", r.stallRebuilds)
-        r.stallConfirmedCount?.let { put("stallConfirmedCount", it) }
-        r.unverifiedRebuiltAtHeight?.let { put("unverifiedRebuiltAtHeight", it.toLong()) }
-        if (r.stoppedLeafSince.isNotEmpty()) {
-            put(
-                "stoppedLeafSince",
-                buildJsonObject { r.stoppedLeafSince.forEach { (leafId, height) -> put(leafId, height.toLong()) } },
-            )
-        }
-        r.retrySince?.let { put("retrySince", it.toLong()) }
-        r.retriedAt?.let { put("retriedAt", it.toLong()) }
-        if (r.waitingLeafIds.isNotEmpty()) {
-            put("waitingLeafIds", buildJsonArray { r.waitingLeafIds.forEach { add(JsonPrimitive(it)) } })
-        }
-        r.exitStateSnapshot?.let { put("exitStateSnapshot", it) }
-        if (r.isRebuiltFromChain) put("isRebuiltFromChain", true)
-        if (r.isRedoRebuild) put("isRedoRebuild", true)
-        r.redoHeldSince?.let { put("redoHeldSince", it.toLong()) }
-        putAskState(r)
-        putFeeBumpState(r)
-        r.fundingStrategy?.let { put("fundingStrategy", it) }
+    private fun JsonObjectBuilder.putFailedLeaves(r: SparkExitRecord) {
         if (r.failedLeaves.isNotEmpty()) {
             put(
                 "failedLeaves",
@@ -1073,6 +1060,41 @@ object SparkExitJson {
         r.failedLeafRetrySince?.let { put("failedLeafRetrySince", it.toLong()) }
         r.failedLeafRetriedAt?.let { put("failedLeafRetriedAt", it.toLong()) }
         if (r.isFailedLeavesReleased) put("isFailedLeavesReleased", true)
+    }
+
+    /** What the exit keeps to pace and bound its rebuilds and waits, each left out at its default. */
+    private fun JsonObjectBuilder.putRebuildState(r: SparkExitRecord) {
+        if (r.stallRebuilds > 0) put("stallRebuilds", r.stallRebuilds)
+        r.stallConfirmedCount?.let { put("stallConfirmedCount", it) }
+        r.unverifiedRebuiltAtHeight?.let { put("unverifiedRebuiltAtHeight", it.toLong()) }
+        if (r.stoppedLeafSince.isNotEmpty()) {
+            put(
+                "stoppedLeafSince",
+                buildJsonObject { r.stoppedLeafSince.forEach { (leafId, height) -> put(leafId, height.toLong()) } },
+            )
+        }
+        if (r.unlistedSince.isNotEmpty()) {
+            put(
+                "unlistedSince",
+                buildJsonObject { r.unlistedSince.forEach { (txid, height) -> put(txid, height.toLong()) } },
+            )
+        }
+        if (r.neverListed.isNotEmpty()) {
+            put("neverListed", buildJsonArray { r.neverListed.forEach { add(JsonPrimitive(it)) } })
+        }
+        r.retrySince?.let { put("retrySince", it.toLong()) }
+        r.retriedAt?.let { put("retriedAt", it.toLong()) }
+        if (r.waitingLeafIds.isNotEmpty()) {
+            put("waitingLeafIds", buildJsonArray { r.waitingLeafIds.forEach { add(JsonPrimitive(it)) } })
+        }
+        r.exitStateSnapshot?.let { put("exitStateSnapshot", it) }
+        if (r.isRebuiltFromChain) put("isRebuiltFromChain", true)
+        if (r.isRedoRebuild) put("isRedoRebuild", true)
+        r.redoHeldSince?.let { put("redoHeldSince", it.toLong()) }
+        putAskState(r)
+        putFeeBumpState(r)
+        r.fundingStrategy?.let { put("fundingStrategy", it) }
+        putFailedLeaves(r)
         r.landedSweepTxid?.let { put("landedSweepTxid", it) }
         if (r.acceptedSweeps.isNotEmpty()) {
             put(
@@ -1110,6 +1132,7 @@ object SparkExitJson {
         r.fundingPaymentMissingSince?.let { put("fundingPaymentMissingSince", it.toLong()) }
         if (r.isCancelled) put("isCancelled", true)
         putSatsByTxid("earlierReceivedSats", r.earlierReceivedSats)
+        putSatsByTxid("earlierExitSats", r.earlierExitSats)
         putSatsByTxid("earlierReturnedFundingSats", r.earlierReturnedFundingSats)
         if (r.leafSats.isNotEmpty()) {
             put("leafSats", buildJsonObject { r.leafSats.forEach { (leafId, sats) -> put(leafId, sats.toLong()) } })
@@ -1193,6 +1216,10 @@ object SparkExitJson {
         stoppedLeafSince = o.objectOrNull("stoppedLeafSince")
             ?.mapValues { it.value.jsonPrimitive.content.toUInt() }
             .orEmpty(),
+        unlistedSince = o.objectOrNull("unlistedSince")
+            ?.mapValues { it.value.jsonPrimitive.content.toUInt() }
+            .orEmpty(),
+        neverListed = o.arrayOrEmpty("neverListed").mapTo(mutableSetOf()) { it.jsonPrimitive.content },
         retrySince = o.ulongOrNull("retrySince")?.toUInt(),
         retriedAt = o.ulongOrNull("retriedAt")?.toUInt(),
         waitingLeafIds = o.arrayOrEmpty("waitingLeafIds").map { it.jsonPrimitive.content },
@@ -1223,6 +1250,9 @@ object SparkExitJson {
         fundingPaymentMissingSince = o.ulongOrNull("fundingPaymentMissingSince")?.toUInt(),
         isCancelled = o.booleanOrNull("isCancelled") ?: false,
         earlierReceivedSats = o.objectOrNull("earlierReceivedSats")
+            ?.mapValues { it.value.jsonPrimitive.content.toULong() }
+            .orEmpty(),
+        earlierExitSats = o.objectOrNull("earlierExitSats")
             ?.mapValues { it.value.jsonPrimitive.content.toULong() }
             .orEmpty(),
         earlierReturnedFundingSats = o.objectOrNull("earlierReturnedFundingSats")

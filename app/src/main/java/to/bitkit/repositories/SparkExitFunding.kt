@@ -257,6 +257,25 @@ object SparkExitMath {
         return paidTo(recovery.transactions.filter { it.status is ExitTransactionStatus.Confirmed }, script)
     }
 
+    /**
+     * What confirmed steps of the exit paid to its savings address, by txid, also those of replaced generations, with
+     * what the exit it replaced still had on its way.
+     */
+    fun paidToSavings(record: SparkExitRecord): Map<String, ULong> = record.earlierExitSats +
+        record.earlierReceivedSats + record.recovery?.let { confirmedReceived(it, record.destination) }.orEmpty()
+
+    /**
+     * [paidToSavings] with the steps that went out: savings can count one before a tick sees it confirm, also one a
+     * node took first and refused when it was sent again.
+     */
+    fun sentToSavings(record: SparkExitRecord): Map<String, ULong> {
+        val sent = record.broadcastLog.filter { it.generation == record.generation }
+            .mapTo(mutableSetOf()) { it.txid }
+        val steps = record.recovery?.transactions.orEmpty().filter { it.txid in sent }
+        val script = runCatching { AddressScript.of(record.destination) }.getOrNull()
+        return paidToSavings(record) + script?.let { paidTo(steps, it) }.orEmpty()
+    }
+
     private fun paidTo(transactions: List<RecoveryTransaction>, script: ByteArray): Map<String, ULong> = transactions
         .filter { it.kind == RecoveryTxKind.SWEEP || it.kind == RecoveryTxKind.COOPERATIVE }
         .associate { tx ->
@@ -571,10 +590,12 @@ object SparkExitMath {
 
     /**
      * The funding key index of the next exit: past the one the last exit took ([kept]), and past the [stored] record's,
-     * which covers exits started before the index was kept.
+     * which covers exits started before the index was kept. A record kept for an exit cancelled before it was funded
+     * holds no index back: a payment landing late at its address is then seen by the next exit, which uses it.
      */
     fun nextFundingIndex(kept: Int?, stored: SparkExitRecord?): UInt {
-        val pastStored = stored?.funding?.maxOfOrNull { it.index + 1u } ?: 0u
+        val used = stored?.takeUnless { it.isCancelled && it.leftover.isEmpty() }
+        val pastStored = used?.funding?.maxOfOrNull { it.index + 1u } ?: 0u
         return maxOf(kept?.toUInt() ?: 0u, pastStored)
     }
 

@@ -43,6 +43,7 @@ import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
@@ -52,7 +53,9 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.withoutEndedExit
 import to.bitkit.utils.Logger
 import java.lang.ref.WeakReference
 import java.time.YearMonth
@@ -252,6 +255,7 @@ class PaykitAutomaticPayments internal constructor(
     internal class LightningPayingWallet(
         private val lightningRepo: Lazy<LightningRepo>,
         private val transferRepo: Lazy<TransferRepo>? = null,
+        private val sparkExitRepo: Lazy<SparkExitRepo>? = null,
     ) : PayingWallet {
         // The node and Spark are looked at together, so that a node that starts to run and Spark, which can pay beside
         // it then, start one pass, whichever is heard of first. Each state of the node counts, also one that the next
@@ -292,8 +296,8 @@ class PaykitAutomaticPayments internal constructor(
                 }
             },
             flow {
-                val transfers = transferRepo?.get() ?: return@flow
-                transfers.activeTransfers.collect { active -> emit(active.isNotEmpty()) }
+                val transfers = transfersUnderWay() ?: return@flow
+                transfers.collect { active -> emit(active.isNotEmpty()) }
             }.retry {
                 Logger.warn("Failed to follow transfers", it, context = TAG)
                 delay(RETRY_DELAY)
@@ -350,7 +354,7 @@ class PaykitAutomaticPayments internal constructor(
         }
 
         override val holdEnd: Flow<Boolean> = flow {
-            transferRepo?.get()?.activeTransfers?.first { it.isEmpty() }
+            transfersUnderWay()?.first { it.isEmpty() }
             val repo = lightningRepo.get()
             repo.sparkAloneChanges.first { !repo.isSparkBalanceAwaited }
             emit(true)
@@ -361,8 +365,13 @@ class PaykitAutomaticPayments internal constructor(
 
         /** Whether a transfer is under way, null when that can't be read. */
         private suspend fun readTransferring(): Boolean? = runSuspendCatching {
-            transferRepo?.get()?.activeTransfers?.first()?.isNotEmpty()
+            transfersUnderWay()?.first()?.isNotEmpty()
         }.getOrNull()
+
+        private fun transfersUnderWay(): Flow<List<TransferEntity>>? {
+            val open = transferRepo?.get()?.activeTransfers ?: return null
+            return sparkExitRepo?.get()?.withoutEndedExit(open) ?: open
+        }
 
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
@@ -376,6 +385,7 @@ class PaykitAutomaticPayments internal constructor(
         journal: PaykitAllowanceJournal,
         lightningRepo: Lazy<LightningRepo>,
         transferRepo: Lazy<TransferRepo>,
+        sparkExitRepo: Lazy<SparkExitRepo>,
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
@@ -387,7 +397,7 @@ class PaykitAutomaticPayments internal constructor(
         requests = { requests.get() },
         allowances = allowances,
         journal = journal,
-        lightning = LightningPayingWallet(lightningRepo, transferRepo),
+        lightning = LightningPayingWallet(lightningRepo, transferRepo, sparkExitRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         enabledAtMs = settingsStore.allowancesEnabledAtMs,

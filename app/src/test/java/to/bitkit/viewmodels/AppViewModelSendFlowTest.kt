@@ -233,6 +233,8 @@ import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
 import to.bitkit.repositories.SettledReceiveAddress
 import to.bitkit.repositories.SettledReceiveInvoice
+import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkWithdrawalSettlement
@@ -879,6 +881,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { migrationService.isMigrationChecked() }.thenReturn(true)
         whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
+        whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState()))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(adoptedSourceLost)
@@ -7026,6 +7029,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
         assertFalse(settingsData.value.pendingRestoreActivitySeen)
         assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `a spark exit's unlisted payment hears the lowest height once all savings wallets synced`() = test {
+        val record = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
+            .copy(earlierReceivedSats = mapOf("sweep" to 90_000uL))
+        whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState(record = record)))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(sparkExitRepo, never()).noteSavingsSync(any())
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(sparkExitRepo).noteSavingsSync(98u)
     }
 
     @Test
@@ -21657,6 +21676,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
         assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
         verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    @Test
+    fun `a request doesn't wait for a spark exit that ended and only waits for savings`() = test {
+        val lightning = lightningDestination("lnbcrt1ended")
+        stubShortSpending(lightning.payload)
+        val running = SparkExitFixtures.record(SparkExitRecord.Phase.Running)
+        val exit = MutableStateFlow(SparkExitState(record = running))
+        whenever(sparkExitRepo.state).thenReturn(exit)
+        whenever(sparkExitRepo.load(anyOrNull())).doSuspendableAnswer { Result.success(running) }
+        val transfer = activeTransfer().copy(id = requireNotNull(running.transferId), type = TransferType.SPARK_EXIT)
+        whenever(transferRepo.activeTransfers).thenReturn(MutableStateFlow(listOf(transfer)))
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        // Savings doesn't list its payment yet, so the transfer stays open.
+        exit.value = SparkExitState(record = running.copy(phase = SparkExitRecord.Phase.Done))
+        advanceUntilIdle()
+
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
     }
 
     @Test

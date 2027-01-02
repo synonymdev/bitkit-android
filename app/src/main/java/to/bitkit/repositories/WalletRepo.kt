@@ -229,9 +229,10 @@ class WalletRepo @Inject constructor(
                         listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
-            // Funding reaching the exit changes what it brings to savings with no Spark balance change.
+            // Funding reaching the exit changes what it brings to savings with no Spark balance change. A payment of it
+            // that confirms can be in savings already.
             val exit = sparkExitRepo.state
-                .map { Triple(it.inTransferSats, it.outsideExitSats, it.record?.transferId) }
+                .map { listOf(it.inTransferSats, it.arrivingSats, it.outsideExitSats, it.record?.transferId) }
                 .distinctUntilChanged()
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.
