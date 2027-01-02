@@ -731,6 +731,37 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an invoice an earlier send may still pay is refused as pending, also when the node refuses it`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = rails(repo)
+        val duplicate = LdkError(NodeException.DuplicatePayment("duplicate"))
+        var submissions = 0
+        suspend fun failure(): PaykitPaymentFailure? = assertFailsWith<PaykitRailNotSent> {
+            sut.submit(HASH, "bolt11", null, "refused") { submissions++ }
+        }.failure
+
+        stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH)), checks = 0)
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, failure())
+        assertEquals(0, submissions)
+
+        val records = mapOf(
+            PaymentStatus.PENDING to PaykitPaymentFailure.INVOICE_PENDING,
+            PaymentStatus.SUCCEEDED to PaykitPaymentFailure.ALREADY_PAID,
+            PaymentStatus.FAILED to null,
+        )
+        for ((status, expected) in records) {
+            whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(status)))
+            stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH, duplicate)))
+            assertEquals(expected, failure(), "$status")
+        }
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        stubPayInvoice(repo, Result.failure(duplicate))
+        assertNull(failure(), "the wallet's own invoice")
+    }
+
+    @Test
     fun `a send that stops before it leaves sent nothing, whatever an earlier send of its invoice did`() = runTest {
         val repo = mock<LightningRepo>()
         whenever(repo.listPaymentsOrNull()).thenReturn(null)
@@ -759,7 +790,7 @@ class PaykitLivePaymentRailsTest {
 
         assertEquals(listOf(false), answers)
         assertEquals(0 to 0, submissions to admissions, "the request neither claimed the invoice nor set its tags")
-        assertNull(refused.failure, "it isn't paid yet")
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, refused.failure)
     }
 
     @Test

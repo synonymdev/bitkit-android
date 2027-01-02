@@ -163,7 +163,11 @@ data class PendingPaymentsState(
     val activeHash: String? = null,
 )
 
-class PaymentPendingException(val paymentHash: String) : AppError("Payment pending")
+class PaymentPendingException(
+    val paymentHash: String,
+    /** The node's refusal to pay it again, when that is how the pending one was found. */
+    cause: Throwable? = null,
+) : AppError("Payment pending", cause)
 
 sealed interface PendingPaymentResolution {
     val paymentHash: String

@@ -76,6 +76,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.paykit.PaykitPaymentFailure.ALREADY_PAID
+import to.bitkit.services.paykit.PaykitPaymentFailure.INVOICE_PENDING
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
@@ -509,16 +510,15 @@ class PaykitLivePaymentRails @Inject constructor(
         var checks = 0
         var refusal: Throwable? = null
         var sentOver: LightningRail? = null
-        var isPaidBySpark = false
+        var earlierOnSpark: SparkPaymentStatus? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat, sparkOnly) { rail ->
             checks++
             sentOver = rail
             if (checks < LAST_CHECK) {
                 // A Spark send of the invoice is another payment's. Spark answers with it, so nothing is sent for this
                 // one, and one still in doubt keeps its own retry.
-                val earlier = sparkSendStatus(paymentHash)
-                isPaidBySpark = earlier == SparkPaymentStatus.COMPLETED
-                if (isPaidBySpark || earlier == SparkPaymentStatus.PENDING) {
+                val earlier = sparkSendStatus(paymentHash).also { earlierOnSpark = it }
+                if (earlier == SparkPaymentStatus.COMPLETED || earlier == SparkPaymentStatus.PENDING) {
                     return@payInvoiceRecheckedAtSubmission false
                 }
             }
@@ -542,7 +542,11 @@ class PaykitLivePaymentRails @Inject constructor(
         if (checks < LAST_CHECK) {
             // The answer is that of an earlier send of the invoice, or says why this one never left.
             Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-            val failure = if (error == null || isPaidBySpark) ALREADY_PAID else PaykitPaymentFailure.of(error)
+            val failure = when {
+                error == null || earlierOnSpark == SparkPaymentStatus.COMPLETED -> ALREADY_PAID
+                error is PaymentPendingException || earlierOnSpark == SparkPaymentStatus.PENDING -> INVOICE_PENDING
+                else -> PaykitPaymentFailure.of(error)
+            }
             throw PaykitRailNotSent(reason, failure)
         }
         error ?: return
@@ -552,9 +556,14 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         if (error.asNodeException() is NodeException.DuplicatePayment) {
             Logger.warn("Refused Paykit Lightning send of an invoice sent before", error, context = TAG)
-            val isPaid = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrNull()?.status ==
-                PaykitRailPayment.Status.SUCCEEDED
-            throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
+            val earlier = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrNull()?.status
+            val failure = when (earlier) {
+                PaykitRailPayment.Status.SUCCEEDED -> ALREADY_PAID
+                PaykitRailPayment.Status.FAILED -> null
+                // The wallet's own invoice, which the node refuses the same way, has no earlier send.
+                else -> INVOICE_PENDING.takeIf { error is PaymentPendingException }
+            }
+            throw PaykitRailNotSent(reason, failure)
         }
         // The node saves its record only after sending, so when it couldn't, the payment may be out.
         if (error is PaymentPendingException && sentOver == LightningRail.Ldk) throw error

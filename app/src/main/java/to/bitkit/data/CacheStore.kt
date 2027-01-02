@@ -23,6 +23,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.models.contactRowIds
+import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -384,11 +385,13 @@ class CacheStore internal constructor(
      * Keeps the send of [paymentHash] the node is about to get, with its invoice's expiry in epoch seconds,
      * [expiresAt], when known. It is uncertain from here on, in the same write, until [removeLdkUncertainSend], so
      * nothing that stops the app or a later write leaves it unheld. [failedBefore] is when the node's record of the
-     * failed one before it last changed, 0 without a record, and null when that isn't known.
+     * failed one before it last changed, 0 without a record, and null when that isn't known. Throws
+     * [PaymentPendingException] when one of it is held already, as a backup can bring another phone's at any time.
      */
     suspend fun addLdkUncertainSend(paymentHash: String, expiresAt: Long?, failedBefore: Long?) {
         val hash = paymentHash.lowercase()
         store.updateData {
+            if (hash in it.ldkUncertainSends) throw PaymentPendingException(hash)
             val others = it.ldkFailedBeforeUncertain - hash
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash + hash,

@@ -2804,7 +2804,8 @@ class LightningRepo @Inject constructor(
      * Holds the send of [key], of [bolt11], as uncertain before the node gets it, as the app can stop, or a later write
      * fail, once it is out. The caller's [check] comes after that, as the last step before the node call, since saving
      * takes a moment. Returns whether the node gets the send now; when it doesn't, nothing of it stays held. One that
-     * can't be held isn't sent either.
+     * can't be held isn't sent either, nor one whose invoice a backup brought another phone's hold of while this one
+     * waited for the node: that fails with [PaymentPendingException] and leaves the hold.
      */
     private suspend fun holdNodeSend(
         key: String,
@@ -2816,7 +2817,7 @@ class LightningRepo @Inject constructor(
         withContext(NonCancellable) {
             runSuspendCatching { cacheStore.addLdkUncertainSend(key, invoiceExpiresAt(bolt11), failedBefore) }
                 .onFailure { Logger.warn("Stopped node send '$key', as it couldn't be held", it, context = TAG) }
-                .getOrElse { throw ServiceError.PaymentStoppedAtSubmission() }
+                .getOrElse { throw it as? PaymentPendingException ?: ServiceError.PaymentStoppedAtSubmission() }
         }
         var isLeaving = false
         try {
@@ -2871,10 +2872,16 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** The error that says the node never got the payment, as it was stopped or the node was gone right before. */
-    private fun Throwable.beforeNodeGotIt(): ServiceError? = generateSequence(this) { it.cause }
-        .filterIsInstance<ServiceError>()
-        .firstOrNull { it is ServiceError.PaymentStoppedAtSubmission || it is ServiceError.NodeNotSetup }
+    /**
+     * The error that says the node never got the payment, as it was stopped, the node was gone right before, or another
+     * phone's send of it is held.
+     */
+    private fun Throwable.beforeNodeGotIt(): AppError? = generateSequence(this) { it.cause }
+        .filterIsInstance<AppError>()
+        .firstOrNull {
+            it is ServiceError.PaymentStoppedAtSubmission || it is ServiceError.NodeNotSetup ||
+                it is PaymentPendingException
+        }
 
     /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince], or for [isPaidByEarlierSparkSend]. */
     fun sparkSendMark(): Long = sparkRepo.sendRecordMark()
@@ -2904,20 +2911,19 @@ class LightningRepo @Inject constructor(
 
     /**
      * The node's send of [bolt11] that is pending or uncertain, or that turns out paid, so that it isn't sent again:
-     * the node lacks a record of an uncertain one, so it can take a repeat, or refuse one in a way that says nothing of
-     * the first. One under way is waited for, as it can still be stopped or refused, and then nothing would tell a
-     * repeat answered as pending how it ends. Null once the node shows that one failed, or when there is none.
+     * the node refuses a repeat of one it has on record, which would read as a failure, and lacks a record of an
+     * uncertain one, so it can take a repeat of that, or refuse one in a way that says nothing of the first. One under
+     * way is waited for, as it can still be stopped or refused, and then nothing would tell a repeat answered as
+     * pending how it ends. Null once the node shows that one failed, or when there is none.
      */
     private suspend fun openNodeSend(bolt11: String, paymentHash: String?): EarlierSend? {
         val key = ldkSendKey(bolt11, paymentHash)
         val pending = EarlierSend.Pending(paymentHash ?: key)
-        if (ldkSendsInFlight.containsKey(key)) {
-            awaitNodeSendEnd(key)
-            when (lightningService.sentPayment(key)?.status) {
-                PaymentStatus.PENDING -> return pending
-                PaymentStatus.SUCCEEDED -> return EarlierSend.Paid(pending.paymentHash)
-                PaymentStatus.FAILED, null -> Unit
-            }
+        if (ldkSendsInFlight.containsKey(key)) awaitNodeSendEnd(key)
+        when (lightningService.sentPayment(key)?.status) {
+            PaymentStatus.PENDING -> return pending
+            PaymentStatus.SUCCEEDED -> return EarlierSend.Paid(pending.paymentHash)
+            PaymentStatus.FAILED, null -> Unit
         }
         if (key !in cacheStore.data.first().ldkUncertainSends) return null
         return runSuspendCatching {
@@ -3005,6 +3011,7 @@ class LightningRepo @Inject constructor(
                 ldkSendRecordedAt.computeIfPresent(key) { _, at ->
                     if (at == recordedAt) recordedAtBefore else at
                 }
+                if (beforeNode is PaymentPendingException) recordSendRail(key, LightningRail.Ldk)
                 return@executeWhenNodeRunning Result.failure(beforeNode)
             }
             isCounted = false
@@ -3019,6 +3026,13 @@ class LightningRepo @Inject constructor(
                 recordSendRail(key, LightningRail.Ldk)
                 syncState()
                 return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
+            }
+            if (isRepeat) {
+                // The first one's record tells how it ends, and until then it can still pay.
+                Logger.warn("Refused a node send of '$key', the node has an earlier one", error, context = TAG)
+                recordSendRail(key, LightningRail.Ldk)
+                syncState()
+                return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key, error))
             }
             sent
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
