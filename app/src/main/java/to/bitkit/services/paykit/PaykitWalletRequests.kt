@@ -2997,12 +2997,13 @@ class PaykitWalletRequests internal constructor(
         val known = blockedRead.currentValue
         val isNews = when {
             known != null -> fetched != known
-            // Nobody counts as blocked before the first read, so a launch reads the lists again only when the server
-            // names someone: the requests, which Paykit marks itself, or a first block list still being read.
-            !blockedRead.wasRead -> fetched.isNotEmpty() && (blockedRead.hasBegun || requestsRead.hasBegun)
+            // The lists may still show what they read before the last news, as a failed read of the feed tells none of
+            // them. Nobody counts as blocked before the first read, so a launch reads them again only when the server
+            // names someone.
+            fetched != blockedRead.lastValue.orEmpty() -> true
             // A read under way, or one of the requests, may be from before this answer. Whoever reads the lists next
             // has them with it.
-            else -> blockedRead.hasBegun || requestsRead.hasBegun
+            else -> blockedRead.wasRead && (blockedRead.hasBegun || requestsRead.hasBegun)
         }
         if (isNews) notifyChanged()
     }

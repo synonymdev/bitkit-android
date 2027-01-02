@@ -115,6 +115,9 @@ internal class PaykitSharedRead<T> private constructor(
     /** Whether a read of it began since the last news, also one that still goes on. */
     val hasBegun: Boolean get() = source.hasBegun
 
+    /** What was read last, however old, null until [wasRead]. */
+    val lastValue: T? get() = last?.value
+
     /** What was read since the last news, null until then. */
     val currentValue: T? get() = source.sinceNews?.value
 

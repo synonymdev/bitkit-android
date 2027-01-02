@@ -10242,7 +10242,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the contacts' fetch is compared with the block list only if that was read since the last news`() = feedTest {
+    fun `the contacts' fetch hides whom another app blocked also after a failed feed read`() = feedTest {
+        assertToldAfterFailedRead(before = emptyArray(), fetched = arrayOf(BOB_BYTES))
+    }
+
+    @Test
+    fun `the contacts' fetch shows whom another app unblocked also after a failed feed read`() = feedTest {
+        assertToldAfterFailedRead(before = arrayOf(BOB_BYTES), fetched = emptyArray())
+    }
+
+    private suspend fun TestScope.assertToldAfterFailedRead(before: Array<ByteArray>, fetched: Array<ByteArray>) {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        runCurrent()
+        service.fetchBlocks(wallet, *before)
+        suspend fun shown() = withoutPaidWith { requests.incomingRead().requests.size }
+        assertEquals(1 - before.size, shown())
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+
+        // As a feed read that fails does, which tells no list
+        requests.expireReads()
+        service.fetchBlocks(wallet, *before)
+        assertEquals(0, told, "The lists go by the same")
+        service.fetchBlocks(wallet, *fetched)
+        assertEquals(1, told)
+        assertEquals(1 - fetched.size, shown())
+        service.fetchBlocks(wallet, *fetched)
+        assertEquals(1, told)
+    }
+
+    @Test
+    fun `the contacts' fetch is compared with the last block list, and with no requests read before it`() = feedTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val wallet = mock<NativeWallet>().also { it.stubFromLists() }
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
@@ -10261,13 +10298,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.fetchBlocks(wallet)
         assertEquals(1, told, "Unblocked on another device since the lists were read")
         service.fetchBlocks(wallet, BOB_BYTES)
-        service.fetchBlocks(wallet)
         assertEquals(1, told, "Nothing was read since")
+        service.fetchBlocks(wallet)
+        assertEquals(2, told, "Not what the lists were last read with")
 
         // Reads the requests, but not who is blocked, as none of them is recurring
         assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
         service.fetchBlocks(wallet, BOB_BYTES)
-        assertEquals(2, told, "Blocked again since the requests were read")
+        assertEquals(3, told, "Blocked again since the requests were read")
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
         verify(wallet, times(3)).requestLists()
     }
