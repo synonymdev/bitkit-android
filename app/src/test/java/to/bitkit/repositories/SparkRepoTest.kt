@@ -10598,6 +10598,48 @@ class SparkRepoTest : BaseUnitTest() {
         assertFalse(sut.holdsSend("hash"))
     }
 
+    @Test
+    fun `a send that came back before its retry was told as pending is found as failed until the next one`() = test {
+        val sut = startedForRetry(keyedSendStore())
+        val authorization = CompletableDeferred<Boolean>()
+        val retry = async { sut.payInvoice("lnbc1", 100uL, onBeforeSend = { authorization.await() }) }
+        runCurrent()
+        whenever(sparkService.listPayments()).thenReturn(listOf(returnedPayment().copy(id = "hash-0")))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        authorization.complete(true)
+        advanceUntilIdle()
+        assertIs<PaymentPendingException>(retry.await().exceptionOrNull())
+
+        assertEquals("hash", assertIs<Event.PaymentFailed>(sut.settledSendEvent("hash")).paymentHash)
+
+        val sent = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { sent.await() }
+        val next = async { sut.payInvoice("lnbc1", 100uL) }
+        runCurrent()
+        verify(sparkService).send(any(), eq("hash-1"))
+        assertNull(sut.settledSendEvent("hash"), "The next send is out")
+        sent.complete(sentPayment(fees = 0).copy(id = "hash-1", status = PaymentStatus.PENDING))
+        runCurrent()
+        next.await().getOrThrow()
+        assertNull(sut.settledSendEvent("hash"), "The next send is in doubt")
+    }
+
+    @Test
+    fun `a send that came back says nothing of the watch's send of its invoice`() = test {
+        val sut = startedForRetry(keyedSendStore())
+        whenever(sparkService.listPayments()).thenReturn(listOf(returnedPayment().copy(id = "hash-0")))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertIs<Event.PaymentFailed>(sut.settledSendEvent("hash"))
+
+        watchGuards.sends = listOf(open("hash-1"))
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+
+        assertNull(sut.settledSendEvent("hash"))
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
     private fun heldSendStore(attemptId: String = "attempt"): CacheStore =
         CacheStore(InMemoryDataStore(heldSendData(attemptId)), clock)
 
