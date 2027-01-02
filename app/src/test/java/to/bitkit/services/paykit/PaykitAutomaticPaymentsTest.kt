@@ -266,6 +266,7 @@ class PaykitAutomaticPaymentsTest {
         var isReading = false
         var onRead: suspend () -> Unit = {}
         var confirmedInsufficient = false
+        var onConfirm: () -> Unit = {}
         var railsSettled = true
         var onRailsRead: () -> Unit = {}
         override fun isReadingBalance() = isReading
@@ -280,6 +281,7 @@ class PaykitAutomaticPaymentsTest {
                 onSyncHold?.invoke(it)
                 return false
             }
+            onConfirm()
             return railsSettled && confirmedInsufficient && sats > funds
         }
     }
@@ -8428,6 +8430,54 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a Spark balance that looks high enough but is not current is waited for`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        held.isSparkUnconfirmed = true
+        held.isShownCovering = true
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        val key = receive(seed = 332, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        // The sync shows less than was shown.
+        held.isSparkUnconfirmed = false
+        held.isShownCovering = false
+        held.synced.value = true
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a request opened and closed during the check after its failure gets no notice`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_200uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        nowMs += MINUTE
+        val key = receive(seed = 333, sats = 1_193uL)
+        var isOpened = false
+        payingWallet.onConfirm = {
+            if (!isOpened) {
+                isOpened = true
+                sut.setOpenRequest(key)
+                sut.setOpenRequest(null)
+            }
+        }
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(isOpened)
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        assertEquals(1, paid.size)
+    }
+
+    @Test
     fun `a request opened and closed between its failure and the check gets no notice`() = runTest {
         startPaying()
         payingWallet.confirmedInsufficient = true
@@ -8479,6 +8529,7 @@ class PaykitAutomaticPaymentsTest {
         val transfers = MutableStateFlow(emptyList<TransferEntity>())
         val synced = MutableStateFlow<Boolean?>(null)
         var isSparkUnconfirmed = false
+        var isShownCovering = false
 
         suspend fun follow(test: TestScope): PaykitAutomaticPayments {
             val repo = lightning(
@@ -8489,6 +8540,7 @@ class PaykitAutomaticPaymentsTest {
             )
             whenever(repo.sparkSpendingSats).thenAnswer { 1_200L }
             whenever(repo.isSparkBalanceAwaited).thenAnswer { isSparkUnconfirmed }
+            whenever(repo.isCoveredBySparkBalance(any())).thenAnswer { isShownCovering }
             whenever(repo.isSpendingBalanceConfirmedShort(any(), anyOrNull())).doSuspendableAnswer {
                 val isShort = it.getArgument<Long>(0) != 1_204L || synced.value == true
                 if (!isShort && !isSparkUnconfirmed) {

@@ -1570,13 +1570,7 @@ class PaykitAutomaticPayments internal constructor(
                             if (queue === afterTransfer) {
                                 checkFeeNotice(failure, paying, pending.epoch, active)
                             } else {
-                                notifyInsufficientBalanceAfterFailure(
-                                    failure.request,
-                                    failure.sats,
-                                    paying,
-                                    pending.epoch,
-                                    active,
-                                )
+                                notifyInsufficientBalanceAfterFailure(failure, paying, pending.epoch, active)
                             }
                         }
                     }
@@ -1736,12 +1730,11 @@ class PaykitAutomaticPayments internal constructor(
         val wallet = wallet() ?: return false
         val allToken = allNoticesInvalidation.get()
         val request = failure.request
-        val sats = failure.sats
         // The one of its payment: the user may have opened the request since.
         if (!isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
         // A sync and a transfer can both hold it. Each has its own wait, and a notice is posted once.
         val holds = mutableListOf<Flow<Boolean>>()
-        val posted = notifyInsufficientBalanceAfterFailure(request, sats, paying, epoch, activeAtStart) { holds += it }
+        val posted = notifyInsufficientBalanceAfterFailure(failure, paying, epoch, activeAtStart) { holds += it }
         if (holds.isEmpty()) return posted
         val isCurrent = session == signIn() && wallet === wallet()
         if (!isCurrent || !isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
@@ -1757,8 +1750,7 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun notifyInsufficientBalanceAfterFailure(
-        request: PaykitIncomingRequest,
-        sats: ULong,
+        failure: DeferredFailure,
         paying: List<PaykitAllowance>,
         epoch: Long,
         activeAtStart: Set<String>?,
@@ -1766,6 +1758,8 @@ class PaykitAutomaticPayments internal constructor(
     ): Boolean {
         if (safeIsNoticeAllowed() != true) return false
         val wallet = wallet() ?: return false
+        val request = failure.request
+        val sats = failure.sats
         val key = request.key
         if (key in notifiedInsufficientBalance || key in journal.read().insufficientBalanceNotified) return false
         if (key == openRequest.value || !isEnabled.first() || isSessionRefused() || !isReconciled(wallet)) return false
@@ -1775,7 +1769,8 @@ class PaykitAutomaticPayments internal constructor(
         if (current.key != key || current.sats != sats || !isLightningAllowed(current)) return false
         if (!isEligibleForInsufficientNotice(current) || warned.any { it.isFor(current) }) return false
         val requiredSats = sats.safe() + feeCapSatsFor(sats).safe()
-        if (isCovered(sats, requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) {
+        // The balance is asked first: one that isn't current can look high enough, and is waited for.
+        if (!lightning.isConfirmedInsufficient(requiredSats, onSyncHold) || isCovered(sats, requiredSats)) {
             return false
         }
         val kept = journal.read()
@@ -1787,7 +1782,7 @@ class PaykitAutomaticPayments internal constructor(
         val isContact = runSuspendCatching { wallet.isContactForNotice(current.payee) }.getOrNull()
         if (isContact != true || !isEnabled.first() || isSessionRefused()) return false
         if (wallet !== wallet() || key == openRequest.value) return false
-        if (isCovered(sats, requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) {
+        if (!lightning.isConfirmedInsufficient(requiredSats, onSyncHold) || isCovered(sats, requiredSats)) {
             return false
         }
         return notifyInsufficientBalance(
@@ -1797,6 +1792,7 @@ class PaykitAutomaticPayments internal constructor(
             epoch = epoch,
             isAfterFailure = true,
             onSyncHold = onSyncHold,
+            paymentToken = failure.keyToken,
             payer = payer,
             activeAtStart = activeAtStart,
         )
@@ -1811,6 +1807,7 @@ class PaykitAutomaticPayments internal constructor(
         payer: PaykitAllowance,
         activeAtStart: Set<String>?,
         onSyncHold: ((Flow<Boolean>) -> Unit)? = null,
+        paymentToken: Long? = null,
     ): Boolean {
         if (safeIsNoticeAllowed() != true || noticeEpoch.get() != epoch) return false
         if (!isOpenHere(wallet)) return false
@@ -1830,7 +1827,8 @@ class PaykitAutomaticPayments internal constructor(
             return false
         }
         val allToken = allNoticesInvalidation.get()
-        val keyToken = noticeInvalidation.get()
+        // After a failed payment its own, so that a request opened since is not told.
+        val keyToken = paymentToken ?: noticeInvalidation.get()
         // Persist before posting so process death or thrown post() cannot duplicate on restart; fail closed on error.
         val saved = runCatching {
             journal.update(isCurrentSignIn) {
