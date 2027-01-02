@@ -8402,6 +8402,29 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a failure whose transfer starts while it waits for a sync is told once after both`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        val key = receive(seed = 334, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+
+        held.transfers.value = held.closing
+        held.synced.value = true
+        runCurrent()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        held.transfers.value = emptyList()
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
     fun `a Spark balance that went stale as the transfer ended is waited for`() = runTest {
         startPaying()
         pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }

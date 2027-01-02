@@ -1566,12 +1566,9 @@ class PaykitAutomaticPayments internal constructor(
                         val active = safePostedNotices()
                         val paying = payingAllowances()
                         for (failure in failures) {
-                            // After a transfer Spark may still have to sync, or another one have started.
-                            if (queue === afterTransfer) {
-                                checkFeeNotice(failure, paying, pending.epoch, active)
-                            } else {
-                                notifyInsufficientBalanceAfterFailure(failure, paying, pending.epoch, active)
-                            }
+                            // A transfer can have started during either wait. After one Spark may still have to sync.
+                            val asksForSync = queue === afterTransfer
+                            checkFeeNotice(failure, paying, pending.epoch, active, asksForSync)
                         }
                     }
                     // This check can have met a payment too: the loop waits for it before the next one.
@@ -1719,12 +1716,13 @@ class PaykitAutomaticPayments internal constructor(
             state == PaykitMethodAttempt.State.FAILED && failure == PaykitPaymentFailure.BALANCE_TOO_LOW
         }
 
-    /** Only the initial fee check can ask for a fresh sync. The recheck cannot schedule itself. */
+    /** The check after a sync can't ask for another one, so only with [asksForSync]. Each can wait for a transfer. */
     private suspend fun checkFeeNotice(
         failure: DeferredFailure,
         paying: List<PaykitAllowance>,
         epoch: Long,
         activeAtStart: Set<String>?,
+        asksForSync: Boolean = true,
     ): Boolean {
         val session = signIn() ?: return false
         val wallet = wallet() ?: return false
@@ -1734,7 +1732,9 @@ class PaykitAutomaticPayments internal constructor(
         if (!isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
         // A sync and a transfer can both hold it. Each has its own wait, and a notice is posted once.
         val holds = mutableListOf<Flow<Boolean>>()
-        val posted = notifyInsufficientBalanceAfterFailure(failure, paying, epoch, activeAtStart) { holds += it }
+        val posted = notifyInsufficientBalanceAfterFailure(failure, paying, epoch, activeAtStart) {
+            if (asksForSync || it === lightning.holdEnd) holds += it
+        }
         if (holds.isEmpty()) return posted
         val isCurrent = session == signIn() && wallet === wallet()
         if (!isCurrent || !isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
