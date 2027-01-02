@@ -6884,10 +6884,11 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `an automatic payment of 20 sats goes out for a fee of 5 sats and not of 6`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        val dear = prepared(feeSats = 6uL)
-        val affordable = prepared(feeSats = 5uL)
-        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(dear, affordable)
-        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 5))
+        val dear = prepared(feeSats = 6uL).copy(amount = BigInteger.valueOf(20))
+        val affordable = prepared(feeSats = 5uL).copy(amount = BigInteger.valueOf(20))
+        whenever { sparkService.prepareSend(eq("lnbc1"), eq(20uL), anyOrNull()) }.thenReturn(dear, affordable)
+        whenever { sparkService.send(any(), anyOrNull()) }
+            .thenReturn(sentPayment(fees = 5).copy(amount = BigInteger.valueOf(20)))
         val cap = PaykitBitcoin.automaticFeeCapMsats(20uL)
         val sut = createSut()
 
@@ -6895,6 +6896,7 @@ class SparkRepoTest : BaseUnitTest() {
         verify(sparkService, never()).send(any(), anyOrNull())
 
         assertEquals("hash", sut.payInvoice("lnbc1", 20uL, maxTotalFeeMsat = cap).getOrThrow())
+        verify(sparkService).send(eq(affordable), anyOrNull())
     }
 
     @Test
