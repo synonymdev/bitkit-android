@@ -15235,7 +15235,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a payment that failed shows its reason while it is still looked up`() = test {
         val bolt11 = "lnbcrt1failurewithoutanswer"
-        val paymentHash = "node_hash"
+        // The invoice's own, as the node pays under it.
+        val paymentHash = "010203"
         whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
         payWithLookUp(bolt11, paymentHash) { awaitCancellation() }
 
