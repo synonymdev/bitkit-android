@@ -7301,6 +7301,29 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark quote that comes after spark reconnected tells an invoice paid meanwhile as paid`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val hanging = CompletableDeferred<Unit>()
+        val quoted = sparkService.prepareSend("one", 600uL)
+        doSuspendableAnswer {
+            hanging.await()
+            quoted
+        }.whenever(sparkService).prepareSend(any(), anyOrNull(), anyOrNull())
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val sent = async { sut.payInvoice("one", 600uL) }
+        runCurrent()
+        sut.setExiting(true).getOrThrow()
+        sut.setExiting(false).getOrThrow()
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 0).withHash("one")))
+
+        hanging.complete(Unit)
+
+        assertEquals("one", sent.await().getOrThrow())
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
     fun `a spark send held up in its last check as spark reconnects is not sent`() = test {
         stubSendsByHash()
         whenever(sparkService.getInfo()).thenReturn(info(1_000uL))

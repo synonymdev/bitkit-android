@@ -1142,7 +1142,6 @@ class SparkRepo @Inject constructor(
                 ensureSendWallet(paymentHash, walletGeneration)
                 restoredAtStart.remove(paymentHash.lowercase())
             }
-            ensureSameConnection(turn)
             val earlier = sendBeforeRetry(paymentHash)
             // Read after the listing, so a first sync that lands during it counts, as the listing saw it synced.
             val canList = canListPayments()
@@ -1180,6 +1179,8 @@ class SparkRepo @Inject constructor(
                 Logger.info("Skipped Spark send of '$paymentHash', open on the watch", context = TAG)
                 throw PaymentPendingException(paymentHash)
             }
+            // Only here, as the invoice can be paid by now, which then is this send's result too.
+            ensureSameConnection(turn)
             // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
             // once more right before the send.
             if (!onBeforeSend()) return@runSuspendCatching paidOrAborted(paymentHash, walletGeneration)
