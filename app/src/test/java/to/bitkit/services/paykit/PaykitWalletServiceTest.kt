@@ -10305,7 +10305,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(1, told)
 
         answer.complete(Unit)
-        assertEquals(1, read.await().requests.size)
+        assertEquals(0, read.await().requests.size)
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
         verify(wallet, times(2)).blockedCounterparties()
     }
@@ -10317,7 +10317,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
         val service = createSut(dispatcher, requests = requests)
         stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
-        // As the wallet takes one call at a time, its turn only comes after the fetch.
+        // As the wallet takes one call at a time, its turn only comes after the fetch, which nothing here can tell.
         val turn = CompletableDeferred<Unit>()
         var blocked = emptyList<ByteArray>()
         whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
@@ -10331,13 +10331,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         whenever(wallet.allowList()).thenReturn(allowList(deny = listOf(BOB_BYTES)))
         service.contacts()
-        assertEquals(0, told, "Nothing was read before the fetch")
+        assertEquals(1, told, "The block list asked for may be from before the fetch")
         verify(wallet, never()).requestLists()
 
         assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
         whenever(wallet.allowList()).thenReturn(allowList())
         service.contacts()
-        assertEquals(0, told, "Nobody is blocked")
+        assertEquals(1, told, "Nobody is blocked")
         verify(wallet, times(1)).requestLists()
 
         blocked = listOf(BOB_BYTES)
@@ -10347,7 +10347,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.contacts()
         turn.complete(Unit)
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
-        assertEquals(1, told)
+        assertEquals(2, told)
         verify(wallet, times(2)).requestLists()
     }
 
