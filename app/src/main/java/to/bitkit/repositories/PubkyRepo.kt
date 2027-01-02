@@ -3175,12 +3175,15 @@ class PubkyRepo @Inject constructor(
         val writes = profileWrites(publicKey)
         val missingCopy = writes.missingCopy
         val copyToCome = copyToCome(publicKey)
+        val seenRevision = synchronized(profileStateLock) { ownProfileRevision }
         var paykitRead = readCopyForLoad(publicKey)
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
         // The copy that was still to come can have failed to be written meanwhile, and another phone's can be there.
         if (copyToCome != null && copyToCome(publicKey) == null && writes.missingCopy != null) {
             paykitRead = readCopyForLoad(publicKey)
         }
+        val readAgain = readCopyAgain(publicKey, paykitRead, fetched?.revision, seenRevision)
+        paykitRead = readAgain ?: paykitRead
         val paykitData = paykitRead.getOrNull()
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
@@ -3219,11 +3222,29 @@ class PubkyRepo @Inject constructor(
         } else {
             paykitData
         }
-        // Shown without a stored copy, the profile lacks the tags of one that another phone saves, unless it was found.
-        val isCopyUnread = if (missing != null) copy === paykitData else copy == null && paykitData != null
-        val tagsUnread = paykitRead.isFailure || isCopyUnread
+        val tagsUnread = paykitRead.isFailure || isCopyUnread(copy, paykitData, missing, readAgain != null)
         return LoadedProfile(profile.copy(tags = copy?.tags.orEmpty()), snapshot.revision, tagsUnread)
     }
+
+    // Another phone can have saved a newer profile, and its copy, after the read that found none.
+    // Null where there is no need to look again, as for a revision this phone already loaded or wrote.
+    private suspend fun readCopyAgain(
+        publicKey: String,
+        read: Result<PubkyProfileData?>,
+        revision: String?,
+        seenRevision: String?,
+    ): Result<PubkyProfileData?>? {
+        if (read.isFailure || read.getOrNull() != null || revision == null || revision == seenRevision) return null
+        return readCopyForLoad(publicKey)
+    }
+
+    // Shown without a stored copy, the profile lacks the tags of one that another phone saves, unless it was found.
+    private fun isCopyUnread(
+        copy: PubkyProfileData?,
+        read: PubkyProfileData?,
+        missing: MissingCopy?,
+        isReadAgain: Boolean,
+    ): Boolean = if (missing != null) copy === read else copy == null && (read != null || isReadAgain)
 
     private suspend fun readCopyForLoad(publicKey: String) = runSuspendCatching { readProfileCopy(publicKey) }
         .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
