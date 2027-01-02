@@ -1054,10 +1054,13 @@ class SparkExitRepo @Inject constructor(
         }
     }
 
-    /** [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it. */
+    /**
+     * [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it.
+     * Throws when that transfer can't be read, as its money would otherwise count twice or not at all.
+     */
     private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
         val ended = _state.value.record ?: return next
-        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrDefault(false) } ?: true
+        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
         if (isSettled) return next
         val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
         return next.copy(
