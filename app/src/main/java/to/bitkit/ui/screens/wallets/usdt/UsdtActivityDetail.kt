@@ -42,6 +42,7 @@ import com.synonym.bitkitcore.usdtFormatAmount
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.UiDateStyle
+import to.bitkit.ext.contactForUsdtTransfer
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.uiDateStyleFor
 import to.bitkit.models.Toast
@@ -110,8 +111,7 @@ private fun paykitContactName(transferId: String): String? {
     val listViewModel = activityListViewModel ?: return null
     val usdtContacts by listViewModel.usdtContacts.collectAsStateWithLifecycle()
     val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
-    // A payment made is kept by its quote as it is, a received one by its transfer in lower case.
-    val key = usdtContacts[transferId] ?: usdtContacts[transferId.lowercase()]
+    val key = usdtContacts.contactForUsdtTransfer(transferId)
     return key?.let { contacts.contactFor(it).name }
 }
 

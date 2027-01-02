@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -16,11 +17,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.UsdtTransfer
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
 import to.bitkit.ext.isSent
 import to.bitkit.models.PubkyProfile
+import to.bitkit.ui.activityListViewModel
+import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.SecondaryButton
@@ -41,8 +45,13 @@ fun ContactActivityScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    val transfers = appViewModel?.usdtWallet?.collectAsStateWithLifecycle()?.value?.transfers.orEmpty()
+    val contacts = activityListViewModel?.usdtContacts?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val usdtItems = remember(viewModel, transfers, contacts) { viewModel.usdtActivities(transfers, contacts) }
+
     Content(
         uiState = uiState,
+        usdtItems = usdtItems,
         onBackClick = onBackClick,
         onRetryClick = { viewModel.loadActivities() },
         onActivityItemClick = onActivityItemClick,
@@ -55,6 +64,7 @@ private fun Content(
     onBackClick: () -> Unit,
     onRetryClick: () -> Unit,
     onActivityItemClick: (Activity) -> Unit,
+    usdtItems: ImmutableList<UsdtTransfer> = persistentListOf(),
 ) {
     ScreenColumn {
         AppTopBar(
@@ -83,6 +93,7 @@ private fun Content(
                     ContactActivityList(
                         profile = uiState.profile,
                         activities = uiState.activities,
+                        usdtItems = usdtItems,
                         onActivityItemClick = onActivityItemClick,
                         modifier = Modifier
                             .padding(horizontal = 16.dp)
@@ -118,12 +129,14 @@ private fun ErrorState(
 private fun ContactActivityList(
     profile: PubkyProfile?,
     activities: ImmutableList<Activity>?,
+    usdtItems: ImmutableList<UsdtTransfer>,
     onActivityItemClick: (Activity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val name = profile?.name
     ActivityListGrouped(
         items = activities,
+        usdtItems = usdtItems,
         onActivityItemClick = onActivityItemClick,
         onEmptyActivityRowClick = {},
         contentPadding = PaddingValues(top = 0.dp),

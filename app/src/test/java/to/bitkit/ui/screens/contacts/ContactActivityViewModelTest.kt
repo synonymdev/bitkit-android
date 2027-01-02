@@ -3,6 +3,9 @@ package to.bitkit.ui.screens.contacts
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.UsdtDestination
+import com.synonym.bitkitcore.UsdtTransfer
+import com.synonym.bitkitcore.UsdtTransferStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -32,6 +35,47 @@ class ContactActivityViewModelTest : BaseUnitTest() {
 
     private val activityRepo = mock<ActivityRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+
+    @Test
+    fun `contact activity includes only USDT transfers linked to this contact in the current identity`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(CONTACT))))
+        whenever(activityRepo.activitiesChanged).thenReturn(MutableStateFlow(0L))
+        whenever(activityRepo.contactActivities(CONTACT)).thenReturn(Result.success(emptyList()))
+        val sut = ContactActivityViewModel(
+            context = mock<Context>(),
+            activityRepo = activityRepo,
+            pubkyRepo = pubkyRepo,
+            savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
+        )
+        val received = UsdtTransfer(
+            sender = null,
+            id = "0xAbCd",
+            txHash = "0xAbCd",
+            userOperationHash = null,
+            bridgeGuid = null,
+            orchestra = null,
+            recipient = "0x1234",
+            destination = UsdtDestination.ARBITRUM,
+            amount = 1_000_000u,
+            receivedAmount = 1_000_000u,
+            fee = null,
+            isIncoming = true,
+            status = UsdtTransferStatus.CONFIRMED,
+            timestamp = 1u,
+        )
+        val sent = received.copy(id = "Quote", isIncoming = false, txHash = "0x5678", timestamp = 2u)
+        val other = sent.copy(id = "quote")
+        val unlinked = received.copy(id = "unknown")
+        val transfers = listOf(sent, other, received, unlinked)
+        val links = mapOf(
+            "Quote" to CONTACT,
+            "quote" to "pubky8pinxras7i1dn6qgyqp1xa4ksxnm9yupmbzpf8ec6aqmqhw6t8o",
+            "0xabcd" to CONTACT.removePrefix("pubky"),
+        )
+
+        assertEquals(listOf(sent, received), sut.usdtActivities(transfers, links).toList())
+        assertEquals(emptyList(), sut.usdtActivities(transfers, emptyMap()).toList())
+    }
 
     @Test
     fun `a load that finishes after a newer one never replaces its activity`() = test {
