@@ -194,6 +194,7 @@ import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.BlocktankState
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.ContactsAvailability
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.EarlierSend
@@ -3218,7 +3219,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     private class ContactsWait {
-        val opening = CompletableDeferred<Boolean>()
+        val opening = CompletableDeferred<ContactsAvailability>()
         var calls = 0
         var cancelled = 0
 
@@ -3260,7 +3261,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             runCurrent()
             expectNoEvents()
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
             expectNoEvents()
@@ -3284,7 +3285,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             wipeState.value = WipeState.Running
             runCurrent()
             assertEquals(1, wallet.cancelled)
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             expectNoEvents()
         }
@@ -3307,7 +3308,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             isRecoveryMode.value = true
             runCurrent()
             assertEquals(1, wallet.cancelled)
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             advanceUntilIdle()
             expectNoEvents()
         }
@@ -3332,7 +3333,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(1, wallet.cancelled)
             assertEquals(1, wallet.calls)
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            wallet.opening.complete(true)
+            wallet.opening.complete(ContactsAvailability.Available)
             runCurrent()
             expectNoEvents()
             sut.setIsAuthenticated(true)
@@ -3360,7 +3361,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
             wallet.onCancelled = {
                 wallet.onCancelled = {}
-                wallet.opening.complete(true)
+                wallet.opening.complete(ContactsAvailability.Available)
                 sut.setIsAuthenticated(true)
             }
             sut.setIsAuthenticated(false)
@@ -3415,7 +3416,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubClosedContactsWallet()
         var timesLeft = 0
         whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
-        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
         val contacts = MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey)))
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         advanceUntilIdle()
@@ -3436,6 +3437,473 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         verify(pubkyRepo).awaitContactsAvailable(waitsForUseSince = 1)
         verify(pubkyRepo, never()).awaitContactsAvailable(waitsForUseSince = 0)
+    }
+
+    @Test
+    fun `a contact link tapped again after the unlock and a receipt opens once, and again once closed`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        val receipt = contactScanReceipt()
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            sut.showTransactionSheet(receipt).join()
+            assertEquals(receipt, sut.transactionSheet.value)
+            sut.hideNewTransactionSheet()
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+
+            sut.handleDeeplinkIntent(link)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link tapped again after the unlock while the sign-in returns opens once`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        var current: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) == current }
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val checked = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            checked.await()
+            false
+        }
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            current = PubkySignIn(testPublicKey, generation = 1L)
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            checked.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link tapped again to return to the app opens once and shows no error`() = test {
+        checkLinkTappedToReturn(isQueuedFirst = false)
+    }
+
+    @Test
+    fun `a contact link from before the unlock tapped again to return to the app opens once`() = test {
+        checkLinkTappedToReturn(isQueuedFirst = true)
+    }
+
+    private suspend fun TestScope.checkLinkTappedToReturn(isQueuedFirst: Boolean) {
+        val wallet = stubClosedContactsWallet()
+        // The first tap's wait ends without the wallet, as the app was left.
+        wallet.opening.complete(ContactsAvailability.AppLeft)
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey))))
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(!isQueuedFirst)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            if (isQueuedFirst) sut.setIsAuthenticated(true)
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            timesLeft = 1
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link whose wait ended as the app was left shows no error and opens on the next tap`() = test {
+        val wallet = stubClosedContactsWallet()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey))))
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            timesLeft = 1
+            wallet.opening.complete(ContactsAvailability.AppLeft)
+            advanceUntilIdle()
+            expectNoEvents()
+            verify(toastManager, never()).enqueue(any())
+
+            sut.handleDeeplinkIntent(link)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            verify(toastManager, never()).enqueue(any())
+
+            // A wait that fails with the app open still tells so.
+            whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1))
+                .thenReturn(ContactsAvailability.Unavailable)
+            sut.handleDeeplinkIntent(link)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link whose wait fails once the user is back in the app shows one error`() = test {
+        val wallet = stubClosedContactsWallet()
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            wallet.opening.complete(ContactsAvailability.Unavailable)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link whose wait ended as the app was left shows no error once back, and the invoice opens`() = test {
+        checkReturnAfterFailedWait {
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            it.opening.complete(ContactsAvailability.AppLeft)
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a contact link whose wait failed while away shows no error when the user returns during the check`() = test {
+        checkReturnAfterFailedWait {
+            val checked = CompletableDeferred<Unit>()
+            whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+                checked.await()
+                false
+            }
+            it.opening.complete(ContactsAvailability.Unavailable)
+            runCurrent()
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            checked.complete(Unit)
+        }
+    }
+
+    /** Resumes a link after the unlock with an invoice queued behind it; [endWait] ends its wait after a leave. */
+    private suspend fun TestScope.checkReturnAfterFailedWait(endWait: suspend (ContactsWait) -> Unit) {
+        val bolt11 = "lnbcrt1queuedbehindleftlink"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val wallet = stubClosedContactsWallet()
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            endWait(wallet)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact link tapped while locked and again after the unlock opens once`() = test {
+        enablePaykitUi()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            sut.setIsAuthenticated(false)
+            timesLeft = 1
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(toastManager, never()).enqueue(any())
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link tapped again after leaving the app keeps the invoice queued behind it`() = test {
+        checkRepeatKeepsQueuedInvoice { whenever(pubkyRepo.timesAppWasLeft).thenReturn(1) }
+    }
+
+    @Test
+    fun `a contact link tapped again after a receipt keeps the invoice queued behind it`() = test {
+        checkRepeatKeepsQueuedInvoice { showAndCloseReceipt() }
+    }
+
+    @Test
+    fun `a contact link tapped again after a receipt opens before an invoice opened while locked`() = test {
+        val bolt11 = "lnbcrt1openedwhilelocked"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            verify(pubkyRepo).awaitInitialization()
+            sut.setIsAuthenticated(false)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            showAndCloseReceipt()
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact link tapped again after another lock opens before the invoice opened while locked`() = test {
+        checkRepeatKeepsQueuedInvoice(isInvoiceOpenedLocked = true) {}
+    }
+
+    @Test
+    fun `a contact link tapped again after another lock and a receipt opens before the queued invoice`() = test {
+        checkRepeatKeepsQueuedInvoice(isInvoiceOpenedLocked = true) { showAndCloseReceipt() }
+    }
+
+    @Test
+    fun `a contact link tapped again after a sheet was closed opens before the queued invoice`() = test {
+        checkRepeatKeepsQueuedInvoice {
+            sut.showSheet(Sheet.PaymentRequests)
+            runCurrent()
+            assertEquals(Sheet.PaymentRequests, sut.currentSheet.value)
+            sut.hideSheet()
+        }
+    }
+
+    @Test
+    fun `a contact link tapped again once the sign-in returns keeps the invoice queued behind it`() = test {
+        val bolt11 = "lnbcrt1queuedbeforesignin"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        var current: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) == current }
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val checked = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            checked.await()
+            false
+        }
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            current = PubkySignIn(testPublicKey, generation = 1L)
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            checked.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact link tapped again with an invoice queued behind it tells that the contact fails`() = test {
+        val bolt11 = "lnbcrt1queuedbehindfailure"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val wallet = stubClosedContactsWallet()
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(ContactsAvailability.Available)
+        whenever(pubkyRepo.refreshContacts()).thenReturn(false)
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            assertEquals(1, wallet.calls)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            whenever(paykitWalletService.isInUse).thenReturn(true)
+            sut.handleDeeplinkIntent(link)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertEquals(1, wallet.cancelled)
+        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
+        verify(coreService).decode(bolt11)
+    }
+
+    private suspend fun showAndCloseReceipt() {
+        val receipt = contactScanReceipt()
+        sut.showTransactionSheet(receipt).join()
+        assertEquals(receipt, sut.transactionSheet.value)
+        sut.hideNewTransactionSheet()
+    }
+
+    private suspend fun TestScope.checkRepeatKeepsQueuedInvoice(
+        isInvoiceOpenedLocked: Boolean = false,
+        beforeRepeat: suspend () -> Unit,
+    ) {
+        val bolt11 = "lnbcrt1queuedbehindcontact"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val initialized = holdLinkFromBeforeUnlock()
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            if (isInvoiceOpenedLocked) sut.setIsAuthenticated(false)
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "lightning:$bolt11".toUri()))
+            runCurrent()
+            if (isInvoiceOpenedLocked) sut.setIsAuthenticated(true)
+            beforeRepeat()
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService).decode(bolt11)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a contact link tapped again before a sheet that does not open opens once`() = test {
+        val initialized = holdLinkFromBeforeUnlock()
+        val opensSheet = CompletableDeferred<Boolean>()
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.showSheet(Sheet.PaymentRequests) { opensSheet.await() }
+            whenever(pubkyRepo.timesAppWasLeft).thenReturn(1)
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            opensSheet.complete(false)
+            initialized.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.AddContact(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        assertNull(sut.currentSheet.value)
+        verify(coreService, never()).decode(any())
+    }
+
+    /** Taps the contact link while locked and unlocks; its lookup waits until the returned deferred completes. */
+    private suspend fun TestScope.holdLinkFromBeforeUnlock(): CompletableDeferred<Unit> {
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+        runCurrent()
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        verify(pubkyRepo).awaitInitialization()
+        return initialized
     }
 
     @Test
@@ -8038,9 +8506,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyPublicKey.value = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
-        val open = CompletableDeferred<Boolean>()
+        val open = CompletableDeferred<ContactsAvailability>()
         whenever(pubkyRepo.keepsRingContacts()).thenReturn(false)
-        whenever(pubkyRepo.awaitContactsAvailable()).doSuspendableAnswer { open.await() }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = null)).doSuspendableAnswer { open.await() }
         whenever(pubkyRepo.awaitContactsRead()).thenReturn(Unit)
         whenever(pubkyRepo.refreshContacts()).thenReturn(true)
 
@@ -8050,7 +8518,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             expectNoEvents()
 
             contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
-            open.complete(true)
+            open.complete(ContactsAvailability.Available)
             awaitContactScanDismissed()
             assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
         }

@@ -583,6 +583,11 @@ class PaykitWalletService @Inject constructor(
 
     internal val isClosingForBackground: Boolean get() = closingForBackground.get() > 0
 
+    private val shutdownCalls = AtomicInteger(0)
+
+    /** How often [shutdown] was called, as when the app is left. Counted before it ends a start under way. */
+    val timesShutDown: Int get() = shutdownCalls.get()
+
     // Moved on by what ends the identity's use of Paykit here, as it begins: a sign-out, a wipe, a deletion of the
     // profile, the user who turns Paykit off, and another pubky that signed in. A shutdown keeps it.
     private val identityEnds = AtomicLong(0L)
@@ -2872,6 +2877,7 @@ class PaykitWalletService @Inject constructor(
      * lists and the public endpoints stay up, which can be paid meanwhile.
      */
     suspend fun shutdown() {
+        shutdownCalls.incrementAndGet()
         closingForBackground.incrementAndGet()
         var tracked = false
         val job = try {

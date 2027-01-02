@@ -9155,7 +9155,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         inUse.complete(true)
 
-        assertTrue(wait.await())
+        assertEquals(ContactsAvailability.Available, wait.await())
         verify(paykitWalletService).launchStart()
     }
 
@@ -9167,7 +9167,7 @@ class PubkyRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(wait.isCompleted)
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
         verify(paykitWalletService).launchStart()
     }
 
@@ -9176,9 +9176,29 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.awaitInUseUnlessLeft(0)).thenReturn(false)
 
-        assertFalse(sut.awaitContactsAvailable(waitsForUseSince = 0))
+        assertEquals(ContactsAvailability.AppLeft, sut.awaitContactsAvailable(waitsForUseSince = 0))
 
         verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `contacts tell that leaving the app ended the start, also when the user is back before it ends`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val start = Job()
+        walletStart = { start }
+        whenever(paykitWalletService.timesShutDown).thenReturn(1)
+        whenever(paykitWalletService.isInUse).thenReturn(true)
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+
+        whenever(paykitWalletService.timesShutDown).thenReturn(2)
+        start.complete()
+
+        assertEquals(ContactsAvailability.AppLeft, wait.await())
+
+        // A start that fails once the user is back was ended by nothing.
+        assertEquals(ContactsAvailability.Unavailable, sut.awaitContactsAvailable(waitsForUseSince = 0))
     }
 
     @Test
@@ -9191,7 +9211,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         sut.wipeLocalState()
 
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
         verify(paykitWalletService, never()).launchStart()
     }
 
@@ -9204,7 +9224,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
 
-        assertFalse(wait.await())
+        assertEquals(ContactsAvailability.Unavailable, wait.await())
     }
 
     @Test
