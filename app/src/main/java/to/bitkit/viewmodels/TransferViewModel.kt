@@ -244,7 +244,8 @@ class TransferViewModel @Inject constructor(
                 walletRepo.beginSparkMove()
             }
         } finally {
-            if (isMoving) walletRepo.endSparkMove()
+            // A wipe forgot this move, so ending it then would end one of the next wallet.
+            if (isMoving && isSameWallet()) walletRepo.endSparkMove()
         }
         // How it ended says nothing of the next wallet's transfer.
         if (!isSameWallet()) return

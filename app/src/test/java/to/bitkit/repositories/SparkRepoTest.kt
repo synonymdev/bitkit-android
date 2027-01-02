@@ -7317,6 +7317,7 @@ class SparkRepoTest : BaseUnitTest() {
             hanging.await()
             quoted
         }
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0).withHash("two"))
         val first = async { sut.payInvoice("one", 600uL) }
         runCurrent()
         assertFalse(first.isCompleted)
@@ -7332,6 +7333,68 @@ class SparkRepoTest : BaseUnitTest() {
         hanging.complete(Unit)
         assertIs<SparkError.SendRefused>(first.await().exceptionOrNull())
         verify(sparkService).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark quote that comes after spark reconnected tells an invoice paid meanwhile as paid`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val hanging = CompletableDeferred<Unit>()
+        val quoted = sparkService.prepareSend("one", 600uL)
+        doSuspendableAnswer {
+            hanging.await()
+            quoted
+        }.whenever(sparkService).prepareSend(any(), anyOrNull(), anyOrNull())
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val sent = async { sut.payInvoice("one", 600uL) }
+        runCurrent()
+        sut.setExiting(true).getOrThrow()
+        sut.setExiting(false).getOrThrow()
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 0).withHash("one")))
+
+        hanging.complete(Unit)
+
+        assertEquals("one", sent.await().getOrThrow())
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark quote asked for as spark disconnects holds up no send of the next connection`() = test {
+        for (isWiped in listOf(false, true)) {
+            stubSendsByHash()
+            whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+            val quotes = listOf("one", "two").associateWith { sparkService.prepareSend(it, 600uL) }
+            clearInvocations(sparkService)
+            val hanging = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                val invoice = it.getArgument<String>(0)
+                if (invoice == "one") hanging.await()
+                quotes.getValue(invoice)
+            }.whenever(sparkService).prepareSend(any(), anyOrNull(), anyOrNull())
+            doReturn(sentPayment(fees = 0).withHash("two")).whenever(sparkService).send(any(), anyOrNull())
+            val disconnected = CompletableDeferred<Unit>()
+            doSuspendableAnswer { disconnected.await() }.whenever(sparkService).disconnect()
+            doSuspendableAnswer { disconnected.await() }.whenever(sparkService).wipeStorage(any())
+            val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            val ending = async { if (isWiped) sut.wipe(0) else sut.setExiting(false, reconnect = true) }
+            runCurrent()
+            val first = async { sut.payInvoice("one", 600uL) }
+            runCurrent()
+            assertFalse(ending.isCompleted, "Wiped: $isWiped")
+            verify(sparkService).prepareSend(eq("one"), eq(600uL), anyOrNull())
+            disconnected.complete(Unit)
+            runCurrent()
+            ending.await().getOrThrow()
+
+            val second = async { sut.payInvoice("two", 600uL) }
+            runCurrent()
+            assertTrue(second.isCompleted, "Wiped: $isWiped")
+            assertEquals("two", second.await().getOrThrow())
+
+            hanging.complete(Unit)
+            assertIs<SparkError.SendRefused>(first.await().exceptionOrNull(), "Wiped: $isWiped")
+            verify(sparkService).send(any(), anyOrNull())
+        }
     }
 
     @Test
