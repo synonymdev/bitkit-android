@@ -70,7 +70,6 @@ import org.lightningdevkit.ldknode.defaultConfig
 import to.bitkit.App
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.async.ServiceQueue
-import to.bitkit.data.LdkSendOutlook
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssStoreIdProvider
@@ -81,7 +80,6 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
-import to.bitkit.ext.channelId
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
@@ -309,9 +307,6 @@ class LightningService internal constructor(
     /** Whether a start was tried on [node], which one that is only built has not had. */
     @Volatile
     private var isStartTried = false
-
-    /** When the node last synced its Lightning wallet before its latest start, as it tells that from before too. */
-    private var lightningSyncBeforeStart: ULong? = null
 
     @Volatile
     var currentWalletIndex: Int = 0
@@ -547,9 +542,6 @@ class LightningService internal constructor(
 
         ServiceQueue.LDK.background(ldkQueue) {
             try {
-                runCatching { node.status() }.getOrNull()?.takeUnless { it.isRunning }?.let {
-                    lightningSyncBeforeStart = it.latestLightningWalletSyncTimestamp
-                }
                 node.start()
                 // Published before the queue returns, so a start whose caller was cancelled still shows it.
                 Env.activeElectrumServerUrl.update { chainElectrumUrl }
@@ -1374,7 +1366,8 @@ class LightningService internal constructor(
     /**
      * Pays [bolt11], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
      * after any wait behind other node work such as a node build. Throws
-     * [ServiceError.PaymentStoppedAtSubmission] when false.
+     * [ServiceError.PaymentStoppedAtSubmission] when false, and [ServiceError.NodeNotSetup] when the node stopped
+     * before it got the payment.
      */
     suspend fun send(
         bolt11: String,
@@ -1390,20 +1383,31 @@ class LightningService internal constructor(
         val bolt11Invoice = runCatching { Bolt11Invoice.fromStr(bolt11) }
             .getOrElse { throw LdkError(it as NodeException) }
 
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            ensurePaymentDeadline(paymentDeadlineAt)
-            if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
-            runCatching {
-                val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
-                when (sats != null) {
-                    true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
-                    else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
-                }
+        return submitPayment(node, paymentDeadlineAt, isAuthorizedAtSubmission) {
+            val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
+            when (sats != null) {
+                true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
+                else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
             }
         }.onFailure {
             loggerLdk.dumpNetworkGraphInfo(node, bolt11)
         }.getOrThrow()
+    }
+
+    /** Runs [submit] on the queue of [node] after the last checks. Only what [submit] throws is in the result. */
+    @VisibleForTesting
+    internal suspend fun <T> submitPayment(
+        node: Node,
+        paymentDeadlineAt: Instant?,
+        isAuthorizedAtSubmission: suspend () -> Boolean,
+        submit: () -> T,
+    ): Result<T> = ServiceQueue.LDK.background(ldkQueue) {
+        keychain.requireWalletRestoreComplete()
+        ensurePaymentDeadline(paymentDeadlineAt)
+        if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
+        // The node can have stopped during the wait or the check. Asked then, it fails as if the payment may be out.
+        if (this@LightningService.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+        runCatching(submit)
     }
 
     /** LDK's default route parameters with the total routing fee capped at [maxTotalRoutingFeeMsat]. */
@@ -1869,21 +1873,6 @@ class LightningService internal constructor(
         val node = this.node ?: return null
         return offLdkQueue(node) { node.listPayments() }
     }
-
-    /** What can still move the node's sends, or null unless it runs and has synced since it started. */
-    suspend fun sendOutlook(): LdkSendOutlook? {
-        val node = this.node ?: return null
-        return offLdkQueue(node) {
-            val status = node.status()
-            val syncedAt = status.latestLightningWalletSyncTimestamp
-            if (!status.isRunning || syncedAt == null || syncedAt == lightningSyncBeforeStart) return@offLdkQueue null
-            sendOutlookOf(
-                height = status.currentBestBlock.height,
-                balances = node.listBalances().lightningBalances,
-                openChannelIds = node.listChannels().mapTo(mutableSetOf()) { it.channelId },
-            )
-        }
-    }
     // endregion
 
     // region debug
@@ -1977,27 +1966,3 @@ internal class NodeRuntimeMonitor {
         detached.set(true)
     }
 }
-
-/**
- * What can still move the node's sends by its [balances]. They don't name an HTLC too small for an output of its own,
- * which shows only in what the channel rounds off, and not each one of a channel whose close isn't settled on chain.
- */
-internal fun sendOutlookOf(
-    height: UInt,
-    balances: List<LightningBalance>,
-    openChannelIds: Set<String>,
-) = LdkSendOutlook(
-    height = height.toLong(),
-    openHashes = balances.mapNotNullTo(mutableSetOf()) {
-        when (it) {
-            is LightningBalance.ContentiousClaimable -> it.paymentHash.lowercase()
-            is LightningBalance.MaybeTimeoutClaimableHtlc -> it.paymentHash.lowercase()
-            is LightningBalance.MaybePreimageClaimableHtlc -> it.paymentHash.lowercase()
-            else -> null
-        }
-    },
-    hasUnnamed = balances.any {
-        it.channelId() !in openChannelIds ||
-            it is LightningBalance.ClaimableOnChannelClose && it.outboundPaymentHtlcRoundedMsat > 0uL
-    },
-)

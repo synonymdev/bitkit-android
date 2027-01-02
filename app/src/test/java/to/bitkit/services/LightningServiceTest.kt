@@ -29,7 +29,6 @@ import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
-import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ConfirmationStatus
@@ -72,7 +71,6 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.newSingleThreadDispatcher
-import to.bitkit.data.LdkSendOutlook
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountReconciliationState
 import to.bitkit.data.WatchOnlyAccountStore
@@ -544,65 +542,6 @@ class LightningServiceTest : BaseUnitTest() {
         assertFalse(sut.aresRequiredPeersInNetworkGraph())
     }
 
-    @Test
-    fun `what can still move the node's sends is known only once it synced since its start`() = test {
-        var isRunning = false
-        var syncedAt: ULong? = 5uL
-        val status = mock<NodeStatus> {
-            on { this.isRunning } doAnswer { isRunning }
-            on { latestLightningWalletSyncTimestamp } doAnswer { syncedAt }
-            on { currentBestBlock } doReturn BestBlock(blockHash = "block", height = 900_000u)
-        }
-        whenever(node.status()).thenReturn(status)
-        whenever(node.listChannels()).thenReturn(emptyList())
-        whenever(node.listBalances()).thenReturn(mock { on { lightningBalances } doReturn emptyList() })
-
-        sut.start()
-        assertNull(sut.sendOutlook(), "Not running")
-        isRunning = true
-        assertNull(sut.sendOutlook(), "Synced only before its start")
-        syncedAt = 6uL
-        assertEquals(LdkSendOutlook(900_000, emptySet(), hasUnnamed = false), sut.sendOutlook())
-        isRunning = false
-        assertNull(sut.sendOutlook(), "Stopped")
-    }
-
-    @Test
-    fun `an HTLC that can still move a send is found in every kind of balance`() {
-        fun onClose(channelId: String, roundedMsat: ULong) = LightningBalance.ClaimableOnChannelClose(
-            channelId = channelId,
-            counterpartyNodeId = "peer",
-            amountSatoshis = 1_000uL,
-            transactionFeeSatoshis = 0uL,
-            outboundPaymentHtlcRoundedMsat = roundedMsat,
-            outboundForwardedHtlcRoundedMsat = 0uL,
-            inboundClaimingHtlcRoundedMsat = 0uL,
-            inboundHtlcRoundedMsat = 0uL,
-        )
-        val named = listOf<LightningBalance>(
-            mock<LightningBalance.ContentiousClaimable> {
-                on { channelId } doReturn "open"
-                on { paymentHash } doReturn "AA"
-            },
-            mock<LightningBalance.MaybeTimeoutClaimableHtlc> {
-                on { channelId } doReturn "open"
-                on { paymentHash } doReturn "bb"
-            },
-            mock<LightningBalance.MaybePreimageClaimableHtlc> {
-                on { channelId } doReturn "open"
-                on { paymentHash } doReturn "cc"
-            },
-        )
-        fun outlook(balances: List<LightningBalance>) = sendOutlookOf(1u, balances, openChannelIds = setOf("open"))
-
-        assertEquals(
-            LdkSendOutlook(1, setOf("aa", "bb", "cc"), hasUnnamed = false),
-            outlook(named + onClose("open", roundedMsat = 0uL)),
-        )
-        assertTrue(outlook(listOf(onClose("open", roundedMsat = 1uL))).hasUnnamed, "Too small for an output")
-        assertTrue(outlook(listOf(onClose("closed", roundedMsat = 0uL))).hasUnnamed, "Its close isn't settled")
-    }
-
     private fun stubEmptyGraphWithRgsSnapshot() {
         val graph = mock<NetworkGraph> { on { listNodes() } doReturn emptyList() }
         val status = mock<NodeStatus> { on { latestRgsSnapshotTimestamp } doReturn 1uL }
@@ -1040,6 +979,23 @@ class LightningServiceTest : BaseUnitTest() {
             whenever(node.payment(PAID_HASH)).thenReturn(payment.copy(direction = PaymentDirection.INBOUND))
             assertNull(sut.sentPayment(PAID_HASH), "$status")
         }
+    }
+
+    @Test
+    fun `a payment whose node stops during its last check is never given to it`() = test {
+        for (next in listOf(null, mock<Node>())) {
+            sut.node = node
+            var submissions = 0
+
+            val error = runCatching {
+                sut.submitPayment(node, paymentDeadlineAt = null, { true.also { sut.node = next } }) { submissions++ }
+            }.exceptionOrNull()
+
+            assertTrue(generateSequence(error) { it.cause }.any { it is ServiceError.NodeNotSetup }, "$next")
+            assertEquals(0, submissions)
+        }
+        sut.node = node
+        assertEquals(1, sut.submitPayment(node, paymentDeadlineAt = null, { true }) { 1 }.getOrThrow())
     }
 
     @Test
