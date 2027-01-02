@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.SpendableUtxo
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.getSatsPerVByteFor
@@ -99,6 +100,7 @@ class SendFeeViewModel @Inject constructor(
                 fees = fees,
                 disabledRates = disabledRates,
                 checkingRates = uncheckedRates.keys.toImmutableSet(),
+                totalFeeText = "",
                 waitingRate = null,
                 pickedRate = null,
             )
@@ -216,6 +218,7 @@ class SendFeeViewModel @Inject constructor(
                 input = newInput,
                 isPresetSelected = false,
                 custom = TransactionSpeed.Custom(satsPerVByte),
+                totalFeeText = "",
                 shouldContinue = false,
             )
         }
@@ -293,20 +296,21 @@ class SendFeeViewModel @Inject constructor(
 
     /** Null when the fee isn't known, so nobody can tell. */
     private suspend fun isAffordable(satsPerVByte: UInt): Boolean? {
-        // A hardware wallet can take other coins at another rate, so its fee at this one tells, unless it isn't known.
-        if (sendUiState.hardwareWalletId != null) {
-            feeAt(satsPerVByte)
-                .onSuccess { return it <= maxFee }
-                .onFailure { if (it is HwInsufficientFundsError) return false }
-        }
+        // Another rate can take other coins or leave no change, so the fee at this one tells, unless it isn't known.
+        feeAt(satsPerVByte)
+            .onSuccess { return it <= maxFee }
+            .onFailure { if (it.isInsufficientFunds()) return false }
         // What can't pay the lowest rate can't pay this one either
         val feeFor1SatPerVByte = feeAt(1u).getOrElse {
-            if (it is HwInsufficientFundsError || it.asNodeException() is NodeException.InsufficientFunds) return false
+            if (it.isInsufficientFunds()) return false
             0uL
         }
         if (feeFor1SatPerVByte == 0uL) return if (satsPerVByte <= MAX_VALUE) null else false
         return satsPerVByte <= (maxFee / feeFor1SatPerVByte).toUInt().coerceAtLeast(1u)
     }
+
+    private fun Throwable.isInsufficientFunds() =
+        this is HwInsufficientFundsError || asNodeException() is NodeException.InsufficientFunds
 
     suspend fun calculateTotalFee(satsPerVByte: UInt): ULong = feeAt(satsPerVByte).getOrDefault(0uL)
 
@@ -319,7 +323,7 @@ class SendFeeViewModel @Inject constructor(
                 amountSats = sendUiState.onchainAmount,
                 address = address.takeIf { it.isNotEmpty() },
                 speed = TransactionSpeed.Custom(satsPerVByte),
-                utxosToSpend = sendUiState.selectedUtxos,
+                utxosToSpend = savingsCoinsAt(satsPerVByte),
                 feeRates = sendUiState.feeRates,
                 // A placeholder would show as the fee and set the highest rate
                 allowFallback = false,
@@ -329,6 +333,15 @@ class SendFeeViewModel @Inject constructor(
                 .map { payingBalance().safe() - it.safe() }
             else -> hwWalletRepo.estimateFundingMiningFee(hardwareWalletId, address, sendUiState.onchainAmount, rate)
         }
+    }
+
+    /** The coins that pay at [satsPerVByte]: picking another rate selects them anew, unless the user picks coins. */
+    private suspend fun savingsCoinsAt(satsPerVByte: UInt): List<SpendableUtxo>? {
+        val selected = sendUiState.selectedUtxos
+        if (!settingsStore.data.first().coinSelectAuto) return selected
+        val selectedFor = sendUiState.feeRates?.getSatsPerVByteFor(sendUiState.speed)
+        if (selected != null && selectedFor == satsPerVByte) return selected
+        return lightningRepo.determineUtxosToSpend(sendUiState.onchainAmount, satsPerVByte.toULong())
     }
 }
 

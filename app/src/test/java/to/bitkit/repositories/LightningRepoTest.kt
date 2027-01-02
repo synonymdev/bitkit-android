@@ -2981,6 +2981,35 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `after a restart a spark failure is told only once the node's open send of the invoice failed`() = test {
+        // The node listed the send, so it isn't uncertain any more.
+        val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode.copy(ldkSendHashes = listOf("h")))))
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        whenever(sparkRepo.settledSendEvent("h")).thenReturn(nodeFailure("h"))
+
+        @Suppress("UNCHECKED_CAST")
+        val sparkEvents = sparkRepo.nodeEvents as MutableSharedFlow<Event>
+        sparkEvents.emit(nodeFailure("h"))
+        runCurrent()
+
+        assertEquals(emptyList(), events.toList())
+        assertNull(sut.settledSparkSendEvent("h"))
+
+        val paid = Event.PaymentSuccessful("h", "h", paymentPreimage = null, feePaidMsat = null)
+        sparkEvents.emit(paid)
+        runCurrent()
+        assertEquals(listOf<Event>(paid), events.toList(), "Paid by Spark")
+
+        store.addLdkFailedSend("h")
+        sparkEvents.emit(nodeFailure("h"))
+        runCurrent()
+        assertEquals(listOf(paid, nodeFailure("h")), events.toList())
+        assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"))
+    }
+
+    @Test
     fun `an earlier spark failure never settles a retry that waits for the node or begins meanwhile`() = test {
         startWithKeptSends()
         whenever(sparkRepo.settledSendEvent("h")).thenReturn(nodeFailure("h"))
@@ -4287,7 +4316,9 @@ class LightningRepoTest : BaseUnitTest() {
             if (listedBefore == null) {
                 payment.getOrThrow()
             } else {
-                assertIs<PaymentPendingException>(payment.exceptionOrNull())
+                val error = assertIs<PaymentPendingException>(payment.exceptionOrNull())
+                // The first try may be out by the retry.
+                assertEquals(listedBefore == "send", error.isUnsent, "Listed before the $listedBefore")
             }
         }
     }
@@ -4926,6 +4957,24 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send the node refuses without a record of it isn't kept`() = test {
+        val refusals = listOf(
+            NodeException.NotRunning("stopped"),
+            NodeException.InvalidInvoice("refused"),
+            NodeException.InvalidAmount("refused"),
+        )
+        for (refusal in refusals) {
+            val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode)))
+            stubNodeSend { throw LdkError(refusal) }
+
+            assertTrue(sut.payInvoice("h").isFailure, "$refusal")
+
+            assertEquals(emptyList(), store.data.first().ldkSendHashes, "$refusal")
+            assertFalse(sut.isNodeSendOpen("h"), "$refusal")
+        }
+    }
+
+    @Test
     fun `a send that ends in an error is closed only if the node refused it`() = test {
         val errors = mapOf(
             NodeException.PaymentSendingFailed("refused") to false,
@@ -5298,6 +5347,31 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertTrue(assertIs<PaymentPendingException>(result.exceptionOrNull()).isUnsent)
         assertEquals(0, sends)
+    }
+
+    @Test
+    fun `a hold another phone's backup brings while the node decides outlives a send it never got`() = test {
+        val theirs = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkSendExpiries = mapOf("h" to Long.MAX_VALUE),
+            ldkUncertainSends = setOf("h"),
+        )
+        for (error in listOf(LdkError(NodeException.NotRunning("stopped")), AppError(ServiceError.NodeNotSetup()))) {
+            val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode)))
+            whenever(lightningService.failedSendAt("h")).thenReturn(0L)
+            stubNodeSend {
+                store.holdUncertainSendsOf(theirs)
+                throw error
+            }
+
+            assertTrue(sut.payInvoice("h").isFailure, "$error")
+
+            val cache = store.data.first()
+            assertEquals(theirs.ldkSendHashes, cache.ldkSendHashes, "$error")
+            assertEquals(theirs.ldkSendExpiries, cache.ldkSendExpiries, "$error")
+            assertTrue(cache.isLdkSendUncertain("h", Long.MAX_VALUE), "$error")
+            assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull(), "$error")
+        }
     }
 
     @Test

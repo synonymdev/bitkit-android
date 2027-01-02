@@ -90,7 +90,6 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
@@ -272,9 +271,6 @@ class PaykitWalletRequests internal constructor(
 
         /** Refusals of the payee's details: they were replaced or withdrawn since they were looked up. */
         private val CHANGED_DETAILS = setOf("destination", DESTINATION_CHANGED)
-
-        /** The most an automatic payment pays in routing fees: 1 % of its amount. */
-        private const val AUTOMATIC_FEE_MSATS_PER_SAT = 10uL
 
         /** How long the payer's proof may take once the money is here, before the request is closed without it. */
         private val PROOF_WAIT = 1.hours
@@ -1945,7 +1941,7 @@ class PaykitWalletRequests internal constructor(
         val plan = PaykitPaymentPlan(
             rail = PaykitMethodAttempt.Rail.LIGHTNING,
             amountSats = sats,
-            lightningFeeCapMsats = sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(),
+            lightningFeeCapMsats = PaykitBitcoin.automaticFeeCapMsats(sats),
             request = reviewed(request, wallet, allowanceId),
             payee = PubkyPublicKeyFormat.fromBytes(id.payee),
         )

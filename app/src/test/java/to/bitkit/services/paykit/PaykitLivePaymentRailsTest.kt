@@ -1075,6 +1075,26 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a send the node stopped before it got it sent nothing, unless spark may have sent it`() = runTest {
+        val repo = runningNode()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(repo.canListSparkPayments()).thenReturn(true)
+        // A stopped node lists nothing.
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        val sut = rails(repo)
+        for (error in listOf(ServiceError.NodeNotSetup(), AppError(ServiceError.NodeNotSetup()))) {
+            stubPayInvoice(repo, Result.failure(error))
+            assertFailsWith<PaykitRailNotSent>("$error") { sut.submit(HASH, "bolt11", null, "refused") }
+        }
+
+        // Spark is stopped by what the node lists before it tries again, while its first try may be out.
+        for (checks in listOf(2, 3)) {
+            stubPayInvoice(repo, Result.failure(ServiceError.NodeNotStarted()), checks, LightningRail.Spark)
+            assertFailsWith<ServiceError.NodeNotStarted>("$checks") { sut.submit(HASH, "bolt11", null, "refused") }
+        }
+    }
+
+    @Test
     fun `a send spark refuses sent nothing, also when the node failed the invoice before`() = runTest {
         val repo = runningNode()
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(PaymentStatus.FAILED)))
