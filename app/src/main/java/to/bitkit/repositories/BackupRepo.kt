@@ -2103,9 +2103,11 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun keepRecoveredUsdtPayments(payments: List<JsonObject>, stored: WalletBackupV1?) {
-        if (payments.isEmpty()) return
-        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here.
+        if (payments.isEmpty() && stored == null) return
+        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here. The wallet
+        // backup can hold payments no recovery record has.
         if (paykitLegacyBackupStore.load() == null) capturePaykitLegacyBackup(stored)
+        if (payments.isEmpty()) return
         paykitLegacyBackupStore.exclusively {
             val kept = checkNotNull(paykitLegacyBackupStore.load())
             paykitLegacyBackupStore.save(kept.withUsdtPayments(payments))

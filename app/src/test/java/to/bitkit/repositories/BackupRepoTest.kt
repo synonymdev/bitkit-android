@@ -8845,6 +8845,19 @@ class BackupRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a USDT recovery by itself keeps the v0 1 payments only the wallet backup holds`() = test {
+        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = usdtState(receipt("42161:0xaa:0"))))
+        stubUsdtRecovery(usdtAttempts())
+        val phoneKeychain = memoryKeychain()
+        val legacyBackupStore = PaykitLegacyBackupStore(phoneKeychain, json)
+        val sut = createSut(legacyBackupStore = legacyBackupStore, phoneKeychain = phoneKeychain)
+
+        sut.restoreUsdtRecoveryAfterLegacyMigration().getOrThrow()
+
+        assertEquals(setOf("42161:0xaa:0"), legacyBackupStore.recordedUsdtTransfers())
+    }
+
     private fun usdtAttempts(vararg attempts: Pair<String, Boolean>): JsonObject {
         val entries = attempts.joinToString(",") { (id, isStarted) ->
             """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""
@@ -8852,9 +8865,11 @@ class BackupRepoTest : BaseUnitTest() {
         return json.parseToJsonElement("""{"attempts":[$entries],"receipts":[]}""").jsonObject
     }
 
-    /** Two recovery records, one of them with the v0.1 payments "both" and "new". */
-    private suspend fun stubUsdtRecovery() {
-        val records = listOf(usdtAttempts("both" to true, "new" to true), usdtAttempts())
+    /** A recovery record for each of [payments], by default one with "both" and "new" and one without any. */
+    private suspend fun stubUsdtRecovery(
+        vararg payments: JsonObject = arrayOf(usdtAttempts("both" to true, "new" to true), usdtAttempts()),
+    ) {
+        val records = payments
             .map { """{"version":1,"usdtWallet":"signed","paykitUsdtState":$it}""".toByteArray() }
             .associateBy { data ->
                 val digest = MessageDigest.getInstance("SHA-256").digest(data)
