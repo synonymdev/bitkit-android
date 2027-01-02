@@ -191,7 +191,14 @@ class SparkExitRepo @Inject constructor(
             val earlier = runCatching { earlierAddressStore.load() }
                 .onFailure { Logger.warn("Failed to read the earlier exit addresses", it, context = TAG) }
                 .getOrDefault(emptyList())
-            _state.update { it.copy(record = loaded, earlierAddresses = earlier) }
+            val neverListed = loaded?.neverListed.orEmpty()
+            _state.update {
+                it.copy(
+                    record = loaded,
+                    earlierAddresses = earlier,
+                    savingsTxids = it.savingsTxids + neverListed,
+                )
+            }
             // A savings payment a stop left unsaved is kept from the journal, under the tick lock so no tick, cancel
             // or wipe changes the record meanwhile.
             val record = if (loaded?.savingsSendStarted != null) {
@@ -456,16 +463,15 @@ class SparkExitRepo @Inject constructor(
                     .getOrNull()
                 if (tip != null) since = since + fresh.associateWith { maxOf(height, tip) }
             }
-            if (since != record.unlistedSince) {
-                val updated = record.copy(unlistedSince = since)
-                saveRecord(updated)
-                _state.update { it.copy(record = updated) }
-            }
             val neverComing = seen.filter { height > since.getValue(it) }.toSet()
+            val updated = record.copy(unlistedSince = since, neverListed = record.neverListed + neverComing)
+            if (updated != record) {
+                saveRecord(updated)
+                _state.update { it.copy(record = updated, savingsTxids = it.savingsTxids + neverComing) }
+            }
             if (neverComing.isEmpty()) return@withLock
             Logger.warn("Savings doesn't list the Spark exit's payments '$neverComing'", context = TAG)
-            _state.update { it.copy(savingsTxids = it.savingsTxids + neverComing) }
-            settleIfArrived(record)
+            settleIfArrived(updated)
         }
     }
 

@@ -113,6 +113,8 @@ data class SparkExitRecord(
     val stoppedLeafSince: Map<String, UInt> = emptyMap(),
     /** By txid, the height savings has to sync past before a payment it didn't list counts as never coming. */
     val unlistedSince: Map<String, UInt> = emptyMap(),
+    /** The txids of the payments that count as never coming. */
+    val neverListed: Set<String> = emptySet(),
     /** The tip at which a build first found nothing to build while a leaf may still move. */
     val retrySince: UInt? = null,
     /** The tip of the last of those builds. */
@@ -1051,6 +1053,9 @@ object SparkExitJson {
                 buildJsonObject { r.unlistedSince.forEach { (txid, height) -> put(txid, height.toLong()) } },
             )
         }
+        if (r.neverListed.isNotEmpty()) {
+            put("neverListed", buildJsonArray { r.neverListed.forEach { add(JsonPrimitive(it)) } })
+        }
         r.retrySince?.let { put("retrySince", it.toLong()) }
         r.retriedAt?.let { put("retriedAt", it.toLong()) }
         if (r.waitingLeafIds.isNotEmpty()) {
@@ -1204,6 +1209,7 @@ object SparkExitJson {
         unlistedSince = o.objectOrNull("unlistedSince")
             ?.mapValues { it.value.jsonPrimitive.content.toUInt() }
             .orEmpty(),
+        neverListed = o.arrayOrEmpty("neverListed").mapTo(mutableSetOf()) { it.jsonPrimitive.content },
         retrySince = o.ulongOrNull("retrySince")?.toUInt(),
         retriedAt = o.ulongOrNull("retriedAt")?.toUInt(),
         waitingLeafIds = o.arrayOrEmpty("waitingLeafIds").map { it.jsonPrimitive.content },

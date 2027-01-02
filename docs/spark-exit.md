@@ -30,7 +30,7 @@ exit). The user pays that address from Savings, which needs `Env.sparkSharesNode
 funding screen polls every 15 s. Starting an exit creates a `SPARK_EXIT` transfer record, which `SparkExitRepo` settles
 when the exit ends and the Savings wallet lists every transaction the exit paid it with (`noteSavings`). One it doesn't
 list, and still doesn't once every on-chain wallet synced past that height and past the tip the exit's chain had then,
-no longer counts (`noteSavingsSync`).
+no longer counts (`noteSavingsSync`), which the record keeps.
 
 An exit can be cancelled only while it waits for funding and nothing was paid or seen at the funding address. If
 coins reached the address by the time of the cancel, they are swept back to Savings. Otherwise the record is deleted

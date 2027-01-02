@@ -220,6 +220,7 @@ class SparkExitRepoTest : BaseUnitTest() {
 
         assertEquals(0uL, sut.state.value.inTransferSats, "the restart forgot the height it was first missed at")
         verify(transferRepo).markSettled("transfer-1")
+        assertEquals(0uL, restarted().state.value.inTransferSats, "a restart counts it again before the next sync")
     }
 
     /** An exit that ended with two confirmed payments, next to a transfer no exit owns. */
