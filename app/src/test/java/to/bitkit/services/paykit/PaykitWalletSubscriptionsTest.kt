@@ -1856,10 +1856,15 @@ class PaykitWalletSubscriptionsTest {
         var moved = 0
         val sut = createSut(scheduleReminders = { reads.await().also { moved++ } })
 
-        assertNotNull(withTimeoutOrNull(1.seconds) { sut.decline(RequestId(PAYER_BYTES, HASH)) })
-
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.decline(RequestId(PAYER_BYTES, HASH)) }
+        runCurrent()
+        val hasDeclined = declining.isCompleted
         assertEquals(0, moved)
+        // Before the check, as a decline that waits for them can't be cancelled and would hang the test.
         reads.complete(Unit)
+        declining.join()
+
+        assertTrue(hasDeclined)
         assertEquals(1, moved)
     }
 
@@ -1876,6 +1881,7 @@ class PaykitWalletSubscriptionsTest {
 
             sut.dismiss(due.first())
 
+            assertEquals(listOf(due.first().key), sut.dismissed.value)
             assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
             assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
             assertEquals(listOf(day(3)), scheduled.last())
@@ -1921,6 +1927,7 @@ class PaykitWalletSubscriptionsTest {
 
             assertFailsWith<PaykitWalletClosedError> { switching.dismiss(due) }
 
+            assertTrue(switching.dismissed.value.isEmpty())
             assertEquals(listOf(day(0)), createSut().duePayments().map { it.period })
         }
     }
@@ -1934,6 +1941,7 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet, times(2)).rejectRequest(oneTime.id, null)
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        assertEquals(listOf(oneTime.key, proposal(day(0)).key), sut.dismissed.value)
     }
 
     @Test

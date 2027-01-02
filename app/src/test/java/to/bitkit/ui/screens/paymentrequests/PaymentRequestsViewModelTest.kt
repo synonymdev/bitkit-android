@@ -98,8 +98,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val storeVersion = MutableStateFlow(0L)
+    private val dismissed = MutableStateFlow<List<String>>(emptyList())
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        on { dismissed } doReturn dismissed
         on { storeVersion } doReturn storeVersion
         onBlocking { receivedSoFar() } doReturn emptyList()
         onBlocking { recurringSoFar() } doReturn PaykitRecurringRead(emptyList(), atMs = 0L)
@@ -1353,6 +1355,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
         val earlier = CompletableDeferred<Unit>()
         val later = CompletableDeferred<Unit>()
         suspend fun awaitRead(number: Int) = when (number) {
@@ -1393,6 +1396,66 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         later.complete(Unit)
         advanceUntilIdle()
         assertEquals(setOf(OPEN.key, due.key, kept.key), waiting())
+    }
+
+    @Test
+    fun `a request dismissed from its details leaves the list before any read of it ends`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        // Each screen has its own.
+        val list = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        val details = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(1, list.uiState.value.waiting.size)
+        val reads = CompletableDeferred<Unit>()
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            reads.await()
+            emptyList()
+        }
+
+        assertTrue(details.dismiss(OPEN))
+        runCurrent()
+
+        assertTrue(list.uiState.value.waiting.isEmpty())
+        reads.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `a slow read of the payments of 3_2 hides no request that paykit opened again`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        val legacy = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.legacyPayments()).doSuspendableAnswer {
+            legacy.await()
+            emptyMap()
+        }
+        changes.emit(Unit)
+        runCurrent()
+
+        assertTrue(sut.dismiss(OPEN))
+        // The next read of the requests lists it as open again.
+        runCurrent()
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+        legacy.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+    }
+
+    private suspend fun stubDismissals() {
+        whenever(requests.dismiss(any())).doSuspendableAnswer {
+            dismissed.value += it.getArgument<PaykitIncomingRequest>(0).key
+        }
     }
 
     @Test
@@ -1527,6 +1590,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        on { dismissed } doReturn MutableStateFlow(emptyList())
         on { storeVersion } doReturn MutableStateFlow(0L)
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { isHistoryLoading() } doReturn false

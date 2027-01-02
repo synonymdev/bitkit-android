@@ -694,6 +694,14 @@ class PaykitWalletRequests internal constructor(
      */
     val paying: StateFlow<Set<String>> = _paying.asStateFlow()
 
+    private val _dismissed = MutableStateFlow<List<String>>(emptyList())
+
+    /**
+     * The keys of what the user dismissed since the app started, in order, so every screen takes it off at once. What
+     * was read before one was added can still list it as open.
+     */
+    val dismissed: StateFlow<List<String>> = _dismissed.asStateFlow()
+
     // One payment holds a key at a time, the user's or one under an Allowance, and only that one lets go of it.
     private val payingLock = Any()
     private val payingAutomatically = mutableSetOf<String>()
@@ -2812,7 +2820,11 @@ class PaykitWalletRequests internal constructor(
         endAutomaticPayment()
         val period = request.period
         if (!request.isSubscribed || period == null) {
-            return decline(request.id, before = { if (!request.isRecurring) leaveDeclined(request, it) })
+            return decline(
+                request.id,
+                before = { if (!request.isRecurring) leaveDeclined(request, it) },
+                onEnded = { noteDismissed(request.key) },
+            )
         }
         withContext(ioDispatcher + NonCancellable) {
             val wallet = openWallet()
@@ -2824,9 +2836,16 @@ class PaykitWalletRequests internal constructor(
                 if (wallet() !== wallet) throw PaykitWalletClosedError()
                 it.withDismissedPeriod(identity, key, period.startsAt)
             }
+            noteDismissed(request.key)
             notifyChanged()
             moveReminders()
         }
+    }
+
+    private fun noteDismissed(key: String) {
+        // First, so no list that counts it as known shows what was read before it.
+        expireReads()
+        _dismissed.update { it + key }
     }
 
     // Nobody waits for the reminders, as they can wait for a payment under an Allowance.
@@ -2853,10 +2872,14 @@ class PaykitWalletRequests internal constructor(
      * Declines the request, to the end even when the screen that asked for it closes. Paykit refuses that while a
      * payment of it is under way or may have gone out, and the request stays. Fails with
      * [PaykitRequestsError.Unavailable] when it had ended before, as on another device. [before] runs first, to the
-     * end as well and with the same wallet.
+     * end as well and with the same wallet, and [onEnded] once it is declined, before the lists reload.
      */
-    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) {
-        end(id, openWallet(), before, waitsForReminders = false) { reject(id, it) }
+    suspend fun decline(
+        id: RequestId,
+        before: suspend (NativeWallet) -> Unit = {},
+        onEnded: () -> Unit = {},
+    ) {
+        end(id, openWallet(), before, onEnded, waitsForReminders = false) { reject(id, it) }
     }
 
     /**
@@ -2909,6 +2932,7 @@ class PaykitWalletRequests internal constructor(
         id: RequestId,
         wallet: NativeWallet,
         before: suspend (NativeWallet) -> Unit = {},
+        onEnded: () -> Unit = {},
         waitsForReminders: Boolean = true,
         answer: suspend (NativeWallet) -> Unit,
     ): Boolean = withContext(ioDispatcher + NonCancellable) {
@@ -2926,6 +2950,7 @@ class PaykitWalletRequests internal constructor(
             },
         ) { answer(wallet) }
         if (!isKept) underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(key))
+        if (!hadEnded) onEnded()
         notifyChanged()
         onChangedByUser()
         if (waitsForReminders) rescheduleReminders() else moveReminders()
