@@ -3030,6 +3030,33 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService).resumePublicEndpoints()
     }
 
+    // Tapping Save in Edit Profile asks for the profile, also without another change than a tag or none at all.
+    @Test
+    fun `saving the surviving copy as it is or with another tag creates the profile again`() = test {
+        listOf(listOf("friend"), listOf("friend", "work")).forEachCase({ "tags: $it" }) { tags ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            deletedProfile.value = VALID_SELF_KEY
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+            whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+                .thenReturn(createProfileCopy("Surviving", bio = "Hello").copy(tags = listOf("friend")))
+            val restarted = createSut()
+            restarted.initialize()
+            val base = restarted.profileEditBase()
+            val shown = checkNotNull(base.profile)
+            clearInvocations(pubkyService, paykitWalletService)
+
+            restarted.saveProfile(shown.name, shown.bio, shown.links, tags, shown.imageUrl, base).getOrThrow()
+
+            val update = argumentCaptor<PubkyProfileUpdate>()
+            verifyBlocking(pubkyService) { publishPubkyProfile(update.capture(), isNull(), eq(VALID_SELF_KEY)) }
+            assertEquals("Surviving" to "Hello", update.firstValue.name to update.firstValue.bio)
+            assertEquals(tags, restarted.profile.value?.tags)
+            assertNull(deletedProfile.value)
+            verify(paykitWalletService).resumePublicEndpoints()
+        }
+    }
+
     @Test
     fun `a profile deletion that fails once the profile is gone never publishes its endpoints again`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)

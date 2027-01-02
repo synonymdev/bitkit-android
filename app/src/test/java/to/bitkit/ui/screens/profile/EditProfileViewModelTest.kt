@@ -422,6 +422,30 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `save may create a profile again that is only left as a copy, unchanged or with another tag`() = test {
+        for (tags in listOf(listOf("friend"), listOf("friend", "work"))) {
+            reset(pubkyRepo)
+            whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+                .thenReturn(Result.success(Unit))
+            val sut = createSut(revision = null)
+            advanceUntilIdle()
+            (tags - "friend").forEach(sut::addTag)
+
+            sut.save()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).saveProfile(
+                eq("Alice"),
+                eq("Hello"),
+                any(),
+                eq(tags),
+                eq(IMAGE_URL),
+                argThat { revision == null && !keepsDeletion },
+            )
+        }
+    }
+
+    @Test
     fun `a profile pubky app doesn't have yet is saved before its new photo`() = test {
         val created = ProfileEditBase(createProfile(emptyList()).copy(name = "Fitted"), "created", signIn = SIGN_IN)
         // The user is told about the tags only when the save with the photo leaves them out too.
