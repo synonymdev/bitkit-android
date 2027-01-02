@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.contacts
 
 import org.junit.Test
+import to.bitkit.models.PubkyContactLink
 import to.bitkit.models.PubkyProfile
 import kotlin.test.assertEquals
 
@@ -37,6 +38,30 @@ class AddContactValidationResultTest {
                 AddContactValidationResult.InvalidKey,
                 resolveAddContactValidation(input = input, ownPublicKey = ownPublicKey),
             )
+        }
+    }
+
+    @Test
+    fun `a key with extra text in the key field is invalid and one with whitespace around it is valid`() {
+        val keys = listOf(VALID_PUBLIC_KEY, VALID_PUBLIC_KEY.removePrefix("pubky"))
+
+        for (key in keys) {
+            for (extra in listOf("extra", " extra", "\nextra", "          extra")) {
+                assertEquals(
+                    AddContactValidationResult.InvalidKey,
+                    resolveAddContactValidation(PubkyContactLink.boundedKeyOrLink(key + extra), ownPublicKey = null),
+                    "$key$extra",
+                )
+            }
+            for (whitespace in listOf(" ", "\n", "\r\n", "          ")) {
+                assertEquals(
+                    AddContactValidationResult.Valid(normalizedKey = VALID_PUBLIC_KEY),
+                    resolveAddContactValidation(
+                        PubkyContactLink.boundedKeyOrLink(whitespace + key + whitespace),
+                        ownPublicKey = null,
+                    ),
+                )
+            }
         }
     }
 
