@@ -2877,6 +2877,9 @@ class LightningRepo @Inject constructor(
                 it is PaymentPendingException
         }
 
+    /** Whether the node never got the payment, or refused it without a record, so nothing of it has to stay held. */
+    private fun Throwable.leftNoNodeSend(): Boolean = beforeNodeGotIt() != null || isRefusedUnrecorded()
+
     /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince], or for [isPaidByEarlierSparkSend]. */
     fun sparkSendMark(): Long = sparkRepo.sendRecordMark()
 
@@ -2996,7 +2999,7 @@ class LightningRepo @Inject constructor(
             val beforeNode = error?.beforeNodeGotIt()
             when {
                 !isHeld || isUncertain -> Unit
-                beforeNode != null || error?.isRefusedUnrecorded() == true -> dropUnsentNodeSend(key, cacheBefore)
+                error?.leftNoNodeSend() == true -> dropUnsentNodeSend(key, cacheBefore)
                 else -> endUncertainNodeSend(key)
             }
             if (isOwn) cacheStore.removeLdkSendHash(key)
