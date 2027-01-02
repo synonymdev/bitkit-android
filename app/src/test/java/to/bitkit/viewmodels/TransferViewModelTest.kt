@@ -48,6 +48,7 @@ class TransferViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
+    private var isSameWallet = true
     private val transferRepo = mock<TransferRepo>()
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
@@ -58,6 +59,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
+        whenever(lightningRepo.walletCheck()).thenReturn({ isSameWallet })
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever { sparkRepo.withdrawAll(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.estimateWithdrawAllFeeSats(any()) }.thenReturn(Result.success(SPARK_FEE))
@@ -254,6 +256,18 @@ class TransferViewModelTest : BaseUnitTest() {
 
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         assertFalse(sut.isSparkWithdrawFailed.value)
+    }
+
+    @Test
+    fun `a transfer confirmed before a wipe moves nothing of the next wallet's spark balance`() = test {
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+
+        isSameWallet = false
+        sut.closeSelectedChannels()
+
+        verify(sparkRepo, never()).withdrawAll(any(), any(), any())
     }
 
     @Test
