@@ -16929,8 +16929,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (arrives in listOf(true, false)) {
             val canReceive = CompletableDeferred<Boolean>()
             whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
-            sut.onScanResult("lnurl1range")
-            runCurrent()
+            clearInvocations(lightningRepo)
+            scanFromHome("lnurl1range")
+            verify(lightningRepo).awaitCanReceive(1_000_000uL)
 
             openSendWith10kSats()
             canReceive.complete(arrives)
@@ -16952,8 +16953,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
         val rates = CompletableDeferred<Result<Unit>>()
         whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { rates.await() }
-        sut.onScanResult("lnurl1range")
-        runCurrent()
+        scanFromHome("lnurl1range")
+        verify(lightningRepo).awaitCanReceive(1_000_000uL)
 
         val sheet = Sheet.Send(SendRoute.Recipient, hardwareWalletId = HARDWARE_WALLET_ID)
         sut.showSheet(sheet)
@@ -17018,8 +17019,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a withdrawal scanned from home leaves a send opened while it is decoded alone`() = test {
         val decoded = CompletableDeferred<Scanner>()
         whenever(coreService.decode("lnurl1range")).doSuspendableAnswer { decoded.await() }
-        sut.onScanResult("lnurl1range")
-        runCurrent()
+        scanFromHome("lnurl1range")
+        verify(coreService).decode("lnurl1range")
 
         openSendWith10kSats()
         decoded.complete(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
@@ -17034,14 +17035,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a fixed withdrawal scanned from home doesn't replace a send opened before its confirm shows`() = test {
         whenever(coreService.decode("lnurl1fixed"))
             .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))
-        sut.onScanResult("lnurl1fixed")
-        runCurrent()
+        scanFromHome("lnurl1fixed")
         assertEquals(5_000uL, sut.sendUiState.value.amount)
 
         openSendWith10kSats()
         advanceUntilIdle()
 
         assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a fixed withdrawal scanned from home opens its confirm`() = test {
+        val scan = withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL)
+        whenever(coreService.decode("lnurl1fixed")).thenReturn(scan)
+        sut.setIsAuthenticated(true)
+        sut.showScannerSheet()
+        runCurrent()
+        assertTrue(sut.currentSheet.value is Sheet.QrScanner)
+
+        sut.onScannerSheetResult("lnurl1fixed")
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value)
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        assertEquals(LnurlParams.LnurlWithdraw(scan.data), sut.sendUiState.value.lnurl)
+    }
+
+    /** Unlocked first, as a scan behind the lock only waits for the unlock. */
+    private fun TestScope.scanFromHome(data: String) {
+        sut.setIsAuthenticated(true)
+        assertNull(sut.currentSheet.value)
+        sut.onScanResult(data)
+        runCurrent()
     }
 
     private suspend fun TestScope.openSendWith10kSats() {
