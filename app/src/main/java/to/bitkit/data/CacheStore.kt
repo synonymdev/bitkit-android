@@ -639,6 +639,8 @@ data class AppCacheData(
      * leaves value in flight.
      */
     val sparkOptimizationActivityAt: Long? = null,
+    /** A low balance notice needs a sync begun after this cutoff, in epoch milliseconds, per Spark wallet. */
+    internal val sparkNoticeSyncAfter: Map<String, Long> = emptyMap(),
     /**
      * The funding key index the next Spark emergency exit takes, per `{network}/wallet{n}`, so each exit pays its fees
      * from an address of its own.

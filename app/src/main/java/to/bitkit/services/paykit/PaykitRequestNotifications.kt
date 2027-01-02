@@ -9,7 +9,9 @@ import to.bitkit.ext.notificationManager
 import to.bitkit.ext.nowMillis
 import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
 import to.bitkit.ui.ID_NOTIFICATION_SKIPPED
+import to.bitkit.ui.areNotificationsEnabled
 import to.bitkit.ui.pushNotification
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,6 +33,7 @@ class PaykitRequestNotifications internal constructor(
         // Followed by the key, so that each has a tag of its own.
         private const val REQUEST_TAG = "${PREFIX}request:"
         private const val OFFER_TAG = "${PREFIX}offer:"
+        private const val INSUFFICIENT_BALANCE_TAG = "${PREFIX}insufficient_balance:"
 
         /** Of the other notifications for the signed-in identity, as of its Allowances. They leave with it too. */
         const val IDENTITY_TAG = "${PREFIX}identity"
@@ -90,6 +93,25 @@ class PaykitRequestNotifications internal constructor(
     fun post(title: String, text: String, isSignedIn: () -> Boolean): Boolean =
         isSignedIn() && context.pushNotification(title, text, tag = IDENTITY_TAG) != ID_NOTIFICATION_SKIPPED
 
+    /**
+     * Posts a strictly informational notice for the still-open covered request [key] when insufficient balance is
+     * confirmed, with no payment prompt or action and a tag distinct from request, offer and identity alerts.
+     */
+    @Synchronized
+    fun postInsufficientBalance(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean {
+        if (!isSignedIn()) return false
+        val leftMs = expiresAtMs?.let { it - nowMillis() }
+        if (leftMs != null && leftMs <= 0) return false
+        return context.pushNotification(
+            title = context.getString(R.string.subscriptions__allowance_insufficient_balance_title),
+            text = context.getString(R.string.subscriptions__allowance_insufficient_balance_description),
+            extras = null,
+            id = requestNotificationId(key),
+            tag = INSUFFICIENT_BALANCE_TAG + key,
+            timeoutAfterMs = leftMs,
+        ) != ID_NOTIFICATION_SKIPPED
+    }
+
     /** Reminds of the subscription payment that [key] names, which is due now. A tap opens it. */
     fun postReminder(key: String) = post(
         key = key,
@@ -105,8 +127,14 @@ class PaykitRequestNotifications internal constructor(
      */
     fun posted(): Set<String> = posted(REQUEST_TAG)
 
+    /** Whether Android currently permits notifications from Bitkit. */
+    fun areSystemNotificationsEnabled(): Boolean = context.areNotificationsEnabled()
+
     /** The keys of the offers whose notification the user still has. */
     fun postedOffers(): Set<String> = if (isEnabled) posted(OFFER_TAG) else emptySet()
+
+    /** The keys of the requests whose insufficient-balance notification the user still has. */
+    fun postedInsufficientBalance(): Set<String> = posted(INSUFFICIENT_BALANCE_TAG)
 
     private fun posted(tag: String): Set<String> = context.notificationManager.activeNotifications
         .mapNotNull { it.tag }.filter { it.startsWith(tag) }.mapTo(mutableSetOf()) { it.removePrefix(tag) }
@@ -117,6 +145,21 @@ class PaykitRequestNotifications internal constructor(
      */
     fun removeSettled(posted: Set<String>, incoming: List<PaykitIncomingRequest>) =
         remove(REQUEST_TAG, posted - incoming.filter { it.isPayable }.map { it.key }.toSet())
+
+    /** A warning or a payment in progress can leave a request out of [incoming] without settling it. */
+    fun removeSettledInsufficientBalance(
+        posted: Set<String>,
+        incoming: List<PaykitIncomingRequest>,
+        blocked: Set<String> = emptySet(),
+    ) {
+        removeInsufficientBalance(posted.intersect(incoming.endedBalanceNotices() + blocked))
+    }
+
+    /** Removes the active insufficient-balance notifications for [keys]. */
+    fun removeInsufficientBalance(keys: Set<String>) = remove(INSUFFICIENT_BALANCE_TAG, keys)
+
+    /** Removes all active insufficient-balance notifications without disturbing other alerts. */
+    fun clearInsufficientBalance() = removeInsufficientBalance(postedInsufficientBalance())
 
     /** Removes those of [posted] whose offer waits no more by the list of its kind. Reads as for [removeSettled]. */
     fun removeSettledOffers(posted: Set<String>, offers: PaykitOfferList) =
@@ -147,3 +190,24 @@ class PaykitRequestNotifications internal constructor(
  * adding one, and at least 2^30, clear of the app's fixed ids.
  */
 internal fun requestNotificationId(key: String): Int = (key.hashCode() or (1 shl 30)) and Int.MAX_VALUE
+
+/** Optional alert housekeeping must never abort an ordinary request read, acknowledgment or notification. */
+internal inline fun <T> withBalanceNotice(block: () -> T): T? = runCatching(block)
+    .onFailure { Logger.warn("Failed to update a low balance alert", context = "PaykitRequestNotifications") }
+    .getOrNull()
+
+internal val PaykitIncomingRequest.endsBalanceNotice: Boolean
+    get() = !isUnread && when (status) {
+        PaykitIncomingRequest.Status.PAID,
+        PaykitIncomingRequest.Status.DECLINED,
+        PaykitIncomingRequest.Status.CANCELLED,
+        PaykitIncomingRequest.Status.EXPIRED,
+        -> true
+        PaykitIncomingRequest.Status.HELD -> !mayBeBehind
+        PaykitIncomingRequest.Status.UNAVAILABLE -> !mayBeBehind && isContradictory
+        PaykitIncomingRequest.Status.PAYABLE -> !mayBeBehind && (manualOnly || held != null || isContradictory)
+        else -> false
+    }
+
+internal fun List<PaykitIncomingRequest>.endedBalanceNotices(): Set<String> =
+    filter { it.endsBalanceNotice }.mapTo(mutableSetOf()) { it.key }

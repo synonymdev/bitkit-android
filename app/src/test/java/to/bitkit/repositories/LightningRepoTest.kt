@@ -3779,6 +3779,104 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spending balance confirmed short requires live settled rails with no unusable channel or post-send read`() =
+        test {
+            val settled = SparkState(isSupported = true, isReady = true, isBalanceCurrent = true, balanceSats = 900uL)
+            val spark = MutableStateFlow(settled)
+            whenever(sparkRepo.state).thenReturn(spark)
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(false)
+
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(true)
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+
+            // Running node with listed ready/usable channels short and Spark settled short confirms low funds.
+            val shortChannel = createChannelDetails().copy(
+                isChannelReady = true,
+                isUsable = true,
+                nextOutboundHtlcLimitMsat = 500_000uL,
+            )
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            startNodeForTesting()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            // A pending send can restore the missing balance. An unavailable listing proves nothing.
+            val pending = nodeSend("pending", PaymentStatus.PENDING)
+            whenever(lightningService.listPayments()).thenReturn(listOf(pending))
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Node send pending")
+            whenever(lightningService.listPayments()).thenReturn(null)
+            assertFalse(sut.areSpendingRailsSettled(), "Unknown node payments")
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(false)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Spark send pending")
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(true)
+
+            // Either rail covering the amount must return false.
+            spark.value = settled.copy(balanceSats = 10_000uL)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Spark covers amount")
+            spark.value = settled
+            whenever(lightningService.channels).thenReturn(
+                listOf(shortChannel.copy(nextOutboundHtlcLimitMsat = 1_000_000uL)),
+            )
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Node already received funds")
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "LDK channel covers amount")
+
+            // Unready or disconnected/unusable channels must fail closed.
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel.copy(isUsable = false)))
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Unusable channel")
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel.copy(isChannelReady = false)))
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Unready channel")
+
+            // Restore short usable channel and verify every unsettled Spark state fails closed.
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            sut.syncState()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            val unsettled = mapOf(
+                "Spark not ready" to settled.copy(isReady = false),
+                "Spark balance not current" to settled.copy(isBalanceCurrent = false),
+                "Spark keptBalanceSats present" to settled.copy(keptBalanceSats = 5_000uL),
+                "Spark pending deposit" to settled.copy(pendingDepositSats = 5_000uL),
+                "Spark exiting" to settled.copy(isExiting = true),
+            )
+            for ((name, state) in unsettled) {
+                spark.value = state
+                assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), name)
+            }
+
+            // Reading Spark balance right after a send fails closed.
+            spark.value = settled
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(true)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Post-send read in flight")
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(false)
+
+            // Unsupported Spark still confirms short when running LDK channels are all ready, usable, and short.
+            spark.value = SparkState(isSupported = false)
+            assertTrue(sut.areSpendingRailsSettled())
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            // Stopping clears per-run channel listing; unsupported Spark with non-running node fails closed.
+            sut.stop().getOrThrow()
+            assertFalse(sut.areSpendingRailsSettled(), "Stopped node without Spark")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Stopped node without Spark")
+            sut.setInitNodeLifecycleState()
+            assertFalse(sut.areSpendingRailsSettled(), "Starting node without Spark")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Starting node without Spark")
+
+            // Null channel listing on a running node must fail closed instead of treating empty list as 0 channels.
+            spark.value = settled
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            startNodeForTesting()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+            whenever(lightningService.channels).thenReturn(null)
+            sut.syncState()
+            assertFalse(sut.areSpendingRailsSettled(), "Null channel listing must fail closed")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Null channel listing must fail closed")
+        }
+
+    @Test
     fun `spending isn't short without the node while the last listing has a channel the cache doesn't`() = test {
         val settled = SparkState(isReady = true, isBalanceCurrent = true, balanceSats = 900uL)
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(settled))

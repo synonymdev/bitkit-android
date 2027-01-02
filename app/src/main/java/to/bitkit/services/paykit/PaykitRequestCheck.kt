@@ -57,7 +57,13 @@ data class PaykitWakeRead(
     val offers: PaykitWakeOffers? = null,
     val mayBeCovered: Set<String> = emptySet(),
     val isEarly: Boolean = false,
+    /** Request outcomes before filtering payments in doubt or ones that cannot open. */
+    val endedBalanceNotices: Set<String> = requests.endedBalanceNotices(),
 ) {
+    internal fun settledBalanceNotices(posted: Set<String>): Set<String> = posted.filterTo(mutableSetOf()) { key ->
+        key in endedBalanceNotices || (hasAll && key !in listed && requests.none { it.key == key })
+    }
+
     companion object {
         /** How long a wallet may take to read the message a wake is for and list the requests. */
         val TIMEOUT = 20.seconds
@@ -175,6 +181,7 @@ class PaykitRequestCheck @Inject constructor(
         // The reminders go by the subscriptions instead.
         val posted = notifications.posted().filterNot(PaykitIncomingRequest::isPeriod).toSet()
         val postedOffers = notifications.postedOffers()
+        val postedInsufficient = withBalanceNotice { notifications.postedInsufficientBalance() }.orEmpty()
         var sent = emptySet<String>()
         val read = read(allowed = { canReadAfterShutdown(identity, session, started) }) { opened, checked ->
             // Save new requests before waiting for unrelated offers, so a retry can't repeat them.
@@ -201,6 +208,9 @@ class PaykitRequestCheck @Inject constructor(
             val newOffers = offerLists.flatMap { it.waiting }
                 .filter { reviewed != null && !it.isHeld && it.key !in notified && it.key !in reviewed }
             removeSettled(posted + sent, read)
+            withBalanceNotice {
+                notifications.removeInsufficientBalance(read.settledBalanceNotices(postedInsufficient))
+            }
             new.forEach { notifications.post(it, nameOf(it.payee)) }
             offerLists.forEach { notifications.removeSettledOffers(postedOffers, it) }
             newOffers.forEach { notifications.post(it, nameOf(it.counterparty)) }
@@ -323,7 +333,12 @@ class PaykitRequestCheck @Inject constructor(
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
                 val received = requests.receivedRead()
-                PaykitWakeRead(received.requests, received.listed, received.hasAll)
+                PaykitWakeRead(
+                    requests = received.requests,
+                    listed = received.listed,
+                    hasAll = received.hasAll,
+                    endedBalanceNotices = received.requests.endedBalanceNotices() + received.blocked,
+                )
             },
             unpaid = { read ->
                 walletService.unpaidOnWake(opened, read, requests.triedRequests()).also {

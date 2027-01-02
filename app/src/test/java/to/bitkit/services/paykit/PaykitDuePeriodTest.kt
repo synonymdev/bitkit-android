@@ -426,6 +426,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             journal = allowanceJournal,
             lightning = mock {
                 on { becameReady } doReturn emptyFlow()
+                on { balanceSettled } doReturn emptyFlow()
                 on { isReady(any()) } doReturn true
                 on { canSend(any()) } doReturn true
             },

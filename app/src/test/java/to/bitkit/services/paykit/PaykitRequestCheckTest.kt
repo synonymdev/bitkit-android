@@ -73,6 +73,7 @@ import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -1338,6 +1339,110 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertFalse(isPaykitWake(emptyMap()))
         assertNotEquals(requestNotificationId("a"), requestNotificationId("b"))
     }
+
+    @Test
+    fun `insufficient balance notification is informational only and does not replace other alerts`() = test {
+        val req = request(9)
+        listed = listOf(req)
+        assertTrue(sut(WAKE).isSuccess)
+        context.pushNotification("Payment Sent", "Paid", tag = PaykitRequestNotifications.IDENTITY_TAG)
+
+        val posted = alerts.postInsufficientBalance(req.key, expiresAtMs = null) { true }
+
+        assertTrue(posted)
+        assertEquals(setOf(req.key), alerts.postedInsufficientBalance())
+        assertEquals(setOf(req.key), alerts.posted())
+        val active = notificationManager.activeNotifications
+        val info = active.single { it.tag == "paykit_insufficient_balance:${req.key}" }
+        assertEquals("Insufficient balance", info.notification.title)
+        assertEquals("A payment request is waiting for funds.", info.notification.text)
+        assertNull(shadowOf(info.notification.contentIntent).savedIntent.getStringExtra(EXTRA_PAYKIT_PAYMENT))
+        assertEquals(3, active.size)
+
+        alerts.removeInsufficientBalance(setOf(req.key))
+        assertTrue(alerts.postedInsufficientBalance().isEmpty())
+        assertEquals(setOf(req.key), alerts.posted())
+    }
+
+    @Test
+    fun `insufficient balance notification skips signed-out and expired requests and clears on sign-out`() = test {
+        val req = request(10)
+        assertFalse(alerts.postInsufficientBalance(req.key, expiresAtMs = null) { false })
+        assertFalse(alerts.postInsufficientBalance(req.key, expiresAtMs = System.currentTimeMillis() - 1_000L) { true })
+        assertTrue(alerts.postedInsufficientBalance().isEmpty())
+
+        assertTrue(alerts.postInsufficientBalance(req.key, expiresAtMs = System.currentTimeMillis() + 60_000L) { true })
+        assertEquals(setOf(req.key), alerts.postedInsufficientBalance())
+
+        alerts.clear()
+        assertTrue(alerts.postedInsufficientBalance().isEmpty())
+    }
+
+    @Test
+    fun `only definite exclusions end balance notices when a request is held or contradictory`() {
+        val open = request(1)
+        val held = open.copy(status = PaykitIncomingRequest.Status.HELD)
+        val divergent = open.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE, isContradictory = true)
+        assertTrue(held.endsBalanceNotice)
+        assertTrue(divergent.endsBalanceNotice)
+        assertTrue(open.copy(manualOnly = true).endsBalanceNotice)
+        assertFalse(held.copy(isUnread = true).endsBalanceNotice)
+        assertFalse(divergent.copy(mayBeBehind = true).endsBalanceNotice)
+        assertFalse(divergent.copy(isContradictory = false).endsBalanceNotice)
+        assertFalse(open.copy(status = PaykitIncomingRequest.Status.MAY_BE_PAID, manualOnly = true).endsBalanceNotice)
+    }
+
+    @Test
+    fun `an open wallet wake clears a blocked notice but keeps a missing one on a partial read`() = test {
+        openWallet = mock()
+        hasAllRequests = false
+        val blocked = setOf(request(11).key)
+        val missing = setOf(request(12).key)
+        val read = PaykitReceivedRead(emptyList(), hasAll = false, listed = blocked, blocked = blocked)
+        whenever(requests.receivedRead()).thenReturn(read)
+        (blocked + missing).forEach { key ->
+            assertTrue(alerts.postInsufficientBalance(key, expiresAtMs = null) { true })
+        }
+
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(missing, alerts.postedInsufficientBalance())
+    }
+
+    @Test
+    fun `repeated cold wakes do not infer insufficient balance, preserve open notice, and clear resolved notice`() =
+        test {
+            val covered = request(11).copy(awaitsAutomaticPayment = true)
+            listed = listOf(covered)
+
+            assertTrue(sut(WAKE).isSuccess)
+            assertTrue(alerts.postedInsufficientBalance().isEmpty())
+
+            // Even an unsure wake leaves insufficient-balance notices uninferred.
+            val maybeCovered = request(12)
+            listed = listOf(covered, maybeCovered)
+            unsure = setOf(maybeCovered.key)
+            assertTrue(sut(WAKE).isFailure)
+            assertTrue(alerts.postedInsufficientBalance().isEmpty())
+            unsure = emptySet()
+            listed = listOf(covered)
+
+            assertTrue(alerts.postInsufficientBalance(covered.key, expiresAtMs = null) { true })
+            assertTrue(sut(WAKE).isSuccess)
+            assertEquals(setOf(covered.key), alerts.postedInsufficientBalance())
+
+            listed = listOf(covered.copy(status = PaykitIncomingRequest.Status.BEING_PAID))
+            assertTrue(sut(WAKE).isSuccess)
+            assertEquals(setOf(covered.key), alerts.postedInsufficientBalance())
+            val unread = covered.copy(isUnread = true)
+            alerts.removeSettledInsufficientBalance(setOf(covered.key), listOf(unread))
+            assertEquals(setOf(covered.key), alerts.postedInsufficientBalance())
+            val filtered = PaykitWakeRead(emptyList(), listed = setOf(covered.key), hasAll = true)
+            assertTrue(filtered.settledBalanceNotices(setOf(covered.key)).isEmpty())
+
+            listed = listOf(covered.copy(status = PaykitIncomingRequest.Status.PAID))
+            assertTrue(sut(WAKE).isSuccess)
+            assertTrue(alerts.postedInsufficientBalance().isEmpty())
+        }
 
     private fun worker(check: PaykitRequestCheck, runs: Int) = PaykitRequestCheckWorker(
         appContext = context,

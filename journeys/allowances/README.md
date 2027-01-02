@@ -25,6 +25,10 @@ that sets the allowance), the other the payee (the one that sends requests). Aut
 over Lightning only, so the payer needs a spending balance above 50,000 sats with a usable channel,
 and the payee needs receiving capacity; fund both through the staging LSP.
 
+For `insufficient-balance.xml`, leave the payer below the requested amount instead. Keep Spending
+fully synced with no pending sends or transfers and check the informational alert in the notification
+panel. Use only a disposable wallet and leave it unfunded until the request is no longer active.
+
 Grant both instances notification permission first (`adb shell pm grant to.bitkit.dev
 android.permission.POST_NOTIFICATIONS`): the payer's "Payment Executed" and "Limit Reached" events and
 the payee's "Allowance Added" event post a system notification when they can, and fall back to a toast

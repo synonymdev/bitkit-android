@@ -2,18 +2,25 @@ package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceUsage
+import com.synonym.paykit.Amount
 import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -21,6 +28,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retry
 import kotlinx.coroutines.flow.runningFold
@@ -36,13 +44,18 @@ import to.bitkit.async.appScope
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.TransferRepo
 import to.bitkit.utils.Logger
 import java.lang.ref.WeakReference
+import java.time.YearMonth
+import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -124,6 +137,14 @@ class PaykitAutomaticPayments internal constructor(
     /** The number of the sign-in, null once it ended, though its wallet can still be open. */
     private val signIn: () -> Long? = { 0 },
     private val clock: Clock = Clock.System,
+    /** Reads reconciled current-period usage for an Allowance to verify remaining monthly room. */
+    private val allowanceUsage: suspend (NativeWallet, String) -> AllowanceUsage? = { w, id ->
+        w.reconcileAllowance(id.fromHex())
+    },
+    private val insufficientBalanceNotifications: InsufficientBalanceNotifications =
+        InsufficientBalanceNotifications.Noop,
+    private val notificationsAllowed: Flow<Boolean> = flowOf(true),
+    private val storeBackups: PaykitStoreBackups? = null,
 ) {
     companion object {
         private const val TAG = "PaykitAutomaticPayments"
@@ -151,6 +172,9 @@ class PaykitAutomaticPayments internal constructor(
         /** Emits when a payment that had to wait can go out. */
         val becameReady: Flow<Unit>
 
+        /** Emits when Spending rails settle, for notification-only reevaluation without starting payments. */
+        val balanceSettled: Flow<Unit> get() = emptyFlow()
+
         /** Whether the node runs. Before that only what Spark alone can pay goes out. */
         fun isNodeRunning(): Boolean
 
@@ -163,9 +187,61 @@ class PaykitAutomaticPayments internal constructor(
 
         /** Returns once [isReadingBalance] is over, however long that takes. */
         suspend fun awaitBalance()
+
+        /**
+         * Whether Spending rails are live and settled with no pending transfer to Spending.
+         */
+        suspend fun areSpendingRailsSettled(): Boolean = false
+
+        /**
+         * Whether Spending is live, settled, and confirmed unable to send [sats], with no pending transfer to Spending.
+         */
+        suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)? = null): Boolean =
+            false
     }
 
-    internal class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
+    /** Posts and clears strictly informational notifications when insufficient balance is confirmed. */
+    internal interface InsufficientBalanceNotifications {
+        suspend fun isAllowed(): Boolean
+
+        /** False means definitely skipped. A platform exception leaves delivery unknown. */
+        fun post(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean
+        fun posted(): Set<String>
+        fun remove(keys: Set<String>)
+        fun clear() = remove(posted())
+
+        object Noop : InsufficientBalanceNotifications {
+            override suspend fun isAllowed(): Boolean = false
+            override fun post(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean = false
+            override fun posted(): Set<String> = emptySet()
+            override fun remove(keys: Set<String>) = Unit
+        }
+
+        class Live(
+            private val settingsStore: SettingsStore,
+            private val notifications: PaykitRequestNotifications,
+        ) : InsufficientBalanceNotifications {
+            override suspend fun isAllowed(): Boolean =
+                runSuspendCatching { settingsStore.data.first().notificationsGranted }.getOrDefault(false) &&
+                    notifications.areSystemNotificationsEnabled()
+
+            override fun post(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean =
+                notifications.postInsufficientBalance(key, expiresAtMs, isSignedIn)
+
+            override fun posted(): Set<String> = notifications.postedInsufficientBalance()
+
+            override fun remove(keys: Set<String>) {
+                if (keys.isNotEmpty()) notifications.removeInsufficientBalance(keys)
+            }
+
+            override fun clear() = notifications.clearInsufficientBalance()
+        }
+    }
+
+    internal class LightningPayingWallet(
+        private val lightningRepo: Lazy<LightningRepo>,
+        private val transferRepo: Lazy<TransferRepo>? = null,
+    ) : PayingWallet {
         // The node and Spark are looked at together, so that a node that starts to run and Spark, which can pay beside
         // it then, start one pass, whichever is heard of first. Each state of the node counts, also one that the next
         // has replaced already.
@@ -182,6 +258,18 @@ class PaykitAutomaticPayments internal constructor(
                         )
                     }
                     .filter { (before, now) -> now.isNews(before) }
+                    .map { },
+            )
+        }
+
+        override val balanceSettled: Flow<Unit> = flow {
+            val repo = lightningRepo.get()
+            emitAll(
+                merge(repo.lightningState, repo.sparkAloneChanges.map { null })
+                    .map { repo.isSparkBalanceSettled }
+                    .distinctUntilChanged()
+                    .runningFold(false to false) { (_, before), settled -> before to settled }
+                    .filter { (before, now) -> !before && now }
                     .map { },
             )
         }
@@ -214,6 +302,23 @@ class PaykitAutomaticPayments internal constructor(
 
         override suspend fun awaitBalance() = lightningRepo.get().awaitSparkBalanceAfterSend()
 
+        override suspend fun areSpendingRailsSettled(): Boolean {
+            if (!lightningRepo.get().areSpendingRailsSettled()) return false
+            return hasNoActiveTransferToSpending()
+        }
+
+        override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
+            if (!lightningRepo.get().isSpendingBalanceConfirmedShort(sats, onSyncHold)) return false
+            return hasNoActiveTransferToSpending()
+        }
+
+        private suspend fun hasNoActiveTransferToSpending(): Boolean {
+            val transfers = transferRepo ?: return false
+            return runSuspendCatching {
+                transfers.get().activeTransfers.first().none { it.type.isToSpending() }
+            }.getOrDefault(false)
+        }
+
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
     }
@@ -225,16 +330,19 @@ class PaykitAutomaticPayments internal constructor(
         allowances: PaykitWalletAllowances,
         journal: PaykitAllowanceJournal,
         lightningRepo: Lazy<LightningRepo>,
+        transferRepo: Lazy<TransferRepo>,
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
+        requestNotifications: PaykitRequestNotifications,
+        storeBackups: PaykitStoreBackups,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().allowanceWallet },
         requests = { requests.get() },
         allowances = allowances,
         journal = journal,
-        lightning = LightningPayingWallet(lightningRepo),
+        lightning = LightningPayingWallet(lightningRepo, transferRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
@@ -250,6 +358,10 @@ class PaykitAutomaticPayments internal constructor(
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
         signIn = { walletService.get().currentSignIn },
+        insufficientBalanceNotifications = InsufficientBalanceNotifications.Live(settingsStore, requestNotifications),
+        storeBackups = storeBackups,
+        notificationsAllowed = flow { emitAll(settingsStore.data.map { it.notificationsGranted }) }
+            .distinctUntilChanged(),
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -258,7 +370,19 @@ class PaykitAutomaticPayments internal constructor(
      * Leaves the request with the key [key] to the user for as long as its payment sheet is open, null once none is.
      * One they close without paying is paid then, if an Allowance still covers it.
      */
-    fun setOpenRequest(key: String?) = openRequest.update { key }
+    fun setOpenRequest(key: String?) {
+        openRequest.update { key }
+        if (key != null) {
+            invalidateNoticeKey(key)
+            val session = signIn() ?: return
+            scheduleNoticeWork { epoch ->
+                val posted = safePostedNotices().orEmpty()
+                if (noticeEpoch.get() == epoch && session == signIn() && key in posted) {
+                    safeRemoveNotices(setOf(key))
+                }
+            }
+        }
+    }
 
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs. One comes back
     // that a listener was given just as it left.
@@ -275,6 +399,25 @@ class PaykitAutomaticPayments internal constructor(
     // Held only while the Allowances are looked at, by the feed and by a pass before it pays.
     private val reviewMutex = Mutex()
 
+    // Serializes off-path insufficient-balance notice evaluation without blocking [passMutex] or payments.
+    private val noticeMutex = Mutex()
+    private val noticeEpoch = AtomicLong(0L)
+    private val noticeInvalidation = AtomicLong(0L)
+    private val allNoticesInvalidation = AtomicLong(0L)
+    private val keyInvalidation = ConcurrentHashMap<String, Long>()
+    private val activeNoticeJobs = mutableSetOf<Job>()
+
+    // Notice-only evidence. Never authorize a payment or post a new alert from cached room.
+    private data class MonthlyCheck(
+        val epoch: Long,
+        val allowance: PaykitAllowance,
+        val month: YearMonth,
+        val endedPayments: Long,
+        val periodUsed: ULong,
+    )
+
+    private val monthlyChecks = ConcurrentHashMap<String, MonthlyCheck>()
+
     // The feed was read to its end, so [follow] pays what it brought.
     private val reads = Channel<Unit>(Channel.CONFLATED)
 
@@ -283,19 +426,44 @@ class PaykitAutomaticPayments internal constructor(
      * can pay, Allowances were turned on or off, a payment sheet closed, or the app is back on screen. It runs beside
      * the feed for as long as the wallet is open, also when one of those can't be read for a while.
      */
-    suspend fun follow() = merge(
-        reads.receiveAsFlow(),
-        requests().putOffEnds,
-        allowances.changes,
-        lightning.becameReady,
-        isEnabled.distinctUntilChanged(),
-        isAppOnScreen.filter { it },
-        openRequest,
-    ).retry {
-        Logger.warn("Failed to follow what starts automatic payments", it, context = TAG)
-        delay(RETRY_DELAY)
-        true
-    }.conflate().onCompletion { requests().endAutomaticPayment() }.collect { pay() }
+    suspend fun follow() = coroutineScope {
+        val noticeObserver = launch {
+            merge(
+                notificationsAllowed.distinctUntilChanged()
+                    .onEach { allowed ->
+                        if (!allowed) {
+                            invalidateAllNotices()
+                            safeClearAllNotices()
+                        }
+                    }
+                    .drop(1)
+                    .filter { it }
+                    .map { },
+                lightning.balanceSettled,
+            ).retry {
+                Logger.warn("Failed to follow insufficient-balance notice triggers", it, context = TAG)
+                delay(RETRY_DELAY)
+                true
+            }.conflate().collect { checkInsufficientBalanceNotices() }
+        }
+        try {
+            merge(
+                reads.receiveAsFlow(),
+                requests().putOffEnds,
+                allowances.changes,
+                lightning.becameReady,
+                isEnabled.distinctUntilChanged(),
+                isAppOnScreen.filter { it },
+                openRequest,
+            ).retry {
+                Logger.warn("Failed to follow what starts automatic payments", it, context = TAG)
+                delay(RETRY_DELAY)
+                true
+            }.conflate().onCompletion { requests().endAutomaticPayment() }.collect { pay() }
+        } finally {
+            noticeObserver.cancel()
+        }
+    }
 
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()
@@ -305,6 +473,9 @@ class PaykitAutomaticPayments internal constructor(
 
     // The attempts [onPaid] was called for.
     private val paidAttempts = ConcurrentHashMap.newKeySet<String>()
+
+    // The covered requests whose confirmed insufficient-balance notice was posted in this process, by key.
+    private val notifiedInsufficientBalance = ConcurrentHashMap.newKeySet<String>()
 
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
     private val refusedUnder = ConcurrentHashMap<String, Set<String>>()
@@ -557,23 +728,35 @@ class PaykitAutomaticPayments internal constructor(
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
+        var failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>> = emptyList()
+        var scheduleNotices = false
         passMutex.withLock {
             logged {
                 // A payment the user waits for goes first, and what is asked here is asked after it.
                 requests().awaitPaymentsByHand()
-                requests().duringAutomaticPass { payOpen() }
+                requests().duringAutomaticPass {
+                    val result = payOpen()
+                    failedInsufficient = result.first
+                    scheduleNotices = result.second
+                }
             }
         }
+        // Notice I/O runs strictly off passMutex so throwing or suspended notification calls never delay payments.
+        if (scheduleNotices) scheduleInsufficientBalanceNoticeWork(failedInsufficient)
     }
 
-    private suspend fun payOpen() {
-        val wallet = wallet() ?: return
+    private suspend fun payOpen(): Pair<List<Pair<PaykitIncomingRequest, ULong>>, Boolean> {
+        val wallet = wallet() ?: return emptyList<Pair<PaykitIncomingRequest, ULong>>() to false
         val paying = startNew(wallet)
-        if (paying.isEmpty()) return
+        if (paying.isEmpty()) {
+            // Disabled allowances already triggered review()'s scheduleNoticeClear(); avoid a duplicate pass.
+            return emptyList<Pair<PaykitIncomingRequest, ULong>>() to isEnabled.first()
+        }
         requests().awaitPaymentsByHand()
         // Only now, as the lists and what opens by itself would wait for each pass that has nothing to pay as well.
         if (!requests().isAutomaticPaymentFirst && hasPayable(paying)) requests().expectPaymentInPass()
-        if (isReconciled(wallet)) payCovered(endEarlier(wallet, paying))
+        if (!isReconciled(wallet)) return emptyList<Pair<PaykitIncomingRequest, ULong>>() to false
+        return payCovered(endEarlier(wallet, paying)) to true
     }
 
     // An earlier payment that was cut off counts in the limits of its Allowance, or has Paykit hold back the next one,
@@ -668,7 +851,12 @@ class PaykitAutomaticPayments internal constructor(
                 ?: (listed.filter { it.isAllower && it.acceptedAtMs != null }.ids + kept.startedAtMs.keys)
             kept.withStopped(stopped)
         }
-        if (active == null || !requests().isSynced) return emptyList()
+        if (active == null) {
+            invalidateAllNotices()
+            scheduleNoticeClear()
+            return emptyList()
+        }
+        if (!requests().isSynced) return emptyList()
         // Asked before the requests are read: they then hold what was judged until now.
         val ready = active.filter { it.id in starting && wallet.isContact(it.counterparty) == true }.startable(wallet)
         // What is there as one starts stays the user's, also what a feed read still under way has brought.
@@ -679,6 +867,10 @@ class PaykitAutomaticPayments internal constructor(
         val early = open.uncovered(wallet, listed)
         val answered = requests().triedRequests() + settled + early
         val over = ended.filterNot { it.isUnread }.keys
+        if (over.isNotEmpty()) {
+            notifiedInsufficientBalance.removeAll(over)
+            over.forEach(::invalidateNoticeKey)
+        }
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
             val starts = ready.filter { !kept.isPaying(it) }.associateWith { kept.startOf(it).takeUnless { hasMissed } }
@@ -690,6 +882,7 @@ class PaykitAutomaticPayments internal constructor(
                 // One that isn't listed, as while its payee is blocked, or that couldn't be read now, can come back.
                 manualRequests = noted.manualRequests - over + open.keys.intersect(answered),
                 coveredBefore = noted.coveredBefore - over,
+                insufficientBalanceNotified = noted.insufficientBalanceNotified - over,
             )
         }
         return active.filter { kept.isPaying(it) }
@@ -816,6 +1009,17 @@ class PaykitAutomaticPayments internal constructor(
             KeptPeer.NOT_KEPT -> if (isReadToEnd) false else null
             KeptPeer.UNKNOWN -> null
         }
+    }
+
+    /**
+     * Pure read-only contact predicate for informational notice evaluation (never mutates journal via [noteGone]).
+     */
+    private suspend fun NativeWallet.isContactForNotice(publicKey: String): Boolean {
+        if (paymentHasPriority() || isContact(publicKey) != true) return false
+        if (publicKey in deletedContacts(this)) {
+            if (paymentHasPriority() || publicKey !in contactsNow(this)) return false
+        }
+        return !awaitsRemoval(publicKey)
     }
 
     /**
@@ -958,13 +1162,14 @@ class PaykitAutomaticPayments internal constructor(
 
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
-    private suspend fun payCovered(atStart: List<PaykitAllowance>) {
+    private suspend fun payCovered(atStart: List<PaykitAllowance>): List<Pair<PaykitIncomingRequest, ULong>> {
         val received = requests().receivedRequests()
         val keptAtStart = journal.read()
         received.forEach { logLeftToUser(it, atStart, keptAtStart) }
         // Allowances pay only bitcoin amounts.
         val unanswered = unanswered(received, atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
+        val failedInsufficient = mutableListOf<Pair<PaykitIncomingRequest, ULong>>()
         var hasStarted = false
         for ((index, asked) in unanswered.withIndex()) {
             val (request, sats) = asked
@@ -991,15 +1196,17 @@ class PaykitAutomaticPayments internal constructor(
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
                 !canPayNext(request, sats) -> Unit
-                pay(request, sats, fitting, paying) -> hasStarted = true
+                pay(request, sats, fitting, paying, failedInsufficient) -> hasStarted = true
             }
             // However it ended: while a payment runs, a contact can be gone and back before the next review.
             noteRemovedContacts()
         }
-        if (!hasStarted) return
-        // The Allowances show what they paid.
-        requests().awaitPaymentsByHand()
-        allowances.refresh()
+        if (hasStarted) {
+            // The Allowances show what they paid.
+            requests().awaitPaymentsByHand()
+            allowances.refresh()
+        }
+        return failedInsufficient
     }
 
     // Not one the user has open, nor one that waits for the node or for another read: nothing has to wait for those.
@@ -1047,10 +1254,13 @@ class PaykitAutomaticPayments internal constructor(
         sats: ULong,
         fitting: List<PaykitAllowance>,
         paying: List<PaykitAllowance>,
+        failedInsufficient: MutableList<Pair<PaykitIncomingRequest, ULong>>,
     ): Boolean {
         val isNodeRunning = lightning.isNodeRunning()
         if (isNodeRunning) awaitingNode -= request.key else if (request.key in awaitingNode) return false
         if (isHeldBack(request)) return false
+        // In-memory invalidation only: notification I/O stays completely off the payment path.
+        invalidateNoticeKey(request.key)
         val result = payUnderFirst(request, sats, fitting).let {
             val isTriedAgain = it == PaykitAutomaticPayResult.LIMIT_REACHED && looksUpAgain()
             if (isTriedAgain) payUnderFirst(request, sats, fitting) else it
@@ -1066,6 +1276,11 @@ class PaykitAutomaticPayments internal constructor(
                 if (isStillUnanswered(request, paying)) onLimitReached(request, sats, tried = fitting.ids)
 
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
+            PaykitAutomaticPayResult.INSUFFICIENT_BALANCE -> {
+                settle(request)
+                failedInsufficient += request to sats
+            }
+
             PaykitAutomaticPayResult.NOT_SUBMITTED, PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
             PaykitAutomaticPayResult.HELD -> {
                 val isFirst = heldAfter.putIfAbsent(request.key, endedReads.get()) == null
@@ -1075,7 +1290,661 @@ class PaykitAutomaticPayments internal constructor(
             // What stopped it says when to go on, such as the app that is back on screen.
             PaykitAutomaticPayResult.STOPPED -> Unit
         }
-        return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
+        return result == PaykitAutomaticPayResult.STARTED ||
+            result == PaykitAutomaticPayResult.LEFT_TO_USER ||
+            result == PaykitAutomaticPayResult.INSUFFICIENT_BALANCE
+    }
+
+    private fun isLightningAllowed(request: PaykitIncomingRequest): Boolean =
+        (!request.hasExplicitAcceptedEndpoints && request.acceptedEndpointIdentifiers.isEmpty()) ||
+            PaykitBitcoin.LIGHTNING_BOLT11 in request.acceptedEndpointIdentifiers
+
+    private fun isExpiredNow(expiresAtMs: Long?): Boolean =
+        expiresAtMs != null && clock.now().toEpochMilliseconds() >= expiresAtMs
+
+    private fun currentMonth(): YearMonth =
+        YearMonth.from(java.time.Instant.ofEpochMilli(clock.nowMs()).atZone(ZoneOffset.UTC))
+
+    private fun paymentHasPriority(): Boolean {
+        val busy = openRequest.value != null || storeBackups?.hasPayScreen == true || requests().paymentHasPriority
+        if (busy) noticePutOff = true
+        return busy
+    }
+
+    /** Null means wait. Only a confirmed yes allows a new notice, and only a confirmed no retires one. */
+    private suspend fun hasMonthlyRoom(
+        wallet: NativeWallet,
+        allowance: PaykitAllowance,
+        sats: ULong,
+        epoch: Long,
+        alreadyPosted: Boolean = false,
+    ): Boolean? {
+        if (!allowance.isReadyToPay || allowance.paidSats == null || allowance.unfinishedSats > 0uL) return null
+        val monthlyLimit = allowance.monthlyLimitSats ?: return true
+        val month = currentMonth()
+        val news = requests().paymentNews.value
+        if (news.isPaying) {
+            noticePutOff = true
+            return null
+        }
+        val last = monthlyChecks[allowance.id]
+        if (last?.epoch == epoch && last.allowance == allowance && last.month == month &&
+            last.endedPayments == news.ended
+        ) {
+            val hasRoom = last.periodUsed.safe() + sats.safe() <= monthlyLimit
+            if (!hasRoom || alreadyPosted) return hasRoom
+        }
+        // Reconciliation can persist a newer ledger even if the call ends without an answer.
+        if (paymentHasPriority()) return null
+        val usage = try {
+            runSuspendCatching { allowanceUsage(wallet, allowance.id) }.getOrNull() ?: return null
+        } finally {
+            storeBackups?.onChanged()
+        }
+        if (paymentHasPriority()) return null
+        if (usage.reserved > 0uL) return null
+        val periodUsed = usage.periods.firstOrNull()?.amount?.let {
+            PaykitBitcoin.satsRoundedUp(Amount(PaykitBitcoin.ASSET, it))
+        } ?: return null
+        if (noticeEpoch.get() != epoch || wallet !== wallet() || month != currentMonth()) return null
+        if (requests().paymentNews.value.begun != news.begun) {
+            noticePutOff = true
+            return null
+        }
+        monthlyChecks[allowance.id] = MonthlyCheck(epoch, allowance, month, news.ended, periodUsed)
+        return periodUsed.safe() + sats.safe() <= monthlyLimit
+    }
+
+    private fun invalidateNoticeKey(key: String) {
+        keyInvalidation[key] = noticeInvalidation.incrementAndGet()
+    }
+
+    private fun invalidateAllNotices() {
+        allNoticesInvalidation.incrementAndGet()
+        noticeInvalidation.incrementAndGet()
+    }
+
+    private fun scheduleNoticeWork(action: suspend (Long) -> Unit) {
+        val epoch = noticeEpoch.get()
+        val session = signIn()
+        launchNoticeWork {
+            noticeMutex.withLock {
+                if (noticeEpoch.get() == epoch && session == signIn()) action(epoch)
+            }
+        }
+    }
+
+    private fun launchNoticeWork(action: suspend () -> Unit) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            runNoticeCatching("maintenance", action)
+        }
+        synchronized(activeNoticeJobs) { activeNoticeJobs += job }
+        job.invokeOnCompletion { synchronized(activeNoticeJobs) { activeNoticeJobs -= job } }
+        job.start()
+    }
+
+    private suspend fun <T> runNoticeCatching(action: String, block: suspend () -> T): Result<T> =
+        runSuspendCatching { block() }.onFailure {
+            if (it is PaykitWalletClosedError) return@onFailure
+            val detail = PaykitWalletService.describe(it)
+            Logger.warn("Insufficient-balance notice $action failed: '$detail'", context = TAG)
+        }
+
+    private suspend fun safeIsNoticeAllowed(): Boolean? =
+        runNoticeCatching("permission check") { insufficientBalanceNotifications.isAllowed() }.getOrNull()
+
+    private suspend fun safePostedNotices(): Set<String>? =
+        runNoticeCatching("active list read") { insufficientBalanceNotifications.posted() }.getOrNull()
+
+    private suspend fun safeRemoveNotices(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        runNoticeCatching("cancellation") { insufficientBalanceNotifications.remove(keys) }
+    }
+
+    private suspend fun safeClearAllNotices() {
+        runNoticeCatching("clear") { insufficientBalanceNotifications.clear() }
+    }
+
+    private fun scheduleNoticeClear() = scheduleNoticeWork { safeClearAllNotices() }
+
+    private fun scheduleInsufficientBalanceNoticeWork(
+        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>> = emptyList(),
+    ) = scheduleNoticeWork { epoch -> evaluateInsufficientBalanceNotices(epoch, failedInsufficient) }
+
+    @VisibleForTesting
+    internal suspend fun awaitInsufficientBalanceNotices() {
+        while (true) {
+            val pending = synchronized(activeNoticeJobs) { activeNoticeJobs.toList() }
+            if (pending.isEmpty()) return
+            pending.forEach { it.join() }
+        }
+    }
+
+    @VisibleForTesting
+    internal suspend fun checkInsufficientBalanceNotices() = withContext(ioDispatcher) {
+        val epoch = noticeEpoch.get()
+        runNoticeCatching("check") {
+            noticeMutex.withLock {
+                if (noticeEpoch.get() == epoch) {
+                    evaluateInsufficientBalanceNotices(epoch, emptyList())
+                }
+            }
+        }
+    }
+
+    /**
+     * Serialized evaluation of insufficient-balance notices kept off [passMutex] and payment
+     * execution. Enumerates active notifications at most once per pass, isolates platform errors, and never starts
+     * payments, limit-reached handoffs, or feed reads.
+     */
+    private suspend fun evaluateInsufficientBalanceNotices(
+        epoch: Long,
+        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>>,
+    ) {
+        val session = signIn() ?: return
+        val wallet = wallet() ?: return
+        val allToken = allNoticesInvalidation.get()
+        val keyToken = noticeInvalidation.get()
+        noticePutOff = false
+        if (!paymentHasPriority()) checkNotices(epoch, failedInsufficient)
+        if (!noticePutOff || session != signIn() || wallet !== wallet()) return
+        if (epoch != noticeEpoch.get() || allToken != allNoticesInvalidation.get()) return
+        val pending = deferredNotices.get()?.takeIf {
+            it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
+        } ?: DeferredNotices(epoch, session, wallet, allToken)
+        for ((request, sats) in failedInsufficient) {
+            pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
+        }
+        if (deferredNotices.getAndSet(pending) !== pending) waitForPayments(pending)
+    }
+
+    // One waiter for all the checks that gave way. Only a typed refusal needs remembering, because
+    // it has already left automatic payments and will no longer appear among unanswered requests.
+    private class DeferredFailure(val request: PaykitIncomingRequest, val sats: ULong, val keyToken: Long)
+    private class DeferredNotices(val epoch: Long, val session: Long, val wallet: NativeWallet, val allToken: Long) {
+        val failures = mutableMapOf<String, DeferredFailure>()
+    }
+
+    // Only noticeMutex holders record a deferral or change its contents. Reset can discard it.
+    private var noticePutOff = false
+
+    private val deferredNotices = AtomicReference<DeferredNotices?>()
+
+    private val afterSync = AtomicReference<DeferredNotices?>()
+
+    private fun waitForPayments(pending: DeferredNotices, sync: Flow<Boolean>? = null) = launchNoticeWork {
+        val queue = if (sync == null) deferredNotices else afterSync
+        try {
+            if (sync?.first() == false) return@launchNoticeWork
+            while (queue.get() === pending) {
+                openRequest.first { it == null }
+                storeBackups?.awaitPayScreenClosed()
+                requests().awaitNoticeTurn()
+                noticeMutex.withLock {
+                    if (pending.epoch != noticeEpoch.get() || pending.wallet !== wallet() ||
+                        pending.session != signIn() || pending.allToken != allNoticesInvalidation.get()
+                    ) {
+                        return@launchNoticeWork
+                    }
+                    // A different payment may have started while this waiter acquired the lock.
+                    if (paymentHasPriority()) return@withLock
+                    if (!queue.compareAndSet(pending, null)) return@launchNoticeWork
+                    val failures = pending.failures.values.filter {
+                        isNoticeTokenFresh(it.request.key, pending.epoch, pending.allToken, it.keyToken)
+                    }.map { it.request to it.sats }
+                    if (sync == null) {
+                        checkNotices(pending.epoch, failures)
+                    } else if (failures.isNotEmpty() && requests().isSynced && safeIsNoticeAllowed() == true) {
+                        val active = safePostedNotices()
+                        val paying = payingAllowances()
+                        for ((request, sats) in failures) {
+                            notifyInsufficientBalanceAfterFailure(request, sats, paying, pending.epoch, active)
+                        }
+                    }
+                    return@launchNoticeWork
+                }
+            }
+        } finally {
+            queue.compareAndSet(pending, null)
+        }
+    }
+
+    private suspend fun checkNotices(
+        epoch: Long,
+        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>>,
+    ) {
+        val allowed = safeIsNoticeAllowed() ?: return
+        if (noticeEpoch.get() != epoch) return
+        if (!allowed) {
+            safeClearAllNotices()
+            return
+        }
+        val wallet = wallet() ?: return
+        if (!isEnabled.first()) {
+            safeClearAllNotices()
+            return
+        }
+        if (!requests().isSynced || !isReconciled(wallet) || isSessionRefused()) return
+        val activeAtStart = safePostedNotices()
+        if (noticeEpoch.get() != epoch) return
+        val listed = allowances.current()
+        val paying = payingAllowances(listed)
+        if (paying.isEmpty() && activeAtStart.isNullOrEmpty()) return
+        val received = requests().receivedRead()
+        if (paying.isEmpty()) {
+            clearStaleInsufficientBalance(wallet, received, paying, emptySet(), epoch, activeAtStart)
+            return
+        }
+        val unanswered = unanswered(received.requests, paying)
+            .mapNotNull { request -> request.sats?.let { request to it } }
+        val confirmedInsufficient = mutableSetOf<String>()
+        val kept = journal.read()
+        var revokedMidPass = false
+        for ((request, sats) in unanswered) {
+            if (noticeEpoch.get() != epoch) break
+            val payers = paying.filter { kept.covers(it, request) }
+            val fitting = (payers + checkedAgain(request, kept, listed)).filter { it.fits(sats) }
+            val isUnfundedCandidate = !revokedMidPass && payers.isNotEmpty() && fitting.isNotEmpty() &&
+                !canPay(sats) && fitting.any { it.isReadyToPay }
+            if (isUnfundedCandidate) {
+                if (safeIsNoticeAllowed() == false) {
+                    revokedMidPass = true
+                } else if (maybeNotifyInsufficientBalance(request, sats, fitting, paying, epoch, activeAtStart)) {
+                    confirmedInsufficient += request.key
+                }
+            }
+        }
+        if (noticeEpoch.get() != epoch) return
+        if (!revokedMidPass) {
+            for ((request, sats) in failedInsufficient) {
+                if (noticeEpoch.get() != epoch) break
+                if (!revokedMidPass && safeIsNoticeAllowed() == false) {
+                    revokedMidPass = true
+                } else if (!revokedMidPass &&
+                    checkFeeNotice(request, sats, paying, epoch, activeAtStart)
+                ) {
+                    confirmedInsufficient += request.key
+                }
+            }
+        }
+        if (noticeEpoch.get() != epoch) return
+        clearStaleInsufficientBalance(wallet, received, paying, confirmedInsufficient, epoch, activeAtStart)
+    }
+
+    // The automatic cap is 10 msat per sat. Only whole sats within that cap can justify a low-funds notice.
+    private fun feeCapSatsFor(sats: ULong): ULong = sats / 100uL
+
+    private fun isEligibleForInsufficientNotice(request: PaykitIncomingRequest): Boolean =
+        request.status == PaykitIncomingRequest.Status.PAYABLE &&
+            !request.isUnread && !request.mayBeBehind && !request.isContradictory &&
+            !request.manualOnly &&
+            request.held == null &&
+            !isExpiredNow(request.expiresAtMs)
+
+    /**
+     * Confirms that [request] is waiting strictly because Spending cannot cover [sats], never inferring from unsettled
+     * balances, unknown caps, non-Lightning requests, pending payments, or session/contact uncertainty. Returns whether
+     * [request] was freshly confirmed insufficient in this pass.
+     */
+    private suspend fun maybeNotifyInsufficientBalance(
+        request: PaykitIncomingRequest,
+        sats: ULong,
+        fitting: List<PaykitAllowance>,
+        paying: List<PaykitAllowance>,
+        epoch: Long,
+        activeAtStart: Set<String>?,
+    ): Boolean {
+        if (safeIsNoticeAllowed() != true) return false
+        val wallet = wallet() ?: return false
+        val key = request.key
+        if (key in notifiedInsufficientBalance || key in journal.read().insufficientBalanceNotified) return false
+        if (key == openRequest.value || !isEligibleForInsufficientNotice(request)) return false
+        if (isSessionRefused() || !isReconciled(wallet)) return false
+        if (!isLightningAllowed(request) || canPay(sats) || !lightning.isConfirmedInsufficient(sats)) return false
+        val payer = fitting.firstOrNull { hasMonthlyRoom(wallet, it, sats, epoch) == true } ?: return false
+        val isContact = runSuspendCatching { wallet.isContactForNotice(request.payee) }.getOrNull()
+        if (isContact != true) return false
+        if (!isEnabled.first() || wallet !== wallet() || !isStillUnanswered(request, paying)) return false
+        if (canPay(sats) || !lightning.isConfirmedInsufficient(sats)) return false
+        return notifyInsufficientBalance(
+            request = request,
+            requiredSats = sats,
+            wallet = wallet,
+            epoch = epoch,
+            isAfterFailure = false,
+            payer = payer,
+            activeAtStart = activeAtStart,
+        )
+    }
+
+    /** PaykitMethodJournal appends new attempts and updates them in place. */
+    private fun lastNoticeAttempts(requestKeys: Set<String>): Map<String, PaykitMethodAttempt>? {
+        if (requestKeys.isEmpty()) return emptyMap()
+        return runCatching {
+            buildMap<String, PaykitMethodAttempt> {
+                for (attempt in requests().journal.attempts()) {
+                    val key = attempt.paysFor ?: continue
+                    if (key in requestKeys) put(key, attempt)
+                }
+            }
+        }.getOrNull()
+    }
+
+    private val PaykitMethodAttempt.shortAllowance: String?
+        get() = allowance?.takeIf {
+            state == PaykitMethodAttempt.State.FAILED && failure == PaykitPaymentFailure.BALANCE_TOO_LOW
+        }
+
+    /** Only the initial fee check can ask for a fresh sync. The recheck cannot schedule itself. */
+    private suspend fun checkFeeNotice(
+        request: PaykitIncomingRequest,
+        sats: ULong,
+        paying: List<PaykitAllowance>,
+        epoch: Long,
+        activeAtStart: Set<String>?,
+    ): Boolean {
+        val session = signIn() ?: return false
+        val wallet = wallet() ?: return false
+        val allToken = allNoticesInvalidation.get()
+        val keyToken = noticeInvalidation.get()
+        var hold: Flow<Boolean>? = null
+        val posted = notifyInsufficientBalanceAfterFailure(request, sats, paying, epoch, activeAtStart) { hold = it }
+        val sync = hold ?: return posted
+        if (session != signIn() || wallet !== wallet() || !isNoticeTokenFresh(request.key, epoch, allToken, keyToken)) {
+            return false
+        }
+        val pending = afterSync.get()?.takeIf {
+            it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
+        } ?: DeferredNotices(epoch, session, wallet, allToken)
+        pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
+        if (afterSync.getAndSet(pending) !== pending) waitForPayments(pending, sync)
+        return false
+    }
+
+    private suspend fun notifyInsufficientBalanceAfterFailure(
+        request: PaykitIncomingRequest,
+        sats: ULong,
+        paying: List<PaykitAllowance>,
+        epoch: Long,
+        activeAtStart: Set<String>?,
+        onSyncHold: ((Flow<Boolean>) -> Unit)? = null,
+    ): Boolean {
+        if (safeIsNoticeAllowed() != true) return false
+        val wallet = wallet() ?: return false
+        val key = request.key
+        if (key in notifiedInsufficientBalance || key in journal.read().insufficientBalanceNotified) return false
+        if (key == openRequest.value || !isEnabled.first() || isSessionRefused() || !isReconciled(wallet)) return false
+        // Require known-clear warnings; never post when warnedPayments() cannot be read (null).
+        val warned = warnedPayments() ?: return false
+        val current = runSuspendCatching { requests().receivedRequest(request.id) }.getOrNull() ?: return false
+        if (current.key != key || current.sats != sats || !isLightningAllowed(current)) return false
+        if (!isEligibleForInsufficientNotice(current) || warned.any { it.isFor(current) }) return false
+        val requiredSats = sats.safe() + feeCapSatsFor(sats).safe()
+        if (canPay(requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
+        val kept = journal.read()
+        val record = lastNoticeAttempts(setOf(key))?.get(key)?.shortAllowance ?: return false
+        val payer = paying.firstOrNull {
+            it.id == record && kept.covers(it, current) && it.fits(sats) &&
+                hasMonthlyRoom(wallet, it, sats, epoch) == true
+        } ?: return false
+        val isContact = runSuspendCatching { wallet.isContactForNotice(current.payee) }.getOrNull()
+        if (isContact != true || !isEnabled.first() || isSessionRefused()) return false
+        if (wallet !== wallet() || key == openRequest.value) return false
+        if (canPay(requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
+        return notifyInsufficientBalance(
+            request = current,
+            requiredSats = requiredSats,
+            wallet = wallet,
+            epoch = epoch,
+            isAfterFailure = true,
+            onSyncHold = onSyncHold,
+            payer = payer,
+            activeAtStart = activeAtStart,
+        )
+    }
+
+    private suspend fun notifyInsufficientBalance(
+        request: PaykitIncomingRequest,
+        requiredSats: ULong,
+        wallet: NativeWallet,
+        epoch: Long,
+        isAfterFailure: Boolean,
+        payer: PaykitAllowance,
+        activeAtStart: Set<String>?,
+        onSyncHold: ((Flow<Boolean>) -> Unit)? = null,
+    ): Boolean {
+        if (safeIsNoticeAllowed() != true || noticeEpoch.get() != epoch) return false
+        if (!isOpenHere(wallet)) return false
+        val key = request.key
+        if (key in notifiedInsufficientBalance || key in journal.read().insufficientBalanceNotified) return false
+        val signInNow = signIn() ?: return false
+        val isCurrentSignIn = {
+            signIn() == signInNow && isOpenHere(wallet) && wallet === wallet() && noticeEpoch.get() == epoch
+        }
+        if (activeAtStart?.contains(key) == true) {
+            if (isCurrentSignIn()) notifiedInsufficientBalance += key
+            runCatching {
+                journal.update(isCurrentSignIn) {
+                    it.copy(insufficientBalanceNotified = it.insufficientBalanceNotified + key)
+                }
+            }
+            return false
+        }
+        val allToken = allNoticesInvalidation.get()
+        val keyToken = noticeInvalidation.get()
+        // Persist before posting so process death or thrown post() cannot duplicate on restart; fail closed on error.
+        val saved = runCatching {
+            journal.update(isCurrentSignIn) {
+                it.copy(insufficientBalanceNotified = it.insufficientBalanceNotified + key)
+            }
+        }.onFailure {
+            Logger.warn("Failed to save insufficient-balance notice for a request", it, context = TAG)
+        }.isSuccess
+        if (!saved) return false
+        // Recheck eligibility, invalidation, and shortfall after journal persistence before posting.
+        suspend fun stillValid() = isStillValidForInsufficientNotice(
+            request = request,
+            requiredSats = requiredSats,
+            wallet = wallet,
+            isCurrentSignIn = isCurrentSignIn,
+            epoch = epoch,
+            allToken = allToken,
+            keyToken = keyToken,
+            isAfterFailure = isAfterFailure,
+            onSyncHold = onSyncHold,
+            payer = payer,
+        )
+        val validBeforePost = runNoticeCatching("validation") { stillValid() }.getOrDefault(false)
+        if (!validBeforePost) {
+            rollbackPersistedNotice(key, isCurrentSignIn)
+            return false
+        }
+        val postResult = runNoticeCatching("post") {
+            insufficientBalanceNotifications.post(key, request.expiresAtMs, isCurrentSignIn)
+        }
+        if (postResult.getOrNull() == false) {
+            rollbackPersistedNotice(key, isCurrentSignIn)
+            return false
+        }
+        // A throw can follow insertion. Preserve dedup and recheck this key exactly as for a successful post.
+        if (isCurrentSignIn()) notifiedInsufficientBalance += key
+        // A payment can have started during post. Remove only on positive evidence, as for older notices.
+        runNoticeCatching("revalidation") {
+            if (noticeEpoch.get() != epoch) return@runNoticeCatching
+            if (!isCurrentSignIn() || key == openRequest.value || allNoticesInvalidation.get() > allToken) {
+                safeRemoveNotices(setOf(key))
+            } else {
+                val fresh = requests().receivedRequestRead(request.id)
+                clearStaleInsufficientBalance(wallet, fresh, payingAllowances(), emptySet(), epoch, setOf(key))
+            }
+        }
+        return true
+    }
+
+    private fun rollbackPersistedNotice(key: String, canWrite: () -> Boolean) {
+        runCatching {
+            journal.update(canWrite) {
+                it.copy(insufficientBalanceNotified = it.insufficientBalanceNotified - key)
+            }
+        }
+    }
+
+    private fun isNoticeTokenFresh(
+        key: String,
+        epoch: Long,
+        allToken: Long,
+        keyToken: Long,
+    ): Boolean = noticeEpoch.get() == epoch &&
+        allNoticesInvalidation.get() <= allToken &&
+        (keyInvalidation[key] ?: 0L) <= keyToken
+
+    private suspend fun stillCovers(
+        payer: PaykitAllowance,
+        request: PaykitIncomingRequest,
+        kept: PaykitAllowanceState,
+    ): Boolean {
+        val sats = request.sats ?: return false
+        if (!isLightningAllowed(request) || !payer.fits(sats) || !kept.covers(payer, request)) return false
+        // Check the exact terms and totals whose monthly room was confirmed, even after a typed failure.
+        return payer in payingAllowances()
+    }
+
+    private suspend fun isStillValidForInsufficientNotice(
+        request: PaykitIncomingRequest,
+        requiredSats: ULong,
+        wallet: NativeWallet,
+        isCurrentSignIn: () -> Boolean,
+        epoch: Long,
+        allToken: Long,
+        keyToken: Long,
+        isAfterFailure: Boolean,
+        payer: PaykitAllowance,
+        onSyncHold: ((Flow<Boolean>) -> Unit)?,
+    ): Boolean {
+        val key = request.key
+        if (!isNoticeTokenFresh(key, epoch, allToken, keyToken)) return false
+        if (!isCurrentSignIn()) return false
+        if (!isEnabled.first() || isSessionRefused() || !isReconciled(wallet) || key == openRequest.value) return false
+        if (safeIsNoticeAllowed() != true || noticeEpoch.get() != epoch) return false
+        if (canPay(requiredSats)) return false
+        val warned = warnedPayments() ?: return false
+        val fresh = runSuspendCatching { requests().receivedRequest(request.id) }.getOrNull() ?: return false
+        if (!isEligibleForInsufficientNotice(fresh) || warned.any { it.isFor(fresh) }) return false
+        val kept = journal.read()
+        if (fresh.key != key || fresh.sats != request.sats || !stillCovers(payer, fresh, kept)) return false
+        if (!isAfterFailure) {
+            val isAlreadyHandled = fresh.key in requests().triedRequests() ||
+                fresh.key in settled ||
+                fresh.key in kept.manualRequests
+            if (isAlreadyHandled) return false
+        }
+        if (runSuspendCatching { wallet.isContactForNotice(fresh.payee) }.getOrNull() != true) return false
+        if (!lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
+        return isNoticeTokenFresh(key, epoch, allToken, keyToken) &&
+            isCurrentSignIn() &&
+            key != openRequest.value && !isExpiredNow(fresh.expiresAtMs) && !canPay(requiredSats)
+    }
+
+    private suspend fun isFundedOrOverLimit(
+        request: PaykitIncomingRequest,
+        wallet: NativeWallet,
+        fitting: List<PaykitAllowance>,
+        kept: PaykitAllowanceState,
+        epoch: Long,
+    ): Boolean {
+        val sats = request.sats ?: return false
+        val afterFailure = request.key in kept.manualRequests || request.key in settled
+        val required = if (afterFailure) sats.safe() + feeCapSatsFor(sats).safe() else sats
+        val news = requests().paymentNews.value
+        if (news.isPaying) return false
+        if (canPay(required)) {
+            return lightning.areSpendingRailsSettled() && canPay(required) &&
+                requests().paymentNews.value.begun == news.begun
+        }
+        if (!lightning.isConfirmedInsufficient(required)) return false
+        return fitting.all { hasMonthlyRoom(wallet, it, sats, epoch, alreadyPosted = true) == false }
+    }
+
+    /** The requests the wallet lists, read only when a notice names one not [known]. Null if unread or not needed. */
+    private suspend fun listedKeysFor(active: Set<String>, known: Set<String>): Set<String>? {
+        if (active.all { it in known }) return null
+        return runSuspendCatching { requests().listedKeys() }.getOrNull()
+    }
+
+    private suspend fun clearStaleInsufficientBalance(
+        wallet: NativeWallet,
+        received: PaykitReceivedRead,
+        paying: List<PaykitAllowance>,
+        confirmedInsufficient: Set<String>,
+        epoch: Long,
+        activeAtStart: Set<String>?,
+    ) {
+        val active = activeAtStart.orEmpty() - confirmedInsufficient
+        if (active.isEmpty() || noticeEpoch.get() != epoch) return
+        val allowed = safeIsNoticeAllowed() ?: return
+        if (noticeEpoch.get() != epoch) return
+        if (!allowed || !isEnabled.first()) {
+            safeRemoveNotices(active)
+            return
+        }
+        val byKey = received.requests.associateBy { it.key }
+        val listedKeys = listedKeysFor(active, byKey.keys + received.blocked)
+        val kept = journal.read()
+        val warned = warnedPayments()
+        val manual = active.filterTo(mutableSetOf()) { it in kept.manualRequests || it in settled }
+        // A failed read is different from a readable journal without a balance refusal.
+        val attempts = lastNoticeAttempts(manual)
+        val uncovered = mutableListOf<PaykitIncomingRequest>()
+        val stale = active.filterTo(mutableSetOf()) { key ->
+            val req = byKey[key]
+            when {
+                key == openRequest.value || key in received.blocked -> true
+                req == null -> listedKeys != null && key !in listedKeys
+                req.endsBalanceNotice || isExpiredNow(req.expiresAtMs) -> true
+                !isEligibleForInsufficientNotice(req) || warned == null || warned.any { it.isFor(req) } -> false
+                else -> {
+                    val sats = req.sats ?: return@filterTo false
+                    val record = if (key in manual) {
+                        if (attempts == null || key in requests().paying.value) return@filterTo false
+                        if (requests().paymentNews.value.isPaying) return@filterTo false
+                        val attempt = attempts[key] ?: return@filterTo true
+                        if (attempt.state != PaykitMethodAttempt.State.FAILED) return@filterTo false
+                        attempt.shortAllowance ?: return@filterTo true
+                    } else {
+                        null
+                    }
+                    val fitting = paying.filter {
+                        (record == null || it.id == record) && kept.covers(it, req) && it.fits(sats)
+                    }
+                    if (fitting.none { it.isReadyToPay || it.paidSats == null }) {
+                        uncovered += req
+                        false
+                    } else {
+                        isFundedOrOverLimit(req, wallet, fitting, kept, epoch)
+                    }
+                }
+            }
+        }
+        // A partial read can omit an Allowance or retain it with isReadyToPay turned off.
+        if (uncovered.isNotEmpty()) stale += confirmedUncovered(wallet, uncovered, kept, attempts.orEmpty())
+        if (stale.isNotEmpty() && noticeEpoch.get() == epoch) safeRemoveNotices(stale)
+    }
+
+    private suspend fun confirmedUncovered(
+        wallet: NativeWallet,
+        uncovered: List<PaykitIncomingRequest>,
+        kept: PaykitAllowanceState,
+        attempts: Map<String, PaykitMethodAttempt>,
+    ): Set<String> {
+        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrNull() ?: return emptySet()
+        if (!listed.isWhole) return emptySet()
+        val available = payingAllowances(listed.entries).filter { it.isReadyToPay || it.paidSats == null }
+        return uncovered.filterNot { request ->
+            val record = attempts[request.key]?.shortAllowance
+            val covering = if (record == null) available else available.filter { it.id == record }
+            covering.anyCovers(request, kept) ||
+                checkedAgain(request, kept, listed.entries).any { record == null || it.id == record }
+        }.keys
     }
 
     private fun awaitNode(request: PaykitIncomingRequest) {
@@ -1308,6 +2177,15 @@ class PaykitAutomaticPayments internal constructor(
         hasArrived = false
         loggedForUser.clear()
         paidAttempts.clear()
+        noticeEpoch.incrementAndGet()
+        deferredNotices.set(null)
+        afterSync.set(null)
+        invalidateAllNotices()
+        keyInvalidation.clear()
+        val jobs = synchronized(activeNoticeJobs) { activeNoticeJobs.toList() }
+        jobs.forEach { it.cancel() }
+        monthlyChecks.clear()
+        notifiedInsufficientBalance.clear()
         while (_events.tryReceive().isSuccess) Unit
     }
 

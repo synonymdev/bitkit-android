@@ -15560,6 +15560,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val report = report(events = listOf(taken))
         stubReads(wallet, ArrayDeque(listOf(report, report())))
         whenever(wallet.unacknowledgedEvents()).thenReturn(listOf(taken))
+        whenever(requestNotifications.clearInsufficientBalance()).thenThrow(IllegalStateException("no manager"))
 
         service.runIfCurrent(wallet, isCurrent = true)
         advanceTimeBy(2.minutes)
@@ -15567,6 +15568,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(service.isPaused.value)
         verifyBlocking(wallet, times(1)) { receive() }
         verifyStandsStill(wallet)
+        verify(requestNotifications).clearInsufficientBalance()
+        verify(contactLists).forgetAll()
         verifyBlocking(wallet) { acknowledgeEvents(byteArrayOf(9)) }
     }
 
@@ -16965,7 +16968,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val check = PaykitPaymentCheck("attempt", requestHash = "01".repeat(32))
         whenever(leftRecords.paymentChecks(any())).thenReturn(listOf(check))
 
-        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
+        val wake = checkNotNull(sut.openForWake { wallet })
+        assertEquals(emptyList(), wake.requests)
+        val key = PaykitIncomingRequest.key(blocked.id)
+        val posted = setOf(key, PaykitIncomingRequest.key(uncertain.id))
+        assertEquals(setOf(key), wake.settledBalanceNotices(posted))
     }
 
     @Test

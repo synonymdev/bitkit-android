@@ -506,6 +506,151 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a clean optimization skip does not hold a notice or an exit`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertTrue(sut.hasOnlySettledSends())
+        assertFalse(sut.needsSettling())
+    }
+
+    @Test
+    fun `a completed swap or a skip after progress needs a sync after its last event`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        for (end in listOf(AutoOptimizationEvent.Completed, AutoOptimizationEvent.Skipped)) {
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.RoundCompleted(1u, 1u)))
+            runCurrent()
+            now += 2.seconds
+            val boundary = now.epochSeconds.toULong()
+            sparkEvents.emit(SdkEvent.AutoOptimization(end))
+            runCurrent()
+            assertFalse(sut.needsSettling())
+            now += 1.seconds
+            whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary))
+            var resume: kotlinx.coroutines.flow.Flow<Boolean>? = null
+            assertFalse(sut.hasOnlySettledSends { resume = it })
+            val signal = checkNotNull(resume)
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+            sut.refreshState().getOrThrow()
+            assertNull(withTimeoutOrNull(1L) { signal.first() })
+            whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary + 1uL))
+            sut.refreshState().getOrThrow()
+            assertEquals(true, withTimeoutOrNull(1L) { signal.first() })
+            assertTrue(sut.hasOnlySettledSends())
+        }
+    }
+
+    @Test
+    fun `a skipped retry after a failed optimization keeps the original notice cutoff across restart`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val boundary = (now + 330.seconds).epochSeconds.toULong()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Failed("offline")))
+        runCurrent()
+        now += 20.seconds
+        repeat(2) { sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u))) }
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.needsSettling())
+        assertFalse(sut.hasOnlySettledSends())
+
+        val restarted = createSut()
+        restarted.start(0).getOrThrow()
+        assertFalse(restarted.hasOnlySettledSends())
+        now += 311.seconds
+        val synced = info(0uL).copy(lastSyncedAt = boundary + 1uL)
+        whenever { sparkService.getInfo() }.thenReturn(synced.copy(lastSyncError = SyncError.Network("offline")))
+        assertFalse(restarted.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(synced.copy(lastSyncedAt = boundary))
+        assertFalse(restarted.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(synced)
+        assertTrue(restarted.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a later skip or successful optimization cannot settle a cancelled swap for a notice`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.needsSettling())
+        assertFalse(sut.hasOnlySettledSends())
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+        runCurrent()
+        sut.settleForExit().getOrThrow()
+        assertFalse(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `an optimization cut short by a reconnect holds notices only in that wallet until wipe`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+        sut.setExiting(true).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.hasOnlySettledSends())
+        val other = createSut(store)
+        other.start(1).getOrThrow()
+        assertTrue(other.hasOnlySettledSends())
+
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            store.reset()
+        }
+        sut.start(0).getOrThrow()
+        assertTrue(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a notice needs a successful sync begun after interrupted optimization grace and a current balance`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val activity = now
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+        runCurrent()
+        now += 331.seconds
+        val boundary = (activity + 330.seconds).epochSeconds.toULong()
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary))
+        assertFalse(sut.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary + 1uL))
+        assertTrue(sut.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(info(100uL).copy(lastSyncedAt = boundary + 1uL))
+        assertFalse(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a pending outgoing Spark payment without a lightning hash also prevents confirming a shortage`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val sent = sentPayment(fees = 0).copy(details = null)
+        whenever(sparkService.listPayments()).thenReturn(listOf(sent.copy(status = PaymentStatus.PENDING)))
+        assertFalse(sut.hasOnlySettledSends())
+        whenever(sparkService.listPayments()).thenReturn(listOf(sent))
+        assertTrue(sut.hasOnlySettledSends())
+        whenever(sparkService.isConnected).thenReturn(false)
+        assertFalse(sut.hasOnlySettledSends())
+    }
+
+    @Test
     fun `spark's synced list seeds the restored hashes and a later unsynced start still refuses older invoices`() =
         test {
             val restoredAt = now.epochSeconds

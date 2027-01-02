@@ -1682,6 +1682,9 @@ class PaykitWalletService @Inject constructor(
         }
         return PaykitWakeRead(
             requests = incoming.filter { it.isOpen && it.payee !in blocked },
+            endedBalanceNotices = incoming.endedBalanceNotices() + list.entries.blockedKeys {
+                blocked.isNotEmpty() && PubkyPublicKeyFormat.fromBytes(it) in blocked
+            },
             listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
             hasAll = list.leftOut == 0uL,
         )
@@ -2252,6 +2255,7 @@ class PaykitWalletService @Inject constructor(
         storeBackups.forgetReads()
         storeBackups.forgetSent()
         reminders.get().removeAll()
+        withBalanceNotice { requestNotifications.clearInsufficientBalance() }
         // They lead to this phone, and the other one gives each contact its own.
         contactLists.get().forgetAll()
         runSuspendCatching { lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) } }
