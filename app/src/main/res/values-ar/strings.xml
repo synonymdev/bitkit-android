@@ -1151,8 +1151,8 @@
     <string name="subscriptions__proposal_queued_headline">عرض\n&lt;accent&gt;في الانتظار&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">العرض في قائمة الانتظار</string>
     <string name="subscriptions__proposal_queued_title">في الانتظار</string>
-    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sending_headline">جارٍ إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sent_headline">تم إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">تم إرسال العرض</string>
     <string name="subscriptions__proposals">العروض</string>

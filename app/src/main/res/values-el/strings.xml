@@ -1151,8 +1151,8 @@
     <string name="subscriptions__proposal_queued_headline">Πρόταση\n&lt;accent&gt;σε αναμονή&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Πρόταση σε αναμονή</string>
     <string name="subscriptions__proposal_queued_title">Σε αναμονή</string>
-    <string name="subscriptions__proposal_sent_description">Έστειλες πρόταση συνδρομής σε</string>
     <string name="subscriptions__proposal_sending_headline">Αποστολή\n&lt;accent&gt;πρότασης&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Έστειλες πρόταση συνδρομής σε</string>
     <string name="subscriptions__proposal_sent_headline">Η πρόταση\n&lt;accent&gt;στάλθηκε&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Η πρόταση στάλθηκε</string>
     <string name="subscriptions__proposals">Προτάσεις</string>
