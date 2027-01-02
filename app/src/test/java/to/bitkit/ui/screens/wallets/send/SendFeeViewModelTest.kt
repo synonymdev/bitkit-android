@@ -348,6 +348,25 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee looked up for a higher amount before doesn't disable a rate the lower one can pay`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Long>(2) == 1_000L) return@doSuspendableAnswer Result.success(500uL)
+            answer.await()
+            Result.failure(HwInsufficientFundsError("Insufficient funds"))
+        }
+        val fees = mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 400L, FeeRate.SLOW to 300L, FeeRate.CUSTOM to 0L)
+        val higher = createSendUiState(amount = 11_000uL, fees = fees).copy(hardwareWalletId = HARDWARE_WALLET_ID)
+        sut.init(higher)
+
+        sut.init(higher.copy(amount = 1_000uL))
+        answer.complete(Unit)
+
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+    }
+
+    @Test
     fun `a check left with back doesn't accept the rate once the list shows again`() = test {
         stubHardwareWallet(balanceSats = 10_000uL)
         val answer = CompletableDeferred<Unit>()

@@ -62,6 +62,7 @@ class SendFeeViewModel @Inject constructor(
 
     private lateinit var sendUiState: SendUiState
     private var maxFee: ULong = 0u
+    private var initJob: Job? = null
     private var customFeeCheck: Job? = null
 
     fun init(sendUiState: SendUiState) {
@@ -72,7 +73,9 @@ class SendFeeViewModel @Inject constructor(
         val selected = sendUiState.onchainFeeUi.rate
         val fees = sendUiState.onchainFeeUi.estimates
 
-        viewModelScope.launch {
+        // A fee it still looks up is for what was sent before, and would disable a rate that can be paid now.
+        initJob?.cancel()
+        initJob = viewModelScope.launch {
             val custom = when (val speed = sendUiState.speed) {
                 is TransactionSpeed.Custom -> speed
                 else -> {
