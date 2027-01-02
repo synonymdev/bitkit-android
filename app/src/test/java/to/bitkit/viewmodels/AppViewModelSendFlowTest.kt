@@ -2619,6 +2619,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual invoice that expires while its channels are awaited is refused`() = test {
+        val bolt11 = "lnbcrt1manualexpires"
+        stubExpiringInvoice(bolt11)
+        whenever(lightningRepo.canSend(2_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(2_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo).waitForUsableChannels(true, 2_000u)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager).enqueue(check { assertEquals("ExpiredLightningToast", it.testTag) })
+    }
+
+    @Test
     fun `a scanned invoice, unified code or LNURL waits for the channels its amount needs`() = test {
         val bolt11 = "lnbcrt1channelamount"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00005&lightning=$bolt11"

@@ -2629,11 +2629,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun validateLightningInvoice(invoice: LightningInvoice) {
         if (invoice.isExpired) {
-            showAddressValidationError(
-                titleRes = R.string.other__scan_err_decoding,
-                descriptionRes = R.string.other__scan__error__expired,
-                testTag = "ExpiredLightningToast",
-            )
+            showExpiredInvoiceValidationError()
             return
         }
 
@@ -2652,6 +2648,11 @@ class AppViewModel @Inject constructor(
                 awaitFirstNodeRun(invoice.amountSatoshis)
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
                 lightningRepo.syncState()
+            }
+            // The waits can outlast the invoice
+            if (invoice.hasExpiredByNow()) {
+                showExpiredInvoiceValidationError()
+                return
             }
             if (invoice.isOwnSparkInvoice()) {
                 showOwnInvoiceValidationError()
@@ -2672,6 +2673,12 @@ class AppViewModel @Inject constructor(
 
         _sendUiState.update { it.copy(isAddressInputValid = true) }
     }
+
+    private fun showExpiredInvoiceValidationError() = showAddressValidationError(
+        titleRes = R.string.other__scan_err_decoding,
+        descriptionRes = R.string.other__scan__error__expired,
+        testTag = "ExpiredLightningToast",
+    )
 
     private fun showOwnInvoiceValidationError() = showAddressValidationError(
         titleRes = R.string.other__pay_self_invoice_title,
