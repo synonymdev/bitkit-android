@@ -383,16 +383,53 @@ object SparkExitMath {
     }
 
     /**
-     * What of Spark's [balanceSats] is still on Spark after [record]'s exit: once it is done its leaves count in
-     * savings, so until Spark synced since ([lastSyncedAt], in epoch seconds) only what the exit left there counts.
+     * What of Spark's [balanceSats] is still on Spark after [record]'s exit and the earlier ones it carries: once one
+     * is done its leaves count in savings, so until Spark synced since ([lastSyncedAt]) only what the exits left there
+     * counts.
      */
     fun balanceAfterExit(balanceSats: ULong, lastSyncedAt: ULong?, record: SparkExitRecord?): ULong {
-        val done = record?.takeIf { it.phase == SparkExitRecord.Phase.Done && it.leafTotalSats != null }
-        val endedAt = done?.endedAt ?: return balanceSats
-        if (lastSyncedAt != null && lastSyncedAt > (endedAt / 1_000).toULong()) return balanceSats
-        val live = staysOnSparkSats(balanceSats, done) ?: 0uL
-        val floor = (done.outsideSats ?: 0uL).safe() + done.leftBehindLeafSats.safe()
-        return minOf(balanceSats, maxOf(live, floor))
+        if (record == null || hasSyncedSince(record, lastSyncedAt)) return balanceSats
+        val left = balanceAfterEarlierExits(balanceSats, lastSyncedAt, record)
+        val isDone = record.phase == SparkExitRecord.Phase.Done && record.endedAt != null
+        if (!isDone || record.leafTotalSats == null) return left
+        val live = staysOnSparkSats(left, record) ?: 0uL
+        val floor = (record.outsideSats ?: 0uL).safe() + record.leftBehindLeafSats.safe()
+        return minOf(left, maxOf(live, floor))
+    }
+
+    private fun balanceAfterEarlierExits(balanceSats: ULong, lastSyncedAt: ULong?, record: SparkExitRecord): ULong {
+        val earlier = unsynced(record.earlierExits, lastSyncedAt)
+            .fold(0uL) { sum, exit -> sum.safe() + exit.sats.safe() }
+        if (earlier == 0uL) return balanceSats
+        // What Spark had without them when this exit started, should it have dropped their leaves already.
+        val floor = (record.leafTotalSats ?: 0uL).safe() + (record.outsideSats ?: 0uL).safe()
+        return minOf(balanceSats, maxOf(balanceSats.safe() - earlier.safe(), floor))
+    }
+
+    /** The exits up to [ended] that Spark hasn't synced since, for the exit that replaces it. */
+    fun earlierExits(ended: SparkExitRecord, lastSyncedAt: ULong?): List<SparkExitRecord.EarlierExit> {
+        if (hasSyncedSince(ended, lastSyncedAt)) return emptyList()
+        val earlier = unsynced(ended.earlierExits, lastSyncedAt)
+        val endedAt = ended.endedAt?.takeIf { ended.phase == SparkExitRecord.Phase.Done } ?: return earlier
+        val leafTotal = ended.leafTotalSats ?: return earlier
+        val sats = leafTotal.safe() - ended.leftBehindLeafSats.safe()
+        return earlier + SparkExitRecord.EarlierExit(sats, endedAt, ended.sparkSyncedAt)
+    }
+
+    private fun unsynced(exits: List<SparkExitRecord.EarlierExit>, lastSyncedAt: ULong?) =
+        exits.filterNot { hasSyncedSince(it.endedAt, it.sparkSyncedAt, lastSyncedAt) }
+
+    private fun hasSyncedSince(ended: SparkExitRecord, lastSyncedAt: ULong?): Boolean =
+        ended.endedAt?.let { hasSyncedSince(it, ended.sparkSyncedAt, lastSyncedAt) } ?: false
+
+    /**
+     * Whether Spark's [lastSyncedAt], in epoch seconds, is no longer the [sparkSyncedAt] kept as an exit ended. Any
+     * other value counts, as the phone's clock dates the syncs and can have been set back. [endedAt] decides only
+     * without it.
+     */
+    private fun hasSyncedSince(endedAt: Long, sparkSyncedAt: ULong?, lastSyncedAt: ULong?): Boolean {
+        if (lastSyncedAt == null) return false
+        return sparkSyncedAt?.let { lastSyncedAt != it } ?: (lastSyncedAt > (endedAt / 1_000).toULong())
     }
 
     /**

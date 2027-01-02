@@ -64,6 +64,7 @@ class SparkExitDriverTest : BaseUnitTest() {
         nowMillis = { now },
         tip = tip,
         trustedFeeRate = { trustedFeeRate },
+        sparkSyncedAt = { 1_060uL },
     )
 
     private val interval = SparkExitDriver.REBUILD_INTERVAL.inWholeMilliseconds
@@ -931,6 +932,7 @@ class SparkExitDriverTest : BaseUnitTest() {
         assertEquals(Phase.Done, record.phase)
         assertFalse(record.isActive)
         assertEquals(now, record.endedAt)
+        assertEquals(1_060uL, record.sparkSyncedAt)
         assertEquals(listOf(SparkExitRecord.Leftover("change", 0u, 700uL)), record.leftover)
         assertTrue(chain.broadcasts.isEmpty())
         assertEquals(record, saved.last())

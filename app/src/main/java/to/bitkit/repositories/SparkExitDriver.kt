@@ -98,6 +98,8 @@ class SparkExitDriver(
      * leftover sweep pays, whatever the chain host asks.
      */
     private val trustedFeeRate: suspend () -> ULong? = { null },
+    /** Spark's `lastSyncedAt`, kept as the exit ends. */
+    private val sparkSyncedAt: suspend () -> ULong? = { null },
 ) {
     companion object {
         private const val TAG = "SparkExitDriver"
@@ -1246,7 +1248,7 @@ class SparkExitDriver(
 
     private suspend fun end(ended: SparkExitRecord, unchanged: SparkExitRecord): SparkExitRecord {
         val leftover = leftover(ended) ?: return unchanged
-        return ended.copy(leftover = leftover, endedAt = nowMillis())
+        return ended.copy(leftover = leftover, endedAt = nowMillis(), sparkSyncedAt = sparkSyncedAt())
     }
 
     private suspend fun broadcastReady(record: SparkExitRecord): SparkExitRecord {

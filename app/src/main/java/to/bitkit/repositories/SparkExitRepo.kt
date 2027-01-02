@@ -403,7 +403,12 @@ class SparkExitRepo @Inject constructor(
         nowMillis = clock::nowMs,
         tip = tip,
         trustedFeeRate = { lightningRepo.getFeeRates().getOrNull()?.fast?.toULong() },
+        sparkSyncedAt = ::sparkSyncedAt,
     )
+
+    /** When Spark's last wallet sync that succeeded began, null while Spark can't be read or never synced. */
+    private suspend fun sparkSyncedAt(): ULong? =
+        runSuspendCatching { sparkService.getInfo().lastSyncedAt }.getOrNull()
 
     private suspend fun afterTick(
         record: SparkExitRecord,
@@ -1055,11 +1060,13 @@ class SparkExitRepo @Inject constructor(
     }
 
     /**
-     * [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it.
+     * [started] with what the ended exit it replaces took out that Spark can still count, and what it paid that savings
+     * doesn't hold yet, whose transfer ends with it.
      * Throws when that transfer can't be read, as its money would otherwise count twice or not at all.
      */
-    private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
-        val ended = _state.value.record ?: return next
+    private suspend fun withEndedExitSats(started: SparkExitRecord): SparkExitRecord {
+        val ended = _state.value.record ?: return started
+        val next = started.copy(earlierExits = SparkExitMath.earlierExits(ended, sparkSyncedAt()))
         val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
         if (isSettled) return next
         val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
@@ -1561,14 +1568,16 @@ class SparkExitRepo @Inject constructor(
                     // What an earlier exit still has on its way to savings stays in transfer until savings holds it.
                     val isEarlierArriving = isArriving(record)
                     if (!isEarlierArriving) record.transferId?.let { transferRepo.markSettled(it) }
+                    // So does one that Spark's balance can still count.
+                    val isKept = isEarlierArriving || record.earlierExits.isNotEmpty()
                     val cancelled = record.copy(
                         phase = SparkExitRecord.Phase.Failed(CANCELLED_REASON),
                         isResultSeen = true,
                         isCancelled = true,
                     )
                     val outcome = if (utxos.isEmpty()) {
-                        if (isEarlierArriving) saveRecord(cancelled) else store.delete()
-                        _state.update { it.copy(record = cancelled.takeIf { isEarlierArriving }) }
+                        if (isKept) saveRecord(cancelled) else store.delete()
+                        _state.update { it.copy(record = cancelled.takeIf { isKept }) }
                         work.cancelAll()
                         SparkExitCancel.Cancelled
                     } else {

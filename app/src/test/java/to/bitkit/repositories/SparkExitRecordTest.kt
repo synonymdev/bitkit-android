@@ -130,6 +130,11 @@ class SparkExitRecordTest {
                 earlierReceivedSats = mapOf("sweep-0" to 90_000uL),
                 earlierExitSats = mapOf("sweep-1" to 80_000uL),
                 endedAt = 1_700_000_200_000L,
+                sparkSyncedAt = 1_700_000_100uL,
+                earlierExits = listOf(
+                    SparkExitRecord.EarlierExit(70_000uL, endedAt = 1_699_999_000_000L, sparkSyncedAt = 1_699_998uL),
+                    SparkExitRecord.EarlierExit(60_000uL, endedAt = 1_699_998_000_000L, sparkSyncedAt = null),
+                ),
             )
 
             assertEquals(record, SparkExitJson.decode(SparkExitJson.encode(record)))
@@ -242,6 +247,8 @@ class SparkExitRecordTest {
             "earlierReceivedSats",
             "earlierExitSats",
             "endedAt",
+            "sparkSyncedAt",
+            "earlierExits",
         ).forEach { assertFalse(it in json, it) }
         assertEquals(
             JsonPrimitive(20_000),

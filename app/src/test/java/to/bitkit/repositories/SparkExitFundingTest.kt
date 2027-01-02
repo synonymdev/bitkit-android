@@ -644,6 +644,37 @@ class SparkExitFundingTest {
     }
 
     @Test
+    fun `a spark sync after an exit counts also when the clock was set back`() {
+        val done = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
+            .copy(leafTotalSats = 100_000uL, outsideSats = 20_000uL, endedAt = 90_000_000L, sparkSyncedAt = 1_060uL)
+        val syncedAhead = done.copy(sparkSyncedAt = 89_990uL)
+
+        assertEquals(20_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_060uL, done))
+        assertEquals(120_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_120uL, done), "hidden until the clock")
+        assertEquals(120_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_120uL, syncedAhead), "hidden for long")
+    }
+
+    @Test
+    fun `a second exit keeps what the first took out of spending until spark synced`() {
+        val first = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
+            .copy(leafTotalSats = 100_000uL, outsideSats = 20_000uL, endedAt = 1_100_000L, sparkSyncedAt = 1_060uL)
+        val running = SparkExitFixtures.record(SparkExitRecord.Phase.Running).copy(
+            leafTotalSats = 15_000uL,
+            outsideSats = 5_000uL,
+            earlierExits = SparkExitMath.earlierExits(first, lastSyncedAt = 1_060uL),
+        )
+        val done = running.copy(phase = SparkExitRecord.Phase.Done, endedAt = 1_110_000L, sparkSyncedAt = 1_060uL)
+
+        assertEquals(20_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_060uL, running), "the first's money is back")
+        assertEquals(20_000uL, SparkExitMath.balanceAfterExit(20_000uL, 1_060uL, running), "its leaves had left")
+        assertEquals(20_000uL, SparkExitMath.balanceAfterExit(20_000uL, 1_120uL, running))
+        assertEquals(5_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_060uL, done), "the first's money is back")
+        assertEquals(listOf(100_000uL, 15_000uL), SparkExitMath.earlierExits(done, 1_060uL).map { it.sats })
+        assertEquals(120_000uL, SparkExitMath.balanceAfterExit(120_000uL, 1_120uL, done), "spark synced since")
+        assertTrue(SparkExitMath.earlierExits(done, 1_120uL).isEmpty())
+    }
+
+    @Test
     fun `a forgotten exit gives its funding address back when it was the last one used`() {
         assertEquals(3, SparkExitMath.fundingIndexAfterForget(kept = 4, index = 3u), "a late payment goes unwatched")
         assertEquals(6, SparkExitMath.fundingIndexAfterForget(kept = 6, index = 3u))
