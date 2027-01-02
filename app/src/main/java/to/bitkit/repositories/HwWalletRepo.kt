@@ -1326,6 +1326,11 @@ class HwWalletRepo @Inject constructor(
         .map { true }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
+    /** The ids of all [wallets], null until the stored ones were read. */
+    val walletIds: StateFlow<Set<String>?> = hwWalletStore.data
+        .map { data -> data.knownDevices.filter { it.xpubs.isNotEmpty() }.mapNotNull { it.resolvedWalletId() }.toSet() }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
     val totalSats: StateFlow<ULong> = wallets
         .map { wallets -> wallets.fold(0uL) { acc, wallet -> acc + wallet.balanceSats } }
         .stateIn(scope, SharingStarted.Eagerly, 0uL)

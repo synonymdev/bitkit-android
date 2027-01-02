@@ -341,6 +341,21 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the ids of the wallets are unknown until the stored ones were read`() = test {
+        val stored = MutableSharedFlow<HwWalletData>(replay = 1)
+        whenever(hwWalletStore.data).thenReturn(stored)
+        val sut = createRepo()
+        assertNull(sut.walletIds.value)
+
+        stored.emit(HwWalletData(knownDevices = listOf(device, jadeDevice, hiddenWallet.copy(xpubs = emptyMap()))))
+        assertEquals(setOf(HARDWARE_WALLET_ID, JADE_WALLET_ID), sut.walletIds.value)
+        assertEquals(sut.wallets.value.map { it.id }.toSet(), sut.walletIds.value)
+
+        stored.emit(HwWalletData())
+        assertEquals(emptySet(), sut.walletIds.value)
+    }
+
+    @Test
     fun `a jade added by qr code and over bluetooth lists as one wallet`() = test {
         val bluetooth = jadeDevice.copy(xpubs = mapOf("nativeSegwit" to "zpubJade", "taproot" to "xpubJadeTr"))
         val qr = jadeDevice.copy(

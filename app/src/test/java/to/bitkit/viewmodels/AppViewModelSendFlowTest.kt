@@ -416,7 +416,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyContactsLoadVersion = MutableStateFlow(0L)
     private val hwReceivedTxs = MutableSharedFlow<HwWalletReceivedTx>()
     private val hwWallets = MutableStateFlow(persistentListOf<HwWallet>())
-    private val hwWalletsLoaded = MutableStateFlow(true)
+    private val hwWalletIds = MutableStateFlow<Set<String>?>(emptySet())
+
+    /** The addresses [LightningRepo.tellingOfOnchainSend] runs a send to. */
+    private val preparingOnchainSends = mutableListOf<String>()
     private val needsPairingCode = MutableStateFlow(false)
     private val pairingCodeRequestId = MutableStateFlow<Long?>(null)
     private val settingsData = MutableStateFlow(SettingsData())
@@ -844,7 +847,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { lightningRepo.isOfEarlierAttempt(any(), any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
-        whenever(hwWalletRepo.walletsLoaded).thenReturn(hwWalletsLoaded)
+        whenever(hwWalletRepo.walletsLoaded).thenReturn(MutableStateFlow(true))
+        whenever(hwWalletRepo.walletIds).thenReturn(hwWalletIds)
+        whenever(lightningRepo.isPreparingOnchainSend(any())).thenAnswer {
+            it.getArgument<String>(0) in preparingOnchainSends
+        }
+        whenever { lightningRepo.tellingOfOnchainSend<Any?>(any(), any()) }.doSuspendableAnswer {
+            val address = it.getArgument<String>(0)
+            preparingOnchainSends += address
+            try {
+                it.getArgument<suspend (() -> Unit) -> Any?>(1)({})
+            } finally {
+                preparingOnchainSends -= address
+            }
+        }
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
         whenever(hwWalletRepo.pairingCodeRequestId).thenReturn(pairingCodeRequestId)
         whenever(coreService.activity).thenReturn(activityService)
@@ -11814,7 +11830,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a code is paid over Lightning while savings or a hardware wallet may pay another address`() = test {
-        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        listHwWallets(hardwareWallet(fundingBalanceSats = 50_000uL))
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(savingsSend(address = OTHER_REGTEST_ADDRESS))
         whenever(hwRetainedSendRepo.record(HARDWARE_WALLET_ID))
             .thenReturn(Result.success(NEAR_MAX_RETAINED.copy(address = OTHER_REGTEST_ADDRESS)))
@@ -11832,7 +11848,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a code is reviewed and can be paid while nobody can tell of a payment to its address`() = test {
         enableQuickPay()
-        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        listHwWallets(hardwareWallet(fundingBalanceSats = 50_000uL))
         val unreadable = mapOf<String, suspend () -> Unit>(
             "savings" to {
                 whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer {
@@ -11905,7 +11921,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a code whose address a hardware wallet may have paid is not paid by QuickPay or its swipe`() = test {
         whenever(context.getString(any())).thenReturn("text")
-        hwWallets.value = persistentListOf(
+        listHwWallets(
             hardwareWallet(fundingBalanceSats = 50_000uL, id = "other"),
             hardwareWallet(fundingBalanceSats = 50_000uL),
         )
@@ -11937,29 +11953,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a code is reviewed until the hardware wallets are loaded, and its swipe waits for them`() = test {
+    fun `a code is reviewed until the hardware wallets are listed, and its swipe waits for them`() = test {
         whenever(context.getString(any())).thenReturn("text")
         whenever(hwRetainedSendRepo.record(HARDWARE_WALLET_ID)).thenReturn(Result.success(NEAR_MAX_RETAINED))
         enableQuickPay()
-        hwWalletsLoaded.value = false
+        // They count as loaded before their list is there.
+        assertTrue(hwWalletRepo.walletsLoaded.value)
+        hwWalletIds.value = null
 
-        scanPayableCode("lnbcrt1neverloaded")
-        assertReviewsOverLightning("lnbcrt1neverloaded", "never loaded")
-        assertSwipePaysOverLightning("lnbcrt1neverloaded", "never loaded")
+        scanPayableCode("lnbcrt1neverlisted")
+        assertReviewsOverLightning("lnbcrt1neverlisted", "never listed")
+        assertSwipePaysOverLightning("lnbcrt1neverlisted", "never listed")
 
-        val bolt11 = "lnbcrt1loadedlate"
+        val bolt11 = "lnbcrt1listedlate"
         scanPayableCode(bolt11)
-        assertReviewsOverLightning(bolt11, "loaded late")
+        assertReviewsOverLightning(bolt11, "listed late")
         clearInvocations(toastManager)
         sut.sendEffect.test {
             confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
-            hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
-            hwWalletsLoaded.value = true
+            listHwWallets(hardwareWallet(fundingBalanceSats = 50_000uL))
             advanceUntilIdle()
             assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
         }
 
         verify(toastManager).enqueue(check { assertEquals("SendPendingToast", it.testTag) })
+        verify(lightningRepo, never()).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a swipe that waited for the hardware wallets asks for no invoice of the send that replaced its code`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("No invoice")))
+        hwWalletIds.value = null
+        val bolt11 = "lnbcrt1replacedswipe"
+        scanPayableCode(bolt11)
+        confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+
+        sut.hideSheet()
+        setSendState(lnurlReview(lnurlWithin(minSendable = 1_000_000u, maxSendable = 3_000_000u), amount = 2_000u))
+        hwWalletIds.value = emptySet()
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
         verify(lightningRepo, never()).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
     }
 
@@ -11989,6 +12025,105 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(null)
         scanPayableCode(bolt11)
         assertOpensQuickPay(bolt11, "ended")
+    }
+
+    @Test
+    fun `a code whose address a request is being paid to from savings is not paid until that payment ended`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val held = CompletableDeferred<PaykitPayment>()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { held.await() }
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), onchainDestination(2_000u))
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+
+        enableQuickPay()
+        val bolt11 = "lnbcrt1requestheld"
+        scanPayableCode(bolt11)
+        assertReviewsOverLightning(bolt11, "held")
+        clearInvocations(toastManager)
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verify(toastManager).enqueue(check { assertEquals("SendPendingToast", it.testTag) })
+        verify(lightningRepo, never()).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+
+        held.complete(PaykitPayment(PaykitPayResult.Refused("cancelled"), null))
+        advanceUntilIdle()
+        assertSwipePaysOverLightning(bolt11, "ended")
+        scanPayableCode(bolt11)
+        assertOpensQuickPay(bolt11, "ended")
+    }
+
+    @Test
+    fun `a code is not paid over Lightning once savings began to pay its address while its swipe waited`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        var recorded: OnchainSendAttempt? = null
+        var onWait = {}
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenAnswer { recorded }
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+            onWait()
+            if (it.getArgument<suspend () -> Boolean>(3)()) {
+                Result.success("paid")
+            } else {
+                Result.failure(PaymentAbortedBeforeSend())
+            }
+        }
+        suspend fun swipe(name: String, meanwhile: () -> Unit, assertShown: (SendEffect) -> Unit) {
+            onWait = {}
+            recorded = null
+            preparingOnchainSends.clear()
+            scanPayableCode("lnbcrt1begunmeanwhile$name")
+            clearInvocations(toastManager)
+            onWait = meanwhile
+            sut.sendEffect.test {
+                confirmCurrentPayment()
+                assertShown(expectMostRecentItem())
+            }
+        }
+
+        swipe("preparing", { preparingOnchainSends += REGTEST_ADDRESS }) { assertEquals(SendEffect.ReviewAgain, it) }
+        verify(toastManager).enqueue(check { assertEquals("SendPendingToast", it.testTag) })
+
+        swipe("recorded", { recorded = savingsSend() }) {
+            val pending = SendEffect.NavigateToPending(
+                paymentHash = "ab".repeat(32),
+                amount = 3_500,
+                observeResolution = false,
+                isOnchain = true,
+            )
+            assertEquals(pending, it)
+        }
+
+        swipe("another", { recorded = savingsSend(address = OTHER_REGTEST_ADDRESS) }) {
+            assertEquals(SendEffect.NavigateToPending(paymentHash = "paid", amount = 2_000), it)
+        }
+    }
+
+    @Test
+    fun `a code held back by a savings payment that began meanwhile is told of after its send closed`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val node = CompletableDeferred<Unit>()
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+            node.await()
+            if (it.getArgument<suspend () -> Boolean>(3)()) {
+                Result.success("paid")
+            } else {
+                Result.failure(PaymentAbortedBeforeSend())
+            }
+        }
+        scanPayableCode("lnbcrt1heldbackclosed")
+        confirmCurrentPayment()
+        sut.hideSheet()
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        preparingOnchainSends += REGTEST_ADDRESS
+        node.complete(Unit)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("SendBlockedToast", it.testTag) })
     }
 
     @Test
@@ -12064,6 +12199,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         txid = "ab".repeat(32),
         candidateTxids = listOf("ab".repeat(32)),
     )
+
+    private fun listHwWallets(vararg wallets: HwWallet) {
+        hwWallets.value = persistentListOf(*wallets)
+        hwWalletIds.value = wallets.map { it.id }.toSet()
+    }
 
     /** Reads a code for [REGTEST_ADDRESS] whose invoice of 2,000 sats Spending can pay, in a Send of its own. */
     private suspend fun TestScope.scanPayableCode(bolt11: String) {

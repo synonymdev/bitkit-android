@@ -7855,12 +7855,16 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paykit savings send is told of while the look at its picked coins waits for the node`() = test {
+    fun `a paykit savings send is told of while it is saved and the look at its coins waits for the node`() = test {
         sut.setInitNodeLifecycleState()
         val sends = exitStorage.newFile("onchain-sends.json").apply { writeText("{}") }
+        val isToldOfAtWrites = mutableListOf<Boolean>()
         val store = mock<PaykitWalletStore> {
             on { file(any()) } doReturn sends
-            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+            on { writeFile(any()) } doAnswer {
+                isToldOfAtWrites += sut.isPreparingOnchainSend("address")
+                it.getArgument<() -> Unit>(0)()
+            }
             on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
         }
         val everyCoin = PaykitSavingsChoice(coins = listOf(OnchainSendInput("11".repeat(32), 0u)), sendMax = true)
@@ -7870,6 +7874,7 @@ class LightningRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(send.isActive)
+        assertEquals(setOf(true), isToldOfAtWrites.toSet())
         assertTrue(sut.isPreparingOnchainSend("address"))
 
         send.cancelAndJoin()

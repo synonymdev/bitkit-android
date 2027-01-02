@@ -666,14 +666,14 @@ class PaykitLivePaymentRails @Inject constructor(
                 onTxid = onTxid,
             )
         }
-        // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
-        // restart finds the send; only a refusal marks it never sent.
-        spending.beginSavingsSend(attemptId, address, sats, isWalletOpen, onBegun)
         var isPrepared = false
         var broadcast: String? = null
         val repo = lightningRepo.get()
         // Looking at the picked coins can wait for the node too.
         val outcome = repo.tellingOfOnchainSend(address) {
+            // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out,
+            // so a restart finds the send; only a refusal marks it never sent.
+            spending.beginSavingsSend(attemptId, address, sats, isWalletOpen, onBegun)
             repo.sendOnChain(
                 address = address,
                 sats = sats,

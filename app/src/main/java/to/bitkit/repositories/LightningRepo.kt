@@ -3372,10 +3372,7 @@ class LightningRepo @Inject constructor(
      * Runs a send to [address], which [isPreparingOnchainSend] tells of until [send] recorded it or it ended. For a
      * caller of [sendOnChain] that waits for something else first.
      */
-    suspend fun tellingOfOnchainSend(
-        address: Address,
-        send: suspend (onRecorded: () -> Unit) -> Result<OnchainSendOutcome>,
-    ): Result<OnchainSendOutcome> {
+    suspend fun <T> tellingOfOnchainSend(address: Address, send: suspend (onRecorded: () -> Unit) -> T): T {
         val key = Any()
         val onRecorded: () -> Unit = { unrecordedOnchainSends.remove(key) }
         unrecordedOnchainSends[key] = address
