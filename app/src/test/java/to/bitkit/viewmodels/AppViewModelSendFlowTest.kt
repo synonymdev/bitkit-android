@@ -16952,6 +16952,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal scanned from home leaves a send opened while it is decoded alone`() = test {
+        val decoded = CompletableDeferred<Scanner>()
+        whenever(coreService.decode("lnurl1range")).doSuspendableAnswer { decoded.await() }
+        sut.onScanResult("lnurl1range")
+        runCurrent()
+
+        openSendWith10kSats()
+        decoded.complete(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertNull(sut.sendUiState.value.lnurl)
+    }
+
+    @Test
     fun `a fixed withdrawal scanned from home doesn't replace a send opened before its confirm shows`() = test {
         whenever(coreService.decode("lnurl1fixed"))
             .thenReturn(withdrawal("lnurl1fixed", min = 5_000_000uL, max = 5_000_000uL))

@@ -6279,6 +6279,7 @@ class AppViewModel @Inject constructor(
 
         if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
 
+        val session = sendSession
         val fromMainScanner = isMainScanner
 
         SamRockSetupRequest.parse(input)?.let {
@@ -6328,7 +6329,7 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
         }
-        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration)
+        handleDecodedScan(scan, input, fromMainScanner, request.suppressQuickPay, walletGeneration, session)
     }
 
     private suspend fun handleContactScan(
@@ -6497,6 +6498,7 @@ class AppViewModel @Inject constructor(
         fromMainScanner: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
+        session: Long,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
         if (activeHardwareWalletId != null && scan != null && scan !is Scanner.OnChain) {
@@ -6521,7 +6523,7 @@ class AppViewModel @Inject constructor(
             )
             is Scanner.LnurlPay -> onScanLnurlPay(scan.data, fromMainScanner, suppressQuickPay, walletGeneration)
             is Scanner.LnurlWithdraw -> handleNonPaymentScan {
-                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration)
+                onScanLnurlWithdraw(scan.data, fromMainScanner, walletGeneration, session)
             }
             is Scanner.LnurlAuth -> handleNonPaymentScan {
                 onScanLnurlAuth(scan.data, fromMainScanner, walletGeneration)
@@ -7242,8 +7244,12 @@ class AppViewModel @Inject constructor(
         data: LnurlWithdrawData,
         fromMainScanner: Boolean,
         walletGeneration: Long?,
+        session: Long,
     ) {
         Logger.debug("LNURL: $data", context = TAG)
+
+        // Another Send can open during the decoding and the waits, which this one must neither close nor fill.
+        if (session != sendSession) return
 
         val isFixed = data.isFixedAmount()
         val minWithdrawable = data.minWithdrawableSat()
@@ -7254,8 +7260,6 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        // Another Send can open during the waits, which this one must neither close nor fill.
-        val session = sendSession
         val leastMsats = if (isFixed) data.maxWithdrawable else satsToMsat(minWithdrawable)
         val canReceive = showingNodeWait { lightningRepo.awaitCanReceive(leastMsats) }
         requireCurrentPaymentPreparation(walletGeneration)
