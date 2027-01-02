@@ -4296,8 +4296,12 @@ class PaykitWalletRequests internal constructor(
     // Without a [receipt] Paykit credits nothing, as while the payment confirms. Every read asks again, but only the
     // first such answer counts as a change until the record changes or the wallet opens anew. A notice that Paykit adds
     // with a later one is backed up by itself, see [PaykitStoreBackups.onNotices].
-    private fun isNewAnswer(receipt: String?, record: ByteArray, asked: UnconfirmedCredit): Boolean =
-        receipt != null || uncredited.put(record.toHex(), asked)?.isSameAs(asked) != true
+    private fun isNewAnswer(receipt: String?, record: ByteArray, asked: UnconfirmedCredit): Boolean {
+        val key = record.toHex()
+        if (receipt == null) return uncredited.put(key, asked)?.isSameAs(asked) != true
+        uncredited.remove(key)
+        return true
+    }
 
     /** Paykit finished reconciling the wallet, which can lift maybe_credited: each credit is asked about once more. */
     fun onReconciled() {
@@ -4683,6 +4687,7 @@ class PaykitWalletRequests internal constructor(
         stalledHistory.set(null)
         verifiedPayments.clear()
         usdtTransfers.clear()
+        uncredited.clear()
         listOf(incomingExpiry, dueChange, sentExpiry, askedReload).forEach { it.reset() }
         readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }

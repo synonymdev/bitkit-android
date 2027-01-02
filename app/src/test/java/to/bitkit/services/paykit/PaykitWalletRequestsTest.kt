@@ -2749,6 +2749,30 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `what Paykit credited nothing for is forgotten once its receipt comes, and when the wallet closes`() = runTest {
+        for (isSubscription in listOf(false, true)) {
+            val name = "subscription: $isSubscription"
+            var receipt: String? = null
+            whenever(wallet.payeeActivity()).thenAnswer { activityList(paidRecord(isSubscription)) }
+            whenever(wallet.confirmPayment(RECORD, null)).thenAnswer { receipt }
+            sut.onReset()
+            storeChanges = 0
+            repeat(2) { sut.followOrders(wallet) }
+            assertEquals(1, storeChanges, name)
+
+            sut.onReset()
+            sut.followOrders(wallet)
+            assertEquals(2, storeChanges, "$name, once the wallet closed")
+
+            receipt = "receipt"
+            sut.followOrders(wallet)
+            receipt = null
+            sut.followOrders(wallet)
+            assertEquals(4, storeChanges, "$name, once its receipt came")
+        }
+    }
+
+    @Test
     fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         val period = PeriodView(
