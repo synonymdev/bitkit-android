@@ -20,7 +20,6 @@ import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.BackupCategory
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.File
@@ -62,9 +61,9 @@ class ContactPhotos @Inject constructor(
     }
 
     /**
-     * Uploads the photos the backup lacks and deletes those no edit uses any more, here and there. The backup of the
-     * edits calls it once they are stored, on every phone. So a listed photo has its edit there already, and one that
-     * neither the edits here nor those stored use is unused.
+     * Uploads the photos the backup lacks and deletes those no edit uses any more here. The backup of the edits
+     * calls it once they are stored. The backup keeps every photo: a later edit from another phone may still use one,
+     * and nothing here can tell.
      */
     suspend fun backUp() = withContext(ioDispatcher) {
         val used = mutex.withLock {
@@ -72,37 +71,48 @@ class ContactPhotos @Inject constructor(
                 directory.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
             }
         }
-        if (used == pubkyStore.data.first().contactPhotosInBackup) return@withContext
+        // Once one goes unused, the others are looked for too: an older Bitkit on the other phone may have deleted one
+        // since. A photo that isn't here can't be uploaded, so it alone asks for nothing.
+        val known = pubkyStore.data.first().contactPhotosFoundInBackup
+        if (used.containsAll(known) && (used - known).none { file(it) != null }) return@withContext
 
         vssBackupClient.ensureSetupForUpload()
-        // A backup that fails after this may have stored a photo already.
-        pubkyStore.update { it.copy(contactPhotosInBackup = UNKNOWN) }
-        val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.filter { it.startsWith(PREFIX) }.toSet()
-        (used - stored).forEach { reference ->
-            file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() }
+        val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
+        // One another phone is still to upload stays unrecorded, so it isn't taken for backed up once it's here too.
+        val uploaded = (used - stored).filter { reference ->
+            file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() } != null
         }
-        val unused = stored - used
-        if (unused.isNotEmpty()) {
-            vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow()?.value?.let { edits ->
-                (unused - referencesIn(edits.decodeToString())).forEach {
-                    vssBackupClient.deleteObject(it).getOrThrow()
-                }
-            }
-        }
-        pubkyStore.update { it.copy(contactPhotosInBackup = used) }
+        pubkyStore.update { it.copy(contactPhotosFoundInBackup = used.intersect(stored) + uploaded) }
     }
 
     /**
-     * Has the next backup look at the stored photos again, once the edits of the [stored] copy were restored or merged:
-     * a photo of theirs may be unused here by then, and before it saw a later edit here, the other phone may have
-     * deleted the photo the edit uses. Without a photo there and here, there is nothing to look for.
+     * The photos here that an edit uses and the backup lacks. Unlike [backUp] it deletes none, as another phone's
+     * edit that isn't here yet can still use one. The missing ones no longer count as backed up, so if one's upload
+     * fails, the next metadata backup brings it.
      */
-    suspend fun checkAgain(stored: ByteArray) {
-        val hasPhotos = referencesIn(stored.decodeToString()).isNotEmpty()
-        pubkyStore.update {
-            if (hasPhotos || it.contactPhotosInBackup.isNotEmpty()) it.copy(contactPhotosInBackup = UNKNOWN) else it
+    suspend fun missingInBackup(): Set<String> = withContext(ioDispatcher) {
+        val kept = usedReferences().filterTo(mutableSetOf()) { file(it) != null }
+        if (kept.isEmpty()) return@withContext kept
+        vssBackupClient.ensureSetupForUpload()
+        val missing = kept - vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
+        if (missing.isNotEmpty()) {
+            pubkyStore.update { it.copy(contactPhotosFoundInBackup = it.contactPhotosFoundInBackup - missing) }
         }
+        missing
     }
+
+    /** Uploads the photo [reference] if an edit still uses it. */
+    suspend fun upload(reference: String) = withContext(ioDispatcher) {
+        val photo = file(reference)?.takeIf { reference in usedReferences() } ?: return@withContext
+        vssBackupClient.putObject(reference, photo).getOrThrow()
+        Unit
+    }
+
+    /**
+     * Has the next backup look at the stored photos again, once the edits of a stored copy were restored or merged: an
+     * older Bitkit on the other phone may have deleted a photo that a later edit here still uses.
+     */
+    suspend fun checkAgain() = pubkyStore.update { it.copy(contactPhotosFoundInBackup = emptySet()) }
 
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */
     suspend fun clear() = withContext(ioDispatcher) {
@@ -134,15 +144,10 @@ class ContactPhotos @Inject constructor(
         private const val PREFIX = "contact-photo:"
         private val REFERENCE = Regex("$PREFIX[0-9a-f]{64}")
 
-        /** Equals no edits' photos, so the next backup looks at the stored ones. */
-        private val UNKNOWN = setOf("")
-
         /** Well above the photos the iPhone app makes. */
         const val MAX_BYTES = 262_144
 
         fun isReference(uri: String): Boolean = REFERENCE.matches(uri)
-
-        private fun referencesIn(edits: String): Set<String> = REFERENCE.findAll(edits).map { it.value }.toSet()
     }
 }
 

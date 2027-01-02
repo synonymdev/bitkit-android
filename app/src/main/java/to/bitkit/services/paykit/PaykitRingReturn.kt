@@ -90,7 +90,7 @@ enum class PaykitRingReturn {
  * a link after which Ring wouldn't return to Bitkit.
  */
 fun paykitRingLink(approvalLink: String, identity: String, nonce: String): String {
-    val signer = requireNotNull(PubkyPublicKeyFormat.canonicalized(identity)) { "Invalid Pubky public key" }
+    val signer = requireNotNull(PubkyPublicKeyFormat.canonicalizedStored(identity)) { "Invalid Pubky public key" }
     val expectedSigner = PubkyAuthRequest.parseExpectedSigner(approvalLink).getOrThrow()
     require(PubkyAuthRequest.isExpectedSigner(expectedSigner, signer)) { "The link names another signer" }
     if (!canReturnToBitkit(approvalLink)) throw PaykitRingLinkError()

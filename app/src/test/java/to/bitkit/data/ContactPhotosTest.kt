@@ -23,6 +23,7 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.serializers.PubkyStoreSerializer
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyContactEdit
 import to.bitkit.models.PubkyProfileData
@@ -61,7 +62,6 @@ class ContactPhotosTest : BaseUnitTest() {
     private val storeData = MutableStateFlow(PubkyStoreData())
     private val entries = mutableMapOf<String, ByteArray>()
     private val requests = mutableListOf<String>()
-    private var storedEdits: String? = "{}"
     private var isDown = false
     private val sut by lazy { ContactPhotos(context, testDispatcher, client, store) }
 
@@ -78,7 +78,8 @@ class ContactPhotosTest : BaseUnitTest() {
         }
         whenever { client.getObject(any()) }.doSuspendableAnswer {
             val key = it.getArgument<String>(0)
-            val value = if (key == BackupCategory.METADATA.name) storedEdits?.toByteArray() else entries[key]
+            // The stored edits use no photo, so nothing else keeps one in the backup.
+            val value = if (key == BackupCategory.METADATA.name) "{}".toByteArray() else entries[key]
             request("get $key") { value?.let { bytes -> VssItem(key, bytes, 1) } }
         }
         whenever { client.putObject(any(), any()) }.doSuspendableAnswer {
@@ -101,82 +102,46 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a photo goes from the phone and the backup once no identity's edit uses it`() = test {
+    fun `a photo goes from the phone once no identity's edit uses it, and stays in the backup`() = test {
         val first = pick("first".toByteArray())
         edit(RING, BOB, first)
         val second = pick("second".toByteArray())
         listOf(first, second).forEach { sut.photo(it) }
 
         sut.backUp()
-        assertEquals(setOf(first, second), entries.keys, "the other identity's edit still needs the first photo")
+        assertEquals(setOf(first, second), files().toSet(), "the other identity's edit still needs the first photo")
 
         edit(RING, BOB, null)
         sut.backUp()
-        assertEquals(setOf(second), entries.keys)
         assertEquals(listOf(second), files())
 
         edit(ME, ALICE, null)
         sut.backUp()
-        assertTrue(entries.isEmpty())
         assertTrue(files().isEmpty())
+        assertEquals(setOf(first, second), entries.keys)
     }
 
     @Test
-    fun `a photo that only the stored edits use stays`() = test {
-        val mine = pick(PHOTO)
-        val theirs = add("theirs".toByteArray())
-        val unused = add("unused".toByteArray())
-        entries["USDT_RECOVERY_1"] = byteArrayOf(1)
-
-        storedEdits = null
+    fun `a photo another phone uses in a later edit still shows after it was replaced here`() = test {
+        val first = pick("first".toByteArray())
+        sut.photo(first)
         sut.backUp()
-        assertEquals(setOf(mine, theirs, unused, "USDT_RECOVERY_1"), entries.keys, "no stored edits, nothing is unused")
-
-        storedEdits = """{"pubkyContactEdits":{"$ME":{"$BOB":{"profile":{"name":"Bob","image":"$theirs"}}}}}"""
-        sut.checkAgain("{}".toByteArray())
+        pick("second".toByteArray())
         sut.backUp()
 
-        assertEquals(setOf(mine, theirs, "USDT_RECOVERY_1"), entries.keys)
+        // The other phone never loaded the photo, so only the backup has it.
+        edit(ME, ALICE, first)
+        sut.backUp()
+
+        assertContentEquals("first".toByteArray(), sut.photo(first))
     }
 
     @Test
-    fun `a photo that came with stored edits goes too when its contact is deleted before the next backup`() = test {
-        val reference = pick(PHOTO)
-        sut.checkAgain("""{"pubkyContactEdits":{"$ME":{"$ALICE":{"profile":{"image":"$reference"}}}}}""".toByteArray())
-
-        edit(ME, ALICE, null)
-        sut.backUp()
-        assertTrue(entries.isEmpty())
-
-        requests.clear()
-        sut.backUp()
-        assertEquals(emptyList(), requests, "it looks only once")
-    }
-
-    @Test
-    fun `a photo whose upload seemed to fail goes too when its contact is deleted before the retry`() = test {
-        sut.photo(pick(PHOTO))
-        entries.clear()
-        whenever { client.putObject(any(), any()) }.doSuspendableAnswer {
-            entries[it.getArgument(0)] = it.getArgument(1)
-            Result.failure(AppError("no answer"))
-        }
-        assertFailsWith<AppError> { sut.backUp() }
-
-        edit(ME, ALICE, null)
-        sut.backUp()
-
-        assertTrue(entries.isEmpty())
-    }
-
-    @Test
-    fun `a photo the other phone deleted is uploaded again when the later edit uses it`() = test {
+    fun `a photo the backup lacks is uploaded, also after a failure`() = test {
         val reference = pick(PHOTO)
         sut.photo(reference)
-        sut.backUp()
         entries.clear()
 
-        sut.checkAgain("{}".toByteArray())
         isDown = true
         assertFailsWith<AppError> { sut.backUp() }
         isDown = false
@@ -186,13 +151,128 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo the other phone deleted is uploaded again when the later edit uses it`() = test {
+        val reference = pick(PHOTO)
+        sut.photo(reference)
+        sut.backUp()
+        entries.clear()
+
+        sut.checkAgain()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
+    fun `a photo deleted after it was found is uploaded again once another goes unused`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        // The older Bitkit on the other phone deletes it only after this phone merged its edits and found the photo.
+        entries -= reference
+
+        edit(ME, BOB, null)
+        sut.backUp()
+        assertContentEquals(PHOTO, entries[reference])
+
+        requests.clear()
+        sut.backUp()
+        assertEquals(emptyList(), requests)
+    }
+
+    @Test
+    fun `a start uploads the used photos the backup lacks and deletes none`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        entries.clear()
+        // Another phone's edit that isn't here yet can still use it.
+        edit(ME, BOB, null)
+
+        assertEquals(setOf(reference), sut.missingInBackup())
+        sut.upload(reference)
+
+        assertEquals(setOf(reference), entries.keys)
+        assertEquals(setOf(reference, other), files().toSet())
+    }
+
+    @Test
+    fun `a photo whose upload at a start failed is uploaded by the next backup`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        entries -= reference
+        assertEquals(setOf(reference), sut.missingInBackup())
+        isDown = true
+        assertFailsWith<AppError> { sut.upload(reference) }
+
+        isDown = false
+        edit(ME, BOB, other)
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
+    fun `a photo that went unused since a start looked isn't uploaded`() = test {
+        val reference = pick(PHOTO)
+        sut.photo(reference)
+        entries.clear()
+        assertEquals(setOf(reference), sut.missingInBackup())
+
+        edit(ME, ALICE, null)
+        sut.upload(reference)
+
+        assertTrue(entries.isEmpty())
+    }
+
+    @Test
+    fun `a photo an earlier build only took for backed up is uploaded once it's here`() = test {
+        val reference = add(PHOTO)
+        val stored = """{"contactPhotosInBackup":["$reference"]}"""
+        storeData.value = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+        edit(ME, ALICE, reference)
+        sut.backUp()
+        assertEquals(emptyList(), requests, "there is nothing here to upload")
+
+        sut.photo(reference)
+        entries.clear()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
+    fun `a photo missing here and in the backup isn't taken for backed up once it's here`() = test {
+        val reference = pick(PHOTO)
+        entries.clear()
+        sut.backUp()
+        assertTrue(entries.isEmpty())
+
+        // The other phone uploads it late, and its older Bitkit deletes it again once it was shown here.
+        entries[reference] = PHOTO
+        sut.photo(reference)
+        entries.clear()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
     fun `only a change of the photos asks the server`() = test {
-        sut.checkAgain("{}".toByteArray())
         sut.backUp()
         assertEquals(emptyList(), requests, "without a photo there is nothing to ask for")
 
-        pick(PHOTO)
+        sut.photo(pick(PHOTO))
+        requests.clear()
         sut.backUp()
+        assertEquals(listOf("list"), requests)
         requests.clear()
         sut.backUp()
         assertEquals(emptyList(), requests)

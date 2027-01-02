@@ -236,6 +236,20 @@ class ShopContactImporterTest {
     }
 
     @Test
+    fun `a seller whose key starts with the letters of the prefix is imported`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val seller = "pubky" + "b".repeat(46) + "y"
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).thenReturn(listOf("$root$seller.json"))
+        stubSeller(service, seller)
+        imports.answer = { it }
+
+        ShopContactImporter(service, imports::invoke).importPage(signIn) { true }
+
+        assertEquals(listOf(listOf("pubky$seller")), imports.calls)
+    }
+
+    @Test
     fun `an import reads every page of markers, not only the first`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()

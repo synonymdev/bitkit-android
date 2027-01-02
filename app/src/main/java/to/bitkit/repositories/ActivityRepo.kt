@@ -573,7 +573,7 @@ class ActivityRepo @Inject constructor(
 
     suspend fun contactActivities(publicKey: String): Result<List<Activity>> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey
+            val normalizedKey = PubkyPublicKeyFormat.normalizedStored(publicKey) ?: publicKey
             val matches = getActivities(
                 walletId = null,
                 filter = ActivityFilter.ALL,
@@ -623,7 +623,7 @@ class ActivityRepo @Inject constructor(
                 syncLdkNodePayments().getOrThrow()
             }
 
-            val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
+            val normalizedKey = PubkyPublicKeyFormat.normalizedStored(contactPublicKey) ?: contactPublicKey
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
             if (activity == null) {
                 Logger.warn(
@@ -782,7 +782,7 @@ class ActivityRepo @Inject constructor(
     suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             // Kept before the row is read, so one written from then on has its contact either way.
-            cacheStore.addPaykitPaymentContact(paymentId, PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey)
+            cacheStore.addPaykitPaymentContact(paymentId, PubkyPublicKeyFormat.normalizedStored(publicKey) ?: publicKey)
             val activity = getActivityByPaymentId(paymentId) ?: getHardwareActivityByPaymentId(paymentId)
             if (activity != null && (activity.contact() != null || isContactDetached(activity))) {
                 return@runSuspendCatching
