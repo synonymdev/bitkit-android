@@ -15960,6 +15960,7 @@ class PubkyRepoTest : BaseUnitTest() {
             runCurrent()
 
             assertEquals("Again" to expected, copy.name to copy.tags)
+            assertEquals(expected, sut.profile.value?.tags)
         }
     }
 
@@ -16093,6 +16094,77 @@ class PubkyRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(listOf("c", "b"), copy.tags)
+    }
+
+    @Test
+    fun `a tag another phone removed can be added again after a rename`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old"))
+        stubRename()
+
+        val shown = listOf("old", "gone")
+        sut.saveProfile("Again", "", emptyList(), shown, imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+        val base = sut.profileEditBase()
+        val tags = checkNotNull(base.profile).tags + "gone"
+        sut.saveProfile("Again", "", emptyList(), tags, imageUrl = null, editBase = base).getOrThrow()
+
+        assertEquals(listOf("old", "gone"), copy.tags)
+    }
+
+    @Test
+    fun `a profile loaded before a save's copy write ends is left as loaded`() = test {
+        val gate = stubGatedRename()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(PubkyProfileData(name = "Again", bio = "", tags = listOf("newer")))
+        sut.loadProfile()
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("newer"), sut.profile.value?.tags)
+    }
+
+    @Test
+    fun `a later save isn't overwritten by an earlier save's copy write`() = test {
+        val gate = stubGatedRename()
+        val base = sut.profileEditBase()
+        val tags = checkNotNull(base.profile).tags + "mine"
+        val later = async { sut.saveProfile("Again", "", emptyList(), tags, imageUrl = null, editBase = base) }
+
+        gate.complete(Unit)
+        later.await().getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("old", "mine"), sut.profile.value?.tags)
+    }
+
+    // A rename whose copy write, which drops the tag another phone removed, waits for the returned gate.
+    private suspend fun TestScope.stubGatedRename(): CompletableDeferred<Unit> {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        val gate = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).doSuspendableAnswer {
+            gate.await()
+            copy = it.getArgument(0)
+        }
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old"))
+        stubRename()
+        val shown = listOf("old", "gone")
+        sut.saveProfile("Again", "", emptyList(), shown, imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+        return gate
     }
 
     @Test

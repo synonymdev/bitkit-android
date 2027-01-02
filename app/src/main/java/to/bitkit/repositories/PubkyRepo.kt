@@ -274,10 +274,18 @@ private class SavedProfile(
     val tagError: Throwable?,
     /** Bitkit's copy of a profile saved before its sign-in began, which is written once it did. */
     val owedCopy: PubkyProfileData? = null,
+    /** The write of Bitkit's copy that the save didn't wait for. */
+    val laterCopy: Deferred<CopyWrite>? = null,
 )
 
 /** A write of Bitkit's profile copy: the tags it writes, and whether it was sent, as a failed one can be stored. */
-private class CopyWrite(val tags: List<String>, val error: Throwable? = null, val isSent: Boolean = false)
+private class CopyWrite(
+    val tags: List<String>,
+    val error: Throwable? = null,
+    val isSent: Boolean = false,
+    /** The write itself, where the save doesn't wait for it. */
+    val later: Deferred<CopyWrite>? = null,
+)
 
 /** An identity's creation once its sign-in has begun, for [PubkyRepo.createIdentity] to finish however it ended. */
 private class IdentityCreation {
@@ -2436,6 +2444,9 @@ class PubkyRepo @Inject constructor(
                     "No session available"
                 }
                 val pk = signIn.publicKey
+                val saveEpoch = profileSaveEpoch.get()
+                val readEpoch = tagsReadEpoch.get()
+                val deletion = profileDeletionGeneration(signIn)
                 val saved = runSuspendCatching {
                     writeProfile(
                         pk,
@@ -2465,6 +2476,15 @@ class PubkyRepo @Inject constructor(
                 }
                 // A session change while the save ran leaves the new session's profile alone, and the save reports it.
                 if (!installSavedProfile(saved, signIn)) throw PubkyContactError.SignInChanged
+                val writeGeneration = profileWriteGeneration.get()
+                saved.laterCopy?.let {
+                    showCopyTags(it, signIn) {
+                        // A save moves its epoch on twice, so no other one ran since.
+                        profileSaveEpoch.get() == saveEpoch + 2 && tagsReadEpoch.get() == readEpoch &&
+                            profileWriteGeneration.get() == writeGeneration &&
+                            profileDeletionGeneration(signIn) == deletion
+                    }
+                }
                 cacheMetadata(saved.profile) { isCurrent(signIn) }
                 notifyBackupStateChanged()
                 saved.tagError?.let { throw it }
@@ -3058,7 +3078,17 @@ class PubkyRepo @Inject constructor(
             tagsReadEpoch = readEpoch.takeUnless { wroteTags },
             tagError = tagError,
             owedCopy = copyData.takeIf { isCopyOwed },
+            laterCopy = write.later,
         )
+    }
+
+    // Another phone can have changed the tags that a copy write left running stored.
+    private fun showCopyTags(copy: Deferred<CopyWrite>, signIn: PubkySignIn, isAsSaved: () -> Boolean) = scope.launch {
+        val write = copy.await()
+        if (write.error != null) return@launch
+        synchronized(profileStateLock) {
+            if (isCurrent(signIn) && isAsSaved()) _profile.update { it?.copy(tags = write.tags) }
+        }
     }
 
     // The Bitkit avatar of a profile saved with [image] that is still to be moved to pubky.app.
@@ -3166,8 +3196,9 @@ class PubkyRepo @Inject constructor(
             if (tags == baseTags) {
                 // With no tag change to report, the save does not wait for the copy; a deletion refuses or waits
                 // for it. Its outcome leaves the unread flag alone, which a load may have set since.
-                writes.pendingCopy = scope.launch { writeCopy() }
-                CopyWrite(tags)
+                val later = scope.async { writeCopy() }
+                writes.pendingCopy = later
+                CopyWrite(tags, later = later)
             } else {
                 writeCopy()
             }
