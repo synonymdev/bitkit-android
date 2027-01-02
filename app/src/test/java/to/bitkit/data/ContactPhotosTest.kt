@@ -201,6 +201,25 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo whose upload at a start failed is uploaded by the next backup`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        entries -= reference
+        assertEquals(setOf(reference), sut.missingInBackup())
+        isDown = true
+        assertFailsWith<AppError> { sut.upload(reference) }
+
+        isDown = false
+        edit(ME, BOB, other)
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
     fun `a photo that went unused since a start looked isn't uploaded`() = test {
         val reference = pick(PHOTO)
         sut.photo(reference)

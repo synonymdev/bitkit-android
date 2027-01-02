@@ -87,13 +87,18 @@ class ContactPhotos @Inject constructor(
 
     /**
      * The photos here that an edit uses and the backup lacks. Unlike [backUp] it deletes none, as another phone's
-     * edit that isn't here yet can still use one.
+     * edit that isn't here yet can still use one. The missing ones no longer count as backed up, so if one's upload
+     * fails, the next metadata backup brings it.
      */
     suspend fun missingInBackup(): Set<String> = withContext(ioDispatcher) {
         val kept = usedReferences().filterTo(mutableSetOf()) { file(it) != null }
         if (kept.isEmpty()) return@withContext kept
         vssBackupClient.ensureSetupForUpload()
-        kept - vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
+        val missing = kept - vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
+        if (missing.isNotEmpty()) {
+            pubkyStore.update { it.copy(contactPhotosFoundInBackup = it.contactPhotosFoundInBackup - missing) }
+        }
+        missing
     }
 
     /** Uploads the photo [reference] if an edit still uses it. */
