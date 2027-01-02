@@ -61,9 +61,9 @@ class ContactPhotos @Inject constructor(
     }
 
     /**
-     * Uploads the photos the backup lacks and deletes those no edit uses any more here. The backup of the edits calls it
-     * once they are stored. The backup keeps every photo: a later edit from another phone may still use one, and nothing
-     * here can tell.
+     * Uploads the photos the backup lacks and deletes those no edit uses any more here. The backup of the edits
+     * calls it once they are stored. The backup keeps every photo: a later edit from another phone may still use one,
+     * and nothing here can tell.
      */
     suspend fun backUp() = withContext(ioDispatcher) {
         val used = mutex.withLock {
