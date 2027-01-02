@@ -3622,7 +3622,7 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
-            usdtPaidBefore = legacyBackup::paidUsdtTransfers,
+            usdtRecordedBefore = legacyBackup::recordedUsdtTransfers,
             isWalletOpen = isWalletOpen,
         )
     }

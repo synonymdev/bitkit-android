@@ -40,21 +40,20 @@ class PaykitLegacyBackupStore @Inject constructor(
         keychain.upsertString(Keychain.Key.PAYKIT_LEGACY_BACKUP.name, json.encodeToString(backup))
 
     /**
-     * The settlement IDs of the USDT transfers that paid a v0.1 request. One that came too late, too early or with too
-     * little paid none. Whether a receipt is verified says nothing, as a restore cleared it.
+     * The settlement IDs of all USDT transfers v0.1 recorded, also of those that came too late, too early or with too
+     * little to pay their request: v0.1 sent a signed receipt for late and short ones too.
      *
      * While the fields hold no USDT payments, what v0.1 kept on this phone tells: it is there before they are captured,
      * and a record that can't be read is left out of them. A wallet with neither has none, unless its restore is
      * unfinished. Fails then, and while the records can't be read, as nobody knows.
      */
-    fun paidUsdtTransfers(): Set<String> {
+    fun recordedUsdtTransfers(): Set<String> {
         // First, as a restore keeps the fields before it ends.
         keychain.requireWalletRestoreComplete()
         val usdt = load()?.paymentState?.usdt?.takeIf { it !is JsonNull }
             ?: keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
             ?: return emptySet()
         return json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts
-            .filter { it.paidRequest }
             .mapTo(mutableSetOf()) { it.paymentId.lowercase() }
     }
 
@@ -95,12 +94,5 @@ class PaykitLegacyBackupStore @Inject constructor(
 @Serializable
 private class LegacyUsdtPayments(val receipts: List<Receipt> = emptyList()) {
     @Serializable
-    class Receipt(
-        val paymentId: String,
-        val underpaid: Boolean,
-        val afterExpiry: Boolean,
-        val beforeRequest: Boolean? = null,
-    ) {
-        val paidRequest: Boolean get() = !underpaid && !afterExpiry && beforeRequest != true
-    }
+    class Receipt(val paymentId: String)
 }

@@ -128,7 +128,7 @@ class PaykitWalletPaymentMethodTest {
         clock: Clock = Clock.System,
         onUsdtReceived: (String?, MethodProof, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
         onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
-        usdtPaidBefore: () -> Set<String> = { emptySet() },
+        usdtRecordedBefore: () -> Set<String> = { emptySet() },
         isWalletOpen: () -> Boolean = { true },
         lightningWait: Duration = 50.milliseconds,
         lightningPoll: Duration = 10.milliseconds,
@@ -146,7 +146,7 @@ class PaykitWalletPaymentMethodTest {
         isUsdtEnabled = { isUsdtEnabled() },
         onUsdtReceived = onUsdtReceived,
         onVerified = onVerified,
-        usdtPaidBefore = usdtPaidBefore,
+        usdtRecordedBefore = usdtRecordedBefore,
         isWalletOpen = isWalletOpen,
     )
 
@@ -2870,15 +2870,15 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `a usdt transfer that paid before v0 2 pays nothing again, and any other pays its request each time`() =
+    fun `a usdt transfer recorded before v0 2 pays nothing, and any other pays its request each time`() =
         runTest {
             val usdt = FakeUsdt()
             val verified = mutableListOf<String>()
-            val paid = mutableSetOf("42161:$USDT_HASH:1")
+            val recorded = mutableSetOf("42161:$USDT_HASH:1")
             val sut = method(
                 usdt,
                 onVerified = { attemptId, _, _ -> verified += attemptId },
-                usdtPaidBefore = { paid },
+                usdtRecordedBefore = { recorded },
             )
             fun proof(paidFor: PaidFor) = methodProof(
                 PaykitUsdtProfile.IDENTIFIER,
@@ -2893,21 +2893,21 @@ class PaykitWalletPaymentMethodTest {
             assertTrue(verified.isEmpty())
 
             // Another transfer of the same transaction.
-            paid.clear()
-            paid += "42161:$USDT_HASH:2"
+            recorded.clear()
+            recorded += "42161:$USDT_HASH:2"
             repeat(2) { assertEquals(9_000uL, sut.verify(proof(PaidFor.REQUEST))) }
             assertEquals(listOf("a", "a"), verified)
         }
 
     @Test
-    fun `a usdt transfer is neither confirmed nor refused while nobody knows what paid before v0 2`() = runTest {
+    fun `a usdt transfer is neither confirmed nor refused while nobody knows what v0 1 recorded`() = runTest {
         val usdt = FakeUsdt()
         val verified = mutableListOf<String>()
         var isCaptured = false
         val sut = method(
             usdt,
             onVerified = { attemptId, _, _ -> verified += attemptId },
-            usdtPaidBefore = {
+            usdtRecordedBefore = {
                 check(isCaptured) { "not captured yet" }
                 emptySet()
             },

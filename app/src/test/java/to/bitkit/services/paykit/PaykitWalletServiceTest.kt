@@ -1835,7 +1835,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an updated wallet refuses a usdt transfer that paid a v0 1 request, and a new one confirms it`() = test {
+    fun `an updated wallet refuses a usdt transfer that v0 1 recorded, and a new one confirms it`() = test {
         whenever(requests.journal).thenReturn(mock())
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
         val records = mutableMapOf<String, String>()
@@ -1848,8 +1848,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(9_000uL, method.verify(usdtProof()))
 
-        fun receipt(logIndex: Int) =
-            """{"paymentId":"42161:0x${"cd".repeat(32)}:$logIndex","underpaid":false,"afterExpiry":false}"""
+        fun receipt(logIndex: Int) = """{"paymentId":"42161:0x${"cd".repeat(32)}:$logIndex"}"""
         records[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt(2)}]}"""
         assertEquals(9_000uL, method.verify(usdtProof()))
 
