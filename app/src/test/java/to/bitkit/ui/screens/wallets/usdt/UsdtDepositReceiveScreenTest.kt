@@ -22,10 +22,13 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.repositories.UsdtDepositRepo
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -47,10 +50,9 @@ class UsdtDepositReceiveScreenTest {
 
     @Test
     fun `the amount of the receive page stays when the user comes back to it`() = show { tester, _ ->
-        composeRule.onNodeWithTag("SpecifyInvoiceButton").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("N5").performClick()
-        composeRule.onNodeWithTag("UsdtDepositCreate").performClick()
+        click("SpecifyInvoiceButton")
+        click("N5")
+        click("UsdtDepositCreate")
         awaitQr("$RECEIVE_URI&uint256=$AMOUNT")
 
         tester.emulateSavedInstanceStateRestore()
@@ -61,8 +63,8 @@ class UsdtDepositReceiveScreenTest {
     @Test
     fun `the fees of a deposit address open once, and again for the next one`() = show { tester, deposits ->
         deposits.prepareAddress()
-        composeRule.onNodeWithTag("UsdtReceiveFeesContinue").performClick()
-        composeRule.waitForIdle()
+        click("UsdtReceiveFeesContinue")
+        composeRule.onNodeWithTag("UsdtReceiveFeesContinue").assertDoesNotExist()
 
         tester.emulateSavedInstanceStateRestore()
         composeRule.waitForIdle()
@@ -71,6 +73,13 @@ class UsdtDepositReceiveScreenTest {
 
         deposits.prepareAddress()
         composeRule.onNodeWithTag("UsdtReceiveFeesContinue").assertIsDisplayed()
+    }
+
+    private fun click(tag: String) {
+        // Past the click debounce, which reads the system clock
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag(tag).performClick()
+        composeRule.waitForIdle()
     }
 
     private fun UsdtDepositViewModel.prepareAddress() {
