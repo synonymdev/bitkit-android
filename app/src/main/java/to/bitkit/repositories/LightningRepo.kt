@@ -992,11 +992,21 @@ class LightningRepo @Inject constructor(
         // Spark can still tell of the failure once it has returned the retry as paid, or took it and holds it.
         if (isOfSpark) return isLdkSend(paymentHash) || hasSparkRetry(paymentHash)
         if (isSparkSend(paymentHash)) return true
+        val key = paymentHash.lowercase()
+        val recordedBefore = ldkSendRecordedAt[key]
+        val wasInFlight = ldkSendsInFlight.containsKey(key)
         // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
         val sent = lightningService.sentPayment(paymentHash)
         // Spark can send the retry while the node is asked.
-        return sent != null && sent.status != PaymentStatus.FAILED || isSparkSend(paymentHash) ||
+        if (sent != null && sent.status != PaymentStatus.FAILED || isSparkSend(paymentHash) ||
             isNodeSendUncertain(paymentHash, sent)
+        ) {
+            return true
+        }
+        if (ldkSendsInFlight.containsKey(key)) return true
+        // So can the node, which then no longer has the failure it was read with.
+        if (wasInFlight || ldkSendRecordedAt[key] != recordedBefore) return isOfEarlierAttempt(event)
+        return false
     }
 
     /** Whether the last send of [paymentHash] may be out, so that the failure the node has, [sent], isn't its own. */

@@ -5051,6 +5051,38 @@ class LightningRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a failure looked up before a retry went to the node isn't told as the retry's`() = test {
+        val (store, tell) = startWithKeptSends()
+        val events = mutableListOf<Event>()
+        val told = sut
+        backgroundScope.launch { told.nodeEvents.collect { events += it } }
+        runCurrent()
+        val lookUp = CompletableDeferred<Unit>()
+        var row = nodeSend("h", PaymentStatus.FAILED, updatedAt = 5)
+        whenever(lightningService.failedSendAt("h")).thenReturn(5L)
+        whenever(lightningService.sentPayment("h")).doSuspendableAnswer { row.also { lookUp.await() } }
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            row = nodeSend("h", PaymentStatus.PENDING, updatedAt = 6)
+            "h"
+        }
+        val failure = launch { tell(nodeFailure("h")) }
+        runCurrent()
+
+        assertEquals("h", sut.payInvoice("h").getOrThrow())
+        lookUp.complete(Unit)
+        failure.join()
+        runCurrent()
+
+        assertEquals(emptyList(), events.toList())
+        assertEquals(emptySet(), store.data.first().ldkFailedSends)
+
+        row = nodeSend("h", PaymentStatus.FAILED, updatedAt = 7)
+        tell(nodeFailure("h"))
+        runCurrent()
+        assertEquals(listOf<Event>(nodeFailure("h")), events.toList())
+    }
+
     private var isStorageFull = false
 
     /** Saves nothing while [isStorageFull]. */
