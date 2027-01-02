@@ -71,7 +71,10 @@ class ContactPhotos @Inject constructor(
                 directory.listFiles().orEmpty().filter { it.name !in used }.forEach { it.delete() }
             }
         }
-        if (pubkyStore.data.first().contactPhotosInBackup.containsAll(used)) return@withContext
+        // Once one goes unused, the others are looked for too: an older Bitkit on the other phone may have deleted one
+        // since. A photo that isn't here can't be uploaded, so it alone asks for nothing.
+        val known = pubkyStore.data.first().contactPhotosFoundInBackup
+        if (used.containsAll(known) && (used - known).none { file(it) != null }) return@withContext
 
         vssBackupClient.ensureSetupForUpload()
         val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
@@ -79,14 +82,14 @@ class ContactPhotos @Inject constructor(
         val uploaded = (used - stored).filter { reference ->
             file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() } != null
         }
-        pubkyStore.update { it.copy(contactPhotosInBackup = used.intersect(stored) + uploaded) }
+        pubkyStore.update { it.copy(contactPhotosFoundInBackup = used.intersect(stored) + uploaded) }
     }
 
     /**
      * Has the next backup look at the stored photos again, once the edits of a stored copy were restored or merged: an
      * older Bitkit on the other phone may have deleted a photo that a later edit here still uses.
      */
-    suspend fun checkAgain() = pubkyStore.update { it.copy(contactPhotosInBackup = emptySet()) }
+    suspend fun checkAgain() = pubkyStore.update { it.copy(contactPhotosFoundInBackup = emptySet()) }
 
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */
     suspend fun clear() = withContext(ioDispatcher) {

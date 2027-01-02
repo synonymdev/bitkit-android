@@ -23,6 +23,7 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.serializers.PubkyStoreSerializer
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyContactEdit
 import to.bitkit.models.PubkyProfileData
@@ -111,7 +112,6 @@ class ContactPhotosTest : BaseUnitTest() {
         assertEquals(setOf(first, second), files().toSet(), "the other identity's edit still needs the first photo")
 
         edit(RING, BOB, null)
-        sut.checkAgain()
         sut.backUp()
         assertEquals(listOf(second), files())
 
@@ -164,6 +164,41 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo deleted after it was found is uploaded again once another goes unused`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        // The older Bitkit on the other phone deletes it only after this phone merged its edits and found the photo.
+        entries -= reference
+
+        edit(ME, BOB, null)
+        sut.backUp()
+        assertContentEquals(PHOTO, entries[reference])
+
+        requests.clear()
+        sut.backUp()
+        assertEquals(emptyList(), requests)
+    }
+
+    @Test
+    fun `a photo an earlier build only took for backed up is uploaded once it's here`() = test {
+        val reference = add(PHOTO)
+        val stored = """{"contactPhotosInBackup":["$reference"]}"""
+        storeData.value = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+        edit(ME, ALICE, reference)
+        sut.backUp()
+        assertEquals(emptyList(), requests, "there is nothing here to upload")
+
+        sut.photo(reference)
+        entries.clear()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
     fun `a photo missing here and in the backup isn't taken for backed up once it's here`() = test {
         val reference = pick(PHOTO)
         entries.clear()
@@ -184,8 +219,10 @@ class ContactPhotosTest : BaseUnitTest() {
         sut.backUp()
         assertEquals(emptyList(), requests, "without a photo there is nothing to ask for")
 
-        pick(PHOTO)
+        sut.photo(pick(PHOTO))
+        requests.clear()
         sut.backUp()
+        assertEquals(listOf("list"), requests)
         requests.clear()
         sut.backUp()
         assertEquals(emptyList(), requests)
