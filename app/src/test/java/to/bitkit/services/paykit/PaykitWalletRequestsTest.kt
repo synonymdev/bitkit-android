@@ -2689,6 +2689,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a read for a push message asks last whether it still may`() = runTest {
+        assertNotNull(sut.receiveForWake(wallet) { true })
+        verify(wallet).receive()
+
+        // The phone is locked while the app gets ready for the read.
+        val before = looks
+        assertNull(sut.receiveForWake(wallet) { looks == before })
+
+        verify(wallet).receive()
+    }
+
+    @Test
     fun `a payment that still confirms is asked for by each read and backed up once, and again once it is credited`() =
         runTest {
             val news = changesSeen()

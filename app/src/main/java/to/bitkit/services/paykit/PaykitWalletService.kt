@@ -1577,10 +1577,10 @@ class PaykitWalletService @Inject constructor(
     }
 
     // A receive can end on a sender whose record needs refreshing, even with no more pages.
-    private suspend fun receiveForWake(wallet: NativeWallet): Boolean {
+    private suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): Boolean {
         var lookedUp = false
         repeat(WAKE_READS) {
-            val report = requests.get().receiveAside(wallet)
+            val report = requests.get().receiveForWake(wallet, mayRead) ?: return false
             // Paykit tells of it once, so the next opening registers again.
             pushRegistration.get().onFeedRead(report.generation, isLost = report.hasLostPush())
             storeBackups.onRead(wallet, report)
@@ -1593,7 +1593,7 @@ class PaykitWalletService @Inject constructor(
                 if (lookedUp || it == WAKE_READS - 1) return false
                 lookedUp = true
                 // A flush can read the feed on its own, just like a record edit.
-                requests.get().editingRecord(wallet) { wallet.flush() }
+                requests.get().editingRecord(wallet) { if (mayRead()) wallet.flush() }
             }
         }
         return false
@@ -1633,7 +1633,7 @@ class PaykitWalletService @Inject constructor(
         if (mayRead()) {
             // The app that opens meanwhile waits for the wallet, and reads the feed itself.
             merge(
-                flow<PaykitWakeRead?> { emit(readOnWake(wallet)) },
+                flow<PaykitWakeRead?> { emit(readOnWake(wallet, mayRead)) },
                 startsUnderway.filter { it > 0 && isInUse }.map { null },
             ).first()
         } else {
@@ -1651,12 +1651,12 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun readOnWake(wallet: NativeWallet): PaykitWakeRead? {
+    private suspend fun readOnWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): PaykitWakeRead? {
         var isRead = false
         val read = runSuspendCatching {
             PaykitWakeRead.inTime(
                 requests = {
-                    isRead = receiveForWake(wallet)
+                    isRead = receiveForWake(wallet, mayRead)
                     // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
                     if (checkPause(wallet)) isRead = false
                     if (isRead) requestsOnWake(wallet) else null

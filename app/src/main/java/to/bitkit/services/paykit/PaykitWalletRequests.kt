@@ -3847,6 +3847,10 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receiveAside(wallet: NativeWallet): WalletReceiveReport = reading(wallet) { wallet.receive() }
 
+    /** As [receiveAside] for a push message. Null, without a read, once it may not any more: [mayRead] is asked last. */
+    suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): WalletReceiveReport? =
+        reading(wallet) { if (mayRead()) wallet.receive() else null }
+
     /**
      * Runs the [edit] of the record of [wallet], which can be open for that alone. Before the first one Paykit can read
      * the feed by itself, and more than once, so the look before it counts as one that missed something.
