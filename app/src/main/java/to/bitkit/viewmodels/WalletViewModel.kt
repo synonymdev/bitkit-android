@@ -466,11 +466,12 @@ class WalletViewModel @Inject constructor(
                 migrationService.migrateFromReactNative()
             }
             walletRepo.setWalletExistsState()
-            walletExists = walletRepo.walletExists()
+            val hasMigratedWallet = walletRepo.walletExists()
+            walletExists = hasMigratedWallet
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            if (!walletExists) migrationService.setShowingMigrationLoading(false)
-            walletExists
+            if (!hasMigratedWallet) migrationService.setShowingMigrationLoading(false)
+            hasMigratedWallet
         }.onFailure {
             if (migrationStarted) {
                 handleRNMigrationFailure(it)
@@ -809,7 +810,11 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
-        if (!walletExists) return
+        // Not the collected copy: the wallet screen that asks for this start can show before it is updated
+        if (!walletState.value.walletExists) {
+            Logger.warn("Refused wallet start because there is no wallet", context = TAG)
+            return
+        }
         synchronized(startLock) {
             if (isStarting) {
                 isStartQueued = true
@@ -1012,7 +1017,7 @@ class WalletViewModel @Inject constructor(
     }
 
     fun stop() {
-        if (!walletExists) return
+        if (!walletState.value.walletExists) return
 
         isStopRequested = true
         lightningRepo.stopDebounced()
