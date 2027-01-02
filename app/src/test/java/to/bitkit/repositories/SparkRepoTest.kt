@@ -7282,6 +7282,7 @@ class SparkRepoTest : BaseUnitTest() {
             hanging.await()
             quoted
         }
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0).withHash("two"))
         val first = async { sut.payInvoice("one", 600uL) }
         runCurrent()
         assertFalse(first.isCompleted)
