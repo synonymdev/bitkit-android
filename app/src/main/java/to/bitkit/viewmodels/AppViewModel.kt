@@ -7254,8 +7254,11 @@ class AppViewModel @Inject constructor(
             return
         }
 
+        // Another Send can open during the waits, which this one must neither close nor fill.
+        val session = sendSession
         val canReceive = showingNodeWait { lightningRepo.awaitCanReceive(minWithdrawable.coerceAtLeast(1u)) }
         requireCurrentPaymentPreparation(walletGeneration)
+        if (session != sendSession) return
         if (!canReceive) {
             Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
             rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_no_capacity)
@@ -7274,6 +7277,7 @@ class AppViewModel @Inject constructor(
 
         if (data.hasOneAmount()) {
             delay(TRANSITION_SCREEN_MS)
+            if (session != sendSession) return
             navigateToSendRoute(
                 fromMainScanner,
                 SendRoute.WithdrawConfirm,
@@ -8480,6 +8484,8 @@ class AppViewModel @Inject constructor(
             } else {
                 _sendUiState.value.amount.coerceAtLeast(msatFloorOf(lnurl.data.minWithdrawable ?: 0u))
             }
+            // Before the wait, as the state can be another Send's after it
+            if (!isFixed) _sendUiState.update { it.copy(amount = withdrawAmountSats) }
             // Asked again, as the amount is chosen only now and the inbound can have changed since the scan. The
             // service accepts any invoice, so one that can't be paid would read as a withdrawal under way.
             if (!lightningRepo.awaitCanReceive(withdrawAmountSats)) {
@@ -8495,7 +8501,6 @@ class AppViewModel @Inject constructor(
                     expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
                 )
             } else {
-                _sendUiState.update { it.copy(amount = withdrawAmountSats) }
                 lightningRepo.createInvoice(
                     amountSats = withdrawAmountSats,
                     description = lnurl.data.defaultDescription,
