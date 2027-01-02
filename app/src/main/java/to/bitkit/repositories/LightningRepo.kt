@@ -2790,11 +2790,10 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Holds the send of [key], of [bolt11], as uncertain before the node gets it, as the app can stop, or a later write
-     * fail, once it is out. A caller cancelled by now sends nothing, so it holds nothing either.
+     * Holds the send of [key], of [bolt11], as uncertain right before the node gets it, as the app can stop, or a later
+     * write fail, once it is out. A caller cancelled by now sends nothing, so it holds nothing either.
      */
-    private suspend fun holdNodeSend(key: String, bolt11: String) {
-        val failedBefore = lightningService.failedSendAt(key)
+    private suspend fun holdNodeSend(key: String, bolt11: String, failedBefore: Long?) {
         withContext(NonCancellable) {
             cacheStore.addLdkUncertainSend(key, invoiceExpiresAt(bolt11), failedBefore)
         }
@@ -2916,52 +2915,34 @@ class LightningRepo @Inject constructor(
             if (key in cacheBefore.ldkUncertainSends) {
                 return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
             }
-            val wasRecorded = key in cacheBefore.ldkSendHashes
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
-            holdNodeSend(key, bolt11)
-            // Both run on the node's queue, after any wait behind its other work.
+            val failedBefore = lightningService.failedSendAt(key)
+            // Runs on the node's queue, after any wait behind its other work, during which nothing is held or sent.
             val checkAtSubmission = if (rechecksBeforeSend) {
                 onBeforeSend
             } else {
                 isAuthorizedAtSubmission?.let { suspend { it() } }
             }
+            var isHeld = false
             val sent = runCatching {
-                if (checkAtSubmission == null) {
-                    lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat)
-                } else {
-                    lightningService.send(
-                        bolt11,
-                        sats,
-                        paymentDeadlineAt,
-                        maxTotalRoutingFeeMsat,
-                        checkAtSubmission,
-                    )
+                lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat) {
+                    val isAuthorized = checkAtSubmission == null || checkAtSubmission()
+                    if (isAuthorized) {
+                        holdNodeSend(key, bolt11, failedBefore)
+                        isHeld = true
+                    }
+                    isAuthorized
                 }
             }
             val error = sent.exceptionOrNull()
             // Ended while it still counts as in flight, so nothing takes the failure before it for its own.
-            val isUncertain = error != null && error.mayBeOut() && !isRecordedRepeat(key, error)
-            if (!isUncertain) endUncertainNodeSend(key)
+            val isUncertain = isHeld && error != null && error.mayBeOut() && !isRecordedRepeat(key, error)
+            if (isHeld && !isUncertain) endUncertainNodeSend(key)
             if (error?.isStoppedAtSubmission() == true) {
-                // Nothing was sent, so only this send's record goes: one another send of the invoice made before or
-                // after it, or still has in flight, stays.
+                // Nothing was sent or held, so an earlier send's record counts again.
                 ldkSendRecordedAt.computeIfPresent(key) { _, at ->
                     if (at == recordedAt) recordedAtBefore else at
-                }
-                // This send's record is gone by now, so a record left is another send's, whatever its order.
-                val isHeldElsewhere = { (ldkSendsInFlight[key] ?: 0) > 1 || ldkSendRecordedAt.containsKey(key) }
-                // The invoice has no earlier send only if the kept sends were complete before, and no listing since
-                // can have shown one. Else the hash stays.
-                val completeAt = cacheBefore.ldkSendHashesCompleteAt
-                if (!wasRecorded && recordedAtBefore == null && completeAt != null) {
-                    // The refusal reaches the caller even when this write fails: a hash left behind only holds a
-                    // Spark retry until the node's payments show no send.
-                    runSuspendCatching {
-                        cacheStore.removeLdkSendHash(key) {
-                            isHeldElsewhere() || it.ldkSendHashesCompleteAt != completeAt
-                        }
-                    }.onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
                 }
                 return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
             }

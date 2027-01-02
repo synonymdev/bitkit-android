@@ -1363,15 +1363,8 @@ class LightningService internal constructor(
             callOnchainSend(block)
         }
 
-    suspend fun send(
-        bolt11: String,
-        sats: ULong? = null,
-        paymentDeadlineAt: Instant? = null,
-        maxTotalRoutingFeeMsat: ULong? = null,
-    ): PaymentId = send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat, isAuthorizedAtSubmission = { true })
-
     /**
-     * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
+     * Pays [bolt11], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
      * after any wait behind other node work such as a node build. Throws
      * [ServiceError.PaymentStoppedAtSubmission] when false.
      */
