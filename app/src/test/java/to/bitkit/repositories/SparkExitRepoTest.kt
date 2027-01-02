@@ -40,6 +40,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentKind
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -216,7 +219,12 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertEquals(120_000uL, sut.state.value.inTransferSats)
         verify(transferRepo, never()).markSettled("transfer-1")
 
-        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
+        // A payment the mempool dropped stays listed, though the wallet no longer holds it.
+        val dropped = mock<PaymentDetails> {
+            on { kind } doReturn PaymentKind.Onchain(txid = "sweep", status = ConfirmationStatus.Unconfirmed)
+        }
+        whenever(lightningRepo.walletKnowsTransaction("sweep")).thenReturn(false)
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(dropped))
         sut.noteSavingsSync(1_001u)
 
         assertEquals(0uL, sut.state.value.inTransferSats, "the restart forgot the height it was first missed at")

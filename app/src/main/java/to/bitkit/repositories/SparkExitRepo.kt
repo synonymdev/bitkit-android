@@ -473,7 +473,7 @@ class SparkExitRepo @Inject constructor(
             val payments = lightningRepo.listPaymentsOrNull() ?: return@withLock
             val listed = payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
             val missing = (SparkExitMath.paidToSavings(record).keys - state.savingsTxids)
-                .filterNot { it.lowercase() in listed }
+                .filterNot { it.lowercase() in listed && lightningRepo.walletKnowsTransaction(it) }
             val (seen, fresh) = missing.partition { it in record.unlistedSince }
             var since = record.unlistedSince.filterKeys { it in seen }
             if (fresh.isNotEmpty()) {
@@ -1803,14 +1803,23 @@ data class SparkExitState(
             .filterKeys { it !in savingsTxids }.values
             .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
 
-    /** Whether savings may list a payment of the exit it didn't before. */
+    /** Whether savings may hold a payment of the exit it didn't before, or no longer hold one that isn't confirmed. */
     val isAwaitingSavings: Boolean
-        get() = record?.let { SparkExitMath.sentToSavings(it) }.orEmpty().keys.any { it !in savingsTxids }
+        get() {
+            val exit = record ?: return false
+            val settled = savingsTxids intersect SparkExitMath.paidToSavings(exit).keys
+            return SparkExitMath.sentToSavings(exit).keys.any { it !in settled }
+        }
 
-    /** This state with the exit's payments among [walletTxids], which the savings wallet lists, as arrived. */
+    /**
+     * This state with the exit's payments among [walletTxids], which the savings wallet holds, as arrived. One that
+     * isn't confirmed counts only while savings holds it, as the mempool can drop it.
+     */
     fun withHeld(walletTxids: Set<String>): SparkExitState {
-        val sent = record?.let { SparkExitMath.sentToSavings(it) }.orEmpty().keys
-        return copy(savingsTxids = savingsTxids + sent.filter { it.lowercase() in walletTxids })
+        val exit = record ?: return this
+        val settled = savingsTxids intersect SparkExitMath.paidToSavings(exit).keys
+        val held = SparkExitMath.sentToSavings(exit).keys.filter { it.lowercase() in walletTxids }
+        return copy(savingsTxids = settled + held)
     }
 
     /** The [open] transfers but for that of an ended exit, which only waits for savings to list what it paid. */

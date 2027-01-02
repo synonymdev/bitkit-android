@@ -71,6 +71,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
             whenever { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
             whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
+            whenever { lightningRepo.walletKnowsTransaction(any()) }.thenReturn(true)
             whenever(transferRepo.isCloseReplaced(any())).thenReturn(false)
             whenever(transferRepo.resolveChannelIdForTransfer(any(), any())).thenAnswer { invocation ->
                 val transfer = invocation.getArgument<TransferEntity>(0)
@@ -611,30 +612,30 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `should count a running spark exit's payment once before the exit sees it confirm`() = test {
-        givenArrivingExit()
-        val script = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
-        val sweep = SparkExitFixtures.tx("sweep", kind = RecoveryTxKind.SWEEP).copy(
-            txHex = "0200000001" + "11".repeat(32) + "0000000000ffffffff" +
-                "01905f01000000000016" + script + "00000000",
-        )
-        // A node took it, then refused it when it was sent again.
-        val sent = SparkExitRecord.BroadcastAttempt(1, "sweep", 2, 1, 1L, "rejected", isAccepted = false)
-        sparkExitState.value = SparkExitState(
-            record = SparkExitFixtures.record(SparkExitRecord.Phase.Running).copy(
-                transferId = "exit-1",
-                destination = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
-                expectedSats = 90_000uL,
-                generation = 1,
-                recovery = SparkExitFixtures.recovery(listOf(sweep)),
-                broadcastLog = listOf(sent),
-            ),
-        )
+        givenSentSweep()
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("other")))
         assertEquals(90_000uL, sut().getOrThrow().balanceInTransferToSavings)
 
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("sweep")))
 
         assertEquals(0uL, sut().getOrThrow().balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should count a spark exit's payment in transfer again while the mempool dropped it`() = test {
+        givenSentSweep()
+        whenever(sparkExitRepo.noteSavings(any())).thenAnswer {
+            sparkExitState.value = sparkExitState.value.withHeld(it.getArgument(0))
+        }
+        // The wallet keeps listing it.
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("sweep")))
+        assertEquals(0uL, sut().getOrThrow().balanceInTransferToSavings)
+
+        whenever(lightningRepo.walletKnowsTransaction("sweep")).thenReturn(false)
+        assertEquals(90_000uL, sut().getOrThrow().balanceInTransferToSavings)
+
+        whenever(lightningRepo.walletKnowsTransaction("sweep")).thenReturn(true)
+        assertEquals(0uL, sut().getOrThrow().balanceInTransferToSavings, "It was sent again")
     }
 
     @Test
@@ -1042,6 +1043,28 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             val held = it.getArgument<Set<String>>(0)
             sparkExitState.value = sparkExitState.value.copy(savingsTxids = held)
         }
+    }
+
+    /** A running exit whose sweep of 90,000 sats went out and isn't confirmed. */
+    private suspend fun givenSentSweep() {
+        givenArrivingExit()
+        val script = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+        val sweep = SparkExitFixtures.tx("sweep", kind = RecoveryTxKind.SWEEP).copy(
+            txHex = "0200000001" + "11".repeat(32) + "0000000000ffffffff" +
+                "01905f01000000000016" + script + "00000000",
+        )
+        // A node took it, then refused it when it was sent again.
+        val sent = SparkExitRecord.BroadcastAttempt(1, "sweep", 2, 1, 1L, "rejected", isAccepted = false)
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record(SparkExitRecord.Phase.Running).copy(
+                transferId = "exit-1",
+                destination = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+                expectedSats = 90_000uL,
+                generation = 1,
+                recovery = SparkExitFixtures.recovery(listOf(sweep)),
+                broadcastLog = listOf(sent),
+            ),
+        )
     }
 
     private fun newSweep() = PendingSweepBalance.BroadcastAwaitingConfirmation(

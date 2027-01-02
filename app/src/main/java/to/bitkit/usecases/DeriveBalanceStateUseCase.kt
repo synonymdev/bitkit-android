@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.PaymentKind
 import to.bitkit.data.SettingsStore
@@ -184,7 +185,15 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
     private suspend fun getWalletTxids(): Set<String> {
         val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
-        return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
+        val exitTxids = sentToSavings(sparkExitRepo.state.value).keys.map { it.lowercase() }.toSet()
+        // A payment the mempool dropped stays listed.
+        return payments.mapNotNull { it.kind as? PaymentKind.Onchain }
+            .filterNot {
+                it.status is ConfirmationStatus.Unconfirmed && it.txid.lowercase() in exitTxids &&
+                    !lightningRepo.walletKnowsTransaction(it.txid)
+            }
+            .map { it.txid.lowercase() }
+            .toSet()
     }
 
     /**
