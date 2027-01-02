@@ -3626,6 +3626,17 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a total that holds the fees is covered by a spark balance of exactly that much`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_010uL)))
+
+        assertTrue(sut.isCoveredBySparkBalance(1_010uL))
+        assertFalse(sut.isCoveredBySparkBalance(1_011uL))
+
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, isExiting = true)))
+        assertFalse(sut.isCoveredBySparkBalance(0uL), "Exiting")
+    }
+
+    @Test
     fun `spark can pay nothing before the node runs while a channel is known`() = test {
         launchWhileNodeStarts(knownNode.copy(knownChannelCount = 1))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))

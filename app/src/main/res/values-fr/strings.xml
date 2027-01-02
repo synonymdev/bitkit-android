@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Cette allocation n\'est pas disponible pour le moment.</string>
     <string name="subscriptions__allowance_executed_description">Paiement automatique de {amount} envoyé à {name}</string>
     <string name="subscriptions__allowance_executed_title">Paiement effectué</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Une demande de paiement attend des fonds.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Solde insuffisant</string>
     <string name="subscriptions__allowance_limit_description">Une demande de {amount} de {name} dépasse votre allocation. Vérifiez-la pour la payer.</string>
     <string name="subscriptions__allowance_limit_title">Limite atteinte</string>
     <string name="subscriptions__allowance_monthly_allowance">Allocation mensuelle</string>

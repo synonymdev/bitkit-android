@@ -1073,6 +1073,8 @@
     <string name="subscriptions__allowance_error_unavailable">Ten budżet jest teraz niedostępny.</string>
     <string name="subscriptions__allowance_executed_description">Automatyczna płatność wysłała {amount} do {name}</string>
     <string name="subscriptions__allowance_executed_title">Płatność wykonana</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Żądanie płatności czeka na środki.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Niewystarczające saldo</string>
     <string name="subscriptions__allowance_limit_description">Żądanie {amount} od {name} przekracza Twój budżet. Sprawdź je, aby zapłacić.</string>
     <string name="subscriptions__allowance_limit_title">Osiągnięto limit</string>
     <string name="subscriptions__allowance_monthly_allowance">Budżet miesięczny</string>

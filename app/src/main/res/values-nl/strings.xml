@@ -1069,6 +1069,8 @@
     <string name="subscriptions__allowance_error_unavailable">Deze toelage is momenteel niet beschikbaar.</string>
     <string name="subscriptions__allowance_executed_description">Automatische betaling van {amount} verzonden naar {name}</string>
     <string name="subscriptions__allowance_executed_title">Betaling uitgevoerd</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Een betaalverzoek wacht op saldo.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Onvoldoende saldo</string>
     <string name="subscriptions__allowance_limit_description">Een verzoek van {name} voor {amount} overschrijdt uw toelage. Bekijk het om te betalen.</string>
     <string name="subscriptions__allowance_limit_title">Limiet bereikt</string>
     <string name="subscriptions__allowance_monthly_allowance">Maandelijkse toelage</string>

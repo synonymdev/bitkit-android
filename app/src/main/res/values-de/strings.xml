@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Dieses Budget ist gerade nicht verfügbar.</string>
     <string name="subscriptions__allowance_executed_description">Automatische Zahlung von {amount} an {name} gesendet</string>
     <string name="subscriptions__allowance_executed_title">Zahlung ausgeführt</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Eine Zahlungsanforderung wartet auf Guthaben.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Unzureichendes Guthaben</string>
     <string name="subscriptions__allowance_limit_description">Eine Anforderung über {amount} von {name} übersteigt dein Budget. Prüfe sie, um zu bezahlen.</string>
     <string name="subscriptions__allowance_limit_title">Limit erreicht</string>
     <string name="subscriptions__allowance_monthly_allowance">Monatliches Budget</string>

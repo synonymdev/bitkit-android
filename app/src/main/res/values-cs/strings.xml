@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Tento rozpočet teď není k dispozici.</string>
     <string name="subscriptions__allowance_executed_description">Automatická platba odeslala {amount} uživateli {name}</string>
     <string name="subscriptions__allowance_executed_title">Platba provedena</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Žádost o platbu čeká na prostředky.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Nedostatečný zůstatek</string>
     <string name="subscriptions__allowance_limit_description">Žádost o {amount} od {name} překračuje váš rozpočet. Zkontrolujte ji a zaplaťte.</string>
     <string name="subscriptions__allowance_limit_title">Limit dosažen</string>
     <string name="subscriptions__allowance_monthly_allowance">Měsíční rozpočet</string>

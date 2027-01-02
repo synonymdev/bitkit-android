@@ -95,10 +95,12 @@ import to.bitkit.App
 import to.bitkit.CurrentActivity
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
+import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.TransferType
@@ -252,22 +254,25 @@ class PaykitAutomaticPaymentsTest {
         var isReady = true
         var nodeRuns = true
         var funds = 1_000_000uL
+        var sparkBalance = 0uL
         var onAsked: () -> Unit = {}
         override val becameReady = MutableSharedFlow<Unit>()
         override val balanceSettled = MutableSharedFlow<Unit>()
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = (sats <= funds).also { onAsked() }
+        override fun holdsInSpark(totalSats: ULong) = totalSats <= sparkBalance
         var isReading = false
         var onRead: suspend () -> Unit = {}
         var confirmedInsufficient = false
         var railsSettled = true
+        var onRailsRead: () -> Unit = {}
         override fun isReadingBalance() = isReading
         override suspend fun awaitBalance() {
             if (isReading) onRead()
             isReading = false
         }
-        override suspend fun areSpendingRailsSettled() = railsSettled
+        override suspend fun areSpendingRailsSettled() = railsSettled.also { onRailsRead() }
         var waitingForSync: Flow<Boolean>? = null
         override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
             waitingForSync?.let {
@@ -7326,6 +7331,7 @@ class PaykitAutomaticPaymentsTest {
     )
 
     private fun createSut(
+        lightning: PaykitAutomaticPayments.PayingWallet = payingWallet,
         isEnabled: Flow<Boolean> = this.isEnabled,
         isAppOnScreen: Flow<Boolean> = this.isAppOnScreen,
         contactsNow: suspend (NativeWallet) -> List<String> = { readContacts() },
@@ -7334,7 +7340,7 @@ class PaykitAutomaticPaymentsTest {
         requests = { requests },
         allowances = allowances,
         journal = journal,
-        lightning = payingWallet,
+        lightning = lightning,
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
         enabledAtMs = enabledAtMs,
@@ -8004,8 +8010,8 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `LightningPayingWallet fails closed when a transfer to spending is active`() = runTest {
         val repo = mock<LightningRepo> {
-            onBlocking { areSpendingRailsSettled() } doReturn true
-            onBlocking { isSpendingBalanceConfirmedShort(1_000uL) } doReturn true
+            on { areSpendingRailsSettled() } doReturn true
+            on { isSpendingBalanceConfirmedShort(1_000uL) } doReturn true
         }
         val activeToSpending = mock<TransferEntity> {
             on { type } doReturn TransferType.TO_SPENDING
@@ -8022,6 +8028,282 @@ class PaykitAutomaticPaymentsTest {
         transfers.value = emptyList()
         assertTrue(wallet.areSpendingRailsSettled())
         assertTrue(wallet.isConfirmedInsufficient(1_000uL))
+    }
+
+    @Test
+    fun `a pending force close holds the notice and its end has it checked again`() = runTest {
+        val repo = lightning(MutableStateFlow(LightningState()), MutableStateFlow(0uL))
+        whenever(repo.areSpendingRailsSettled()).thenReturn(true)
+        whenever(repo.isSpendingBalanceConfirmedShort(1_000uL)).thenReturn(true)
+        val closing = mock<TransferEntity> { on { type } doReturn TransferType.FORCE_CLOSE }
+        val transfers = MutableStateFlow(listOf(closing))
+        val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn transfers }
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+        var checks = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { wallet.balanceSettled.collect { checks++ } }
+        runCurrent()
+        val before = checks
+
+        assertFalse(wallet.areSpendingRailsSettled())
+        assertFalse(wallet.isConfirmedInsufficient(1_000uL))
+        transfers.value = emptyList()
+        runCurrent()
+
+        assertEquals(before + 1, checks)
+        assertTrue(wallet.isConfirmedInsufficient(1_000uL))
+    }
+
+    @Test
+    fun `a failed read of the notification setting is no opt-out`() = runTest {
+        val settingsStore = mock<SettingsStore> { on { data } doReturn flow { throw IOException("unreadable") } }
+        val notifications = mock<PaykitRequestNotifications> { on { areSystemNotificationsEnabled() } doReturn true }
+        val live = PaykitAutomaticPayments.InsufficientBalanceNotifications.Live(settingsStore, notifications)
+
+        assertFailsWith<IOException> { live.isAllowed() }
+    }
+
+    @Test
+    fun `a Spark balance of exactly the amount and the fee cap raises no notice and clears one`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_007uL
+        payingWallet.sparkBalance = 1_009uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        nowMs += MINUTE
+        val short = receive(seed = 313, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(setOf(short), insufficientNotifications.active)
+
+        payingWallet.sparkBalance = 1_010uL
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+
+        nowMs += MINUTE
+        receive(seed = 314, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(listOf(short), insufficientNotifications.postedCalls)
+        assertEquals(2, paid.size)
+    }
+
+    @Test
+    fun `under 100 sats the fee cap holds no fee, so Spark needs its own on top`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 50uL
+        payingWallet.sparkBalance = 50uL
+        pay = {
+            payingWallet.funds = 49uL
+            failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+        }
+        nowMs += MINUTE
+        val key = receive(seed = 315, sats = 50uL)
+        sut.afterReceive()
+        sut.checkInsufficientBalanceNotices()
+
+        assertEquals(1, paid.size)
+        assertEquals(setOf(key), insufficientNotifications.active)
+    }
+
+    @Test
+    fun `a Spark balance that rises while it sends no more has the notice checked again`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_200uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        nowMs += MINUTE
+        val key = receive(seed = 316, sats = 1_193uL)
+        sut.afterReceive()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        val balance = MutableStateFlow(1_203uL)
+        val repo = lightning(
+            node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+            spark = MutableStateFlow(1_200uL),
+            sparkChanges = balance.map {},
+            covers = { it <= 1_200uL },
+        )
+        whenever(repo.isSparkBalanceSettled).thenReturn(true)
+        whenever(repo.areSpendingRailsSettled()).thenReturn(true)
+        whenever(repo.isSpendingBalanceConfirmedShort(1_204uL)).thenReturn(true)
+        // As a Long, which an unsigned number is to the mock.
+        whenever(repo.sparkSpendingSats).thenAnswer { balance.value.toLong() }
+        whenever(repo.isCoveredBySparkBalance(1_204uL)).thenAnswer { balance.value >= 1_204uL }
+        val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn MutableStateFlow(emptyList()) }
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+        val watching = createSut(lightning = wallet)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { watching.follow() }
+        runCurrent()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        balance.value = 1_204uL
+        runCurrent()
+
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a payment that starts during a check has the notice checked again after it`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 200uL
+        nowMs += MINUTE
+        val key = receive(317)
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 1_000_000uL
+        var started = false
+        insufficientNotifications.onPosted = {
+            if (!started) requests.journal.note { it.copy(begun = it.begun + 1) }
+            started = true
+        }
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        requests.journal.note { it.copy(ended = it.ended + 1) }
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.active.isEmpty())
+    }
+
+    @Test
+    fun `a payment under way has the notice after a failure checked again after it`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_200uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        nowMs += MINUTE
+        val key = receive(seed = 318, sats = 1_193uL)
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 1_000_000uL
+        var started = false
+        insufficientNotifications.onPosted = {
+            if (!started) startPayment()
+            started = true
+        }
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        endPayment()
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a payment that starts while the rails are read has the notice checked again after it`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 200uL
+        nowMs += MINUTE
+        val key = receive(319)
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 1_000_000uL
+        var started = false
+        payingWallet.onRailsRead = {
+            if (!started) startPayment()
+            started = true
+        }
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        endPayment()
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.active.isEmpty())
+    }
+
+    @Test
+    fun `a payment that starts during the check made again has the notice checked once more`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 200uL
+        nowMs += MINUTE
+        val key = receive(320)
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 1_000_000uL
+        var starts = 0
+        insufficientNotifications.onPosted = {
+            if (starts < 2) {
+                starts++
+                startPayment()
+            }
+        }
+        sut.checkInsufficientBalanceNotices()
+        endPayment()
+        runCurrent()
+        assertEquals(2, starts)
+        assertEquals(setOf(key), insufficientNotifications.active)
+        endPayment()
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.active.isEmpty())
+    }
+
+    private fun startPayment() = requests.journal.note { it.copy(begun = it.begun + 1) }
+
+    private fun endPayment() = requests.journal.note { it.copy(ended = it.ended + 1) }
+
+    @Test
+    fun `more capacity on the same channel and the last transfer ending clear notices without paying`() = runTest {
+        startPaying()
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        nowMs += MINUTE
+        val first = receive(seed = 311, sats = 1_000uL)
+        val second = receive(seed = 312, sats = 2_000uL)
+        sut.afterReceive()
+        assertEquals(setOf(first, second), insufficientNotifications.active)
+
+        fun state(sats: ULong) = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Running,
+            channels = persistentListOf(
+                mock<ChannelDetails> {
+                    on { isUsable } doReturn true
+                    on { nextOutboundHtlcLimitMsat } doReturn sats * 1_000uL
+                },
+            ),
+        )
+        val node = MutableStateFlow(state(200uL))
+        val repo = lightning(node, MutableStateFlow(0uL)) { node.value.channels.totalNextOutboundHtlcLimitSats() >= it }
+        whenever(repo.areSpendingRailsSettled()).thenReturn(true)
+        whenever(repo.isSpendingBalanceConfirmedShort(1_000uL)).thenAnswer {
+            node.value.channels.totalNextOutboundHtlcLimitSats() < 1_000uL
+        }
+        whenever(repo.isSpendingBalanceConfirmedShort(2_000uL)).thenAnswer {
+            node.value.channels.totalNextOutboundHtlcLimitSats() < 2_000uL
+        }
+        val incoming = mock<TransferEntity> { on { type } doReturn TransferType.TO_SPENDING }
+        val transfers = MutableStateFlow(emptyList<TransferEntity>())
+        val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn transfers }
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+        val watching = createSut(lightning = wallet)
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { watching.follow() }
+        runCurrent()
+        node.value = state(1_000uL)
+        runCurrent()
+        assertEquals(setOf(second), insufficientNotifications.active)
+
+        transfers.value = listOf(incoming)
+        runCurrent()
+        node.value = state(2_000uL)
+        runCurrent()
+        assertEquals(setOf(second), insufficientNotifications.active)
+        transfers.value = emptyList()
+        runCurrent()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(2, insufficientNotifications.postedCalls.size)
+        assertTrue(paid.isEmpty())
+        job.cancel()
     }
 
     @Test
