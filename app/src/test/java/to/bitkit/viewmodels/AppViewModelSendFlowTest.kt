@@ -21656,6 +21656,76 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a payment that may use lightning waits for channels that can pay it together`() = test {
+        val bolt11 = "lnbcrt1togetheronly"
+        val dollars = incomingRequest(Amount("usd", "2.50"))
+        val invoice = lightningDestination(bolt11)
+        val savings = onchainDestination(2_000u)
+        val usdt = usdtDestination(2_500_000u)
+        for (isRunning in listOf(true, false)) {
+            suspend fun assertWait(case: String, waits: Boolean, usdtBalance: ULong, open: suspend () -> Unit) {
+                stubSplitChannels(bolt11, isRunning)
+                usdtState.value = UsdtWalletState(balance = usdtBalance)
+                clearInvocations(lightningRepo)
+                open()
+                assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, "$case, running: $isRunning")
+                verify(lightningRepo, times(if (waits) 1 else 0)).waitForUsableChannels(true, 2_000u)
+            }
+
+            assertWait("lnurl below the price", waits = false, usdtBalance = 0u) {
+                openRequest(incomingRequest(), lnurlDestination(maxSats = 1_000u), savings)
+            }
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            closeSend()
+
+            assertWait("dollars usdt covers", waits = false, usdtBalance = 2_500_000u) {
+                openRequest(dollars, invoice, usdt)
+            }
+            assertEquals(SendRoute.UsdtReview, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+            closeSend()
+
+            assertWait("lnurl that takes the price", waits = true, usdtBalance = 0u) {
+                openRequest(incomingRequest(), lnurlDestination(maxSats = 5_000u), savings)
+            }
+            assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+            closeSend()
+
+            assertWait("dollars usdt doesn't cover", waits = true, usdtBalance = 1u) {
+                openRequest(dollars, invoice, usdt)
+            }
+            assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+            closeSend()
+
+            assertWait("contact that takes usdt too", waits = true, usdtBalance = 2_500_000u) {
+                openContact(private = { listOf(invoice, usdt) })
+            }
+            assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+            closeSend()
+        }
+    }
+
+    private fun TestScope.closeSend() {
+        sut.hideSheet()
+        advanceUntilIdle()
+    }
+
+    // 2,000 sats over two channels, with the peer of the larger one away. A node that isn't [isRunning] yet starts.
+    private suspend fun stubSplitChannels(bolt11: String, isRunning: Boolean) {
+        val usable = justStartedChannel(sats = 500u, isUsable = true)
+        val disconnected = justStartedChannel(sats = 1_500u, isUsable = false)
+        val state = stubJustStartedNode(bolt11, usable, disconnected)
+        if (!isRunning) state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+            state.update {
+                it.copy(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(usable, disconnected),
+                )
+            }
+        }
+    }
+
+    @Test
     fun `an on-chain request that savings can't cover waits for no larger channel`() = test {
         val state = stubJustStartedNode("lnbcrt1unused")
         state.update {
