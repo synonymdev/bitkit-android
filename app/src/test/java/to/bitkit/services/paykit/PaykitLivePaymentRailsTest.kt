@@ -42,6 +42,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -167,6 +169,16 @@ class PaykitLivePaymentRailsTest {
         private val COIN = OnchainSendInput(HASH, 1u)
         private const val NO_SENDS = "{}"
     }
+
+    private lateinit var walletScope: AutoCloseable
+
+    @Before
+    fun setUp() {
+        walletScope = WalletScope.pushTestOverride("wallet0")
+    }
+
+    @After
+    fun tearDown() = walletScope.close()
 
     private fun lnurl(minSendable: ULong, maxSendable: ULong, commentAllowed: UInt? = null) = LnurlPayData(
         uri = "lnurl1payee",

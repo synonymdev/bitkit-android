@@ -704,6 +704,51 @@ class PaykitWalletPaymentMethodTest {
         }
     }
 
+    @Test
+    fun `a request whose invoice was sent as an ordinary code is paid by no lnurl and no second invoice`() = runTest {
+        val second = "lnbcrt1second"
+        val lnurl = payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl")
+        val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, second, attemptId = "invoice")
+        val plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
+        // The second invoice can be one the request came with too.
+        val ways = listOf(
+            Triple(plan.copy(lnurlInvoice = second), lnurl, listOf(INVOICE)),
+            Triple(plan, invoice, listOf(INVOICE)),
+            Triple(plan, invoice, listOf(INVOICE, second)),
+        )
+        val told = mapOf(
+            null to null,
+            PaykitRailPayment.Status.PENDING to PaykitPaymentFailure.INVOICE_PENDING,
+            PaykitRailPayment.Status.SUCCEEDED to PaykitPaymentFailure.ALREADY_PAID,
+        )
+        for ((sent, failure) in told) {
+            rails.onEarlierSend = { bolt11 -> sent.takeIf { bolt11 == INVOICE } }
+            for ((way, payment, invoices) in ways) {
+                val usdt = freshStart()
+                rails.plan = forRequest(way, payment, invoices)
+
+                method(usdt).pay(payment)
+
+                val case = "$sent, ${payment.attemptId}, $invoices"
+                assertEquals(failure, journal.attempt(payment.attemptId)?.failure, case)
+                assertEquals(if (failure == null) 1 else 0, sends(usdt), case)
+            }
+        }
+    }
+
+    @Test
+    fun `a request's only invoice is paid without another look for a payment of it`() = runTest {
+        val looks = mutableListOf<String>()
+        rails.onEarlierSend = { bolt11 -> null.also { looks += bolt11 } }
+        val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        rails.plan = forRequest(spendingPlan(sats = 1_000uL, onchainFeeCapSats = null), payment)
+
+        sut.pay(payment)
+
+        assertEquals(1, rails.lightningSends)
+        assertTrue(looks.isEmpty())
+    }
+
     /** Savings, Spending, a hardware wallet and USDT. */
     private fun otherWays() = listOf(
         savingsPlan() to payment(onchain, ADDRESS, attemptId = "savings"),
@@ -712,10 +757,14 @@ class PaykitWalletPaymentMethodTest {
         usdtPlan(feeCap = 100uL) to usdtPayment("usdt"),
     )
 
-    /** [plan] for the request "request", which came with [INVOICE], as its review stages it. */
-    private fun forRequest(plan: PaykitPaymentPlan, payment: MethodPayment) = plan.copy(
+    /** [plan] for the request "request", which came with [invoices], as its review stages it. */
+    private fun forRequest(
+        plan: PaykitPaymentPlan,
+        payment: MethodPayment,
+        invoices: List<String> = listOf(INVOICE),
+    ) = plan.copy(
         request = PaykitReviewedRequest("request", expiresAtMs = null),
-        destination = destination(payment).copy(requestInvoices = listOf(INVOICE)),
+        destination = destination(payment).copy(requestInvoices = invoices),
     )
 
     /** Forgets every payment made so far, then keeps [earlier]. */
@@ -724,11 +773,13 @@ class PaykitWalletPaymentMethodTest {
         journal = journal()
         earlier?.let { journal.begin(it) }
         rails.onchainSends = 0
+        rails.lightningSends = 0
         rails.signedSends.clear()
         return FakeUsdt(spendable = 2_000_000uL)
     }
 
-    private fun sends(usdt: FakeUsdt) = rails.onchainSends + rails.signedSends.size + usdt.sent.size
+    private fun sends(usdt: FakeUsdt) =
+        rails.onchainSends + rails.lightningSends + rails.signedSends.size + usdt.sent.size
 
     /** Pays the request in each of [otherWays], which ends unsent with [failure], or goes out when that is null. */
     private suspend fun assertPaidOtherwise(
@@ -3836,7 +3887,7 @@ class PaykitWalletPaymentMethodTest {
         var listsSparkPayments = true
 
         /** What the wallet knows of a payment of an invoice, whatever it was made for. */
-        var onEarlierSend: suspend () -> PaykitRailPayment.Status? = { null }
+        var onEarlierSend: suspend (String) -> PaykitRailPayment.Status? = { null }
         val invoiceRefusals = mutableMapOf<String, PaykitPaymentFailure>()
         val invoiceMsats = mutableMapOf<String, ULong>()
         var payError: Throwable? = null
@@ -3940,7 +3991,7 @@ class PaykitWalletPaymentMethodTest {
             return listed?.takeIf { it.status != PaykitRailPayment.Status.FAILED || it.rail == rail }
         }
 
-        override suspend fun earlierSend(bolt11: String, paymentHash: String) = onEarlierSend()
+        override suspend fun earlierSend(bolt11: String, paymentHash: String) = onEarlierSend(bolt11)
 
         override suspend fun listsSparkPayments(sinceMs: Long) = listsSparkPayments
 
