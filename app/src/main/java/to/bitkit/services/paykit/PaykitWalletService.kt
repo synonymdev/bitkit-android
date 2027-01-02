@@ -1580,6 +1580,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): Boolean {
         var lookedUp = false
         repeat(WAKE_READS) {
+            // Asked here as well, since a look at the requests and Allowances comes before each read.
+            if (!mayRead()) return false
             val report = requests.get().receiveForWake(wallet, mayRead) ?: return false
             // Paykit tells of it once, so the next opening registers again.
             pushRegistration.get().onFeedRead(report.generation, isLost = report.hasLostPush())
@@ -1592,6 +1594,7 @@ class PaykitWalletService @Inject constructor(
                 if (report.sendersAwaited == 0u) return PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE
                 if (lookedUp || it == WAKE_READS - 1) return false
                 lookedUp = true
+                if (!mayRead()) return false
                 // A flush can read the feed on its own, just like a record edit.
                 requests.get().editingRecord(wallet) { if (mayRead()) wallet.flush() }
             }

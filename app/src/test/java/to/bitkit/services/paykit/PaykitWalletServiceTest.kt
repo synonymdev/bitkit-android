@@ -16734,6 +16734,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that may not read any more doesn't look at the requests before another read or a lookup`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        // With Allowances on, what is stored is looked at before each.
+        requests.stub {
+            onBlocking { receiveForWake(any(), any()) } doSuspendableAnswer {
+                val wallet = it.getArgument<NativeWallet>(0)
+                wallet.requests()
+                if (it.getArgument<suspend () -> Boolean>(1)()) wallet.receive() else null
+            }
+            onBlocking { editingRecord<Any?>(any(), any()) } doSuspendableAnswer {
+                it.getArgument<NativeWallet>(0).requests()
+                it.getArgument<suspend () -> Any?>(1)()
+            }
+        }
+        val another = report(more = true)
+        val waiting = report()
+        whenever(waiting.sendersAwaited).thenReturn(1u)
+        val untilRead = listOf("requests", "receive")
+        val untilLookup = untilRead + listOf("requests", "flush")
+        for ((report, expected) in listOf(another to untilRead, waiting to untilRead, waiting to untilLookup)) {
+            val open = openWallet()
+            sut.runIfCurrent(open, isCurrent = true)
+            sut.isInUse = false
+            sut.shutdown()
+            val reads = mutableListOf<String>()
+            val listed = requestList()
+            val wake = mock<NativeWallet>()
+            whenever(wake.requests()).thenAnswer { listed.also { reads += "requests" } }
+            whenever(wake.receive()).thenAnswer { report.also { reads += "receive" } }
+            whenever(wake.flush()).thenAnswer { reads += "flush" }
+            sut.loadInstalled = { wake }
+
+            assertNull(sut.readAfterShutdown(open, assertNotNull(sut.currentSignIn)) { expected.last() !in reads })
+
+            assertEquals(expected, reads)
+            verifyBlocking(wake) { shutdown() }
+        }
+    }
+
+    @Test
     fun `a wake that may not read any more after the whole feed reads nothing else and removes no reminder`() = test {
         val sut = createSut(StandardTestDispatcher(testScheduler))
         stubWakeEnrollment()
