@@ -305,7 +305,7 @@ private class RestoreBase(
     val copy: PubkyProfileData? = null,
 )
 
-/** How the wait for the Paykit wallet with the contacts ended; [AppLeft] before the wallet could be in use. */
+/** How the wait for the Paykit wallet with the contacts ended; [AppLeft] when leaving the app ended it. */
 enum class ContactsAvailability { Available, Unavailable, AppLeft }
 
 /** Whether a Pubky identity is ready to use once restores already under way have finished. */
@@ -3770,9 +3770,15 @@ class PubkyRepo @Inject constructor(
         }
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
+        val timesShutDown = paykitWalletService.timesShutDown
         paykitWalletService.launchStart().join()
-        val isAvailable = isWalletOpen() && _signIn.value == owner
-        return if (isAvailable) ContactsAvailability.Available else ContactsAvailability.Unavailable
+        return when {
+            _signIn.value != owner -> ContactsAvailability.Unavailable
+            isWalletOpen() -> ContactsAvailability.Available
+            // Left during the start, which opens nothing then, also when the user is back before it ends.
+            paykitWalletService.timesShutDown != timesShutDown -> ContactsAvailability.AppLeft
+            else -> ContactsAvailability.Unavailable
+        }
     }
 
     /** Readies the wallet as above, without first waiting until it may be open. */

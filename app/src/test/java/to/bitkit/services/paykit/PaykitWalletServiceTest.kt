@@ -1260,6 +1260,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown counts before it waits, and ends the start under way though the app is back`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val extending = CompletableDeferred<() -> Boolean>()
+        val extended = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            extending.complete(it.getArgument(1))
+            extended.await()
+            Result.success(Unit)
+        }
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        val isSessionCurrent = extending.await()
+        assertTrue(isSessionCurrent())
+        assertEquals(0, service.timesShutDown)
+
+        service.isInUse = false
+        val shutdown = launch(start = CoroutineStart.UNDISPATCHED) { service.shutdown() }
+        assertFalse(shutdown.isCompleted)
+        assertEquals(1, service.timesShutDown)
+        service.isInUse = true
+        assertFalse(isSessionCurrent())
+        extended.complete(Unit)
+        start.join()
+        shutdown.join()
+
+        assertNull(service.nativeWallet)
+        assertEquals(1, service.timesShutDown)
+    }
+
+    @Test
     fun `a start during a wallet reset signs in to nothing and leaves the wallet closed`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         var isSessionCurrent: Boolean? = null

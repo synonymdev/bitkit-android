@@ -9182,6 +9182,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts tell that leaving the app ended the start, also when the user is back before it ends`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val start = Job()
+        walletStart = { start }
+        whenever(paykitWalletService.timesShutDown).thenReturn(1)
+        whenever(paykitWalletService.isInUse).thenReturn(true)
+        val wait = async { sut.awaitContactsAvailable(waitsForUseSince = 0) }
+        runCurrent()
+        assertFalse(wait.isCompleted)
+
+        whenever(paykitWalletService.timesShutDown).thenReturn(2)
+        start.complete()
+
+        assertEquals(ContactsAvailability.AppLeft, wait.await())
+
+        // A start that fails once the user is back was ended by nothing.
+        assertEquals(ContactsAvailability.Unavailable, sut.awaitContactsAvailable(waitsForUseSince = 0))
+    }
+
+    @Test
     fun `contacts stop waiting for the wallet to be in use once the sign-in ends`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.awaitInUseUnlessLeft(0)).doSuspendableAnswer { awaitCancellation() }
