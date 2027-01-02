@@ -1,0 +1,21 @@
+<journey name="Allowance Waiting For Funds">
+  <description>
+    Use two disposable regtest wallets with each other saved as contacts and the fresh Active
+    allowance from set-and-accept.xml ($5 per payment, $50 per month). For this journey only,
+    the payer has a synced, settled Spending balance below $2 with no pending payments, transfers
+    or deposits. The payee can receive Lightning. Enable notifications on the payer. Keep the
+    payer unfunded throughout and do not confirm any payment.
+  </description>
+  <actions>
+    <action>Open Bitkit on the payer, leave it on Home and wait for sync to finish</action>
+    <action>On the payee, open the drawer, tap Subscriptions, then Payments and Request Payment</action>
+    <action>Send the payer one bitcoin-priced request for the sat equivalent of $2 with the note "Waiting"</action>
+    <action>On the payer, wait for the request to arrive with Bitkit in the foreground</action>
+    <action>Verify no payment confirmation opens and no "Payment Executed" notification appears</action>
+    <action>Open the payer's notification panel and expand Bitkit's notifications</action>
+    <action>Verify there is exactly one "Insufficient balance" alert saying "A payment request is waiting for funds." without a payment action</action>
+    <action>Dismiss that alert, return Home, close and relaunch Bitkit on the payer, then wait for sync to finish</action>
+    <action>Open the payer's notification panel again</action>
+    <action>Verify the dismissed alert has not returned and no payment was executed</action>
+  </actions>
+</journey>

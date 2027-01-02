@@ -1,9 +1,11 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AllowList
+import com.synonym.paykit.AllowancePeriodUsage
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTotals
+import com.synonym.paykit.AllowanceUsage
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -92,13 +94,17 @@ import org.mockito.kotlin.whenever
 import to.bitkit.App
 import to.bitkit.CurrentActivity
 import to.bitkit.data.PubkyStoreData
+import to.bitkit.data.SettingsData
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
@@ -157,9 +163,22 @@ class PaykitAutomaticPaymentsTest {
     private var onListed: () -> Unit = {}
     private var isListWhole = true
     private val payingWallet = FakePayingWallet()
+    private val insufficientNotifications = FakeInsufficientBalanceNotifications()
+    private val noticeBackups = mock<PaykitStoreBackups>()
+    private var allowanceUsageReads = 0
+    private var allowanceUsage: suspend (NativeWallet, String) -> AllowanceUsage? = { _, _ ->
+        AllowanceUsage(
+            lifetime = "0",
+            periods = listOf(AllowancePeriodUsage(amount = "0", count = 0uL)),
+            reserved = 0uL,
+            spent = 0uL,
+            released = 0uL,
+        )
+    }
     private val isEnabled = MutableStateFlow(true)
     private val enabledAtMs = MutableStateFlow(0L)
     private val isAppOnScreen = MutableStateFlow(true)
+    private val notificationsAllowed = MutableStateFlow(true)
     private var ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     private var nowMs = 1L
     private val clock = object : Clock {
@@ -235,15 +254,66 @@ class PaykitAutomaticPaymentsTest {
         var funds = 1_000_000uL
         var onAsked: () -> Unit = {}
         override val becameReady = MutableSharedFlow<Unit>()
+        override val balanceSettled = MutableSharedFlow<Unit>()
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = (sats <= funds).also { onAsked() }
         var isReading = false
         var onRead: suspend () -> Unit = {}
+        var confirmedInsufficient = false
+        var railsSettled = true
         override fun isReadingBalance() = isReading
         override suspend fun awaitBalance() {
             if (isReading) onRead()
             isReading = false
+        }
+        override suspend fun areSpendingRailsSettled() = railsSettled
+        var waitingForSync: Flow<Boolean>? = null
+        override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
+            waitingForSync?.let {
+                onSyncHold?.invoke(it)
+                return false
+            }
+            return railsSettled && confirmedInsufficient && sats > funds
+        }
+    }
+
+    private class FakeInsufficientBalanceNotifications :
+        PaykitAutomaticPayments.InsufficientBalanceNotifications {
+        var allowed = true
+        var allowPost = true
+        var onIsAllowed: suspend () -> Unit = {}
+        var onPost: (String) -> Unit = {}
+        var onPosted: () -> Unit = {}
+        var onRemove: (Set<String>) -> Unit = {}
+        var postedEnumerations = 0
+        val active = linkedSetOf<String>()
+        val postedCalls = mutableListOf<String>()
+        val removedCalls = mutableListOf<Set<String>>()
+
+        override suspend fun isAllowed(): Boolean {
+            onIsAllowed()
+            return allowed
+        }
+
+        override fun post(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean {
+            onPost(key)
+            if (!allowPost || !isSignedIn()) return false
+            postedCalls += key
+            active += key
+            return true
+        }
+
+        override fun posted(): Set<String> {
+            postedEnumerations++
+            onPosted()
+            return active.toSet()
+        }
+
+        override fun remove(keys: Set<String>) {
+            onRemove(keys)
+            removedCalls += keys
+            active.removeAll(keys)
         }
     }
 
@@ -7101,6 +7171,7 @@ class PaykitAutomaticPaymentsTest {
         status: OneTimeRequestStatus = OneTimeRequestStatus.OPEN,
         createdAtMs: Long = nowMs,
         isTold: Boolean = true,
+        acceptedEndpointIdentifiers: List<String>? = null,
     ): String {
         val id = RequestId(payee, ByteArray(32) { seed.toByte() })
         received += OneTimeRequest(
@@ -7112,7 +7183,7 @@ class PaykitAutomaticPaymentsTest {
             proposalExpiresAtMs = null,
             createdAtMs = createdAtMs.toULong(),
             paymentDeadlineMs = null,
-            acceptedEndpointIdentifiers = null,
+            acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
             conversion = null,
             metadataJson = null,
             status = status,
@@ -7138,8 +7209,10 @@ class PaykitAutomaticPaymentsTest {
         return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid(attemptId, "message")), emptyList())
     }
 
-    private fun failedResult(id: RequestId): PaymentResult {
-        attempt(id, PaykitMethodAttempt.State.FAILED)
+    private fun failedResult(id: RequestId): PaymentResult = failedResult(id, failure = null)
+
+    private fun failedResult(id: RequestId, failure: PaykitPaymentFailure?): PaymentResult {
+        attempt(id, PaykitMethodAttempt.State.FAILED, failure = failure)
         return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed(attemptId, "no route")), emptyList())
     }
 
@@ -7152,7 +7225,12 @@ class PaykitAutomaticPaymentsTest {
         requests.notifyChanged()
     }
 
-    private fun attempt(id: RequestId, state: PaykitMethodAttempt.State, allowance: String? = ALLOWANCE) {
+    private fun attempt(
+        id: RequestId,
+        state: PaykitMethodAttempt.State,
+        allowance: String? = ALLOWANCE,
+        failure: PaykitPaymentFailure? = null,
+    ) {
         val attemptId = this.attemptId
         requests.journal.begin(
             PaykitMethodAttempt(
@@ -7165,6 +7243,7 @@ class PaykitAutomaticPaymentsTest {
                 state = state,
                 paysFor = PaykitIncomingRequest.key(id),
                 allowance = allowance,
+                failure = failure,
             ),
         )
         payments += mock<PaymentEntry> {
@@ -7186,7 +7265,12 @@ class PaykitAutomaticPaymentsTest {
         on { attemptedFailure() } doReturn attempted
     }
 
-    private fun allowance(isPaused: Boolean = false, acceptedAtMs: Long? = 1L) = PaykitAllowance(
+    private fun allowance(
+        isPaused: Boolean = false,
+        acceptedAtMs: Long? = 1L,
+        paidSats: ULong? = 0uL,
+        unfinishedSats: ULong = 0uL,
+    ) = PaykitAllowance(
         id = ALLOWANCE,
         counterparty = PAYEE,
         role = PaykitAllowance.Role.ALLOWER,
@@ -7195,6 +7279,8 @@ class PaykitAutomaticPaymentsTest {
         acceptedAtMs = acceptedAtMs,
         perPaymentMaxSats = PER_PAYMENT,
         monthlyLimitSats = 50_000uL,
+        paidSats = paidSats,
+        unfinishedSats = unfinishedSats,
         isPaused = isPaused,
         isReadyToPay = true,
     )
@@ -7271,6 +7357,13 @@ class PaykitAutomaticPaymentsTest {
         isOpenHere = { isOpenAside || it === openWallet() },
         signIn = { signIn },
         clock = clock,
+        allowanceUsage = { wallet, id ->
+            allowanceUsageReads++
+            allowanceUsage(wallet, id)
+        },
+        insufficientBalanceNotifications = insufficientNotifications,
+        notificationsAllowed = notificationsAllowed,
+        storeBackups = noticeBackups,
     )
 
     /** As the app makes it. */
@@ -7326,15 +7419,1017 @@ class PaykitAutomaticPaymentsTest {
             allowances = allowances,
             journal = journal,
             lightningRepo = Lazy { lightning },
+            transferRepo = Lazy { mock { on { activeTransfers } doReturn flowOf(emptyList()) } },
             settingsStore = mock {
                 on { areAllowancesEnabled } doReturn isEnabled
                 on { allowancesEnabledAtMs } doReturn enabledAtMs
+                on { data } doReturn flowOf(SettingsData())
             },
             pubkyStore = mock { on { data } doAnswer { flowOf(stored()) } },
             contactLists = Lazy { contactLists },
+            requestNotifications = mock(),
+            storeBackups = mock(),
             ioDispatcher = ioDispatcher,
         )
     }
+
+    @Test
+    fun `confirmed insufficient balance posts once across repeated passes and restart, and clears when funded`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            nowMs += MINUTE
+            val key = receive(seed = 201, sats = 1_000uL)
+
+            sut.afterReceive()
+            assertEquals(1, allowanceUsageReads)
+            assertEquals(listOf(key), insufficientNotifications.postedCalls)
+            assertEquals(setOf(key), insufficientNotifications.active)
+            assertEquals(emptyList(), paid)
+
+            // Repeated pass and restart do not duplicate the notice.
+            sut.afterReceive()
+            restart()
+            read()
+            sut.afterReceive()
+            assertEquals(listOf(key), insufficientNotifications.postedCalls)
+            assertEquals(setOf(key), insufficientNotifications.active)
+
+            // Funding clears the stale notice and allows automatic payment.
+            payingWallet.funds = 5_000uL
+            payingWallet.confirmedInsufficient = false
+            sut.afterReceive()
+            assertEquals(listOf(key), paid.map { it.first })
+            assertTrue(insufficientNotifications.active.isEmpty())
+        }
+
+    @Test
+    fun `unconfirmed shortfall, pending state, non-lightning request, or opt-out never posts insufficient balance`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = false
+            nowMs += MINUTE
+            val unsettled = receive(seed = 202, sats = 1_000uL)
+            sut.afterReceive()
+            assertEquals(0, allowanceUsageReads)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            // Non-Lightning-only and explicit empty accepted endpoints must not notify insufficient Lightning balance.
+            payingWallet.confirmedInsufficient = true
+            received.clear()
+            receive(seed = 203, sats = 1_000uL, acceptedEndpointIdentifiers = listOf("btc-bitcoin-p2wpkh"))
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            received.clear()
+            receive(seed = 213, sats = 1_000uL, acceptedEndpointIdentifiers = emptyList())
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            // Pending / warned payment state must not notify insufficient balance.
+            received.clear()
+            val pending = receive(seed = 204, sats = 1_000uL)
+            checks = {
+                listOf(
+                    PaykitPaymentCheck(
+                        attemptId = "open",
+                        requestHash = received.single().id.requestHash.toHex(),
+                    ),
+                )
+            }
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            checks = { emptyList() }
+
+            // Opted-out notifications must stay silent and skip reconcileAllowance durable ledger checks.
+            insufficientNotifications.allowed = false
+            received.clear()
+            receive(seed = 205, sats = 1_000uL)
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            assertEquals(0, allowanceUsageReads)
+            assertTrue(unsettled != pending)
+        }
+
+    @Test
+    fun `monthly cap check via reconcileAllowance suppresses over-cap or unknown and allows confirmed room`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            // Even when display paidSats is 0 (e.g. failed attempts consumed the cap), reconcileAllowance decides.
+            entries.value = listOf(allowance(paidSats = 0uL))
+            nowMs += MINUTE
+            val key = receive(seed = 206, sats = 1_000uL)
+
+            // Unknown usage (null) fails closed.
+            allowanceUsage = { _, _ -> null }
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            // Current-period spend already at monthly cap -> not waiting for funds.
+            var overLimitCalls = 0
+            allowanceUsage = { _, _ ->
+                overLimitCalls++
+                AllowanceUsage(
+                    lifetime = "0.00060000",
+                    periods = listOf(AllowancePeriodUsage(amount = "0.00049500", count = 5uL)),
+                    reserved = 0uL,
+                    spent = 5uL,
+                    released = 0uL,
+                )
+            }
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            sut.afterReceive()
+            assertEquals(1, overLimitCalls, "Do not queue another wallet call for the same over-limit request")
+
+            // Changed usage invalidates the previous refusal. Recheck instead of using the display total.
+            entries.value = listOf(allowance(paidSats = 500uL))
+            var reconcileCalls = 0
+            allowanceUsage = { _, _ ->
+                reconcileCalls++
+                AllowanceUsage(
+                    lifetime = "0.00060000",
+                    periods = listOf(AllowancePeriodUsage(amount = "0.00010000", count = 1uL)),
+                    reserved = 0uL,
+                    spent = 1uL,
+                    released = 0uL,
+                )
+            }
+            sut.afterReceive()
+            assertEquals(listOf(key), insufficientNotifications.postedCalls)
+            // Subsequent pass skips redundant reconcileAllowance calls for already-notified request.
+            sut.afterReceive()
+            assertEquals(1, reconcileCalls)
+        }
+
+    @Test
+    fun `a covered request loses its notice on verified loss of consent or monthly room`() = runTest {
+        startPaying()
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val eligible = allowance()
+        val changed = listOf(
+            eligible.copy(isReadyToPay = false),
+            eligible.copy(isPaused = true),
+            eligible.copy(paidSats = 49_500uL),
+        )
+        val unused = allowanceUsage
+        for ((index, next) in changed.withIndex()) {
+            received.clear()
+            entries.value = listOf(eligible)
+            allowanceUsage = unused
+            nowMs += MINUTE
+            val key = receive(seed = 245 + index, sats = 1_000uL)
+            sut.afterReceive()
+            assertEquals(setOf(key), insufficientNotifications.active)
+
+            entries.value = listOf(next)
+            if (next.isReadyToPay) {
+                allowanceUsage = { _, _ ->
+                    AllowanceUsage(
+                        lifetime = "0.00049500",
+                        periods = listOf(AllowancePeriodUsage(amount = "0.00049500", count = 1uL)),
+                        reserved = 0uL,
+                        spent = 1uL,
+                        released = 0uL,
+                    )
+                }
+            }
+            sut.checkInsufficientBalanceNotices()
+            assertTrue(insufficientNotifications.active.isEmpty())
+            entries.value = listOf(eligible)
+            allowanceUsage = unused
+            sut.checkInsufficientBalanceNotices()
+            assertEquals(1, insufficientNotifications.postedCalls.count { it == key })
+        }
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `unknown coverage, usage or funding preserves an alert until funds settle`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(seed = 249)
+        insufficientNotifications.onPost = { payingWallet.railsSettled = false }
+        sut.afterReceive()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        val eligible = allowance()
+        isListWhole = false
+        entries.value = listOf(eligible.copy(isReadyToPay = false))
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        isListWhole = true
+        payingWallet.railsSettled = true
+        entries.value = listOf(eligible.copy(isReadyToPay = false, paidSats = null))
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        entries.value = listOf(eligible.copy(paidSats = 500uL))
+        allowanceUsage = { _, _ -> null }
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(2, allowanceUsageReads)
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 5_000uL
+        payingWallet.railsSettled = false
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        payingWallet.railsSettled = true
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a blocked request loses its notice with another allowance or none left`() = runTest {
+        val other = allowance().copy(id = "0404", counterparty = OTHER_PAYEE)
+        entries.value = listOf(allowance(), other)
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val first = receive(251)
+        val second = receive(252, payee = OTHER_PAYEE_BYTES)
+        sut.afterReceive()
+        assertEquals(setOf(first, second), insufficientNotifications.active)
+
+        received[0] = received[0].copy(status = OneTimeRequestStatus.BLOCKED)
+        entries.value = listOf(other)
+        requests.notifyChanged()
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(second), insufficientNotifications.active)
+
+        received[1] = received[1].copy(status = OneTimeRequestStatus.BLOCKED)
+        entries.value = emptyList()
+        requests.notifyChanged()
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a block during posting retracts the notice without forgetting delivery`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(253)
+        insufficientNotifications.onPost = { setBlocked(true) }
+        sut.afterReceive()
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertTrue(key in journal.read().insufficientBalanceNotified)
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a manual handoff keeps a notice only for a balance refusal or an unknown attempt`() = runTest {
+        val other = allowance().copy(id = "0404")
+        entries.value = listOf(allowance(), other)
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val untouched = receive(301)
+        val route = receive(302)
+        val short = receive(303)
+        sut.afterReceive()
+        val keys = setOf(untouched, route, short)
+        assertEquals(keys, insufficientNotifications.active)
+        keys.forEach { sut.leaveToUser(it) { true } }
+        attemptId = "no-route"
+        failedResult(received[1].id)
+        attemptId = "short"
+        failedResult(received[2].id, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+        val saved = file("journal").readBytes()
+        file("journal").writeText("{")
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(keys, insufficientNotifications.active)
+
+        file("journal").writeBytes(saved)
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(short), insufficientNotifications.active)
+        entries.value = listOf(other)
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a fee shortage can wait for a Spark sync after a payment screen closes`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 1_000uL
+        payingWallet.confirmedInsufficient = true
+        val synced = CompletableDeferred<Unit>()
+        var waiting = false
+        payingWallet.waitingForSync = flow {
+            waiting = true
+            synced.await()
+            emit(true)
+        }
+        val closed = CompletableDeferred<Unit>()
+        whenever(noticeBackups.hasPayScreen).thenAnswer { !closed.isCompleted }
+        whenever(noticeBackups.awaitPayScreenClosed()).doSuspendableAnswer { closed.await() }
+        val key = receive(seed = 310, sats = 1_000uL)
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        sut.afterReceive()
+        closed.complete(Unit)
+        runCurrent()
+        assertTrue(waiting)
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        payingWallet.waitingForSync = null
+        synced.complete(Unit)
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a fee refusal waits for the pay screen and checks once without another payment`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 1_000uL
+        payingWallet.confirmedInsufficient = true
+        val closed = CompletableDeferred<Unit>()
+        whenever(noticeBackups.hasPayScreen).thenAnswer { !closed.isCompleted }
+        whenever(noticeBackups.awaitPayScreenClosed()).doSuspendableAnswer { closed.await() }
+        val key = receive(seed = 308, sats = 1_000uL)
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        sut.afterReceive()
+        assertLeftToUser(key)
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        closed.complete(Unit)
+        sut.awaitInsufficientBalanceNotices()
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+        verify(noticeBackups).awaitPayScreenClosed()
+    }
+
+    @Test
+    fun `an unfinished payment can also be holding monthly room`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(309)
+        val free = allowanceUsage
+        entries.value = listOf(allowance(unfinishedSats = 100uL))
+        sut.afterReceive()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        entries.value = listOf(allowance())
+        allowanceUsage = { wallet, id -> free(wallet, id)?.copy(reserved = 1uL) }
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        allowanceUsage = free
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `usage waits for payment screens and marks a possibly updated ledger for backup`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(304)
+        val closed = CompletableDeferred<Unit>()
+        whenever(noticeBackups.hasPayScreen).thenAnswer { !closed.isCompleted }
+        whenever(noticeBackups.awaitPayScreenClosed()).doSuspendableAnswer { closed.await() }
+        sut.afterReceive()
+        assertEquals(0, allowanceUsageReads)
+        verify(noticeBackups, never()).onChanged()
+        sut.setOpenRequest("another")
+        closed.complete(Unit)
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(0, allowanceUsageReads)
+
+        requests.expectAutomaticPayment()
+        sut.setOpenRequest(null)
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(0, allowanceUsageReads)
+        val allowed = allowanceUsage
+        allowanceUsage = { _, _ -> error("no reply") }
+        requests.endAutomaticPayment()
+        sut.awaitInsufficientBalanceNotices()
+        verify(noticeBackups).onChanged()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        allowanceUsage = allowed
+        sut.checkInsufficientBalanceNotices()
+        verify(noticeBackups, times(2)).onChanged()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `payment uncertainty preserves the notice until the request ends`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(seed = 250)
+        sut.afterReceive()
+        checks = { error("check unavailable") }
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        checks = { emptyList() }
+        received[0] = received[0].copy(status = OneTimeRequestStatus.BEING_PAID_HERE)
+        requests.notifyChanged()
+        sut.checkInsufficientBalanceNotices()
+        assertEquals(setOf(key), insufficientNotifications.active)
+        received[0] = received[0].copy(status = OneTimeRequestStatus.REJECTED)
+        requests.notifyChanged()
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a 171 sat request with one more sat available covers the largest allowed whole sat fee`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 171uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        nowMs += MINUTE
+        val key = receive(seed = 248, sats = 171uL)
+        sut.afterReceive()
+        assertEquals(1_710uL, paid.single().third?.lightningFeeCapMsats)
+        assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.funds = 172uL
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(listOf(key), paid.map { it.first })
+    }
+
+    @Test
+    fun `generic LEFT_TO_USER never posts insufficient balance, while typed BALANCE_TOO_LOW posts once and clears`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 1_000uL
+            nowMs += MINUTE
+            val routeFailed = receive(seed = 207, sats = 1_000uL)
+            pay = { failedResult(it, failure = PaykitPaymentFailure.ROUTE_NOT_FOUND) }
+            sut.afterReceive()
+            assertLeftToUser(routeFailed)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            // Typed BALANCE_TOO_LOW while rails are unsettled (reconnecting channel or active transfer) stays silent.
+            nowMs += MINUTE
+            attemptId = "attempt-unsettled"
+            payingWallet.confirmedInsufficient = true
+            payingWallet.railsSettled = false
+            val unsettledFeeShort = receive(seed = 214, sats = 1_000uL)
+            pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+            sut.afterReceive()
+            assertLeftToUser(unsettledFeeShort)
+            assertEquals(0, allowanceUsageReads)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            payingWallet.railsSettled = true
+
+            // Typed BALANCE_TOO_LOW fails closed when warnedPayments cannot be read (throws -> null) after attempt.
+            nowMs += MINUTE
+            attemptId = "attempt-unknown-warnings"
+            val unknownWarnings = receive(seed = 215, sats = 1_000uL)
+            pay = { id ->
+                val result = failedResult(id, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+                checks = { error("checks unavailable") }
+                result
+            }
+            sut.afterReceive()
+            assertLeftToUser(unknownWarnings)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            checks = { emptyList() }
+
+            // Typed BALANCE_TOO_LOW does not post when fresh request became HELD or manualOnly, or funds arrived.
+            nowMs += MINUTE
+            attemptId = "attempt-became-held"
+            val becameHeld = receive(seed = 216, sats = 1_000uL)
+            pay = { id ->
+                val result = failedResult(id, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+                val idx = received.indexOfFirst { it.id == id }
+                received[idx] = received[idx].copy(held = refusal(RefusalKind.AttemptFailed))
+                requests.notifyChanged()
+                result
+            }
+            sut.afterReceive()
+            assertLeftToUser(becameHeld)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+            nowMs += MINUTE
+            attemptId = "attempt-funds-arrived"
+            val fundsArrived = receive(seed = 217, sats = 1_000uL)
+            pay = { id ->
+                val result = failedResult(id, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+                payingWallet.funds = 2_000uL
+                result
+            }
+            sut.afterReceive()
+            assertLeftToUser(fundsArrived)
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            payingWallet.funds = 1_000uL
+
+            nowMs += MINUTE
+            attemptId = "attempt-low"
+            val feeShort = receive(seed = 208, sats = 1_000uL)
+            pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+            sut.afterReceive()
+            assertLeftToUser(feeShort)
+            assertEquals(1, allowanceUsageReads)
+            assertEquals(listOf(feeShort), insufficientNotifications.postedCalls)
+            assertEquals(setOf(feeShort), insufficientNotifications.active)
+
+            // Still at 1_000 sats (not enough for 1_000 + fee cap): next pass keeps the alert without duplicating.
+            sut.afterReceive()
+            assertEquals(listOf(feeShort), insufficientNotifications.postedCalls)
+            assertEquals(setOf(feeShort), insufficientNotifications.active)
+
+            // Funding above request + fee cap clears the alert.
+            payingWallet.funds = 2_000uL
+            sut.afterReceive()
+            assertTrue(insufficientNotifications.active.isEmpty())
+        }
+
+    @Test
+    fun `resolved request, disabled allowances, and opening sheet clear stale insufficient balance notice`() = runTest {
+        startPaying()
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        nowMs += MINUTE
+        val first = receive(seed = 209, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(setOf(first), insufficientNotifications.active)
+
+        // Resolved (expired) clears alert and prunes persisted key.
+        received[0] = received[0].copy(status = OneTimeRequestStatus.EXPIRED)
+        requests.notifyChanged()
+        sut.afterReceive()
+        assertTrue(insufficientNotifications.active.isEmpty())
+        assertFalse(first in journal.read().insufficientBalanceNotified)
+
+        // Turning allowances off clears active alert.
+        nowMs += MINUTE
+        val second = receive(seed = 210, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(setOf(second), insufficientNotifications.active)
+        isEnabled.value = false
+        sut.afterReceive()
+        assertTrue(insufficientNotifications.active.isEmpty())
+
+        // Opening the request sheet clears active alert immediately (restart allowance first after re-enabling).
+        isEnabled.value = true
+        sut.afterReceive()
+        nowMs += MINUTE
+        val third = receive(seed = 211, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(setOf(third), insufficientNotifications.active)
+        sut.setOpenRequest(third)
+        assertTrue(insufficientNotifications.active.isEmpty())
+    }
+
+    @Test
+    fun `LightningPayingWallet fails closed when a transfer to spending is active`() = runTest {
+        val repo = mock<LightningRepo> {
+            onBlocking { areSpendingRailsSettled() } doReturn true
+            onBlocking { isSpendingBalanceConfirmedShort(1_000uL) } doReturn true
+        }
+        val activeToSpending = mock<TransferEntity> {
+            on { type } doReturn TransferType.TO_SPENDING
+        }
+        val transfers = MutableStateFlow(listOf(activeToSpending))
+        val transferRepo = mock<TransferRepo> {
+            on { activeTransfers } doReturn transfers
+        }
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+
+        assertFalse(wallet.areSpendingRailsSettled())
+        assertFalse(wallet.isConfirmedInsufficient(1_000uL))
+
+        transfers.value = emptyList()
+        assertTrue(wallet.areSpendingRailsSettled())
+        assertTrue(wallet.isConfirmedInsufficient(1_000uL))
+    }
+
+    @Test
+    fun `permission toggles and Spark settlement never trigger automatic payments for a funded eligible request`() =
+        runTest {
+            startPaying()
+            val following = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+            nowMs += MINUTE
+            receive(seed = 220, sats = 1_000uL)
+            // Request is eligible and funded without firing a feed read or becameReady trigger.
+            payingWallet.funds = 5_000uL
+            payingWallet.confirmedInsufficient = false
+
+            // Toggle notifications OFF and ON, and emit balanceSettled without increased funds.
+            notificationsAllowed.value = false
+            notificationsAllowed.value = true
+            payingWallet.balanceSettled.emit(Unit)
+
+            assertEquals(emptyList(), paid, "Notification-only triggers must never start payments")
+            assertTrue(insufficientNotifications.postedCalls.isEmpty())
+            following.cancel()
+
+            // Verify LightningPayingWallet.becameReady ignores Spark settlement without increased funds,
+            // while balanceSettled emits on the rising edge.
+            val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+            val sparkChanges = MutableSharedFlow<Unit>()
+            var sparkSettled = false
+            val repo = mock<LightningRepo> {
+                on { lightningState } doReturn node
+                on { sparkAloneChanges } doReturn sparkChanges
+                on { sparkPayableSats(any()) }.thenAnswer { 5_000L }
+                on { isSparkBalanceSettled } doAnswer { sparkSettled }
+            }
+            val liveWallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo })
+            val becameReadyEmissions = mutableListOf<Unit>()
+            val settledEmissions = mutableListOf<Unit>()
+            val readyJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                liveWallet.becameReady.collect { becameReadyEmissions += it }
+            }
+            val settledJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                liveWallet.balanceSettled.collect { settledEmissions += it }
+            }
+            val readyBefore = becameReadyEmissions.size
+            val settledBefore = settledEmissions.size
+            sparkSettled = true
+            sparkChanges.emit(Unit)
+            assertEquals(readyBefore, becameReadyEmissions.size, "Spark settlement alone must not emit becameReady")
+            assertEquals(settledBefore + 1, settledEmissions.size)
+            readyJob.cancel()
+            settledJob.cancel()
+        }
+
+    @Test
+    fun `insufficient balance persists before post, fails closed on write error, and rolls back if not posted`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            nowMs += MINUTE
+            val key = receive(seed = 221, sats = 1_000uL)
+
+            // 1. Journal contains key BEFORE post() runs, so process death immediately after post() never duplicates.
+            var persistedBeforePost = false
+            insufficientNotifications.onPost = { postedKey ->
+                persistedBeforePost = postedKey in journal.read().insufficientBalanceNotified
+            }
+            sut.afterReceive()
+            assertTrue(persistedBeforePost, "Dedup key must be persisted before platform post()")
+            assertEquals(listOf(key), insufficientNotifications.postedCalls)
+
+            // Simulate user dismissing the notification + cold process restart: still deduped via journal.
+            insufficientNotifications.active.clear()
+            restart()
+            read()
+            sut.afterReceive()
+            assertEquals(listOf(key), insufficientNotifications.postedCalls)
+
+            // 2. If platform post() refuses (returns false without posting), journal key is rolled back.
+            nowMs += MINUTE
+            val refusedKey = receive(seed = 222, sats = 1_000uL)
+            insufficientNotifications.onPost = {}
+            val anotherKey = receive(seed = 224, sats = 1_000uL)
+            insufficientNotifications.allowPost = false
+            insufficientNotifications.postedEnumerations = 0
+            sut.afterReceive()
+            assertEquals(1, insufficientNotifications.postedEnumerations)
+            assertFalse(anotherKey in journal.read().insufficientBalanceNotified)
+            assertFalse(refusedKey in journal.read().insufficientBalanceNotified)
+            insufficientNotifications.allowPost = true
+            sut.afterReceive()
+            assertTrue(refusedKey in insufficientNotifications.postedCalls)
+
+            // 3. Failed journal persistence fails closed (never posts an unrecorded notice).
+            val failingJournal = mock<PaykitAllowanceJournal> {
+                on { canWrite } doReturn { true }
+                on { read() } doReturn PaykitAllowanceState(startedAtMs = mapOf(ALLOWANCE to 1L))
+                on { update(any(), any()) } doAnswer { throw IllegalStateException("disk full") }
+            }
+            val closedSut = PaykitAutomaticPayments(
+                wallet = { openWallet() },
+                requests = { requests },
+                allowances = allowances,
+                journal = failingJournal,
+                lightning = payingWallet,
+                ioDispatcher = ioDispatcher,
+                isEnabled = isEnabled,
+                enabledAtMs = enabledAtMs,
+                isReconciled = { isReconciled },
+                lookUpPayments = { null },
+                hasUnjudgedMessage = { _, _ -> false },
+                isAppOnScreen = isAppOnScreen,
+                isSessionRefused = { isSessionRefused },
+                deletedContacts = { deleted },
+                contactsNow = { readContacts() },
+                hasPendingRemoval = { isRemovalPending },
+                isBeingDeleted = { false },
+                checks = { emptyList() },
+                isOpenHere = { true },
+                signIn = { signIn },
+                clock = clock,
+                allowanceUsage = { wallet, id -> allowanceUsage(wallet, id) },
+                insufficientBalanceNotifications = insufficientNotifications,
+                notificationsAllowed = notificationsAllowed,
+            )
+            nowMs += MINUTE
+            received.clear()
+            val unpersistedKey = receive(seed = 223, sats = 1_000uL)
+            val postsBefore = insufficientNotifications.postedCalls.size
+            closedSut.checkInsufficientBalanceNotices()
+            verify(failingJournal, times(1)).update(any(), any())
+            assertEquals(postsBefore, insufficientNotifications.postedCalls.size)
+            assertFalse(unpersistedKey in insufficientNotifications.postedCalls)
+        }
+
+    @Test
+    fun `historical ended requests do not issue platform cancellations when no notice is active`() = runTest {
+        startPaying()
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        nowMs += MINUTE
+        val historical = receive(seed = 224, sats = 1_000uL)
+        received[0] = received[0].copy(status = OneTimeRequestStatus.PAID)
+        requests.notifyChanged()
+        insufficientNotifications.removedCalls.clear()
+
+        sut.afterReceive()
+        assertTrue(
+            insufficientNotifications.removedCalls.isEmpty(),
+            "Historical ended keys without an active notice must not issue platform cancellations",
+        )
+        assertFalse(historical in insufficientNotifications.active)
+    }
+
+    @Test
+    fun `notification list, cancel, post, and open-request failures isolate cleanly and bound enumeration`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 5_000uL
+            payingWallet.confirmedInsufficient = false
+            nowMs += MINUTE
+            val firstFunded = receive(seed = 230, sats = 1_000uL)
+            val secondFunded = receive(seed = 231, sats = 1_000uL)
+
+            // 1a. Throwing posted() must never abort payment execution or throw from setOpenRequest().
+            insufficientNotifications.active += firstFunded
+            insufficientNotifications.onPosted = { error("notification manager unavailable") }
+            sut.setOpenRequest(firstFunded)
+            sut.setOpenRequest(null)
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertEquals(listOf(firstFunded, secondFunded), paid.map { it.first })
+
+            // 1b. Throwing remove() (with working posted()) must also be isolated in both setOpenRequest and passes.
+            insufficientNotifications.onPosted = {}
+            var removeAttempts = 0
+            insufficientNotifications.onRemove = {
+                removeAttempts++
+                error("cancel failed")
+            }
+            nowMs += MINUTE
+            val thirdFunded = receive(seed = 237, sats = 1_000uL)
+            insufficientNotifications.active += thirdFunded
+            sut.setOpenRequest(thirdFunded)
+            sut.setOpenRequest(null)
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertTrue(removeAttempts >= 2, "Throwing remove() must be exercised in both setOpenRequest and pass")
+            assertEquals(listOf(firstFunded, secondFunded, thirdFunded), paid.map { it.first })
+
+            // Thrown post() on request A must not break request B, and retains dedup across restart without duplicates.
+            insufficientNotifications.onPosted = {}
+            insufficientNotifications.onRemove = {}
+            insufficientNotifications.active.clear()
+            received.clear()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            nowMs += MINUTE
+            val throwsOnPost = receive(seed = 232, sats = 1_000uL)
+            val succeedsAfterThrow = receive(seed = 233, sats = 1_000uL)
+            val paidBefore = paid.size
+            insufficientNotifications.onPost = { key ->
+                if (key == throwsOnPost) error("platform post threw")
+            }
+            insufficientNotifications.postedEnumerations = 0
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertEquals(paidBefore, paid.size, "Notice failure must not add extra payment triggers")
+            assertEquals(listOf(succeedsAfterThrow), insufficientNotifications.postedCalls)
+            assertTrue(throwsOnPost in journal.read().insufficientBalanceNotified)
+            assertEquals(1, insufficientNotifications.postedEnumerations, "Pass must bound activeNotifications read")
+
+            // Restart must NOT duplicate the ambiguous thrown post.
+            insufficientNotifications.onPost = {}
+            restart()
+            startPaying()
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertEquals(listOf(succeedsAfterThrow), insufficientNotifications.postedCalls)
+        }
+
+    @Test
+    fun `a post that inserts then throws still withdraws a stale alert and keeps its dedup record`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        val key = receive(seed = 237, sats = 1_000uL)
+        insufficientNotifications.onPost = {
+            insufficientNotifications.active += setOf(it, "other")
+            entries.value = listOf(allowance(isPaused = true))
+            error("delivery result unavailable")
+        }
+
+        sut.afterReceive()
+        sut.awaitInsufficientBalanceNotices()
+
+        assertEquals(setOf("other"), insufficientNotifications.active)
+        assertEquals(listOf(setOf(key)), insufficientNotifications.removedCalls)
+        assertTrue(key in journal.read().insufficientBalanceNotified)
+    }
+
+    @Test
+    fun `opening a request cannot clear the next session's alert while the platform list is read`() = runTest {
+        insufficientNotifications.active += "same-key"
+        insufficientNotifications.onPosted = {
+            signIn = 2L
+            sut.reset()
+        }
+
+        sut.setOpenRequest("same-key")
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.removedCalls.isEmpty())
+        assertEquals(setOf("same-key"), insufficientNotifications.active)
+    }
+
+    @Test
+    fun `suspended notification IO does not block funded payments across passes`() = runTest {
+        startPaying()
+        val gate = CompletableDeferred<Unit>()
+        insufficientNotifications.onIsAllowed = { gate.await() }
+        payingWallet.funds = 5_000uL
+        payingWallet.confirmedInsufficient = false
+
+        nowMs += MINUTE
+        val first = receive(seed = 234, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(listOf(first), paid.map { it.first })
+
+        // A second funded pass also runs immediately while the first pass's notification I/O stays suspended.
+        nowMs += MINUTE
+        val second = receive(seed = 235, sats = 1_000uL)
+        sut.afterReceive()
+        assertEquals(listOf(first, second), paid.map { it.first })
+
+        gate.complete(Unit)
+        sut.awaitInsufficientBalanceNotices()
+    }
+
+    @Test
+    fun `notice evaluation uses pure contact check without mutating journal goneAtMs`() = runTest {
+        startPaying()
+        payingWallet.funds = 200uL
+        payingWallet.confirmedInsufficient = true
+        deleted = setOf(PAYEE)
+        readContacts = { emptyList() }
+        nowMs += MINUTE
+        receive(seed = 236, sats = 1_000uL)
+
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        assertTrue(journal.read().goneAtMs.isEmpty(), "Notice-only contact check must never mutate goneAtMs")
+    }
+
+    @Test
+    fun `funding, opening, or state changes during persistence or onPost abort or withdraw stale notices`() =
+        runTest {
+            startPaying()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+
+            // 1. Ordinary shortage: funds arrive during onPost -> notice withdrawn immediately.
+            nowMs += MINUTE
+            val fundedDuringPost = receive(seed = 240, sats = 1_000uL)
+            insufficientNotifications.onPost = {
+                payingWallet.funds = 5_000uL
+                payingWallet.confirmedInsufficient = false
+            }
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertEquals(listOf(fundedDuringPost), insufficientNotifications.postedCalls)
+            assertTrue(insufficientNotifications.active.isEmpty())
+
+            // 2. Ordinary shortage: request opened during onPost -> notice withdrawn immediately.
+            received.clear()
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            nowMs += MINUTE
+            val openedDuringPost = receive(seed = 241, sats = 1_000uL)
+            insufficientNotifications.onPost = { key -> sut.setOpenRequest(key) }
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertEquals(1, insufficientNotifications.postedCalls.count { it == openedDuringPost })
+            assertTrue(insufficientNotifications.active.isEmpty())
+            sut.setOpenRequest(null)
+
+            // 3. Ordinary shortage: request declined during onPost -> notice withdrawn immediately.
+            received.clear()
+            nowMs += MINUTE
+            receive(seed = 242, sats = 1_000uL)
+            insufficientNotifications.onPost = {
+                received[0] = received[0].copy(status = OneTimeRequestStatus.REJECTED)
+                requests.notifyChanged()
+            }
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertTrue(insufficientNotifications.active.isEmpty())
+
+            // 4. Fee-inclusive Site 3: funds above sats + fee cap arrive during onPost -> withdrawn immediately.
+            received.clear()
+            payingWallet.funds = 1_000uL
+            payingWallet.confirmedInsufficient = true
+            nowMs += MINUTE
+            attemptId = "attempt-fee-post-race"
+            val feeShort = receive(seed = 243, sats = 1_000uL)
+            pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+            insufficientNotifications.onPost = {
+                payingWallet.funds = 2_000uL
+                payingWallet.confirmedInsufficient = false
+            }
+            sut.afterReceive()
+            sut.awaitInsufficientBalanceNotices()
+            assertLeftToUser(feeShort)
+            assertTrue(insufficientNotifications.active.isEmpty())
+
+            // 5. Funding during journal persistence aborts before post() and rolls back persisted dedup key.
+            received.clear()
+            insufficientNotifications.onPost = {}
+            payingWallet.funds = 200uL
+            payingWallet.confirmedInsufficient = true
+            var state = PaykitAllowanceState(startedAtMs = mapOf(ALLOWANCE to 1L))
+            val raceJournal = mock<PaykitAllowanceJournal> {
+                on { canWrite } doReturn { true }
+                on { read() } doAnswer { state }
+                on { update(any(), any()) } doAnswer { invocation ->
+                    val transform = invocation.getArgument<(PaykitAllowanceState) -> PaykitAllowanceState>(1)
+                    val next = transform(state)
+                    if (next.insufficientBalanceNotified.size > state.insufficientBalanceNotified.size) {
+                        payingWallet.funds = 5_000uL
+                        payingWallet.confirmedInsufficient = false
+                    }
+                    state = next
+                    state
+                }
+            }
+            val raceSut = PaykitAutomaticPayments(
+                wallet = { openWallet() },
+                requests = { requests },
+                allowances = allowances,
+                journal = raceJournal,
+                lightning = payingWallet,
+                ioDispatcher = ioDispatcher,
+                isEnabled = isEnabled,
+                enabledAtMs = enabledAtMs,
+                isReconciled = { isReconciled },
+                lookUpPayments = { null },
+                hasUnjudgedMessage = { _, _ -> false },
+                isAppOnScreen = isAppOnScreen,
+                isSessionRefused = { isSessionRefused },
+                deletedContacts = { deleted },
+                contactsNow = { readContacts() },
+                hasPendingRemoval = { isRemovalPending },
+                isBeingDeleted = { false },
+                checks = { emptyList() },
+                isOpenHere = { true },
+                signIn = { signIn },
+                clock = clock,
+                allowanceUsage = { wallet, id -> allowanceUsage(wallet, id) },
+                insufficientBalanceNotifications = insufficientNotifications,
+                notificationsAllowed = notificationsAllowed,
+            )
+            nowMs += MINUTE
+            val persistedRaceKey = receive(seed = 244, sats = 1_000uL)
+            val postsBeforeRace = insufficientNotifications.postedCalls.size
+            raceSut.checkInsufficientBalanceNotices()
+            assertEquals(postsBeforeRace, insufficientNotifications.postedCalls.size)
+            assertFalse(persistedRaceKey in state.insufficientBalanceNotified)
+        }
 
     private fun createRequests(): PaykitWalletRequests = PaykitWalletRequests(
         wallet = { nativeWallet },

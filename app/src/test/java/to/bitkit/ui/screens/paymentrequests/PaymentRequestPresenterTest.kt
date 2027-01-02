@@ -89,7 +89,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { incomingRequests() } doReturn emptyList()
         onBlocking { incomingRead() } doSuspendableAnswer {
             val read = PaykitReceivedRead((it.mock as PaykitWalletRequests).incomingRequests(), hasAll = true)
-            PaykitReceivedRead(read.requests, read.hasAll, read.listed + hidden)
+            PaykitReceivedRead(read.requests, read.hasAll, read.listed + hidden, blocked = hidden)
         }
         onBlocking { listedKeys() } doReturn emptySet()
         stubRecurringForLists(hidden = { hidden }) { hasAllRecurring }
@@ -153,6 +153,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         whenever(requests.isSynced).thenReturn(true)
         posted = setOf("1")
+        whenever(notifications.postedInsufficientBalance()).thenThrow(IllegalStateException("no manager"))
         sut.presentNext({ false }) { _, _ -> }
         verify(notifications).removeSettled(setOf("1"), incoming)
 
@@ -227,12 +228,14 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val (request, proposal, subscribed) = listOf(payable(2), proposal(3), due(1uL))
         hidden = setOf(request, proposal, subscribed).map { PaykitIncomingRequest.key(it.id) }.toSet()
         posted = setOf(request.key, subscribed.key, "4")
+        whenever(notifications.postedInsufficientBalance()).thenReturn(setOf(request.key, "4"))
         postedOffers = setOf("subscription:${proposal.key}", "subscription:5")
 
         presenter().presentNext({ true }) { _, _ -> }
 
         verify(notifications).removeSettled(setOf(request.key), emptyList())
         verify(notifications).removeSettled(setOf(subscribed.key), emptyList())
+        verify(notifications).removeSettledInsufficientBalance(setOf(request.key), emptyList(), hidden)
         verify(notifications, times(2)).removeSettled(any(), any())
         assertEquals(setOf("subscription:5"), postedOffers)
     }
