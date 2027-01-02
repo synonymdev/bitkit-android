@@ -1463,7 +1463,21 @@ class BackupRepo @Inject constructor(
         val sending = sendUnderWay()
         stored.read<PaykitWalletBackup>(PAYKIT_WALLET)
             ?.let { theirs -> localForMerge { paykitBackedUpRecords.add(theirs) } }
+        if (paykitLegacyBackupStore.load() == null) return captureMergedPaykitLegacyBackup(dataBytes)
         paykitLegacyBackupStore.exclusively { mergeStoredPaykitRecords(dataBytes, sending) }
+    }
+
+    // The first start after an update merges before any upload took the v0.1 fields, so they are taken from this copy.
+    private suspend fun captureMergedPaykitLegacyBackup(dataBytes: ByteArray) {
+        // A later capture reads the whole copy again, so one that can't be decoded only leaves the fields out for now.
+        val stored = runCatching { json.decodeFromString<WalletBackupV1>(dataBytes.decodeToString()) }.getOrElse {
+            // Without the error, which would quote the copy.
+            Logger.warn("Failed to read the Paykit v0.1 fields of the stored wallet", context = TAG)
+            return
+        }
+        // A wipe or restore that began during the merge keeps the old wallet's fields out of the keychain.
+        if (shouldSkipBackup()) return
+        capturePaykitLegacyBackup(stored)
     }
 
     // Another device may still run Paykit v0.1 and go on adding to its records. They join the copy this device keeps,
@@ -2143,9 +2157,11 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun keepRecoveredUsdtPayments(payments: List<JsonObject>, stored: WalletBackupV1?) {
-        if (payments.isEmpty()) return
-        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here.
+        if (payments.isEmpty() && stored == null) return
+        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here. The wallet
+        // backup can hold payments no recovery record has.
         if (paykitLegacyBackupStore.load() == null) capturePaykitLegacyBackup(stored)
+        if (payments.isEmpty()) return
         paykitLegacyBackupStore.exclusively {
             val kept = checkNotNull(paykitLegacyBackupStore.load())
             paykitLegacyBackupStore.save(kept.withUsdtPayments(payments))

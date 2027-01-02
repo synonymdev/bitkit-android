@@ -4554,6 +4554,7 @@ class PaykitWalletRequestsTest {
         leftRecords = Lazy { mock() },
         storeBackups = mock(),
         storeBackupStore = mock(),
+        legacyBackup = mock(),
         settingsStore = mock(),
         accountLoss = PaykitAccountLoss(mock(), ioDispatcher),
         timeSource = TimeSource.Monotonic,

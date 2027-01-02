@@ -77,6 +77,7 @@ import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Event
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -162,6 +163,7 @@ class PaykitWalletService @Inject constructor(
     private val leftRecords: Lazy<PaykitLeftRecords>,
     private val storeBackups: PaykitStoreBackups,
     private val storeBackupStore: PaykitStoreBackupStore,
+    private val legacyBackup: PaykitLegacyBackupStore,
     private val settingsStore: SettingsStore,
     private val accountLoss: PaykitAccountLoss,
     private val timeSource: TimeSource,
@@ -3653,6 +3655,7 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
+            usdtRecordedBefore = legacyBackup::recordedUsdtTransfers,
             isWalletOpen = isWalletOpen,
         )
     }
