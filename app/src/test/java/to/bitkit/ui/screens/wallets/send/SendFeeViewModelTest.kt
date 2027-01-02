@@ -1,15 +1,22 @@
 package to.bitkit.ui.screens.wallets.send
 
 import android.content.Context
+import app.cash.turbine.test
 import com.synonym.bitkitcore.FeeRates
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
+import org.lightningdevkit.ldknode.NodeException
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -32,13 +39,16 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_DELETE
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import to.bitkit.utils.LdkError
 import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SendFeeViewModelTest : BaseUnitTest() {
@@ -57,6 +67,8 @@ class SendFeeViewModelTest : BaseUnitTest() {
     private val hwWallets = MutableStateFlow<ImmutableList<HwWallet>>(persistentListOf())
     private val balance = 100_000uL
     private val fee = 1_000uL
+    private val uncheckedFast =
+        mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 400L, FeeRate.SLOW to 300L, FeeRate.CUSTOM to 0L)
 
     @Before
     fun setUp() {
@@ -260,7 +272,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertCustomRate(hardware, rate = "3", fee = "423", isAccepted = true)
         assertCustomRate(hardware, rate = "7", fee = "987", isAccepted = true)
-        assertCustomRate(hardware, rate = "8", fee = "0", isAccepted = false)
+        assertCustomRate(hardware, rate = "8", fee = "", isAccepted = false)
         // Another rate can take other coins, whose fee is not a multiple of the lowest rate's
         whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), eq(6uL)) }
             .thenReturn(Result.success(1_001uL))
@@ -348,6 +360,168 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a preset tapped while it is checked is picked after that, unless the coins can't cover it`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        val fees = mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 400L, FeeRate.SLOW to 300L, FeeRate.CUSTOM to 0L)
+        for ((result, isPicked) in listOf<Pair<Result<ULong>, Boolean>>(
+            Result.failure<ULong>(HwInsufficientFundsError("Insufficient funds")) to false,
+            Result.success(9_000uL) to false,
+            Result.success(500uL) to true,
+            Result.failure<ULong>(AppError("offline")) to true,
+        )) {
+            val answer = CompletableDeferred<Unit>()
+            whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+                answer.await()
+                result
+            }
+            sut.init(createSendUiState(fees = fees).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+            sut.onSelectRate(FeeRate.FAST)
+            assertEquals(setOf(FeeRate.FAST), sut.uiState.value.checkingRates)
+            assertNull(sut.uiState.value.pickedRate)
+            answer.complete(Unit)
+
+            assertEquals(FeeRate.FAST.takeIf { isPicked }, sut.uiState.value.pickedRate, "$result")
+            assertEquals(!isPicked, FeeRate.FAST in sut.uiState.value.disabledRates, "$result")
+        }
+    }
+
+    @Test
+    fun `a fee that gets no answer stops no payment, without a message`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            awaitCancellation()
+        }
+        val fees = mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 400L, FeeRate.SLOW to 300L, FeeRate.CUSTOM to 0L)
+        sut.init(createSendUiState(fees = fees).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+        ToastEventBus.events.test {
+            sut.onSelectRate(FeeRate.FAST)
+            advanceTimeBy(10_001)
+            assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
+
+            sut.validateCustomFee()
+            assertTrue(sut.uiState.value.isCheckingCustom)
+            advanceTimeBy(10_001)
+            assertEquals(true, sut.uiState.value.shouldContinue)
+            assertFalse(sut.uiState.value.isCheckingCustom)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a fee check ends after ten seconds also while the queue's work goes on`() = test {
+        stubHardwareWallet(balanceSats = 20_000uL)
+        // As in a service queue, whose work has a job of its own and ends only by itself
+        val queue = Job()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        val savings = createSendUiState(fees = uncheckedFast)
+        val hardware = savings.copy(hardwareWalletId = HARDWARE_WALLET_ID)
+        val everything = hardware.copy(hardwareAvailableSats = hardware.amount)
+        for (state in listOf(savings, hardware, everything)) {
+            sut.init(state)
+            sut.onKeyPress("9")
+
+            sut.validateCustomFee()
+            assertTrue(sut.uiState.value.isCheckingCustom)
+            sut.onSelectRate(FeeRate.FAST)
+            advanceTimeBy(10_001)
+
+            assertFalse(sut.uiState.value.isCheckingCustom)
+            assertEquals(true, sut.uiState.value.shouldContinue)
+            assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
+        }
+        queue.cancel()
+    }
+
+    @Test
+    fun `a fee of savings that can't be calculated shows no amount and refuses no rate`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        // As the repo: a placeholder, unless the caller wants none
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Boolean>(5)) Result.success(1_000uL) else Result.failure(AppError("offline"))
+        }
+
+        // Max fee = min(50k, 10k) = 10k, which is 10 sats per byte by the placeholder
+        assertCustomRate(createSendUiState(amount = 90_000uL), rate = "20", fee = "", isAccepted = true)
+    }
+
+    @Test
+    fun `a custom rate of savings isn't accepted when the node can't cover the lowest rate`() = test {
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(LdkError(NodeException.InsufficientFunds("insufficient funds"))))
+        sut.init(createSendUiState(amount = 90_000uL))
+        sut.onKeyPress("9")
+
+        sut.validateCustomFee()
+
+        assertEquals(false, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a custom rate isn't accepted when its fee isn't known but the lowest rate can't be covered`() = test {
+        stubHardwareWallet(balanceSats = 10_050uL)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            val isLowest = it.getArgument<Long>(3) == 1L
+            Result.failure(if (isLowest) HwInsufficientFundsError("Insufficient funds") else AppError("offline"))
+        }
+        sut.init(createSendUiState(amount = 10_000uL).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.onKeyPress("9")
+
+        sut.validateCustomFee()
+
+        assertEquals(false, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a fee looked up for a higher amount before doesn't disable a rate the lower one can pay`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Long>(2) == 1_000L) return@doSuspendableAnswer Result.success(500uL)
+            answer.await()
+            Result.failure(HwInsufficientFundsError("Insufficient funds"))
+        }
+        val fees = mapOf(FeeRate.FAST to 0L, FeeRate.NORMAL to 400L, FeeRate.SLOW to 300L, FeeRate.CUSTOM to 0L)
+        val higher = createSendUiState(amount = 11_000uL, fees = fees).copy(hardwareWalletId = HARDWARE_WALLET_ID)
+        sut.init(higher)
+
+        sut.init(higher.copy(amount = 1_000uL))
+        answer.complete(Unit)
+
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+    }
+
+    @Test
+    fun `a total fee looked up for the amount before doesn't replace the one for the amount now`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        stubHardwareWallet(balanceSats = 100_000uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Long>(2) == 1_000L) return@doSuspendableAnswer Result.success(500uL)
+            answer.await()
+            Result.success(900uL)
+        }
+        val before = createSendUiState(amount = 11_000uL)
+            .copy(hardwareWalletId = HARDWARE_WALLET_ID, speed = TransactionSpeed.Custom(3u))
+        sut.init(before)
+
+        sut.init(before.copy(amount = 1_000uL))
+        assertEquals("500", sut.uiState.value.totalFeeText)
+        answer.complete(Unit)
+
+        assertEquals("500", sut.uiState.value.totalFeeText)
+    }
+
+    @Test
     fun `a check left with back doesn't accept the rate once the list shows again`() = test {
         stubHardwareWallet(balanceSats = 10_000uL)
         val answer = CompletableDeferred<Unit>()
@@ -365,6 +539,112 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         assertEquals("3", sut.uiState.value.input)
         assertNotEquals(true, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a preset the coins can't cover is refused without asking to lower a custom fee`() = test {
+        whenever(context.getString(R.string.wallet__max_possible_fee_rate)).thenReturn("too high")
+        whenever(context.getString(R.string.wallet__max_possible_fee_rate_msg)).thenReturn("lower the custom fee")
+        stubHardwareWallet(balanceSats = 11_500uL)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.failure(HwInsufficientFundsError("Insufficient funds"))
+        }
+        sut.init(createSendUiState(fees = uncheckedFast).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+        ToastEventBus.events.test {
+            sut.onSelectRate(FeeRate.FAST)
+            answer.complete(Unit)
+
+            val toast = awaitItem()
+            assertEquals("too high", toast.title)
+            assertNull(toast.description)
+        }
+    }
+
+    @Test
+    fun `a preset rate read late doesn't replace the rate entered and checked meanwhile`() = test {
+        stubHardwareWallet(balanceSats = 100_000uL)
+        val settings = MutableSharedFlow<SettingsData>()
+        whenever(settingsStore.data).thenReturn(settings)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.success(423uL)
+        }
+        sut.init(createSendUiState().copy(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.onKeyPress("9")
+        sut.validateCustomFee()
+
+        settings.emit(SettingsData())
+        answer.complete(Unit)
+
+        assertEquals("9", sut.uiState.value.input)
+        assertEquals(TransactionSpeed.Custom(9u), sut.uiState.value.custom)
+        assertEquals(true, sut.uiState.value.shouldContinue)
+    }
+
+    @Test
+    fun `a check of the rate shown before doesn't accept the preset rate read late`() = test {
+        stubHardwareWallet(balanceSats = 100_000uL)
+        val state = createSendUiState().copy(hardwareWalletId = HARDWARE_WALLET_ID)
+        sut.init(state.copy(speed = TransactionSpeed.Custom(9u)))
+        val settings = MutableSharedFlow<SettingsData>()
+        whenever(settingsStore.data).thenReturn(settings)
+        val answer = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.success(423uL)
+        }
+        sut.init(state)
+        sut.validateCustomFee()
+
+        settings.emit(SettingsData())
+        answer.complete(Unit)
+
+        assertEquals("2", sut.uiState.value.input)
+        assertNotEquals(true, sut.uiState.value.shouldContinue)
+        assertFalse(sut.uiState.value.isCheckingCustom)
+    }
+
+    @Test
+    fun `a tapped preset waits in the state until its check ends`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        for (result in listOf(
+            Result.success(500uL),
+            Result.failure<ULong>(HwInsufficientFundsError("Insufficient funds")),
+        )) {
+            val answer = CompletableDeferred<Unit>()
+            whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+                answer.await()
+                result
+            }
+            sut.init(createSendUiState(fees = uncheckedFast).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+            sut.onSelectRate(FeeRate.FAST)
+            assertEquals(FeeRate.FAST, sut.uiState.value.waitingRate)
+            answer.complete(Unit)
+
+            assertNull(sut.uiState.value.waitingRate, "$result")
+        }
+    }
+
+    @Test
+    fun `a tapped preset stops waiting after ten seconds, even while the settings aren't read`() = test {
+        stubHardwareWallet(balanceSats = 11_500uL)
+        whenever(settingsStore.data).thenReturn(MutableSharedFlow())
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            awaitCancellation()
+        }
+        sut.init(createSendUiState(fees = uncheckedFast).copy(hardwareWalletId = HARDWARE_WALLET_ID))
+
+        sut.onSelectRate(FeeRate.FAST)
+        assertEquals(FeeRate.FAST, sut.uiState.value.waitingRate)
+        advanceTimeBy(10_001)
+
+        assertNull(sut.uiState.value.waitingRate)
+        assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
     }
 
     private fun assertCustomRate(state: SendUiState, rate: String, fee: String, isAccepted: Boolean) {

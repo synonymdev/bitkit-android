@@ -37,6 +37,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -1513,6 +1514,35 @@ class BackupRepoTest : BaseUnitTest() {
 
             verifyBlocking(storedCopies, times(1)) { save(any(), any()) }
             assertFalse(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a paykit store another phone took over as it was found overdue counts as no failed backup`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        stubPaykitStoreObserving(BackupItemStatus(synced = 1_000, required = 2_000))
+        whenever { paykitStoreBackups.upload() }.thenAnswer { throw AppError("offline") }
+        // Ready until it is found overdue, and no more by the time the warning is told
+        var overdueReads = 0
+        val isReady = mock<StateFlow<Boolean>> {
+            on { value } doAnswer {
+                val isOverdue = 1_000 + currentTime - startedAt > 30.minutes.inWholeMilliseconds
+                !isOverdue || overdueReads++ == 0
+            }
+        }
+        whenever(paykitStoreBackups.isReady).thenReturn(isReady)
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(65.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            assertTrue(overdueReads > 1)
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
         } finally {
             sut.stopObservingBackups()
         }

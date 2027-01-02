@@ -22,6 +22,9 @@ private const val TAG = "PaykitErrorMessage"
 /** Marks the [pausedToast]. */
 const val PAUSED_TOAST = "WalletPausedToast"
 
+/** Marks the warning of a failed backup when only Paykit's is due, which ends once another phone goes on with it. */
+const val PAYKIT_BACKUP_TOAST = "PaykitBackupFailedToast"
+
 /** Marks the toast of [sendUnconfirmed]. */
 const val UNCONFIRMED_TOAST = "PaymentRequestUnconfirmedToast"
 
