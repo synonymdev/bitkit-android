@@ -1073,6 +1073,8 @@
     <string name="subscriptions__allowance_error_unavailable">Esta asignación no está disponible en este momento.</string>
     <string name="subscriptions__allowance_executed_description">El pago automático envió {amount} a {name}</string>
     <string name="subscriptions__allowance_executed_title">Pago ejecutado</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Una solicitud de pago está esperando fondos.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficiente</string>
     <string name="subscriptions__allowance_limit_description">Una solicitud de {amount} de {name} supera su asignación. Revísela para pagarla.</string>
     <string name="subscriptions__allowance_limit_title">Límite alcanzado</string>
     <string name="subscriptions__allowance_monthly_allowance">Asignación mensual</string>

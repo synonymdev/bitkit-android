@@ -4206,6 +4206,13 @@ class LightningRepo @Inject constructor(
         return isShortWithSparkAlone(amountSats, bolt11 = null)
     }
 
+    /** Spark's balance in Spending, fees not taken off. */
+    val sparkSpendingSats: ULong get() = sparkRepo.state.value.spendingSats
+
+    /** Whether Spark's balance covers [totalSats]. That amount holds the fees, so none is kept back for them. */
+    fun isCoveredBySparkBalance(totalSats: ULong): Boolean =
+        sparkRepo.state.value.let { it.isUsable && it.spendingSats >= totalSats }
+
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 

@@ -47,6 +47,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
@@ -182,6 +183,9 @@ class PaykitAutomaticPayments internal constructor(
         fun isReady(sats: ULong): Boolean
         fun canSend(sats: ULong): Boolean
 
+        /** Whether Spark's balance covers [totalSats], an amount that holds the fees already. */
+        fun holdsInSpark(totalSats: ULong): Boolean = false
+
         /** Whether what the last payment left is still being read, so that [canSend] doesn't go by it yet. */
         fun isReadingBalance(): Boolean
 
@@ -189,12 +193,12 @@ class PaykitAutomaticPayments internal constructor(
         suspend fun awaitBalance()
 
         /**
-         * Whether Spending rails are live and settled with no pending transfer to Spending.
+         * Whether Spending rails are live and settled with no transfer under way.
          */
         suspend fun areSpendingRailsSettled(): Boolean = false
 
         /**
-         * Whether Spending is live, settled, and confirmed unable to send [sats], with no pending transfer to Spending.
+         * Whether Spending is live, settled, and confirmed unable to send [sats], with no transfer under way.
          */
         suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)? = null): Boolean =
             false
@@ -222,7 +226,7 @@ class PaykitAutomaticPayments internal constructor(
             private val notifications: PaykitRequestNotifications,
         ) : InsufficientBalanceNotifications {
             override suspend fun isAllowed(): Boolean =
-                runSuspendCatching { settingsStore.data.first().notificationsGranted }.getOrDefault(false) &&
+                settingsStore.data.first().notificationsGranted &&
                     notifications.areSystemNotificationsEnabled()
 
             override fun post(key: String, expiresAtMs: Long?, isSignedIn: () -> Boolean): Boolean =
@@ -262,17 +266,33 @@ class PaykitAutomaticPayments internal constructor(
             )
         }
 
-        override val balanceSettled: Flow<Unit> = flow {
-            val repo = lightningRepo.get()
-            emitAll(
-                merge(repo.lightningState, repo.sparkAloneChanges.map { null })
-                    .map { repo.isSparkBalanceSettled }
-                    .distinctUntilChanged()
-                    .runningFold(false to false) { (_, before), settled -> before to settled }
-                    .filter { (before, now) -> !before && now }
-                    .map { },
-            )
-        }
+        // Notice checks alone follow changes that need not start a payment pass.
+        override val balanceSettled: Flow<Unit> = merge(
+            flow {
+                val repo = lightningRepo.get()
+                var settled = false
+                var outbound = repo.lightningState.value.channels.totalNextOutboundHtlcLimitSats()
+                var spark = repo.sparkSpendingSats
+                merge(repo.lightningState, repo.sparkAloneChanges.map { null }).collect { node ->
+                    val nowSettled = repo.isSparkBalanceSettled
+                    val available = node?.channels?.totalNextOutboundHtlcLimitSats() ?: outbound
+                    // The balance itself too: it can rise by a sat while what Spark can send stays.
+                    val balance = repo.sparkSpendingSats
+                    if (nowSettled && (!settled || balance > spark) || available > outbound) emit(Unit)
+                    settled = nowSettled
+                    outbound = available
+                    spark = balance
+                }
+            },
+            flow {
+                val transfers = transferRepo?.get() ?: return@flow
+                transfers.activeTransfers.collect { active -> emit(active.isNotEmpty()) }
+            }.retry {
+                Logger.warn("Failed to follow transfers", it, context = TAG)
+                delay(RETRY_DELAY)
+                true
+            }.distinctUntilChanged().drop(1).filter { !it }.map { },
+        )
 
         private data class Funds(
             val isNodeRunning: Boolean = false,
@@ -298,24 +318,27 @@ class PaykitAutomaticPayments internal constructor(
 
         override fun canSend(sats: ULong): Boolean = lightningRepo.get().canSend(sats)
 
+        override fun holdsInSpark(totalSats: ULong): Boolean = lightningRepo.get().isCoveredBySparkBalance(totalSats)
+
         override fun isReadingBalance(): Boolean = lightningRepo.get().isReadingSparkBalanceAfterSend()
 
         override suspend fun awaitBalance() = lightningRepo.get().awaitSparkBalanceAfterSend()
 
         override suspend fun areSpendingRailsSettled(): Boolean {
             if (!lightningRepo.get().areSpendingRailsSettled()) return false
-            return hasNoActiveTransferToSpending()
+            return hasNoActiveTransfer()
         }
 
         override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
             if (!lightningRepo.get().isSpendingBalanceConfirmedShort(sats, onSyncHold)) return false
-            return hasNoActiveTransferToSpending()
+            return hasNoActiveTransfer()
         }
 
-        private suspend fun hasNoActiveTransferToSpending(): Boolean {
+        // One to Savings counts too: after a force close its funds are on no rail until they are swept.
+        private suspend fun hasNoActiveTransfer(): Boolean {
             val transfers = transferRepo ?: return false
             return runSuspendCatching {
-                transfers.get().activeTransfers.first().none { it.type.isToSpending() }
+                transfers.get().activeTransfers.first().isEmpty()
             }.getOrDefault(false)
         }
 
@@ -1104,6 +1127,11 @@ class PaykitAutomaticPayments internal constructor(
 
     private fun canPay(sats: ULong): Boolean = lightning.isReady(sats) && lightning.canSend(sats)
 
+    // A required total above the request's amount holds the fees, so canSend's Spark fee isn't kept back once more.
+    // Under 100 sats the fee cap is 0, and it is.
+    private fun isCovered(requestSats: ULong, requiredSats: ULong): Boolean =
+        canPay(requiredSats) || requiredSats > requestSats && lightning.holdsInSpark(requiredSats)
+
     private fun hasWaitedLong(request: PaykitIncomingRequest): Boolean =
         waitingSince[request.key]?.let { clock.now() - it >= HIDDEN_WAIT } == true
 
@@ -1311,6 +1339,17 @@ class PaykitAutomaticPayments internal constructor(
         return busy
     }
 
+    /** Whether a payment runs or began [since] then. A check that meets one is made again after the payments. */
+    private fun meetsPayment(
+        since: PaykitPaymentNews = requests().paymentNews.value,
+        isBeingPaid: Boolean = false,
+    ): Boolean {
+        val news = requests().paymentNews.value
+        val isMet = isBeingPaid || news.isPaying || news.begun != since.begun
+        if (isMet) noticePutOff = true
+        return isMet
+    }
+
     /** Null means wait. Only a confirmed yes allows a new notice, and only a confirmed no retires one. */
     private suspend fun hasMonthlyRoom(
         wallet: NativeWallet,
@@ -1492,6 +1531,7 @@ class PaykitAutomaticPayments internal constructor(
                     val failures = pending.failures.values.filter {
                         isNoticeTokenFresh(it.request.key, pending.epoch, pending.allToken, it.keyToken)
                     }.map { it.request to it.sats }
+                    noticePutOff = false
                     if (sync == null) {
                         checkNotices(pending.epoch, failures)
                     } else if (failures.isNotEmpty() && requests().isSynced && safeIsNoticeAllowed() == true) {
@@ -1501,7 +1541,8 @@ class PaykitAutomaticPayments internal constructor(
                             notifyInsufficientBalanceAfterFailure(request, sats, paying, pending.epoch, active)
                         }
                     }
-                    return@launchNoticeWork
+                    // This check can have met a payment too: the loop waits for it before the next one.
+                    if (!noticePutOff || !queue.compareAndSet(null, pending)) return@launchNoticeWork
                 }
             }
         } finally {
@@ -1680,7 +1721,9 @@ class PaykitAutomaticPayments internal constructor(
         if (current.key != key || current.sats != sats || !isLightningAllowed(current)) return false
         if (!isEligibleForInsufficientNotice(current) || warned.any { it.isFor(current) }) return false
         val requiredSats = sats.safe() + feeCapSatsFor(sats).safe()
-        if (canPay(requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
+        if (isCovered(sats, requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) {
+            return false
+        }
         val kept = journal.read()
         val record = lastNoticeAttempts(setOf(key))?.get(key)?.shortAllowance ?: return false
         val payer = paying.firstOrNull {
@@ -1690,7 +1733,9 @@ class PaykitAutomaticPayments internal constructor(
         val isContact = runSuspendCatching { wallet.isContactForNotice(current.payee) }.getOrNull()
         if (isContact != true || !isEnabled.first() || isSessionRefused()) return false
         if (wallet !== wallet() || key == openRequest.value) return false
-        if (canPay(requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
+        if (isCovered(sats, requiredSats) || !lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) {
+            return false
+        }
         return notifyInsufficientBalance(
             request = current,
             requiredSats = requiredSats,
@@ -1826,7 +1871,8 @@ class PaykitAutomaticPayments internal constructor(
         if (!isCurrentSignIn()) return false
         if (!isEnabled.first() || isSessionRefused() || !isReconciled(wallet) || key == openRequest.value) return false
         if (safeIsNoticeAllowed() != true || noticeEpoch.get() != epoch) return false
-        if (canPay(requiredSats)) return false
+        val sats = request.sats ?: return false
+        if (isCovered(sats, requiredSats)) return false
         val warned = warnedPayments() ?: return false
         val fresh = runSuspendCatching { requests().receivedRequest(request.id) }.getOrNull() ?: return false
         if (!isEligibleForInsufficientNotice(fresh) || warned.any { it.isFor(fresh) }) return false
@@ -1842,7 +1888,7 @@ class PaykitAutomaticPayments internal constructor(
         if (!lightning.isConfirmedInsufficient(requiredSats, onSyncHold)) return false
         return isNoticeTokenFresh(key, epoch, allToken, keyToken) &&
             isCurrentSignIn() &&
-            key != openRequest.value && !isExpiredNow(fresh.expiresAtMs) && !canPay(requiredSats)
+            key != openRequest.value && !isExpiredNow(fresh.expiresAtMs) && !isCovered(sats, requiredSats)
     }
 
     private suspend fun isFundedOrOverLimit(
@@ -1856,10 +1902,10 @@ class PaykitAutomaticPayments internal constructor(
         val afterFailure = request.key in kept.manualRequests || request.key in settled
         val required = if (afterFailure) sats.safe() + feeCapSatsFor(sats).safe() else sats
         val news = requests().paymentNews.value
-        if (news.isPaying) return false
-        if (canPay(required)) {
-            return lightning.areSpendingRailsSettled() && canPay(required) &&
-                requests().paymentNews.value.begun == news.begun
+        if (meetsPayment(news)) return false
+        if (isCovered(sats, required)) {
+            val isStillCovered = lightning.areSpendingRailsSettled() && isCovered(sats, required)
+            return !meetsPayment(news) && isStillCovered
         }
         if (!lightning.isConfirmedInsufficient(required)) return false
         return fitting.all { hasMonthlyRoom(wallet, it, sats, epoch, alreadyPosted = true) == false }
@@ -1905,8 +1951,9 @@ class PaykitAutomaticPayments internal constructor(
                 else -> {
                     val sats = req.sats ?: return@filterTo false
                     val record = if (key in manual) {
-                        if (attempts == null || key in requests().paying.value) return@filterTo false
-                        if (requests().paymentNews.value.isPaying) return@filterTo false
+                        if (attempts == null || meetsPayment(isBeingPaid = key in requests().paying.value)) {
+                            return@filterTo false
+                        }
                         val attempt = attempts[key] ?: return@filterTo true
                         if (attempt.state != PaykitMethodAttempt.State.FAILED) return@filterTo false
                         attempt.shortAllowance ?: return@filterTo true
