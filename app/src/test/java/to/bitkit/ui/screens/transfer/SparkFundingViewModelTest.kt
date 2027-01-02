@@ -74,6 +74,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     private val currencyRepo = mock<CurrencyRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
+    private var isSameWallet = true
     private val feeRates = FeeRates(fast = 5u, mid = 3u, slow = 1u)
     private val attemptUpdates = MutableStateFlow(0L)
     private val sparkState = MutableStateFlow(SparkState())
@@ -98,6 +99,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.lightning__spending_amount__error_balance__title)).thenReturn("Short")
         whenever(walletRepo.balanceState).thenReturn(MutableStateFlow(BalanceState(maxSendOnchainSats = 100_000u)))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(lightningRepo.walletCheck()).thenReturn({ isSameWallet })
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(sparkRepo.depositClaims).thenReturn(MutableStateFlow(emptyMap()))
@@ -322,6 +324,36 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         assertEquals(2, sends)
         verify(walletRepo, never()).beginSparkMove()
         verify(walletRepo, never()).endSparkMove()
+    }
+
+    @Test
+    fun `a swipe whose wallet is wiped as it is priced again sends nothing of the next wallet's`() = test {
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(50_000)
+        sut.onAmountContinue()
+        advanceUntilIdle()
+        whenever { lightningRepo.getFeeRates() }.thenAnswer {
+            isSameWallet = false
+            Result.success(feeRates)
+        }
+
+        sut.onConfirm()
+        advanceUntilIdle()
+
+        assertFalse(isSameWallet)
+        assertEquals(false, sut.uiState.value.isSending)
+        verify(lightningRepo, never()).sendOnChain(
+            any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+            any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
+        )
     }
 
     @Test

@@ -110,6 +110,8 @@ data class UsdtSpendingQuote(
     /** Spends all of Spending, its fees included. */
     val isMaximum: Boolean,
     val prepared: PrepareSendPaymentResponse,
+    /** The wallet it was asked for, as `WalletConnectionRecovery` counts them, so after a wipe no other pays it. */
+    val walletGeneration: Long? = null,
 ) {
     /** What leaves Spending: the amount Orchestra gets and Spark's transfer fee. */
     val debitSats: ULong get() = amountInSats.safe() + transferFeeSats.safe()

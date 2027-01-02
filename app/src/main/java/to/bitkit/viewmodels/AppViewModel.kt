@@ -7792,13 +7792,17 @@ class AppViewModel @Inject constructor(
         session: Long,
     ) {
         var sendAttempted = false
-        sendOnchain(
+        val walletGeneration = connectionRecovery.currentGeneration()
+        val result = sendOnchain(
             send = send,
             amount = amount,
             beforeSendAttempt = { sendAttempted = true },
             approvedMiningFeeSats = reviewedFeeSats,
             reviewHigherFee = { reviewPreparedFee(it, reviewedFeeSats, session) },
-        ).onSuccess { outcome ->
+        )
+        // Once its wallet was wiped, how the payment ended says nothing to the next one.
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        result.onSuccess { outcome ->
             when (outcome) {
                 is OnchainSendOutcome.Accepted -> {
                     Logger.info("Accepted on-chain send '${outcome.txid}'", context = TAG)
@@ -8181,6 +8185,7 @@ class AppViewModel @Inject constructor(
         }
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
+        val walletGeneration = connectionRecovery.currentGeneration()
         failedByEvent[paymentHash] = false
         val attempt = LightningAttempt().also { lightningAttempts[paymentHash] = it }
         val result = try {
@@ -8188,6 +8193,11 @@ class AppViewModel @Inject constructor(
             sendLightning(decodedInvoice.bolt11, attempt, paymentAmount) { true }
         } finally {
             attempt.isAwaited = false
+        }
+        // Once its wallet was wiped, how the payment ended says nothing to the next one.
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) {
+            failedByEvent.remove(paymentHash, false)
+            return
         }
         // An event that came by now was left to this attempt.
         val isFailureUntold = attempt.failure != null

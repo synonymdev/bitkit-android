@@ -292,11 +292,17 @@ class SparkFundingViewModel @Inject constructor(
         if (shown.isSending || shown.isQuoting) return
         quoteJob?.cancel()
         _uiState.update { it.copy(isSending = true) }
+        val isSameWallet = lightningRepo.walletCheck()
         viewModelScope.launch {
             val quote = quote().getOrElse {
                 Logger.error("Failed to re-price Spark funding at swipe", it, context = TAG)
                 toastQuoteError()
                 _uiState.update { state -> state.copy(isSending = false) }
+                return@launch
+            }
+            // The address can be a wiped wallet's by now, and the next one's money must not go there.
+            if (!isSameWallet()) {
+                _uiState.update { it.copy(isSending = false) }
                 return@launch
             }
             showQuote(quote)

@@ -71,6 +71,7 @@ class TransferViewModel @Inject constructor(
 
     private var sparkFeeJob: Job? = null
     private var confirmedSparkFeeSats: ULong? = null
+    private var isConfirmedWallet: () -> Boolean = { true }
     private var sparkWithdrawJob: Job? = null
 
     /** Whether Spark and Savings read one chain, so Spark's withdrawal reaches Savings; tests replace it. */
@@ -185,6 +186,7 @@ class TransferViewModel @Inject constructor(
         _savingsSelection.update { SavingsSelection() }
         channelsToClose = channels
         withdrawsSpark = withdrawSpark
+        isConfirmedWallet = lightningRepo.walletCheck()
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
     }
 
@@ -213,6 +215,7 @@ class TransferViewModel @Inject constructor(
     }
 
     private suspend fun runSparkWithdrawal() {
+        val isSameWallet = isConfirmedWallet
         sparkFeeJob?.join()
         if (sparkRepo.state.value.spendingSats == 0uL) return
         val address = sparkWithdrawAddress()
@@ -226,6 +229,11 @@ class TransferViewModel @Inject constructor(
         if (!sharesNodeChain()) {
             Logger.warn("Skipped Spark withdrawal to a Savings wallet on another chain", context = TAG)
             _isSparkWithdrawFailed.update { true }
+            return
+        }
+        // A wallet wipe keeps this view model, and the next wallet's money must not go to the wiped one's address.
+        if (!isSameWallet()) {
+            Logger.warn("Skipped Spark withdrawal of a wiped wallet", context = TAG)
             return
         }
         var isMoving = false
