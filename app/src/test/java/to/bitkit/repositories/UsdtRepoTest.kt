@@ -1026,6 +1026,34 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment whose first check is cut off as the wait ends is asked for again`() = test {
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(listOf(outgoing(1uL)))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(outgoing(1uL)))
+        whenever(wallet.balance()).doSuspendableAnswer {
+            delay(4_900)
+            5uL
+        }.thenReturn(4uL)
+        whenever(wallet.checkRecentExecution("sent")).doSuspendableAnswer {
+            delay(200)
+            confirmed()
+        }
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        val refresh = launch { repo.refresh(false).getOrThrow() }
+        runCurrent()
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+        wait.join()
+        assertEquals(5_000, currentTime)
+        assertTrue(refresh.isCompleted)
+        assertEquals(listOf(outgoing(1uL)), repo.state.value.transfers)
+
+        delay(201)
+
+        assertEquals(listOf(confirmed()), repo.state.value.transfers)
+        verify(wallet, times(2)).checkRecentExecution("sent")
+    }
+
+    @Test
     fun `a wipe ends the wait for a payment, which never shows again`() = test {
         val repo = sentRepo()
         whenever(wallet.checkRecentExecution("sent")).thenReturn(outgoing(1uL))
