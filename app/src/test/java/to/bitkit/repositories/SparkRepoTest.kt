@@ -7324,6 +7324,45 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark quote asked for as spark disconnects holds up no send of the next connection`() = test {
+        for (isWiped in listOf(false, true)) {
+            stubSendsByHash()
+            whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+            val quotes = listOf("one", "two").associateWith { sparkService.prepareSend(it, 600uL) }
+            clearInvocations(sparkService)
+            val hanging = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                val invoice = it.getArgument<String>(0)
+                if (invoice == "one") hanging.await()
+                quotes.getValue(invoice)
+            }.whenever(sparkService).prepareSend(any(), anyOrNull(), anyOrNull())
+            doReturn(sentPayment(fees = 0).withHash("two")).whenever(sparkService).send(any(), anyOrNull())
+            val disconnected = CompletableDeferred<Unit>()
+            doSuspendableAnswer { disconnected.await() }.whenever(sparkService).disconnect()
+            doSuspendableAnswer { disconnected.await() }.whenever(sparkService).wipeStorage(any())
+            val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            val ending = async { if (isWiped) sut.wipe(0) else sut.setExiting(false, reconnect = true) }
+            runCurrent()
+            val first = async { sut.payInvoice("one", 600uL) }
+            runCurrent()
+            assertFalse(ending.isCompleted, "Wiped: $isWiped")
+            verify(sparkService).prepareSend(eq("one"), eq(600uL), anyOrNull())
+            disconnected.complete(Unit)
+            runCurrent()
+            ending.await().getOrThrow()
+
+            val second = async { sut.payInvoice("two", 600uL) }
+            runCurrent()
+            assertTrue(second.isCompleted, "Wiped: $isWiped")
+            assertEquals("two", second.await().getOrThrow())
+
+            hanging.complete(Unit)
+            assertIs<SparkError.SendRefused>(first.await().exceptionOrNull(), "Wiped: $isWiped")
+            verify(sparkService).send(any(), anyOrNull())
+        }
+    }
+
+    @Test
     fun `a spark send held up in its last check as spark reconnects is not sent`() = test {
         stubSendsByHash()
         whenever(sparkService.getInfo()).thenReturn(info(1_000uL))

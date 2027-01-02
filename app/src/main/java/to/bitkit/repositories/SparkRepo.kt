@@ -634,6 +634,8 @@ class SparkRepo @Inject constructor(
         _claimChoices.update { emptyMap() }
         _state.update { SparkState(isSupported = sparkService.isSupported) }
         val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
+        // Again, as in [setExiting]: Spark was connected until here.
+        endSendConnection()
         val exitRecords = runSuspendCatching {
             exitStore(walletIndex).deleteWithCopies()
             SparkExitLostLeafStore(File(Env.sparkExitLostLeavesPath(walletIndex))).delete()
@@ -659,7 +661,12 @@ class SparkRepo @Inject constructor(
         runSuspendCatching {
             onOptimizationCutShort()
             endSendConnection()
-            sparkService.disconnect()
+            try {
+                sparkService.disconnect()
+            } finally {
+                // Again, as a payment made while it disconnected can hold the turn with a quote of the old SDK.
+                endSendConnection()
+            }
             expectSync()
             connect(walletIndex, isExiting)
             isLostForExit = false
