@@ -995,7 +995,7 @@ class LightningRepo @Inject constructor(
         val paymentHash = event.paymentHash ?: return false
         // Spark can still tell of the failure once it has returned the retry as paid, or took it and holds it.
         if (isOfSpark) {
-            return isLdkSend(paymentHash) || hasSparkRetry(paymentHash) || isNodeSendUncertain(paymentHash, sent = null)
+            return isLdkSend(paymentHash) || hasSparkRetry(paymentHash) || mayNodePaySince(paymentHash)
         }
         if (isSparkSend(paymentHash)) return true
         val key = paymentHash.lowercase()
@@ -1027,6 +1027,13 @@ class LightningRepo @Inject constructor(
     }
         .onFailure { Logger.warn("Failed to read whether a node send is uncertain", it, context = TAG) }
         .getOrDefault(true)
+
+    /**
+     * Whether the node was given [paymentHash] after Spark failed it, and can still pay it or did. After a restart only
+     * the kept sends tell, and Spark sends an invoice only once the node's failed send of it isn't kept any more.
+     */
+    private suspend fun mayNodePaySince(paymentHash: String): Boolean =
+        isNodeSendUncertain(paymentHash, sent = null) || isNodeSendOpen(paymentHash)
 
     private suspend fun onSparkEvent(event: Event) {
         if (event is Event.PaymentFailed && isOfEarlierAttempt(event, isOfSpark = true)) {
@@ -4531,9 +4538,8 @@ class LightningRepo @Inject constructor(
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
         val event = sparkRepo.settledSendEvent(paymentHash)
         if (event !is Event.PaymentFailed) return event
-        // After a restart only the hold tells that the node was given the payment after Spark failed it.
         val isOfNode = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) || isLdkSend(paymentHash) ||
-            isNodeSendUncertain(paymentHash, sent = null)
+            mayNodePaySince(paymentHash)
         return event.takeUnless { isOfNode }
     }
 

@@ -2981,6 +2981,35 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `after a restart a spark failure is told only once the node's open send of the invoice failed`() = test {
+        // The node listed the send, so it isn't uncertain any more.
+        val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode.copy(ldkSendHashes = listOf("h")))))
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        whenever(sparkRepo.settledSendEvent("h")).thenReturn(nodeFailure("h"))
+
+        @Suppress("UNCHECKED_CAST")
+        val sparkEvents = sparkRepo.nodeEvents as MutableSharedFlow<Event>
+        sparkEvents.emit(nodeFailure("h"))
+        runCurrent()
+
+        assertEquals(emptyList(), events.toList())
+        assertNull(sut.settledSparkSendEvent("h"))
+
+        val paid = Event.PaymentSuccessful(paymentId = "h", paymentHash = "h", paymentPreimage = null, feePaidMsat = null)
+        sparkEvents.emit(paid)
+        runCurrent()
+        assertEquals(listOf<Event>(paid), events.toList(), "Paid by Spark")
+
+        store.addLdkFailedSend("h")
+        sparkEvents.emit(nodeFailure("h"))
+        runCurrent()
+        assertEquals(listOf(paid, nodeFailure("h")), events.toList())
+        assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"))
+    }
+
+    @Test
     fun `an earlier spark failure never settles a retry that waits for the node or begins meanwhile`() = test {
         startWithKeptSends()
         whenever(sparkRepo.settledSendEvent("h")).thenReturn(nodeFailure("h"))
