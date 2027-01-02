@@ -16,6 +16,7 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -108,6 +109,10 @@ class PaykitSharedReadTest : BaseUnitTest() {
         assertEquals(2, first.of(wallet))
         assertEquals(listOf(-2, -2), List(2) { second.of(wallet) })
         assertEquals(2, reads)
+        assertEquals(2 to -2, both.currentValue)
+        news++
+        assertFalse(both.hasBegun)
+        assertNull(both.currentValue)
 
         listOf(both, first, second).forEach { it.forget() }
         assertFalse(both.hasBegun)

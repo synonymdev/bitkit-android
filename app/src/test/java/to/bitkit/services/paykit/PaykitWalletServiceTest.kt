@@ -10209,14 +10209,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var told = 0
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
         suspend fun shown() = withoutPaidWith { requests.incomingRead().requests.size }
-        suspend fun fetch(vararg blocked: ByteArray) {
-            // Paykit marks an open request of someone blocked in its list of requests, so that is read again, too.
-            val status = if (blocked.isEmpty()) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
-            stubLists(wallet, request(BOB_BYTES, status))
-            whenever(wallet.blockedCounterparties()).thenReturn(blocked.toList())
-            whenever(wallet.allowList()).thenReturn(allowList(deny = blocked.toList()))
-            service.contacts()
-        }
+        suspend fun fetch(vararg blocked: ByteArray) = service.fetchBlocks(wallet, *blocked)
         assertEquals(1, shown())
 
         fetch()
@@ -10238,6 +10231,123 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(1, shown(), "Unblocked there")
     }
 
+    /** Fetches the contacts once another app left only [blocked] blocked, which marks Bob's request. */
+    private suspend fun PaykitWalletService.fetchBlocks(wallet: NativeWallet, vararg blocked: ByteArray) {
+        // Paykit marks an open request of someone blocked in its list of requests, so that is read again, too.
+        val status = if (blocked.isEmpty()) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
+        stubLists(wallet, request(BOB_BYTES, status))
+        whenever(wallet.blockedCounterparties()).thenReturn(blocked.toList())
+        whenever(wallet.allowList()).thenReturn(allowList(deny = blocked.toList()))
+        contacts()
+    }
+
+    @Test
+    fun `the contacts' fetch hides whom another app blocked also after a failed feed read`() = feedTest {
+        assertToldAfterFailedRead(before = emptyArray(), fetched = arrayOf(BOB_BYTES))
+    }
+
+    @Test
+    fun `the contacts' fetch shows whom another app unblocked also after a failed feed read`() = feedTest {
+        assertToldAfterFailedRead(before = arrayOf(BOB_BYTES), fetched = emptyArray())
+    }
+
+    private suspend fun TestScope.assertToldAfterFailedRead(before: Array<ByteArray>, fetched: Array<ByteArray>) {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        runCurrent()
+        service.fetchBlocks(wallet, *before)
+        suspend fun shown() = withoutPaidWith { requests.incomingRead().requests.size }
+        assertEquals(1 - before.size, shown())
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+
+        // As a feed read that fails does, which tells no list
+        requests.expireReads()
+        service.fetchBlocks(wallet, *before)
+        assertEquals(0, told, "The lists go by the same")
+        service.fetchBlocks(wallet, *fetched)
+        assertEquals(1, told)
+        assertEquals(1 - fetched.size, shown())
+        service.fetchBlocks(wallet, *fetched)
+        assertEquals(1, told)
+    }
+
+    @Test
+    fun `the contacts' fetch is compared with the last block list, and with no requests read before it`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(BOB_BYTES))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+
+        service.fetchBlocks(wallet)
+        assertEquals(1, told, "Unblocked on another device since the lists were read")
+        service.fetchBlocks(wallet, BOB_BYTES)
+        assertEquals(1, told, "Nothing was read since")
+        service.fetchBlocks(wallet)
+        assertEquals(2, told, "Not what the lists were last read with")
+
+        // Reads the requests, but not who is blocked, as none of them is recurring
+        assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
+        service.fetchBlocks(wallet, BOB_BYTES)
+        assertEquals(3, told, "Blocked again since the requests were read")
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+        verify(wallet, times(3)).requestLists()
+    }
+
+    @Test
+    fun `a block list still being read as the contacts' fetch names someone is read again`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        // Paykit doesn't mark what a restore holds as blocked, so only the block list hides it.
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.HELD))
+        val answer = CompletableDeferred<Unit>()
+        var blocked = emptyList<ByteArray>()
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+            // What the wallet has as it is asked
+            val peers = blocked
+            answer.await()
+            peers
+        }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        val read = async { withoutPaidWith { requests.incomingRead() } }
+        runCurrent()
+        verify(wallet).blockedCounterparties()
+
+        whenever(wallet.allowList()).thenReturn(allowList())
+        service.contacts()
+        assertEquals(0, told, "Nobody is blocked")
+        blocked = listOf(BOB_BYTES)
+        whenever(wallet.allowList()).thenReturn(allowList(deny = blocked))
+        service.contacts()
+        assertEquals(1, told)
+
+        answer.complete(Unit)
+        assertEquals(0, read.await().requests.size)
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+        verify(wallet, times(2)).blockedCounterparties()
+    }
+
     @Test
     fun `the contacts' fetch hides whom another app blocked also before the block list is read`() = feedTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -10245,7 +10355,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
         val service = createSut(dispatcher, requests = requests)
         stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
-        // As the wallet takes one call at a time, its turn only comes after the fetch.
+        // As the wallet takes one call at a time, its turn only comes after the fetch, which nothing here can tell.
         val turn = CompletableDeferred<Unit>()
         var blocked = emptyList<ByteArray>()
         whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
@@ -10259,13 +10369,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         whenever(wallet.allowList()).thenReturn(allowList(deny = listOf(BOB_BYTES)))
         service.contacts()
-        assertEquals(0, told, "Nothing was read before the fetch")
+        assertEquals(1, told, "The block list asked for may be from before the fetch")
         verify(wallet, never()).requestLists()
 
         assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
         whenever(wallet.allowList()).thenReturn(allowList())
         service.contacts()
-        assertEquals(0, told, "Nobody is blocked")
+        assertEquals(1, told, "Nobody is blocked")
         verify(wallet, times(1)).requestLists()
 
         blocked = listOf(BOB_BYTES)
@@ -10275,7 +10385,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.contacts()
         turn.complete(Unit)
         assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
-        assertEquals(1, told)
+        assertEquals(2, told)
         verify(wallet, times(2)).requestLists()
     }
 

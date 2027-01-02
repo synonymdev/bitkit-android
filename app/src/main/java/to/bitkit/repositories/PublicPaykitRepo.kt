@@ -303,7 +303,7 @@ class PublicPaykitRepo @Inject constructor(
             (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
             inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
             inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning ||
-            inputs.isSparkExiting != publishedSparkExiting
+            inputs.isSparkExiting != publishedSparkExiting || (shares && isPublicBolt11OnOtherRail(settings))
         if (!isDue) return
         // A withdrawal goes out whether the v0.1 endpoints are gone or not.
         if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
@@ -534,7 +534,7 @@ class PublicPaykitRepo @Inject constructor(
         }
         return runSuspendCatching {
             val isCurrent = stored != null && !isPublicBolt11Due(settings, clock.nowMs()) &&
-                !lightningRepo.needsSparkInvoice(stored, settings.publicPaykitBolt11PaymentHash)
+                !isOnOtherRail(stored, settings.publicPaykitBolt11PaymentHash)
             if (isCurrent) stored else createPublicBolt11()
         }.getOrElse {
             Logger.warn("Failed to make a new public invoice", it, context = TAG)
@@ -542,6 +542,16 @@ class PublicPaykitRepo @Inject constructor(
             stored.takeIf { bolt11Generation.get() == generation }
         }
     }
+
+    // Before the node runs Spark takes the invoice, also when the channels would. It stays while that can't be told.
+    private suspend fun isOnOtherRail(bolt11: String, paymentHash: String): Boolean =
+        lightningRepo.needsSparkInvoice(bolt11, paymentHash) ||
+            lightningRepo.contactEndpointGoesToSpark() == false && lightningRepo.isSparkInvoice(bolt11, paymentHash)
+
+    // The channels' inbound can grow enough to take the invoice from Spark without any other change.
+    private suspend fun isPublicBolt11OnOtherRail(settings: SettingsData): Boolean =
+        isLightningPaymentOptionEnabled(settings) && settings.publicPaykitBolt11.isNotBlank() &&
+            isOnOtherRail(settings.publicPaykitBolt11, settings.publicPaykitBolt11PaymentHash)
 
     private suspend fun createPublicBolt11(): String? {
         // A clear while the invoice was made (paid, or a channel change) makes it again, so Lightning stays offered.
@@ -572,12 +582,8 @@ class PublicPaykitRepo @Inject constructor(
             "Invalid public invoice"
         }
         val paymentHash = invoice.paymentHash.toHex()
-        if (!canBePaid(bolt11, paymentHash)) {
-            // Right after a channel opens its route hints may not be known yet, so a later pass tries again.
-            clearPublicBolt11()
-            requestSync()
-            return null to true
-        }
+        // Right after a channel opens its route hints may not be known yet, so a later pass tries again.
+        if (!canBePaid(bolt11, paymentHash)) throw PublicPaykitError.NoRouteHints()
         val expiresAtMillis = clock.nowMs() + PUBLIC_BOLT11_EXPIRY.inWholeMilliseconds
         var isCurrent = true
         settingsStore.update {
@@ -621,4 +627,5 @@ private data class OfferInputs(
 
 sealed class PublicPaykitError(message: String) : AppError(message) {
     class PaykitDisabled : PublicPaykitError("Paykit is disabled")
+    class NoRouteHints : PublicPaykitError("Public invoice has no route hints yet")
 }

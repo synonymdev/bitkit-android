@@ -146,6 +146,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever { lightningRepo.needsSparkInvoice(any(), any()) }.thenReturn(false)
         whenever { lightningRepo.isSparkInvoice(any(), any()) }.thenReturn(false)
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(null)
         whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }
             .thenReturn(Result.success(INVOICE), Result.success(NEW_INVOICE))
         whenever { coreService.decode(any()) }.thenAnswer { Scanner.Lightning(invoice(it.getArgument(0))) }
@@ -636,6 +637,78 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         sut.syncIfOwed(wallet)
         assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
         assertTrue(held.contains(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE)))
+    }
+
+    @Test
+    fun `an invoice spark made before the node ran is replaced once the channels take it`() = test {
+        val node = stubSparkInvoiceBeforeNodeRuns()
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, offeredInvoice())
+
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(false)
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, offeredInvoice())
+        assertEquals(NEW_INVOICE, settings.value.publicPaykitBolt11)
+
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `an invoice spark made is replaced once the channels take it though nothing else changed`() = test {
+        whenever { lightningRepo.isSparkInvoice(eq(INVOICE), any()) }.thenReturn(true)
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(true)
+        repeat(2) { sut.syncIfOwed(wallet) }
+        assertEquals(INVOICE, offeredInvoice())
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(false)
+        repeat(2) { sut.syncIfOwed(wallet) }
+        assertEquals(NEW_INVOICE, offeredInvoice())
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `an invoice spark made before the node ran stays while spark still takes it or nobody can tell`() = test {
+        val node = stubSparkInvoiceBeforeNodeRuns()
+        sut.syncIfOwed(wallet)
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+
+        for (goesToSpark in listOf(null, true)) {
+            whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(goesToSpark)
+            sut.requestSync()
+            sut.syncIfOwed(wallet)
+            assertEquals(INVOICE, offeredInvoice(), "goes to spark: $goesToSpark")
+        }
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `an invoice spark made stays while the one of the channels has no route hints yet`() = test {
+        val node = stubSparkInvoiceBeforeNodeRuns()
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        sut.syncIfOwed(wallet)
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(lightningRepo.contactEndpointGoesToSpark()).thenReturn(false)
+
+        sut.syncIfOwed(wallet)
+        assertEquals(INVOICE, offeredInvoice())
+
+        PublicPaykitRepo.lightningRouteHintsValidator = { true }
+        sut.syncIfOwed(wallet)
+        assertEquals(NEW_INVOICE, offeredInvoice())
+    }
+
+    private fun offeredInvoice() = held.single { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }.payload
+
+    private fun stubSparkInvoiceBeforeNodeRuns(): MutableStateFlow<LightningState> {
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped))
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        whenever { lightningRepo.isSparkInvoice(eq(INVOICE), any()) }.thenReturn(true)
+        return node
     }
 
     @Test

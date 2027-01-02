@@ -2989,10 +2989,19 @@ class PaykitWalletRequests internal constructor(
      * unblocked someone, which the wallet's own copy has from that answer on without an event.
      */
     fun onBlocksFetched(blocked: List<ByteArray>) {
-        // Paykit marks the requests itself, and a read of them can begin before anything asks who is blocked. Nobody
-        // counts as blocked until then, so a launch reads them again only when the server names someone.
-        val known = blockedRead.lastValue ?: emptySet<String>().takeIf { requestsRead.hasBegun }
-        if (known != null && blocked.mapTo(mutableSetOf()) { it.toHex() } != known) notifyChanged()
+        val fetched = blocked.mapTo(mutableSetOf()) { it.toHex() }
+        val known = blockedRead.currentValue
+        val isNews = when {
+            known != null -> fetched != known
+            // The lists may still show what they read before the last news, as a failed read of the feed tells none of
+            // them. Nobody counts as blocked before the first read, so a launch reads them again only when the server
+            // names someone.
+            fetched != blockedRead.lastValue.orEmpty() -> true
+            // A read under way, or one of the requests, may be from before this answer. Whoever reads the lists next
+            // has them with it.
+            else -> blockedRead.wasRead && (blockedRead.hasBegun || requestsRead.hasBegun)
+        }
+        if (isNews) notifyChanged()
     }
 
     // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
