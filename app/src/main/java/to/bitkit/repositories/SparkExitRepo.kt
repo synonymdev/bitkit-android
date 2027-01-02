@@ -930,7 +930,8 @@ class SparkExitRepo @Inject constructor(
         // can't be read, or a failed write, refuses the start before anything is held.
         val ended = store.load()?.takeIf { !it.isActive }
         // Read before this exit has a transfer: a database that fails here could not settle that one again either.
-        val isEndedSettled = ended?.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
+        // Of the shown exit, as `withEndedExitSats` goes by it: a start that failed once saved leaves its own on file.
+        val isEndedSettled = _state.value.record?.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
         if (ended != null) {
             val attempt = lightningRepo.currentOnchainSendAttempt()
             SparkExitEarlierAddress.endedExit(

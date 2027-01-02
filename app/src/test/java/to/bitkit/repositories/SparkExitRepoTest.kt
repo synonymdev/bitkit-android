@@ -1865,6 +1865,25 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second exit tried again after its start failed keeps what the first has on its way`() = test {
+        SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
+            SparkExitFixtures.record(Phase.Done)
+                .copy(transferId = "ended", earlierReceivedSats = mapOf("sweep" to 90_000uL)),
+        )
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        // Fails once the new exit is saved, so the file has that one and the screen still the first.
+        whenever(cacheStore.update(any())).thenThrow(IllegalStateException("disk full")).thenReturn(Unit)
+        assertTrue(sut.start(fundFromSavings = false).isFailure)
+
+        sut.start(fundFromSavings = false).getOrThrow()
+        sut.onAppBackgrounded()
+
+        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
+    }
+
+    @Test
     fun `a second exit counts nothing of a first one whose transfer ended`() = test {
         // After a restart nothing tells yet that savings holds its payments but the settled transfer.
         assertEquals(0uL, secondExit(isFirstSettled = true).state.value.arrivingSats)
