@@ -2755,9 +2755,7 @@ class LightningRepo @Inject constructor(
         val key = paymentHash.lowercase()
         val recordedAt = ldkSendRecordedAt[key]
         if (ldkSendsInFlight.containsKey(key)) return true
-        val isKeptOpen = runSuspendCatching {
-            cacheStore.data.first().let { key in it.ldkSendHashes && key !in it.ldkFailedSends }
-        }
+        val isKeptOpen = runSuspendCatching { cacheStore.data.first().isLdkSendOpen(key) }
             .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
             .getOrDefault(false)
         // Another one can begin, and even return, while the kept ones are read.
@@ -2772,8 +2770,7 @@ class LightningRepo @Inject constructor(
         val key = paymentHash.lowercase()
         // The kept ones again, as they can have been unreadable just before.
         cacheStore.data.first().let {
-            !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null ||
-                key in it.ldkSendHashes && key !in it.ldkFailedSends
+            !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null || it.isLdkSendOpen(key)
         }
     }.getOrDefault(true)
 
@@ -2830,7 +2827,10 @@ class LightningRepo @Inject constructor(
         return isLeaving
     }
 
-    /** Ends the hold of a send of [key] the node never got. When it can't be saved, the send stays held. */
+    /**
+     * Ends the hold of a send of [key] the node never got, or refused without a record. When it can't be saved, the
+     * send stays held.
+     */
     private suspend fun dropUnsentNodeSend(key: String, before: AppCacheData) = withContext(NonCancellable) {
         runSuspendCatching { cacheStore.dropLdkUnsentSend(key, before) }
             .onFailure { Logger.warn("Failed to end the hold of unsent node send '$key'", it, context = TAG) }
@@ -2862,15 +2862,17 @@ class LightningRepo @Inject constructor(
         val isBeforeSend = generateSequence(this) { it.cause }.any {
             it is ServiceError || it is WalletBackupRestorePendingError
         }
-        return !isBeforeSend && when (asNodeException()) {
-            is NodeException.NotRunning,
-            is NodeException.InvalidInvoice,
-            is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed,
-            -> false
+        return !isBeforeSend && !isRefusedUnrecorded() && asNodeException() !is NodeException.PaymentSendingFailed
+    }
 
-            else -> true
-        }
+    /** Whether the node refused a send before it made a record of it, so nothing tells later that it failed. */
+    private fun Throwable.isRefusedUnrecorded(): Boolean = when (asNodeException()) {
+        is NodeException.NotRunning,
+        is NodeException.InvalidInvoice,
+        is NodeException.InvalidAmount,
+        -> true
+
+        else -> false
     }
 
     /**
@@ -3003,7 +3005,7 @@ class LightningRepo @Inject constructor(
             val beforeNode = error?.beforeNodeGotIt()
             when {
                 !isHeld || isUncertain -> Unit
-                beforeNode != null -> dropUnsentNodeSend(key, cacheBefore)
+                beforeNode != null || error?.isRefusedUnrecorded() == true -> dropUnsentNodeSend(key, cacheBefore)
                 else -> endUncertainNodeSend(key)
             }
             if (isOwn) cacheStore.removeLdkSendHash(key)

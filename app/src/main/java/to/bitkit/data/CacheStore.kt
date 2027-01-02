@@ -828,6 +828,9 @@ data class AppCacheData(
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
 
+    /** Whether the node was given a send of [hash] that can still go through, or did: a kept one that didn't fail. */
+    fun isLdkSendOpen(hash: String): Boolean = hash in ldkSendHashes && hash !in ldkFailedSends
+
     /**
      * Whether the node's last send of [hash] may be out although the node has it as failed, by a record that last
      * changed at [failedAt]: the record is the one's before it unless it changed since. The node changes a failed

@@ -4926,6 +4926,24 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send the node refuses without a record of it isn't kept`() = test {
+        val refusals = listOf(
+            NodeException.NotRunning("stopped"),
+            NodeException.InvalidInvoice("refused"),
+            NodeException.InvalidAmount("refused"),
+        )
+        for (refusal in refusals) {
+            val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode)))
+            stubNodeSend { throw LdkError(refusal) }
+
+            assertTrue(sut.payInvoice("h").isFailure, "$refusal")
+
+            assertEquals(emptyList(), store.data.first().ldkSendHashes, "$refusal")
+            assertFalse(sut.isNodeSendOpen("h"), "$refusal")
+        }
+    }
+
+    @Test
     fun `a send that ends in an error is closed only if the node refused it`() = test {
         val errors = mapOf(
             NodeException.PaymentSendingFailed("refused") to false,
