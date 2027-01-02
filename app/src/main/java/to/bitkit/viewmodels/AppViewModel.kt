@@ -245,6 +245,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
+import to.bitkit.repositories.withoutEndedExit
 import to.bitkit.security.PinResult
 import to.bitkit.security.PinVerifier
 import to.bitkit.security.WipeCoordinator
@@ -482,9 +483,9 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The transfers under way, null while they can't be read, which is tried again. */
+    /** The transfers under way that hold a payment back, null while they can't be read, which is tried again. */
     private val knownTransfers: Flow<List<TransferEntity>?>
-        get() = transferRepo.activeTransfers
+        get() = sparkExitRepo.withoutEndedExit(transferRepo.activeTransfers)
             .map<List<TransferEntity>, List<TransferEntity>?> { it }
             .retryWhen { error, attempt ->
                 Logger.warn("Failed to read the transfers under way", error, context = TAG)

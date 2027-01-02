@@ -21485,6 +21485,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request doesn't wait for a spark exit that ended and only waits for savings`() = test {
+        val lightning = lightningDestination("lnbcrt1ended")
+        stubShortSpending(lightning.payload)
+        val running = SparkExitFixtures.record(SparkExitRecord.Phase.Running)
+        val exit = MutableStateFlow(SparkExitState(record = running))
+        whenever(sparkExitRepo.state).thenReturn(exit)
+        whenever(sparkExitRepo.load(anyOrNull())).doSuspendableAnswer { Result.success(running) }
+        val transfer = activeTransfer().copy(id = requireNotNull(running.transferId), type = TransferType.SPARK_EXIT)
+        whenever(transferRepo.activeTransfers).thenReturn(MutableStateFlow(listOf(transfer)))
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        // Savings doesn't list its payment yet, so the transfer stays open.
+        exit.value = SparkExitState(record = running.copy(phase = SparkExitRecord.Phase.Done))
+        advanceUntilIdle()
+
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
+    }
+
+    @Test
     fun `transfers that can't be read keep a request waiting until they can be`() = test {
         val lightning = lightningDestination("lnbcrt1unreadable")
         stubShortSpending(lightning.payload)

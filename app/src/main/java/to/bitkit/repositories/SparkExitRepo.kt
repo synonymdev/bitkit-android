@@ -17,10 +17,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1749,6 +1752,13 @@ data class SparkExitSavingsRetry(
 ) {
     /** What leaves savings: the funding and the fee of the payment that sends it. */
     val totalSats: ULong get() = sats.safe() + feeSats.safe()
+}
+
+/** The [open] transfers. That of a Spark exit that ended only waits for savings, so it holds no payment back. */
+fun SparkExitRepo.withoutEndedExit(open: Flow<List<TransferEntity>>): Flow<List<TransferEntity>> {
+    // Whether the exit ended is known only with its record loaded, which a payment in background can precede.
+    val loaded = open.onEach { transfers -> if (transfers.any { it.type == TransferType.SPARK_EXIT }) load() }
+    return combine(loaded, state) { transfers, exit -> exit.withoutEndedExit(transfers) }
 }
 
 data class SparkExitState(

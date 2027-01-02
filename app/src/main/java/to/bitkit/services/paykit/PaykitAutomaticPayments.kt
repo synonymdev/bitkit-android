@@ -16,7 +16,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -51,12 +50,12 @@ import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.models.TransferType
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.withoutEndedExit
 import to.bitkit.utils.Logger
 import java.lang.ref.WeakReference
 import java.time.YearMonth
@@ -369,15 +368,9 @@ class PaykitAutomaticPayments internal constructor(
             transfersUnderWay()?.first()?.isNotEmpty()
         }.getOrNull()
 
-        /** The open transfers. That of a Spark exit that ended only waits for Savings, so it holds no payment back. */
         private fun transfersUnderWay(): Flow<List<TransferEntity>>? {
             val open = transferRepo?.get()?.activeTransfers ?: return null
-            val exits = sparkExitRepo?.get() ?: return open
-            // Whether the exit ended is known only with its record loaded, which a payment in background can precede.
-            val loaded = open.onEach { transfers ->
-                if (transfers.any { it.type == TransferType.SPARK_EXIT }) exits.load()
-            }
-            return combine(loaded, exits.state) { transfers, exit -> exit.withoutEndedExit(transfers) }
+            return sparkExitRepo?.get()?.withoutEndedExit(open) ?: open
         }
 
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
