@@ -3,6 +3,7 @@ package to.bitkit.data.backup
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -44,19 +45,29 @@ class PaykitLegacyBackupStore @Inject constructor(
      * little to pay their request: v0.1 sent a signed receipt for late and short ones too.
      *
      * While the fields hold no USDT payments, what v0.1 kept on this phone tells: it is there before they are captured,
-     * and a record that can't be read is left out of them. A wallet with neither has none, unless its restore is
-     * unfinished. Fails then, and while what it goes by can't be read, as nobody knows: one unreadable record is
-     * enough, also when the other place can be read.
+     * and a record that can't be read is left out of them. It also tells once the fields are damaged, as nothing
+     * repairs those. A wallet with neither has none, unless its restore is unfinished. Fails then, and while neither
+     * place tells, as nobody knows.
      */
     fun recordedUsdtTransfers(): Set<String> {
         // First, as a restore keeps the fields before it ends.
         keychain.requireWalletRestoreComplete()
-        val usdt = load()?.paymentState?.usdt?.takeIf { it !is JsonNull }
-            ?: keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
-            ?: return emptySet()
-        return json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts
-            .mapTo(mutableSetOf()) { it.paymentId.lowercase() }
+        val kept = try {
+            load()?.paymentState?.usdt?.takeIf { it !is JsonNull }?.let { settlementIds(it) }
+        } catch (e: SerializationException) {
+            // Without the error, which would quote the fields.
+            Logger.warn("Failed to read the kept Paykit v0.1 USDT payments", context = TAG)
+            return localUsdtTransfers() ?: throw e
+        }
+        return kept ?: localUsdtTransfers().orEmpty()
     }
+
+    private fun localUsdtTransfers(): Set<String>? =
+        keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { settlementIds(json.parseToJsonElement(it)) }
+
+    private fun settlementIds(usdt: JsonElement): Set<String> =
+        json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts.orEmpty()
+            .mapTo(mutableSetOf()) { it.paymentId.lowercase() }
 
     /**
      * Marks the proof of the v0.1 request [accepted] paid as settled. Until the first upload after an update captures
@@ -93,7 +104,7 @@ class PaykitLegacyBackupStore @Inject constructor(
 }
 
 @Serializable
-private class LegacyUsdtPayments(val receipts: List<Receipt> = emptyList()) {
+private class LegacyUsdtPayments(val receipts: List<Receipt>? = null) {
     @Serializable
     class Receipt(val paymentId: String)
 }
