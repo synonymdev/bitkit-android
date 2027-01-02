@@ -22139,6 +22139,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hardware payment that goes out after a link opened leaves the link's balances free to pick`() = test {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        val record = CompletableDeferred<Unit>()
+        openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
+        val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)
+        whenever { hwRetainedSendRepo.record(HARDWARE_WALLET_ID) }.doSuspendableAnswer {
+            record.await()
+            Result.success(null)
+        }
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedRequest() }
+            .thenReturn(PaykitPayment(failed, paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)))
+        val paid = async { sut.payRequestWithHardware(signed) }
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+        sut.onScanResult(link)
+        advanceUntilIdle()
+        assertLinkOwnsSend()
+
+        record.complete(Unit)
+        assertEquals(HwRequestPayment.Changed, paid.await())
+        advanceUntilIdle()
+        assertLinkOwnsSend()
+        assertNull(sut.sendUiState.value.hardwareWalletId)
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+    }
+
+    @Test
     fun `a hardware payment that ends after a link opened is told over the review of the link`() = test {
         whenever(context.getString(any())).thenReturn("text")
         val link = reviewAndGetLink()
@@ -23411,7 +23442,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             read.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, waiting.session), awaitItem())
         }
         val switched = sut.sendUiState.value
         assertTrue(switched.paykitUsesUsdt)
@@ -23626,7 +23657,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
             advanceUntilIdle()
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            val session = sut.sendUiState.value.session
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
         }
         assertFeeShown(sats = 600L, rates = currentFeeRates)
     }
@@ -23674,6 +23706,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val next = sut.sendUiState.value
         assertEquals(SendMethod.LIGHTNING, next.payMethod)
         assertTrue(sut.onSendSwipeRelease(next))
+    }
+
+    @Test
+    fun `a balance picked behind a slow event switches no usdt payment that goes out meanwhile`() = test {
+        val answer = CompletableDeferred<PaykitPayment>()
+        val composed = holdSendEvents()
+        val loaded = stubSlowFeeRates()
+        openUsdtReview()
+        whenever { payReviewedRequest() }.doSuspendableAnswer { answer.await() }
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        val review = async { runCatching { sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u)) } }
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+
+        sut.sendEffect.test {
+            composed.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.sendUiState.value.isFundingSourceLoading)
+            loaded.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+
+            // Once it is known that nothing was sent, another balance can pay it.
+            val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "no funds"))
+            answer.complete(PaykitPayment(failed, attempt = null))
+            assertIs<PaykitPaymentRefusedError>(review.await().exceptionOrNull())
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            advanceUntilIdle()
+            val session = sut.sendUiState.value.session
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
+        }
     }
 
     @Test
@@ -23896,15 +23960,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.sendUiState.value.paykitUsesUsdt)
         assertTrue(sut.sendUiState.value.canSwitchConfirmFundingSource)
 
+        val session = sut.sendUiState.value.session
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.paykitUsesUsdt)
             assertEquals(10_000uL, sut.sendUiState.value.amount)
 
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, session), awaitItem())
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.paykitUsesUsdt)
             cancelAndIgnoreRemainingEvents()

@@ -4385,7 +4385,7 @@ class AppViewModel @Inject constructor(
             return
         }
         val route = if (current.paykitUsesUsdt) SendRoute.UsdtReview else SendRoute.Confirm
-        setSendEffect(SendEffect.ShowPaykitConfirmation(route))
+        setSendEffect(SendEffect.ShowPaykitConfirmation(route, session))
     }
 
     private suspend fun proceedWithContactPayment(payment: ContactPaymentContext, reviewedFee: OnchainFeeUi) {
@@ -4471,9 +4471,12 @@ class AppViewModel @Inject constructor(
         destination: PaykitDestination,
         session: Long,
     ): Result<PaykitPayment> = runSuspendCatching {
-        isContactPaymentUnderWay = true
-        contactAttempt = null
-        openedSuccess = null
+        // Another send can have taken the screen while this one was prepared.
+        if (session == sendSession) {
+            isContactPaymentUnderWay = true
+            contactAttempt = null
+            openedSuccess = null
+        }
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
         val screen = object : PaykitPaymentScreen {
             override val payAgain = this@AppViewModel.payAgain.value
@@ -4950,7 +4953,7 @@ class AppViewModel @Inject constructor(
                 setSendEffect(SendEffect.ReturnToAmount)
             }
 
-            isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
+            isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step, sendSession))
             step == SendRoute.Confirm -> {
                 logReviewChanged()
                 setSendEffect(SendEffect.ReviewAgain)
@@ -5562,7 +5565,7 @@ class AppViewModel @Inject constructor(
      */
     private fun waitForFundingSource(requested: SendFundingSource?): Boolean {
         val state = _sendUiState.value
-        if (state.isRetainedHardwarePayment || isSendApprovalPending.value) return false
+        if (state.isRetainedHardwarePayment || keepsFundingSource()) return false
         val source = nextFundingSource(state, requested) ?: return false
         val isLoaded = when (source) {
             SendFundingSource.Spending -> true
@@ -5628,7 +5631,7 @@ class AppViewModel @Inject constructor(
         val resets = amountResets
         if (dropExpiredInvoice()) updateCanSwitchWallet()
         val current = _sendUiState.value
-        if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
+        if (current.isRetainedHardwarePayment || keepsFundingSource()) return
         val nextSource = nextFundingSource(current, requested) ?: return
         if (nextSource != SendFundingSource.Spending && staysOnLightning()) return
         val target = if (nextSource == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
@@ -8790,6 +8793,9 @@ class AppViewModel @Inject constructor(
 
     private fun isSendApprovedOrPending() = isSendApprovalPending.value || isSendSwipeRunning.value
 
+    /** Whether the payment is being approved or already on its way, so no other balance can pay it. */
+    private fun keepsFundingSource() = isSendApprovalPending.value || isContactPaymentUnderWay
+
     /**
      * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
      * swipe cannot confirm the earlier one meanwhile. A send being approved keeps the fee the payer saw: it syncs
@@ -11046,8 +11052,8 @@ sealed class SendEffect {
     ) : SendEffect()
     data object NavigateToUsdtReview : SendEffect()
 
-    /** Shows [route] in place of the other asset's review. */
-    data class ShowPaykitConfirmation(val route: SendRoute) : SendEffect()
+    /** Shows [route] in place of the other asset's review of the send of [session]. */
+    data class ShowPaykitConfirmation(val route: SendRoute, val session: Long) : SendEffect()
 
     /** Shows the review again, ready for another swipe, as the last one paid nothing. */
     data object ReviewAgain : SendEffect()
