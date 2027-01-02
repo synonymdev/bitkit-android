@@ -103,7 +103,7 @@ data class PaykitSubscription(
     val state: State,
     /** Whether a proposal this identity created reached the payer's inbox. */
     val isDelivered: Boolean = true,
-    /** Whether a proposal this identity created never went out, as [PaykitSentRequest.wasNeverSent] says. */
+    /** Whether a proposal this identity created failed without a Paykit record, even if it has a request hash. */
     val wasNeverSent: Boolean = false,
     /** Whether a proposal this identity created was never sent, or its delivery failed. */
     val hasFailed: Boolean = false,

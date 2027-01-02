@@ -157,6 +157,15 @@ class AllowancesScreenTest {
     }
 
     @Test
+    fun `resume waits until a paused allowance is listed`() {
+        pauseFor(paused("03"))
+
+        composeRule.onNodeWithTag("AllowancesPaused").assertDoesNotExist()
+        entries.value = listOf(entry("03"))
+        composeRule.onNodeWithTag("AllowancesResume").assertExists()
+    }
+
+    @Test
     fun `resume is only for allowances on the screen, not for a paused one that its list lacks`() {
         val listed = paused("01")
         pauseFor(listed, paused("03"))
@@ -293,6 +302,18 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag("WalletPaused").assertExists()
         composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
         composeRule.onNodeWithTag("AllowancesLoading").assertExists()
+    }
+
+    @Test
+    fun `a new first allowance stays in view at the top of a long list`() {
+        pause.value = null
+        val listed = (10..29).map { entry(it.toString()) }
+        entries.value = listed
+        val top = composeRule.onNodeWithTag("AllowanceRow-10").fetchSemanticsNode().boundsInRoot.top
+
+        entries.value = listOf(entry("09")) + listed
+
+        assertEquals(top, composeRule.onNodeWithTag("AllowanceRow-09").fetchSemanticsNode().boundsInRoot.top)
     }
 
     @Test

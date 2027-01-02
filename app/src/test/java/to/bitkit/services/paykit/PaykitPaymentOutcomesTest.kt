@@ -377,11 +377,23 @@ class PaykitPaymentOutcomesTest {
             backgroundScope.launch { ToastEventBus.events.collect { told += it } }
             val payment = mock<PaymentEntry> {
                 on { payee } doReturn ByteArray(32) { 4 }
-                on { amount } doReturn Amount("btc", "0.00001")
+                // A fraction of a sat short of the 1 000 sats that were reviewed and paid.
+                on { amount } doReturn Amount("btc", "0.00000999001")
             }
             effects.apply(PaymentOutcome.Paid("one", "message"), payment, attempt = null)
             effects.apply(PaymentOutcome.Failed("two", "failure"), payment, attempt = null)
-            assertEquals(listOf(Toast.ToastType.SUCCESS, Toast.ToastType.ERROR), told.map { it.type })
+            effects.apply(PaymentOutcome.Uncertain("unsure"), payment, attempt = null)
+            // Told by the journal alone, where Paykit's list lacks the payment.
+            effects.tellPaid(attempt("journal").copy(amountValue = "0.00000999001", payee = KEY))
+            assertEquals(
+                listOf(
+                    Toast.ToastType.SUCCESS,
+                    Toast.ToastType.ERROR,
+                    Toast.ToastType.WARNING,
+                    Toast.ToastType.SUCCESS,
+                ),
+                told.map { it.type },
+            )
             for (toast in told) {
                 val earlier = requireNotNull(toast.earlierPayment)
                 assertEquals(Toast.EarlierPayment(IDENTITY, 1_000u), earlier)
@@ -398,6 +410,56 @@ class PaykitPaymentOutcomesTest {
             assertEquals(null, told.last().earlierPayment?.sats)
             assertEquals(null, told.last().earlierPayment?.label(BitcoinDisplayUnit.MODERN) { null })
         }
+
+    @Test
+    fun `earlier payment details come from the journal where the entry is missing`() = runTest {
+        val told = mutableListOf<Toast.EarlierPayment?>()
+        val effects = PaykitAppOutcomeEffects(
+            checks = mock(),
+            linkContact = { _, _ -> },
+            notify = { _, ended -> told += ended.earlierPayment },
+        )
+        val outcomes = listOf<(String) -> PaymentOutcome>(
+            { PaymentOutcome.PaidUnreported(it) },
+            { PaymentOutcome.Failed(it, "message") },
+            { PaymentOutcome.Uncertain(it) },
+        )
+
+        for ((index, outcome) in outcomes.withIndex()) {
+            val attempt = attempt("$index").copy(amountValue = "0.00000999001", payee = KEY)
+            effects.apply(outcome("$index"), payment = null, attempt = attempt)
+        }
+
+        assertEquals(List(outcomes.size) { Toast.EarlierPayment(IDENTITY, 1_000u) }, told.toList())
+    }
+
+    @Test
+    fun `a paid transfer of USDT is told without an amount in bitcoin`() = runTest {
+        val told = mutableListOf<Toast.EarlierPayment?>()
+        val effects = PaykitAppOutcomeEffects(
+            checks = mock(),
+            linkContact = { _, _ -> },
+            notify = { _, ended -> told += ended.earlierPayment },
+        )
+
+        effects.tellPaid(attempt("usdt").copy(rail = PaykitMethodAttempt.Rail.USDT, amountValue = "1", payee = KEY))
+
+        assertEquals(listOf<Toast.EarlierPayment?>(Toast.EarlierPayment(IDENTITY, sats = null)), told.toList())
+    }
+
+    @Test
+    fun `a payment that paid is told without its contact when the journal's can't be read`() = runTest {
+        val told = mutableListOf<Toast.EarlierPayment?>()
+        val effects = PaykitAppOutcomeEffects(
+            checks = mock(),
+            linkContact = { _, _ -> },
+            notify = { _, ended -> told += ended.earlierPayment },
+        )
+
+        effects.tellPaid(attempt("paid").copy(payee = "not hex"))
+
+        assertEquals(listOf<Toast.EarlierPayment?>(Toast.EarlierPayment(null, 1_000u)), told.toList())
+    }
 
     private fun attempt(attemptId: String) = PaykitMethodAttempt(
         attemptId = attemptId,

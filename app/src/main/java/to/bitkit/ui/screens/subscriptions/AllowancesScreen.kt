@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +57,7 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.shared.effects.KeepListAtTop
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
@@ -156,22 +158,28 @@ private fun AllowancesContent(
                     .fillMaxSize()
                     .padding(top = topPadding, bottom = footerHeight)
             )
-            else -> LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = topPadding + 32.dp,
-                    bottom = footerHeight + 16.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                pausedCard?.let { card -> item(key = "paused") { card() } }
-                items(uiState.allowances, key = { it.id }) { allowance ->
-                    AllowanceRow(
-                        allowance = allowance,
-                        onClick = { onClickAllowance(allowance) },
-                    )
+            else -> {
+                val listState = rememberLazyListState()
+                KeepListAtTop(listState, rows = uiState.allowances to (pausedCard != null))
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = topPadding + 32.dp,
+                        bottom = footerHeight + 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    pausedCard?.let { card -> item(key = "paused") { card() } }
+                    items(uiState.allowances, key = { it.id }) { allowance ->
+                        AllowanceRow(
+                            allowance = allowance,
+                            onClick = { onClickAllowance(allowance) },
+                        )
+                    }
                 }
             }
         }

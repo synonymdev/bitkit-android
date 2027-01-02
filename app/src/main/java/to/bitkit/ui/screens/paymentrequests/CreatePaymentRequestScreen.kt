@@ -211,6 +211,9 @@ internal fun PaymentRequestAmountContent(
     LaunchedEffect(initialKey) {
         if (appliedInitialKey == initialKey) return@LaunchedEffect
         appliedInitialKey = initialKey
+        // A screen shown again restores what it had when it was left, which may be an earlier amount.
+        asset = initialAmount.asset
+        dollars = if (asset != PaykitAsset.BTC && initialAmount.atomic != 0uL) initialAmount.inputValue else ""
         if (initialAmount.asset == PaykitAsset.BTC) {
             val sats = initialAmount.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
             amountInputViewModel.setSats(sats, currencies)

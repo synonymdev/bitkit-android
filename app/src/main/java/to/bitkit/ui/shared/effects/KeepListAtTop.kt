@@ -12,7 +12,10 @@ import androidx.compose.runtime.DisposableEffect
 fun KeepListAtTop(listState: LazyListState, rows: Any?) {
     // Runs before the changed rows are laid out, which is when the list would move to its first row.
     DisposableEffect(listState, rows) {
-        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+        if (!listState.isScrollInProgress &&
+            listState.firstVisibleItemIndex == 0 &&
+            listState.firstVisibleItemScrollOffset == 0
+        ) {
             listState.requestScrollToItem(0)
         }
         onDispose {}
