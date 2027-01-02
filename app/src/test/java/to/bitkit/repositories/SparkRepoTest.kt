@@ -6489,6 +6489,23 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `starting spark again keeps the hold of an exit about to start, until that fails or runs`() = test {
+        val sut = createSut()
+        listOf<suspend () -> Unit>(
+            { sut.releaseExitHold() },
+            { sut.setExiting(true) },
+        ).forEach { endHold ->
+            sut.holdForExit()
+            sut.start(0)
+            assertTrue(sut.state.value.isExiting, "coming back to the app let Spark send while an exit starts")
+
+            endHold()
+            sut.start(0)
+            assertFalse(sut.state.value.isExiting, "the ended hold still blocks Spark")
+        }
+    }
+
+    @Test
     fun `an exit start that failed before saving keeps the kept balance`() = test {
         val sut = keptAfterFailedSync()
 
@@ -7013,13 +7030,16 @@ class SparkRepoTest : BaseUnitTest() {
         val prepared = prepared(feeSats = 2uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
-        for ((syncedAfter, isRefused) in listOf(330.seconds to false, 331.seconds to true)) {
+        val syncs = listOf(330.seconds to false, 331.seconds to true)
+        for ((isNextSkipped, sync) in listOf(false, true).flatMap { next -> syncs.map { next to it } }) {
+            val (syncedAfter, isRefused) = sync
             whenever(sparkService.getInfo()).thenReturn(info(0uL))
             val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
             sut.start(0).getOrThrow()
             runCurrent()
             sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
             sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+            if (isNextSkipped) sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
             runCurrent()
             val syncedAt = (now + syncedAfter).epochSeconds.toULong()
             whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = syncedAt))
@@ -7096,14 +7116,50 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.getInfo()).thenReturn(info(400uL))
         val second = async { sut.payInvoice("two", 600uL) }
         runCurrent()
-        assertFalse(second.isCompleted)
 
-        advanceTimeBy(31.seconds)
+        // Awaiting it would move the time on, so each side of the limit is checked before that.
+        advanceTimeBy(30.seconds)
+        assertFalse(second.isCompleted)
         runCurrent()
+        assertTrue(second.isCompleted)
 
         assertEquals("two", second.await().getOrThrow())
         hanging.complete(sentPayment(fees = 0).withHash("one"))
         assertEquals("one", first.await().getOrThrow())
+    }
+
+    @Test
+    fun `a spark send that waited stays pending once its invoice is being paid elsewhere`() = test {
+        stubSendsByHash()
+        val pending = sentPayment(fees = 0).withHash("two").copy(id = "watch", status = PaymentStatus.PENDING)
+        for (isListed in listOf(true, false)) {
+            watchGuards.sends = emptyList()
+            whenever { sparkService.listPayments() }.thenReturn(emptyList())
+            whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+            val firstCall = CompletableDeferred<Payment>()
+            whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+                val hash = sentHash(it.getArgument(0))
+                if (hash == "one") firstCall.await() else sentPayment(fees = 0).withHash(hash)
+            }
+            clearInvocations(sparkService)
+            val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            val first = async { sut.payInvoice("one", 100uL) }
+            runCurrent()
+            val second = async { sut.payInvoice("two", 600uL) }
+            runCurrent()
+
+            if (isListed) {
+                whenever { sparkService.listPayments() }.thenReturn(listOf(pending))
+            } else {
+                watchGuards.sends = listOf(open("watch", paymentHash = "two"))
+            }
+            whenever(sparkService.getInfo()).thenReturn(info(400uL))
+            firstCall.complete(sentPayment(fees = 0).withHash("one"))
+
+            assertEquals("one", first.await().getOrThrow())
+            assertIs<PaymentPendingException>(second.await().exceptionOrNull(), "Listed: $isListed")
+            verify(sparkService).send(any(), anyOrNull())
+        }
     }
 
     /** Spark prepares each invoice with itself as its payment hash. */

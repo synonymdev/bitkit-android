@@ -502,7 +502,8 @@ class SparkRepo @Inject constructor(
             // Before connecting, so the transfer banner opens a sent deposit's claim while Spark can't list it yet.
             restoreSentDeposits()
             val isExiting = exitStore(walletIndex).isActive()
-            _state.update { it.copy(isExiting = isExiting) }
+            // Read again with each try, so a hold or a release meanwhile counts. A starting exit has no record yet.
+            _state.update { it.copy(isExiting = it.isHeldForExit || exitStore(walletIndex).isActive()) }
             val connected = connect(walletIndex, isExiting)
             importRestoredExitState(walletIndex)
             val sync = syncAfterConnecting()
@@ -668,7 +669,13 @@ class SparkRepo @Inject constructor(
         // An ended exit forgets the balance kept before it: a cancel already showed it again.
         if (!isExiting) keptBeforeExit = null
         if (isCurrent && !reconnect) return@withContext Result.success(Unit)
-        _state.update { it.copy(isExiting = isExiting, keptBalanceSats = it.keptBalanceSats.takeUnless { isExiting }) }
+        _state.update {
+            it.copy(
+                isExiting = isExiting,
+                isHeldForExit = false,
+                keptBalanceSats = it.keptBalanceSats.takeUnless { isExiting },
+            )
+        }
         runSuspendCatching {
             onOptimizationCutShort()
             sparkService.disconnect()
@@ -705,11 +712,12 @@ class SparkRepo @Inject constructor(
 
     /**
      * Holds Spark for an exit about to start: no sends, receives, spending or kept balance, in the same step the exit's
-     * transfer starts counting it. [setExiting] reconnects it for the exit afterwards.
+     * transfer starts counting it. [setExiting] reconnects it for the exit afterwards. Until then, or until
+     * [releaseExitHold], a start of Spark keeps the hold.
      */
     fun holdForExit() {
         keptBeforeExit = _state.value.keptBalanceSats
-        _state.update { it.copy(isExiting = true, keptBalanceSats = null) }
+        _state.update { it.copy(isExiting = true, isHeldForExit = true, keptBalanceSats = null) }
     }
 
     /**
@@ -719,7 +727,13 @@ class SparkRepo @Inject constructor(
     fun releaseExitHold() {
         val kept = keptBeforeExit
         keptBeforeExit = null
-        _state.update { it.copy(isExiting = false, keptBalanceSats = if (it.balanceSats == 0uL) kept else null) }
+        _state.update {
+            it.copy(
+                isExiting = false,
+                isHeldForExit = false,
+                keptBalanceSats = if (it.balanceSats == 0uL) kept else null,
+            )
+        }
     }
 
     /** Whether an exit quote has to wait first: a leaf optimization runs, or one ran or was cut short recently. */
@@ -775,15 +789,18 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> inSendTurn(send: suspend () -> T): T {
+    private suspend fun <T> inSendTurn(send: suspend (hasWaited: Boolean) -> T): T {
         // Set once it is taken, as the wait can also end right then.
-        var hasTurn = false
+        var hasTurn = sendTurn.tryLock()
+        val hasWaited = !hasTurn
         try {
-            withTimeoutOrNull(SEND_TURN_WAIT) {
-                sendTurn.lock()
-                hasTurn = true
+            if (hasWaited) {
+                withTimeoutOrNull(SEND_TURN_WAIT) {
+                    sendTurn.lock()
+                    hasTurn = true
+                }
             }
-            return send()
+            return send(hasWaited)
         } finally {
             if (hasTurn) sendTurn.unlock()
         }
@@ -1128,7 +1145,7 @@ class SparkRepo @Inject constructor(
                         uncertainSends.remove(paymentHash.lowercase())
                     }
                 }
-                val sent = inSendTurn {
+                val sent = inSendTurn { hasWaited ->
                     ensureSendWallet(paymentHash, walletGeneration)
                     returnedSends.remove(paymentHash.lowercase())
                     sendRecordedAt[paymentHash.lowercase()] = sendRecords.incrementAndGet()
@@ -1147,7 +1164,12 @@ class SparkRepo @Inject constructor(
                         // The checks above and both writes suspend, so the caller's authorization, the deadline and
                         // an exit that started meanwhile are checked last, before the send.
                         runSuspendCatching {
-                            ensureBalanceCovers(sendSats, feeSats, isReusedKey, wasHeld)
+                            val balanceCheck = runSuspendCatching {
+                                ensureBalanceCovers(sendSats, feeSats, isReusedKey, wasHeld)
+                            }
+                            // After the balance read, as the watch paying this invoice meanwhile can leave it short.
+                            if (hasWaited || balanceCheck.isFailure) ensureNotOpenElsewhere(paymentHash, local)
+                            balanceCheck.getOrThrow()
                             if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
@@ -1262,6 +1284,16 @@ class SparkRepo @Inject constructor(
         // What came back was this phone's send, and the watch's may still go through.
         if (isOpen) returnedSends.remove(paymentHash.lowercase())
         return isOpen
+    }
+
+    /** Reads Spark's list again, or goes by [local] when it can't, for a send of [paymentHash] begun since. */
+    private suspend fun ensureNotOpenElsewhere(paymentHash: String, local: List<Payment>?) {
+        val listed = runSuspendCatching { listPayments() }.getOrNull() ?: local
+        if (listed.orEmpty().latestSend(paymentHash)?.status == PaymentStatus.PENDING ||
+            isOpenOnWatch(paymentHash, listed)
+        ) {
+            throw PaymentPendingException(paymentHash)
+        }
     }
 
     /**
@@ -1807,14 +1839,19 @@ class SparkRepo @Inject constructor(
         val swapsBefore = optimizationEvents.get()
         val isMoving = { isOptimizing.value || spendsInFlight.value > 1 || optimizationEvents.get() != swapsBefore }
         if (isMoving()) return
-        val optimizedAtSecs = cacheStore.data.first().sparkOptimizationActivityAt
+        val cache = cacheStore.data.first()
+        val optimizedAtSecs = cache.sparkOptimizationActivityAt
+            ?.let { Instant.fromEpochMilliseconds(it).epochSeconds }
+        // Outlives the time above, which a skipped optimization clears while an earlier one's leaves are still out.
+        val noticeCutoffSecs = noticeWallet?.let { cache.sparkNoticeSyncAfter[it] }
             ?.let { Instant.fromEpochMilliseconds(it).epochSeconds }
         val info = runSuspendCatching { sparkService.getInfo() }
             .onFailure { Logger.warn("Failed to read the Spark balance before a send", it, context = TAG) }
             .getOrNull() ?: return
         // Spark takes back the leaves of a swap cut short only on a sync that began after its grace.
-        val settlesAt = listOfNotNull(optimizedAtSecs, sendCutShortAtSecs).maxOrNull()
-            ?.let { (it + COUNTER_SWAP_GRACE.inWholeSeconds).toULong() }
+        val cutShortAtSecs = listOfNotNull(optimizedAtSecs, sendCutShortAtSecs).maxOrNull()
+        val settlesAt = listOfNotNull(cutShortAtSecs?.plus(COUNTER_SWAP_GRACE.inWholeSeconds), noticeCutoffSecs)
+            .maxOrNull()?.toULong()
         val syncedAt = info.lastSyncedAt?.takeIf { info.lastSyncError == null } ?: 0uL
         if (isMoving() || settlesAt != null && syncedAt <= settlesAt) return
         val debitSats = sendSats.safe() + feeSats.safe()
@@ -4873,6 +4910,8 @@ data class SparkState(
     val recoverableFundsSats: ULong = 0uL,
     /** An emergency exit is moving the balance on-chain: Spark then neither sends nor receives. */
     val isExiting: Boolean = false,
+    /** An emergency exit is starting, which [isExiting] says too, and its record isn't saved or taken over yet. */
+    val isHeldForExit: Boolean = false,
 ) {
     /** The most Spark can send once its service fee is paid, so a payment near the full balance isn't offered. */
     val sendableSats: ULong get() = if (isExiting) 0uL else SparkFees.sendableSats(balanceSats)

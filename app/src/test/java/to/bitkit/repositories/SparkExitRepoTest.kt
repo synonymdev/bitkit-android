@@ -1284,7 +1284,9 @@ class SparkExitRepoTest : BaseUnitTest() {
         val start = async { sut.start(fundFromSavings = false) }
         runCurrent()
         start.cancel()
+        runCurrent()
 
+        verify(sparkRepo).releaseExitHold()
         assertNull(createSut().load(0).getOrThrow(), "no running exit lacks the transfer counting it")
     }
 
