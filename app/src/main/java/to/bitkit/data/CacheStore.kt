@@ -29,6 +29,7 @@ import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -74,6 +75,10 @@ class CacheStore internal constructor(
 
     @Inject
     constructor(@ApplicationContext context: Context) : this(context.appCacheDataStore)
+
+    // The node sends another phone's copy brought since this one began to hold its own of them. Nothing of them is
+    // needed after a restart, as no hold is undone then.
+    private val importedSends = ConcurrentHashMap.newKeySet<String>()
 
     val data: Flow<AppCacheData> = store.data
     val backupStatuses: Flow<Map<BackupCategory, BackupItemStatus>> = data.map { it.backupStatuses }
@@ -392,6 +397,7 @@ class CacheStore internal constructor(
         val hash = paymentHash.lowercase()
         store.updateData {
             if (hash in it.ldkUncertainSends) throw PaymentPendingException(hash, isUnsent = true)
+            importedSends.remove(hash)
             val others = it.ldkFailedBeforeUncertain - hash
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash + hash,
@@ -403,14 +409,26 @@ class CacheStore internal constructor(
         }
     }
 
+    /** Holds the node sends of the [stored] copy as uncertain too, see [AppCacheData.withUncertainSendsOf]. */
+    suspend fun holdUncertainSendsOf(stored: AppCacheData) {
+        store.updateData {
+            importedSends += stored.ldkUncertainSends
+            it.withUncertainSendsOf(stored)
+        }
+    }
+
     /**
      * Undoes [addLdkUncertainSend] for a send of [paymentHash] that the node never got, to what [before] has of it. The
      * invoice has no earlier send only if the kept ones were complete then, and no listing since can have shown one.
-     * Else its hash stays.
+     * Else its hash stays. One another phone's copy brought meanwhile stays held until the node has the payment as
+     * pending or paid, as that phone's send may be out.
      */
     suspend fun dropLdkUnsentSend(paymentHash: String, before: AppCacheData) {
         val hash = paymentHash.lowercase()
         store.updateData {
+            if (hash in importedSends) {
+                return@updateData it.copy(ldkFailedBeforeUncertain = it.ldkFailedBeforeUncertain - hash)
+            }
             val isListedSince = it.ldkSendHashesCompleteAt != before.ldkSendHashesCompleteAt
             val isKept = hash in before.ldkSendHashes || before.ldkSendHashesCompleteAt == null || isListedSince
             val isFailed = hash in before.ldkFailedSends && !isListedSince

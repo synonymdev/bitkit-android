@@ -300,6 +300,10 @@ class BackupRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
+        whenever { cacheStore.holdUncertainSendsOf(any()) }.doSuspendableAnswer {
+            val stored = it.getArgument<AppCacheData>(0)
+            cacheData.update { cache -> cache.withUncertainSendsOf(stored) }
+        }
         whenever(cacheStore.data).thenReturn(cacheData)
         whenever(cacheStore.backupStatuses).thenReturn(cacheData.map { it.backupStatuses })
         whenever(settingsStore.data).thenReturn(settingsData)

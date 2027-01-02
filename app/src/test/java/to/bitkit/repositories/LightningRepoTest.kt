@@ -5300,6 +5300,31 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hold another phone's backup brings while the node decides outlives a send it never got`() = test {
+        val theirs = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkSendExpiries = mapOf("h" to Long.MAX_VALUE),
+            ldkUncertainSends = setOf("h"),
+        )
+        for (error in listOf(LdkError(NodeException.NotRunning("stopped")), AppError(ServiceError.NodeNotSetup()))) {
+            val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode)))
+            whenever(lightningService.failedSendAt("h")).thenReturn(0L)
+            stubNodeSend {
+                store.holdUncertainSendsOf(theirs)
+                throw error
+            }
+
+            assertTrue(sut.payInvoice("h").isFailure, "$error")
+
+            val cache = store.data.first()
+            assertEquals(theirs.ldkSendHashes, cache.ldkSendHashes, "$error")
+            assertEquals(theirs.ldkSendExpiries, cache.ldkSendExpiries, "$error")
+            assertTrue(cache.isLdkSendUncertain("h", Long.MAX_VALUE), "$error")
+            assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull(), "$error")
+        }
+    }
+
+    @Test
     fun `a failure told while the end of its send is saved is told once that is done`() = test {
         val isSaved = CompletableDeferred<Unit>()
         var isSent = false
