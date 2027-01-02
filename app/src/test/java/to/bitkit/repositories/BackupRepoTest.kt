@@ -4696,7 +4696,19 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(ringContacts, payload.pubkyRingContacts)
         assertEquals(edits, payload.pubkyContactEdits)
         assertEquals(overrides, payload.pubkyContactProfileOverrides)
-        verifyBlocking(contactPhotos) { backUp() }
+        inOrder(contactPhotos) {
+            verifyBlocking(contactPhotos) { checkAgain() }
+            verifyBlocking(contactPhotos) { backUp() }
+        }
+    }
+
+    @Test
+    fun `a restore has the next backup look at the stored photos of contacts`() = test {
+        stubMetadataRestore(envelope = metadataEnvelope())
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(contactPhotos) { checkAgain() }
     }
 
     @Test

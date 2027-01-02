@@ -147,6 +147,19 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo the other phone deleted is uploaded again when the later edit uses it`() = test {
+        val reference = pick(PHOTO)
+        sut.photo(reference)
+        sut.backUp()
+        entries.clear()
+
+        sut.checkAgain()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
     fun `a photo missing here and in the backup isn't taken for backed up once it's here`() = test {
         val reference = pick(PHOTO)
         entries.clear()

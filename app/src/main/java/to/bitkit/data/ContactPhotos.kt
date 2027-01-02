@@ -82,6 +82,12 @@ class ContactPhotos @Inject constructor(
         pubkyStore.update { it.copy(contactPhotosInBackup = used.intersect(stored) + uploaded) }
     }
 
+    /**
+     * Has the next backup look at the stored photos again, once the edits of a stored copy were restored or merged: an
+     * older Bitkit on the other phone may have deleted a photo that a later edit here still uses.
+     */
+    suspend fun checkAgain() = pubkyStore.update { it.copy(contactPhotosInBackup = emptySet()) }
+
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */
     suspend fun clear() = withContext(ioDispatcher) {
         mutex.withLock { directory.deleteRecursively() }

@@ -1921,6 +1921,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
+        contactPhotos.checkAgain()
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
@@ -2493,6 +2494,8 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky session backup state", it, context = TAG)
             }
             .isSuccess
+        runSuspendCatching { contactPhotos.checkAgain() }
+            .onFailure { Logger.warn("Failed to have the stored contact photos checked", it, context = TAG) }
         val editsRestored = pubkyRepo.restoreContactEdits(parsed)
             .onFailure {
                 Logger.warn("Failed to restore pubky contact edits", it, context = TAG)

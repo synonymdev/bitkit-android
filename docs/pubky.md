@@ -255,7 +255,7 @@ A photo the user picks for a contact is private, unlike an avatar. Only the iPho
 
 - `ContactPhotos` keeps each photo as a file in `filesDir/contact-photos` and as an encrypted entry of its own in the wallet backup, never on a homeserver
 - The contact's edit holds only the reference `contact-photo:<SHA-256 of the JPEG>`, which names both the file and the entry, so photos don't make the metadata backup bigger
-- Each metadata backup, once stored, uploads the photos the backup lacks and deletes the files no edit uses. The backup keeps every photo, as a later edit from another phone may still use it. A failure leaves the metadata backup required, so its retry brings the photos too
+- Each metadata backup, once stored, uploads the photos the backup lacks and deletes the files no edit uses. The backup keeps every photo, as a later edit from another phone may still use it. After a restored or merged copy it looks at the stored photos again, as an older Bitkit on another phone deletes those it no longer uses. A failure leaves the metadata backup required, so its retry brings the photos too
 - After a restore, a photo is loaded from its entry when it is first shown. One that is missing, over 256 KiB or doesn't match its hash shows the error state and is asked for again after 60 seconds
 - `PubkyImageFetcher`'s disk cache gets no copy. Sign-out removes the photos from the memory cache, and the wallet wipe deletes the files
 
