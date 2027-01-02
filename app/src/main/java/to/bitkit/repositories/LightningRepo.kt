@@ -104,6 +104,7 @@ import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
+import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.satsToMsat
 import to.bitkit.models.toAddressType
@@ -3020,19 +3021,10 @@ class LightningRepo @Inject constructor(
             if (error == null || isRepeat || error.asNodeException() is NodeException.PaymentSendingFailed) {
                 keepFailedNodeSend(key)
             }
-            if (isUncertain && error !is CancellationException) {
-                // Its caller waits for how it ends, as an error would read as failed and offer to pay again.
-                Logger.warn("Kept node send '$key' pending, as it may be out", error, context = TAG)
+            openSendError(key, paymentHash, error, isUncertain, isRepeat)?.let {
                 recordSendRail(key, LightningRail.Ldk)
                 syncState()
-                return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
-            }
-            if (isRepeat) {
-                // The first one's record tells how it ends, and until then it can still pay.
-                Logger.warn("Refused a node send of '$key', the node has an earlier one", error, context = TAG)
-                recordSendRail(key, LightningRail.Ldk)
-                syncState()
-                return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key, error))
+                return@executeWhenNodeRunning Result.failure(it)
             }
             sent
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
@@ -3040,6 +3032,29 @@ class LightningRepo @Inject constructor(
         } finally {
             if (isCounted) uncount()
         }
+    }
+
+    /** What the caller of a send of [key] gets while that one, or the one it repeats, may be out, else null. */
+    private fun openSendError(
+        key: String,
+        paymentHash: String?,
+        error: Throwable?,
+        isUncertain: Boolean,
+        isRepeat: Boolean,
+    ): PaymentPendingException? = when {
+        isUncertain && error !is CancellationException -> {
+            // Its caller waits for how it ends, as an error would read as failed and offer to pay again.
+            Logger.warn("Kept node send '$key' pending, as it may be out", error, context = TAG)
+            PaymentPendingException(paymentHash ?: key)
+        }
+
+        isRepeat -> {
+            // The first one's record tells how it ends, and until then it can still pay.
+            Logger.warn("Refused a node send of '$key', the node has an earlier one", error, context = TAG)
+            PaymentPendingException(paymentHash ?: key, error)
+        }
+
+        else -> null
     }
 
     /**
@@ -3198,6 +3213,11 @@ class LightningRepo @Inject constructor(
 
     /** The sats, without the fee, that the send of [paymentHash] sent if Spark told it as paid in this launch. */
     fun toldSparkSats(paymentHash: String): ULong? = sparkRepo.toldPaidSats(paymentHash)
+
+    /** The sats, without the fee, of the node's own send of [paymentHash], unless it has none or that one failed. */
+    suspend fun nodeSentSats(paymentHash: String): ULong? =
+        lightningService.sentPayment(paymentHash)?.takeIf { it.status != PaymentStatus.FAILED }
+            ?.amountMsat?.let(::msatFloorOf)
 
     /** Whether Spark told [paymentHash] as paid while the send authorized at [mark] was never handed to it. */
     fun isPaidByEarlierSparkSend(paymentHash: String, mark: Long): Boolean =

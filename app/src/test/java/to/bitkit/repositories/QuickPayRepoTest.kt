@@ -1124,6 +1124,27 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send another phone's hold stops after its dispatch mark is refunded and tracked as pending`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            assertTrue(invocation.getArgument<suspend () -> Boolean>(3)())
+            Result.failure(PaymentPendingException(hash, isUnsent = true))
+        }
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertEquals(hash, assertIs<QuickPaySessionEvent.Pending>(awaitItem()).paymentHash)
+        }
+        assertEquals(0L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+        verify(pendingPaymentRepo).track(hash)
+        assertFalse(sut.hasOpen(hash))
+    }
+
+    @Test
     fun `pending return with a failed row and a live retry tracks pending`() = test {
         val (bolt11, hash) = testInvoice()
         // Refused for a retry of the invoice in flight, whose earlier attempt is listed failed.

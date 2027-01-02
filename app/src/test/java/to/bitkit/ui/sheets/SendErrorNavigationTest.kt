@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
+import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
 import to.bitkit.viewmodels.SendMethod
@@ -488,5 +489,20 @@ class SendErrorNavigationTest {
         assertEquals("lightning", error.supportPaymentMethod(bitcoin))
         assertEquals(R.string.wallet__send_error_tx_failed, error.failureTitle(usdt))
         assertEquals("usdt", error.supportPaymentMethod(usdt))
+    }
+
+    @Test
+    fun `an error for an invoice whose earlier payment is pending says so and never that a payment failed`() {
+        val pending = SendRoute.Error(failureType = PaykitPaymentFailure.INVOICE_PENDING.name)
+        val failed = SendRoute.Error(failureType = PaykitPaymentFailure.ROUTE_NOT_FOUND.name)
+        val single = SendUiState(payMethod = SendMethod.LIGHTNING)
+        val first = single.copy(isInitialSubscriptionPayment = true)
+
+        assertEquals(R.string.hardware__send_payment_pending_title, pending.failureTitle(single))
+        assertEquals(R.string.hardware__send_payment_pending_title, pending.failureTitle(first))
+        assertFalse(pending.isFirstPaymentFailure(first))
+        assertEquals(R.string.wallet__send_instant_failed, failed.failureTitle(single))
+        assertEquals(R.string.subscriptions__first_payment_failed, failed.failureTitle(first))
+        assertTrue(failed.isFirstPaymentFailure(first))
     }
 }

@@ -391,7 +391,7 @@ class CacheStore internal constructor(
     suspend fun addLdkUncertainSend(paymentHash: String, expiresAt: Long?, failedBefore: Long?) {
         val hash = paymentHash.lowercase()
         store.updateData {
-            if (hash in it.ldkUncertainSends) throw PaymentPendingException(hash)
+            if (hash in it.ldkUncertainSends) throw PaymentPendingException(hash, isUnsent = true)
             val others = it.ldkFailedBeforeUncertain - hash
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash + hash,

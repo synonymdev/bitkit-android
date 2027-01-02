@@ -5244,6 +5244,17 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node tells the amount of its own send unless that one failed`() = test {
+        assertNull(sut.nodeSentSats("h"))
+        for (status in listOf(PaymentStatus.PENDING, PaymentStatus.SUCCEEDED)) {
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", status))
+            assertEquals(1_000uL, sut.nodeSentSats("h"), "$status")
+        }
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
+        assertNull(sut.nodeSentSats("h"))
+    }
+
+    @Test
     fun `a hold another phone's backup brings while a send waits for the node stops that send`() = test {
         val kept = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
         val (store) = startWithKeptSends(CacheStore(kept))
@@ -5260,7 +5271,7 @@ class LightningRepoTest : BaseUnitTest() {
             "h".also { sends++ }
         }
 
-        assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull())
+        assertTrue(assertIs<PaymentPendingException>(sut.payInvoice("h").exceptionOrNull()).isUnsent)
 
         assertEquals(0, sends)
         assertEquals(merged, store.data.first())

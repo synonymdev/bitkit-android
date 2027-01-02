@@ -167,6 +167,8 @@ class PaymentPendingException(
     val paymentHash: String,
     /** The node's refusal to pay it again, when that is how the pending one was found. */
     cause: Throwable? = null,
+    /** Whether another phone's send is the pending one, which stopped this one before the node got it. */
+    val isUnsent: Boolean = false,
 ) : AppError("Payment pending", cause)
 
 sealed interface PendingPaymentResolution {
