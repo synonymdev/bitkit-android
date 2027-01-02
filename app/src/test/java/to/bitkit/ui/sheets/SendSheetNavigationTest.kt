@@ -278,7 +278,7 @@ class SendSheetNavigationTest {
 
         // Both are shown while the second takes the place of the first, and it pays by itself.
         composeRule.mainClock.autoAdvance = false
-        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm))
+        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session = send.value.session))
         send.value = SendUiState(
             payMethod = SendMethod.LIGHTNING,
             isInitialSubscriptionPayment = true,
@@ -292,6 +292,34 @@ class SendSheetNavigationTest {
         effects.tryEmit(SendEffect.NavigateToComingSoon)
         composeRule.waitForIdle()
         assertEquals(false, locks.last())
+    }
+
+    @Test
+    fun `a switch of an earlier send's asset changes nothing on the screen of the next one`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState(session = 2L))
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.WithdrawConfirm) }
+        }
+        composeRule.waitForIdle()
+
+        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session = 1L))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("NavigationBack").assertExists()
     }
 
     @Test

@@ -119,7 +119,7 @@ fun AddContactSheet(
                 publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
             },
             onPaste = {
-                context.getClipboardText()?.trim()?.let {
+                context.getClipboardText()?.let {
                     publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
                 }
             },

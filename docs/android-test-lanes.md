@@ -28,6 +28,9 @@ start FCM token delivery between test cases, when the Hilt test application has 
 active component, crashing the test process. This lane does not validate push delivery.
 The CI emulator is Pixel 4, API 30, AOSP (`default`), x86_64.
 
+The `ComposeUi` tests also run on [apksim](apksim.md#composeui-tests) without an emulator. That is a quick local check
+with known failures; it does not replace this lane.
+
 Funding-dependent RBF, recovery, and UTXO-selection tests wait up to two minutes
 for every returned deposit transaction to be confirmed and for its exact amount
 to appear in native spendable outputs. They sync between observations, preserve

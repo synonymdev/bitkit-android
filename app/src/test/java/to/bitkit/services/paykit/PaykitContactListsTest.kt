@@ -1924,6 +1924,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a withdrawal that failed before the first pass is still owed as the identity leaves`() = test {
+        val wallet = wallet()
+        withdrawalRefusals += "transport"
+
+        sut.removing(wallet, ALICE) { peers.clear() }
+
+        assertTrue(sut.hasListsToWithdraw("01"))
+        sut.withdrawAll(wallet)
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `a deletion of all contacts before the first pass takes back no list of the app before`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()

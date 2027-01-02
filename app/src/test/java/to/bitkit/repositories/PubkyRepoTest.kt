@@ -4382,6 +4382,21 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `adoptRingIdentity signs in a pubky that starts with the letters of the prefix`() = test {
+        val ringPubky = "pubky" + "b".repeat(46) + "y"
+        stubRingCredential(publicKey = "pubky$ringPubky")
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        val result = sut.adoptRingIdentity(ringPubky)
+
+        assertTrue(result.isSuccess)
+        assertEquals("pubky$ringPubky", sut.publicKey.value)
+        verifyBlocking(keychain) {
+            upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, "${SharedPubkyContract.RING_SOURCE_PREFIX}$ringPubky")
+        }
+    }
+
+    @Test
     fun `adoptRingIdentity should sign up a ring identity without a published record`() = test {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
@@ -16391,7 +16406,7 @@ class PubkyRepoTest : BaseUnitTest() {
         // The tags stored by the time of the save, those of its form, and those stored after it.
         val cases = listOf(
             Triple(listOf("a", "c", "d"), opened, listOf("a", "c", "d")),
-            Triple(listOf("a", "c", "d"), listOf("a", "b", "e"), listOf("a", "d", "e")),
+            Triple(listOf("a", "c", "d"), listOf("a", "b", "e"), listOf("a", "d", "b", "e")),
             Triple(opened, listOf("c", "b", "a"), listOf("c", "b", "a")),
         )
         for ((stored, tags, expected) in cases) {
@@ -16409,7 +16424,219 @@ class PubkyRepoTest : BaseUnitTest() {
             runCurrent()
 
             assertEquals("Again" to expected, copy.name to copy.tags)
+            assertEquals(expected, sut.profile.value?.tags)
         }
+    }
+
+    @Test
+    fun `a rename keeps a tag another phone added after a save that wrote no tags`() = test {
+        for (isUnreadAtOpening in listOf(true, false)) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = false)
+        }
+        val refusals = listOf(
+            PubkyProfileIdentityChangedError(),
+            PubkyException.Refused("refused"),
+            PubkyException.WriteFailed("Server responded with an error: 429 Too Many Requests - slow down"),
+            PubkyException.WriteFailed("Server responded with an error: 507 Insufficient Storage - full"),
+        )
+        for (refusal in refusals) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, refusal = refusal)
+        }
+        resetForCase()
+        val unsent = PubkyException.Transport("check Pubky session (request timeout)")
+        checkRenameAfterUnreadSave(isUnreadAtOpening = true, hasLostSave = false, refusal = unsent)
+    }
+
+    @Test
+    fun `a rename after a lost answer and a failed read takes out only the tag that can be stored`() = test {
+        for (isUnreadAtOpening in listOf(true, false)) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = true)
+        }
+    }
+
+    // A save adds "new" but can't read the stored tags, or its write stores nothing. The form takes it out again and
+    // another phone adds it.
+    private suspend fun TestScope.checkRenameAfterUnreadSave(
+        isUnreadAtOpening: Boolean,
+        hasLostSave: Boolean,
+        refusal: Throwable? = null,
+    ) {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old"))
+        var isOffline = isUnreadAtOpening
+        var isAnswerLost = false
+        var writeRefusal: Throwable? = null
+        // Neither tells whether the write was stored: an answer without a status, and a server's own failure.
+        val lostReason = if (isUnreadAtOpening) "timeout" else "Server responded with an error: 500 Server Error"
+        stubCopy(
+            read = { if (isOffline) throw TestAppError("offline") else copy },
+            write = {
+                writeRefusal?.let { error -> throw AppError(error) }
+                copy = it
+                if (isAnswerLost) throw AppError(PubkyException.WriteFailed(lostReason))
+            },
+        )
+        sut.loadProfile()
+        var base = sut.profileEditBase()
+        val opened = checkNotNull(base.profile).tags
+        stubRename()
+        if (hasLostSave) {
+            isOffline = false
+            isAnswerLost = true
+            base = failedTagSave(opened + "lost", base)
+            isAnswerLost = false
+            assertTrue("lost" in copy.tags.orEmpty())
+        }
+        isOffline = refusal == null
+        writeRefusal = refusal
+        base = failedTagSave(opened + "new", base)
+        isOffline = false
+        writeRefusal = null
+        copy = copy.copy(tags = copy.tags.orEmpty() + "new")
+
+        sut.saveProfile("Again", "", emptyList(), opened, imageUrl = null, editBase = base).getOrThrow()
+        runCurrent()
+
+        assertEquals("Again" to listOf("old", "new"), copy.name to copy.tags)
+    }
+
+    @Test
+    fun `a saved profile has the tags its save stored`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old", "theirs"))
+        stubRename()
+
+        sut.saveProfile("Again", "", emptyList(), listOf("old", "gone", "mine"), null, opened).getOrThrow()
+
+        assertEquals(listOf("old", "theirs", "mine"), copy.tags)
+        assertEquals(copy.tags, sut.profile.value?.tags)
+        val base = sut.profileEditBase()
+        assertEquals(copy.tags, base.profile?.tags)
+        val again = checkNotNull(base.profile).tags + "gone"
+        sut.saveProfile("Again", "", emptyList(), again, imageUrl = null, editBase = base).getOrThrow()
+        assertEquals(listOf("old", "theirs", "mine", "gone"), copy.tags)
+    }
+
+    @Test
+    fun `a retry takes out a copy of a tag that a lost save can have stored`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("a", "b", "b"))
+        var isAnswerLost = true
+        stubCopy(
+            read = { copy },
+            write = {
+                copy = it
+                if (isAnswerLost) throw TestAppError("timeout")
+            },
+        )
+        sut.loadProfile()
+        stubRename()
+        val base = failedTagSave(listOf("b", "b"), sut.profileEditBase())
+        assertEquals(listOf("b", "b"), copy.tags)
+        isAnswerLost = false
+
+        sut.saveProfile("Again", "", emptyList(), listOf("b"), imageUrl = null, editBase = base).getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("b"), copy.tags)
+    }
+
+    @Test
+    fun `a save takes out one copy of a tag and keeps one another phone added`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("b", "b"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("b", "b", "c"))
+        stubRename()
+
+        sut.saveProfile("Again", "", emptyList(), listOf("b"), imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("c", "b"), copy.tags)
+    }
+
+    @Test
+    fun `a tag another phone removed can be added again after a rename`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old"))
+        stubRename()
+
+        val shown = listOf("old", "gone")
+        sut.saveProfile("Again", "", emptyList(), shown, imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+        val base = sut.profileEditBase()
+        val tags = checkNotNull(base.profile).tags + "gone"
+        sut.saveProfile("Again", "", emptyList(), tags, imageUrl = null, editBase = base).getOrThrow()
+
+        assertEquals(listOf("old", "gone"), copy.tags)
+    }
+
+    @Test
+    fun `a profile loaded before a save's copy write ends is left as loaded`() = test {
+        val gate = stubGatedRename()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(PubkyProfileData(name = "Again", bio = "", tags = listOf("newer")))
+        sut.loadProfile()
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("newer"), sut.profile.value?.tags)
+    }
+
+    @Test
+    fun `a later save isn't overwritten by an earlier save's copy write`() = test {
+        val gate = stubGatedRename()
+        val base = sut.profileEditBase()
+        val tags = checkNotNull(base.profile).tags + "mine"
+        val later = async { sut.saveProfile("Again", "", emptyList(), tags, imageUrl = null, editBase = base) }
+
+        gate.complete(Unit)
+        later.await().getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("old", "mine"), sut.profile.value?.tags)
+    }
+
+    // A rename whose copy write, which drops the tag another phone removed, waits for the returned gate.
+    private suspend fun TestScope.stubGatedRename(): CompletableDeferred<Unit> {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        val gate = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).doSuspendableAnswer {
+            gate.await()
+            copy = it.getArgument(0)
+        }
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old"))
+        stubRename()
+        val shown = listOf("old", "gone")
+        sut.saveProfile("Again", "", emptyList(), shown, imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+        return gate
     }
 
     @Test
@@ -16446,7 +16673,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val tried = listOf("old", "new")
         val cases = listOf(
             Triple(false, tried to tried, listOf("old", "theirs", "new")),
-            Triple(true, tried to tried, listOf("old", "new", "theirs")),
+            Triple(true, tried to tried, listOf("old", "theirs", "new")),
             Triple(true, tried to listOf("old"), listOf("old", "theirs")),
             Triple(true, emptyList<String>() to listOf("old"), listOf("theirs", "old")),
         )

@@ -87,8 +87,10 @@ import to.bitkit.ext.isPubkyConcurrentUpdate
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkyIdentityError
 import to.bitkit.ext.isPubkyProfileIdentityChanged
+import to.bitkit.ext.isPubkySessionRefused
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
+import to.bitkit.ext.isPubkyWriteNotSent
 import to.bitkit.ext.isTemporaryPubkyRestoreFailure
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
@@ -234,11 +236,11 @@ internal fun mergedTags(
     form: List<String>,
 ): List<String> {
     val changed = tried + changedTags(opened, form)
-    return stored.filter { it in form || it !in changed } + form.filter { it in changed && it !in stored }
+    return stored.filter { it !in changed } + form.filter { it in changed }
 }
 
 private fun changedTags(opened: List<String>, form: List<String>): Set<String> =
-    (opened union form) - (opened intersect form.toSet())
+    (opened union form).filterTo(mutableSetOf()) { tag -> opened.count { it == tag } != form.count { it == tag } }
 
 private class PubkyProfileNotFoundError : AppError("Profile not found")
 
@@ -322,6 +324,17 @@ private class SavedProfile(
     val deletionsSent: Long,
     /** Bitkit's copy of a profile saved before its sign-in began, which is written once it did. */
     val owedCopy: PubkyProfileData? = null,
+    /** The write of Bitkit's copy that the save didn't wait for. */
+    val laterCopy: Deferred<CopyWrite>? = null,
+)
+
+/** A write of Bitkit's profile copy: the tags it writes, and whether it was sent, as a failed one can be stored. */
+private class CopyWrite(
+    val tags: List<String>,
+    val error: Throwable? = null,
+    val isSent: Boolean = false,
+    /** The write itself, where the save doesn't wait for it. */
+    val later: Deferred<CopyWrite>? = null,
 )
 
 /** An identity's creation once its sign-in has begun, for [PubkyRepo.createIdentity] to finish however it ended. */
@@ -2540,6 +2553,8 @@ class PubkyRepo @Inject constructor(
                     "No session available"
                 }
                 val pk = signIn.publicKey
+                val saveEpoch = profileSaveEpoch.get()
+                val readEpoch = tagsReadEpoch.get()
                 val saved = runSuspendCatching {
                     writeProfile(
                         pk,
@@ -2576,6 +2591,15 @@ class PubkyRepo @Inject constructor(
                     requireCurrent(signIn)
                     // A profile deletion was sent meanwhile, and what is left of the profile is for a load to show.
                     throw saved.tagError ?: PubkyProfileDeletionOpenError
+                }
+                val writeGeneration = profileWriteGeneration.get()
+                saved.laterCopy?.let {
+                    showCopyTags(it, signIn) {
+                        // A save moves its epoch on twice, so no other one ran since.
+                        profileSaveEpoch.get() == saveEpoch + 2 && tagsReadEpoch.get() == readEpoch &&
+                            profileWriteGeneration.get() == writeGeneration &&
+                            isUndeletedSince(signIn, editBase.deletionGeneration)
+                    }
                 }
                 cacheMetadata(saved.profile) { isCurrent(signIn) }
                 notifyBackupStateChanged()
@@ -3158,21 +3182,21 @@ class PubkyRepo @Inject constructor(
         val copyData = profile.toProfileData()
         // Signing up has no sign-in yet to check a copy against that isn't waited for, so that one follows once it has.
         val isCopyOwed = signIn == null && keptTags == openedTags
-        val copyError = if (isCopyOwed) {
-            null
+        val write = if (isCopyOwed) {
+            CopyWrite(openedTags)
         } else {
             writeProfileCopy(keptTags, unchangedTags, publicKey) {
                 val comparedTags = base?.tags.takeUnless { copyUnread }
                 updateProfileCopy(copyData, comparedTags, triedTags, publicKey, generation, signIn)
             }
         }
-        val copySaved = keptTags != null && copyError == null
-        val saved = if (copySaved) profile else profile.copy(tags = openedTags)
+        val copySaved = keptTags != null && write.error == null
+        val saved = profile.copy(tags = if (copySaved) write.tags else openedTags)
         val wroteTags = copySaved && keptTags != unchangedTags
         val isCopyMissing = signIn != null && profileWrites(publicKey).missingCopy != null
         val tagsUnreadAfterSave =
             unreadTagsAfterCopy(copyUnread, isCopyMissing, copySaved, stored?.tags != null, wroteTags)
-        val triedNow = triedTags + changedTags(openedTags, tags)
+        val triedNow = triedTags + changedTags(openedTags, tags).takeIf { write.isSent }.orEmpty()
         val tagError = PubkyProfileTagsNotSavedError(
             ProfileEditBase(
                 saved,
@@ -3182,7 +3206,7 @@ class PubkyRepo @Inject constructor(
                 triedTags = triedNow,
                 deletionGeneration = generation,
             ),
-            copyError
+            write.error
         ).takeIf { !copySaved && tags != unchangedTags }
         return SavedProfile(
             profile = saved,
@@ -3193,6 +3217,7 @@ class PubkyRepo @Inject constructor(
             tagError = tagError,
             deletionsSent = deletionsSent,
             owedCopy = copyData.takeIf { isCopyOwed },
+            laterCopy = write.later,
         )
     }
 
@@ -3213,6 +3238,15 @@ class PubkyRepo @Inject constructor(
             !isUndeletedSince(signIn, generation) -> data
             isAvatarPending -> data.withAvatarPending(publicKey, pendingAvatar)
             else -> data.withoutAvatarPending(publicKey)
+        }
+    }
+
+    // Another phone can have changed the tags that a copy write left running stored.
+    private fun showCopyTags(copy: Deferred<CopyWrite>, signIn: PubkySignIn, isAsSaved: () -> Boolean) = scope.launch {
+        val write = copy.await()
+        if (write.error != null) return@launch
+        synchronized(profileStateLock) {
+            if (isCurrent(signIn) && isAsSaved()) _profile.update { it?.copy(tags = write.tags) }
         }
     }
 
@@ -3247,11 +3281,11 @@ class PubkyRepo @Inject constructor(
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
-    ): Throwable? {
+    ): CopyWrite {
         if (openedTags == null) return publishProfileCopy(copy, publicKey, generation, signIn)
         val stored = runSuspendCatching { readStoredCopy(publicKey) }.getOrElse {
             Logger.warn("Failed to read Bitkit profile copy", it, context = TAG)
-            return it
+            return CopyWrite(copy.tags, it)
         }
         val tags = stored?.takeIf { it.tags != openedTags }
             ?.let { mergedTags(it.tags, openedTags, triedTags, copy.tags) }
@@ -3264,12 +3298,20 @@ class PubkyRepo @Inject constructor(
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
-    ): Throwable? = runSuspendCatching {
-        profileWrite(publicKey, generation, signIn) {
-            pubkyService.publishBitkitProfileCopy(copy, publicKey)
-            profileWrites(publicKey).missingCopy = null
-        }
-    }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
+    ): CopyWrite {
+        var isSent = false
+        val error = runSuspendCatching {
+            profileWrite(publicKey, generation, signIn) {
+                isSent = true
+                pubkyService.publishBitkitProfileCopy(copy, publicKey)
+                profileWrites(publicKey).missingCopy = null
+            }
+        }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
+        // Refused or never sent, nothing is stored.
+        val isUnstored = error != null &&
+            (error.isPubkyProfileIdentityChanged() || error.isPubkySessionRefused() || error.isPubkyWriteNotSent())
+        return CopyWrite(copy.tags, error, isSent && !isUnstored)
+    }
 
     private fun unreadTagsAfterCopy(
         copyUnread: Boolean,
@@ -3289,9 +3331,9 @@ class PubkyRepo @Inject constructor(
         tags: List<String>?,
         baseTags: List<String>?,
         publicKey: String,
-        writeCopy: suspend () -> Throwable?,
-    ): Throwable? {
-        if (tags == null) return null
+        writeCopy: suspend () -> CopyWrite,
+    ): CopyWrite {
+        if (tags == null) return CopyWrite(emptyList())
         val writes = profileWrites(publicKey)
         return writes.copyOrder.withLock {
             // A copy write left running by an earlier save lands first, so it never overwrites this one.
@@ -3299,8 +3341,9 @@ class PubkyRepo @Inject constructor(
             if (tags == baseTags) {
                 // With no tag change to report, the save does not wait for the copy; a deletion refuses or waits
                 // for it. Its outcome leaves the unread flag alone, which a load may have set since.
-                writes.pendingCopy = scope.launch { writeCopy() }
-                null
+                val later = scope.async { writeCopy() }
+                writes.pendingCopy = later
+                CopyWrite(tags, later = later)
             } else {
                 writeCopy()
             }
@@ -4468,13 +4511,13 @@ class PubkyRepo @Inject constructor(
         val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
         val pk = signIn.publicKey
         withContext(ioDispatcher) {
-            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
+            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalizedStored(pk)
             // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
             // A sign-out clears the session under the read, which then fails: that is the sign-out's.
             val contactKeys = runSuspendCatching { pubkyService.getContacts(pk) }
                 .onFailure { requireCurrentAfterFailure(signIn) }
                 .getOrThrow()
-                .mapNotNull { PubkyPublicKeyFormat.canonicalized(it) }
+                .mapNotNull { PubkyPublicKeyFormat.canonicalizedStored(it) }
                 .distinct()
                 .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
             Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
@@ -4658,7 +4701,7 @@ class PubkyRepo @Inject constructor(
     suspend fun storedIdentityPublicKey(): String? = localIdentityPublicKey() ?: runSuspendCatching {
         withContext(ioDispatcher) {
             if (!hasSavedSession()) return@withContext null
-            adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalized)
+            adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalizedStored)
         }
     }.getOrNull()
 
@@ -5207,7 +5250,7 @@ class PubkyRepo @Inject constructor(
     // Also of an identity whose key is saved without a session, which a restore signs in all the same.
     private suspend fun unrestoredIdentityPublicKey(): String? = runSuspendCatching {
         withContext(ioDispatcher) {
-            localSecretPublicKey() ?: adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalized)
+            localSecretPublicKey() ?: adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalizedStored)
         }
     }.getOrNull()
 
@@ -5860,7 +5903,7 @@ class PubkyRepo @Inject constructor(
     // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
     private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L
 
-    private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+    private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalizedStored(publicKey) ?: publicKey
 
     private fun PubkyStoreData.withDeleted(signIn: PubkySignIn, publicKeys: List<String>): Map<String, Set<String>> {
         val key = ringKey(signIn.publicKey)
@@ -6079,14 +6122,14 @@ class PubkyRepo @Inject constructor(
     ): Map<String, List<RingContact>> {
         val merged = stored.toMutableMap()
         backup.forEach { (identity, contacts) ->
-            val key = PubkyPublicKeyFormat.canonicalized(identity) ?: return@forEach
+            val key = PubkyPublicKeyFormat.canonicalizedStored(identity) ?: return@forEach
             // One the user added on another phone counts as added by the user here too.
             val own = contacts.filterNot { it.isFromShop }
-                .mapNotNullTo(mutableSetOf()) { PubkyPublicKeyFormat.canonicalized(it.publicKey) }
+                .mapNotNullTo(mutableSetOf()) { PubkyPublicKeyFormat.canonicalizedStored(it.publicKey) }
             val current = merged[key].orEmpty().map { if (it.publicKey in own) it.copy(isFromShop = false) else it }
             val known = current.mapTo(mutableSetOf()) { it.publicKey }
             val added = contacts.mapNotNull { contact ->
-                val publicKey = PubkyPublicKeyFormat.canonicalized(contact.publicKey)
+                val publicKey = PubkyPublicKeyFormat.canonicalizedStored(contact.publicKey)
                     ?.takeIf { it != key && known.add(it) }
                     ?: return@mapNotNull null
                 contact.copy(publicKey = publicKey)
@@ -6097,7 +6140,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun String.ensurePubkyPrefix(): String =
-        if (startsWith(PUBKY_PREFIX)) this else "$PUBKY_PREFIX$this"
+        if (startsWith(PUBKY_PREFIX) && length != PubkyPublicKeyFormat.rawKeyLength) this else "$PUBKY_PREFIX$this"
 
     private fun redacted(publicKey: String): String = PubkyPublicKeyFormat.redacted(publicKey)
 
