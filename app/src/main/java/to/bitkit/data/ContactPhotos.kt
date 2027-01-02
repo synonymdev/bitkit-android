@@ -75,10 +75,11 @@ class ContactPhotos @Inject constructor(
 
         vssBackupClient.ensureSetupForUpload()
         val stored = vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
-        (used - stored).forEach { reference ->
-            file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() }
+        // One another phone is still to upload stays unrecorded, so it isn't taken for backed up once it's here too.
+        val uploaded = (used - stored).filter { reference ->
+            file(reference)?.let { vssBackupClient.putObject(reference, it).getOrThrow() } != null
         }
-        pubkyStore.update { it.copy(contactPhotosInBackup = used) }
+        pubkyStore.update { it.copy(contactPhotosInBackup = used.intersect(stored) + uploaded) }
     }
 
     /** For the wallet wipe, once the edits are gone. The backup keeps its photos with the rest of it, for a restore. */

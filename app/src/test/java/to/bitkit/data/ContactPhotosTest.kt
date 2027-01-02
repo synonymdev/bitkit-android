@@ -147,6 +147,22 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo missing here and in the backup isn't taken for backed up once it's here`() = test {
+        val reference = pick(PHOTO)
+        entries.clear()
+        sut.backUp()
+        assertTrue(entries.isEmpty())
+
+        // The other phone uploads it late, and its older Bitkit deletes it again once it was shown here.
+        entries[reference] = PHOTO
+        sut.photo(reference)
+        entries.clear()
+        sut.backUp()
+
+        assertContentEquals(PHOTO, entries[reference])
+    }
+
+    @Test
     fun `only a change of the photos asks the server`() = test {
         sut.backUp()
         assertEquals(emptyList(), requests, "without a photo there is nothing to ask for")
