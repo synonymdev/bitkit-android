@@ -263,7 +263,8 @@ class SparkExitRepo @Inject constructor(
      */
     suspend fun refreshEarlierAddresses() = withContext(bgDispatcher) {
         val chain = chain ?: return@withContext
-        runSuspendCatching { recoverFunding(chain) }
+        val wipe = wipeCount
+        runSuspendCatching { recoverFunding(chain, wipe) }
             .onFailure { Logger.warn("Failed to look for earlier exits' funding after a restore", it, context = TAG) }
         val now = clock.nowMs()
         val watched = runCatching { earlierAddressStore.load() }.getOrDefault(emptyList()).filter { it.isWatched(now) }
@@ -655,7 +656,7 @@ class SparkExitRepo @Inject constructor(
             val quote = recovering.prepareAll(quoteRequest(feeRate, destination), lost)
                 .copy(sparkBalanceSats = sparkRepo.state.value.balanceSats)
             // Chosen here, so the funding screen, the fee estimate and the record all use one address.
-            val fundingIndex = nextFundingIndex()
+            val fundingIndex = nextFundingIndex(wipe)
             val fundingAddress = fundingKey(fundingIndex).address
             _state.update {
                 // The next wallet's exit never pays to the wiped one's addresses.
@@ -1569,8 +1570,8 @@ class SparkExitRepo @Inject constructor(
      * scanned first: a restored index can predate the last exit's funding. A scan the chain fails throws and keeps
      * nothing, so no quote reuses that funding address.
      */
-    private suspend fun nextFundingIndex(): UInt {
-        val scanned = chain?.let { recoverFunding(it) }?.toInt()
+    private suspend fun nextFundingIndex(wipe: Int): UInt {
+        val scanned = chain?.let { recoverFunding(it, wipe) }?.toInt()
         val kept = cacheStore.data.first().sparkExitNextFundingIndexes[fundingIndexKey]
         val stored = runSuspendCatching { store.load() }.getOrNull()
         return SparkExitMath.nextFundingIndex(listOfNotNull(kept, scanned).maxOrNull(), stored)
@@ -1580,12 +1581,12 @@ class SparkExitRepo @Inject constructor(
      * Finds earlier exits' funding after a restore. Scans for the next index and keeps it: from 0 with no index kept
      * and no record, else from the index a restore brought back, reading each funding address below it once too. Each
      * funding address that still holds coins and nothing watches is listed as kept change, so it is watched for good.
-     * Throws when a read or that listing fails, keeping no index and the restore pending, so it runs again on the next
-     * start.
+     * Throws when a read or that listing fails, or the wallet is wiped after its [wipe] wipes, keeping no index and the
+     * restore pending, so it runs again on the next start.
      *
      * @return the index the scan found, or null when no restore was pending.
      */
-    private suspend fun recoverFunding(chain: SparkExitChain): UInt? {
+    private suspend fun recoverFunding(chain: SparkExitChain, wipe: Int): UInt? {
         val cache = cacheStore.data.first()
         val kept = cache.sparkExitNextFundingIndexes[fundingIndexKey]
         val stored = runSuspendCatching { store.load() }.getOrNull()
@@ -1612,12 +1613,16 @@ class SparkExitRepo @Inject constructor(
             if (sats == 0uL) continue
             val path = SparkExitFundingKey.path(index.toInt(), Env.network)
             // A failed write throws here, so the restore stays pending and the address is looked for again.
-            val listedNow = earlierAddressStore.add(
+            val entry =
                 SparkExitEarlierAddress(address, path, SparkExitEarlierAddress.Kind.KEPT_CHANGE, sats, clock.nowMs())
-            )
-            _state.update { it.copy(earlierAddresses = listedNow) }
+            tickMutex.withLock {
+                checkNotWiped(wipe)
+                val listedNow = earlierAddressStore.add(entry)
+                _state.update { it.copy(earlierAddresses = listedNow) }
+            }
         }
         cacheStore.update {
+            checkNotWiped(wipe)
             val indexes = it.sparkExitNextFundingIndexes
             val next = maxOf(indexes[fundingIndexKey] ?: 0, scanned.toInt())
             it.copy(

@@ -863,6 +863,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         reads: MutableList<Int>,
         isDown: Boolean = false,
         coins: Map<Int, Int> = emptyMap(),
+        awaitCoins: suspend () -> Unit = {},
     ) = HttpClient(
         MockEngine.create {
             dispatcher = testDispatcher
@@ -876,11 +877,14 @@ class SparkExitRepoTest : BaseUnitTest() {
                         reads += index
                         respond(addressStats(txCount = if (index in used) 1 else 0))
                     }
-                    url.endsWith("/utxo") && coinIndex != null -> respond(
-                        coins[coinIndex]?.let {
-                            """[{"txid":"${"ab".repeat(32)}","vout":0,"value":$it,"status":{"confirmed":true}}]"""
-                        } ?: "[]"
-                    )
+                    url.endsWith("/utxo") && coinIndex != null -> {
+                        awaitCoins()
+                        respond(
+                            coins[coinIndex]?.let {
+                                """[{"txid":"${"ab".repeat(32)}","vout":0,"value":$it,"status":{"confirmed":true}}]"""
+                            } ?: "[]"
+                        )
+                    }
                     url.endsWith("/utxo") -> respond("[]")
                     url.endsWith("/blocks/tip/height") -> respond("1000")
                     url.endsWith("/fee-estimates") -> respond("""{"1":9,"3":6,"144":1}""")
@@ -1026,6 +1030,41 @@ class SparkExitRepoTest : BaseUnitTest() {
             cache.sparkExitFundingRecoveryPending,
             "the coin-holding address is never looked for again",
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a scan after a restore that ends after a wipe writes nothing into the next wallet`() = test {
+        val key = "${Env.network.name.lowercase()}/wallet0"
+        val restored = AppCacheData(
+            sparkExitNextFundingIndexes = mapOf(key to 3),
+            sparkExitFundingRecoveryPending = setOf(key),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(restored))
+        // The next wallet's cache, which its own restore left pending.
+        var cache = restored
+        whenever(cacheStore.update(any())).thenAnswer {
+            cache = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cache)
+            Unit
+        }
+        listOf(mapOf(2 to 5_000), emptyMap()).forEach { coins ->
+            val read = CompletableDeferred<Unit>()
+            val http = scanChain(setOf(0, 1, 2), mutableListOf(), coins = coins, awaitCoins = { read.await() })
+            val sut = scannedSut(http)
+            sut.load(0).getOrThrow()
+            val scan = async { sut.refreshEarlierAddresses() }
+            runCurrent()
+            assertFalse(scan.isCompleted, "the scan never read the coins")
+
+            wiped.emit(0)
+            runCurrent()
+            read.complete(Unit)
+            scan.await()
+
+            assertEquals(emptyList(), sut.state.value.earlierAddresses)
+            assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists(), "the wiped wallet's address is listed")
+            assertEquals(restored, cache, "the next wallet's own scan is skipped")
+        }
     }
 
     @Test
