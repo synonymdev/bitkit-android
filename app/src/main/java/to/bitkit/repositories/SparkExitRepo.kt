@@ -1743,7 +1743,7 @@ data class SparkExitState(
     val networkFees: SparkExitNetworkFees? = null,
     /** Funding addresses of earlier exits that hold, or may still receive, coins. */
     val earlierAddresses: List<SparkExitEarlierAddress> = emptyList(),
-    /** The exit's confirmed payments to savings that savings holds, or that it will never list. */
+    /** The exit's payments to savings that savings holds, or that it will never list. */
     val savingsTxids: Set<String> = emptySet(),
 ) {
     val isExiting: Boolean get() = record?.isActive == true
@@ -1771,10 +1771,14 @@ data class SparkExitState(
             .filterKeys { it !in savingsTxids }.values
             .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
 
+    /** Whether savings may list a payment of the exit it didn't before. */
+    val isAwaitingSavings: Boolean
+        get() = record?.let { SparkExitMath.sentToSavings(it) }.orEmpty().keys.any { it !in savingsTxids }
+
     /** This state with the exit's payments among [walletTxids], which the savings wallet lists, as arrived. */
     fun withHeld(walletTxids: Set<String>): SparkExitState {
-        val paid = record?.let { SparkExitMath.paidToSavings(it) }.orEmpty().keys
-        return copy(savingsTxids = savingsTxids + paid.filter { it.lowercase() in walletTxids })
+        val sent = record?.let { SparkExitMath.sentToSavings(it) }.orEmpty().keys
+        return copy(savingsTxids = savingsTxids + sent.filter { it.lowercase() in walletTxids })
     }
 
     /** The [open] transfers but for that of an ended exit, which only waits for savings to list what it paid. */
@@ -1792,9 +1796,9 @@ data class SparkExitState(
         get() {
             val exit = record ?: return null
             if (!exit.isActive) return arrivingSats
-            // Only confirmed steps count as reached: the plan lists the sweep from the first build.
+            // Only steps that went out count as reached: the plan lists the sweep from the first build.
             // A leaf an older state claimed never reaches savings, so it leaves the transfer too.
-            val received = (SparkExitMath.paidToSavings(exit) - exit.earlierExitSats.keys)
+            val received = (SparkExitMath.sentToSavings(exit) - exit.earlierExitSats.keys)
                 .filterKeys { it in savingsTxids }.values
                 .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
             val earlier = exit.earlierExitSats.filterKeys { it !in savingsTxids }.values

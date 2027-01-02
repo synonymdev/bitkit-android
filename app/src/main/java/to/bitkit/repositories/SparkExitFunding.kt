@@ -264,6 +264,15 @@ object SparkExitMath {
     fun paidToSavings(record: SparkExitRecord): Map<String, ULong> = record.earlierExitSats +
         record.earlierReceivedSats + record.recovery?.let { confirmedReceived(it, record.destination) }.orEmpty()
 
+    /** [paidToSavings] with the steps a node took: savings can count one before a tick sees it confirm. */
+    fun sentToSavings(record: SparkExitRecord): Map<String, ULong> {
+        val taken = record.broadcastLog.filter { it.isAccepted && it.generation == record.generation }
+            .mapTo(mutableSetOf()) { it.txid }
+        val steps = record.recovery?.transactions.orEmpty().filter { it.txid in taken }
+        val script = runCatching { AddressScript.of(record.destination) }.getOrNull()
+        return paidToSavings(record) + script?.let { paidTo(steps, it) }.orEmpty()
+    }
+
     private fun paidTo(transactions: List<RecoveryTransaction>, script: ByteArray): Map<String, ULong> = transactions
         .filter { it.kind == RecoveryTxKind.SWEEP || it.kind == RecoveryTxKind.COOPERATIVE }
         .associate { tx ->

@@ -101,8 +101,9 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 sparkPendingDepositSats = spark.pendingDepositSats.takeUnless { hasExit },
             )
 
-            // A payment of the exit that confirmed meanwhile can be in the balances read before. Payments only add up.
-            if (paidToSavings(sparkExitRepo.state.value) != paidToSavings(exit)) {
+            // A payment of the exit that went out or confirmed meanwhile can be in the balances read before. Payments
+            // only add up.
+            if (sentToSavings(sparkExitRepo.state.value) != sentToSavings(exit)) {
                 return@runSuspendCatching invoke(savingsLimitsFrom).getOrThrow()
             }
 
@@ -161,7 +162,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
         val balances = lightningRepo.getBalancesAsync().getOrThrow()
         val hasSweep = balances.pendingBalancesFromChannelClosures.any { it.latestSpendingTxid() != null }
         val exit = sparkExitRepo.state.value
-        if (!hasSweep && !isArriving(exit)) return WalletRead(balances, emptySet(), exit)
+        if (!hasSweep && !isAwaitingSavings(exit)) return WalletRead(balances, emptySet(), exit)
         var txids = getWalletTxids()
         repeat(SNAPSHOT_TRIES) {
             val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
@@ -175,10 +176,10 @@ class DeriveBalanceStateUseCase @Inject constructor(
         error("The wallet's payments changed on every read of the balances")
     }
 
-    private fun paidToSavings(exit: SparkExitState) = exit.record?.let { SparkExitMath.paidToSavings(it) }.orEmpty()
+    private fun sentToSavings(exit: SparkExitState) = exit.record?.let { SparkExitMath.sentToSavings(it) }.orEmpty()
 
-    private suspend fun isArriving(exit: SparkExitState): Boolean =
-        exit.arrivingSats > 0uL && transferRepo.activeTransfers.first().any { it.id == exit.record?.transferId }
+    private suspend fun isAwaitingSavings(exit: SparkExitState): Boolean =
+        exit.isAwaitingSavings && transferRepo.activeTransfers.first().any { it.id == exit.record?.transferId }
 
     private suspend fun getWalletTxids(): Set<String> {
         val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
