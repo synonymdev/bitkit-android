@@ -257,7 +257,7 @@ class PaykitSpendingOnchainTest {
         }
 
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
         verify(swaps, never()).commit(any())
         beginSavings()
         assertEquals(PaykitRailOnchainSend.Route.SAVINGS, sends(store).send(ATTEMPT)?.route)
@@ -291,7 +291,7 @@ class PaykitSpendingOnchainTest {
             assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT), "$index")
         }
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
         verify(swaps, never()).route(any(), any(), any(), any(), anyOrNull())
     }
 
@@ -376,7 +376,7 @@ class PaykitSpendingOnchainTest {
 
         verify(swaps).route(eq(SATS), any(), any(), eq(0uL), eq(PROVIDER))
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -434,7 +434,7 @@ class PaykitSpendingOnchainTest {
         send(contact = CONTACT)
 
         verify(sparkRepo)
-            .withdraw(eq(ADDRESS), eq(SATS), eq(CONTACT), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(eq(ADDRESS), eq(SATS), eq(CONTACT), anyOrNull(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
