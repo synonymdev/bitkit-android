@@ -191,7 +191,10 @@ class PaykitAppOutcomeEffects internal constructor(
 
                     attempt == null && tellPaidAutomatically(attemptId, payment) -> Unit
                     !isToldByApp(attemptId, true, isShown) ->
-                        notify(paidNotice(payment, attempt), Ended(attemptId, earlierPayment = earlierPayment(payment)))
+                        notify(
+                            paidNotice(payment, attempt),
+                            Ended(attemptId, earlierPayment = earlierPayment(payment, attempt)),
+                        )
                 }
             }
 
@@ -202,7 +205,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 if (!isAutomatic && !isToldByApp(attemptId, false, isShown)) {
                     val isForNoRequest = payment != null && payment.requestHash == null
                     val notice = if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED
-                    notify(notice, Ended(attemptId, attempt?.failure, earlierPayment(payment)))
+                    notify(notice, Ended(attemptId, attempt?.failure, earlierPayment(payment, attempt)))
                 }
             }
 
@@ -221,7 +224,10 @@ class PaykitAppOutcomeEffects internal constructor(
                 // Nor is there a doubt to tell when only Paykit couldn't record yet that it was paid.
                 val isKnownPaid = attempt?.state == PaykitMethodAttempt.State.PAID || isToldPaid(attemptId)
                 if (!isShown && !isLeftToRequest && !isKnownPaid) {
-                    notify(Notice.NEEDS_CHECK, Ended(attemptId, earlierPayment = earlierPayment(payment)))
+                    notify(
+                        Notice.NEEDS_CHECK,
+                        Ended(attemptId, earlierPayment = earlierPayment(payment, attempt)),
+                    )
                 }
             }
 
@@ -261,11 +267,10 @@ class PaykitAppOutcomeEffects internal constructor(
 
     override suspend fun tellPaid(attempt: PaykitMethodAttempt) {
         if (!isToldByApp(attempt.attemptId, true, false)) {
-            val earlierPayment = Toast.EarlierPayment(
-                publicKey = attempt.payee?.let { PubkyPublicKeyFormat.fromBytes(it.fromHex()) },
-                sats = attempt.sats,
+            notify(
+                paidNotice(payment = null, attempt),
+                Ended(attempt.attemptId, earlierPayment = earlierPayment(payment = null, attempt)),
             )
-            notify(paidNotice(payment = null, attempt), Ended(attempt.attemptId, earlierPayment = earlierPayment))
         }
     }
 
@@ -299,10 +304,16 @@ class PaykitAppOutcomeEffects internal constructor(
         return PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activity)
     }
 
-    private fun earlierPayment(payment: PaymentEntry?) = Toast.EarlierPayment(
-        publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes),
-        sats = payment?.amount?.let(PaykitBitcoin::sats),
-    )
+    private fun earlierPayment(payment: PaymentEntry?, attempt: PaykitMethodAttempt?): Toast.EarlierPayment {
+        // By the journal where Paykit's list lacks the payment. A contact it can't read must not hold back the notice.
+        val journaled = attempt?.takeIf { payment == null }
+        val payee = payment?.payee ?: journaled?.payee?.let { runCatching { it.fromHex() }.getOrNull() }
+        return Toast.EarlierPayment(
+            publicKey = payee?.let(PubkyPublicKeyFormat::fromBytes),
+            sats = payment?.amount?.let(PaykitBitcoin::sats)
+                ?: journaled?.takeIf { it.rail != PaykitMethodAttempt.Rail.USDT }?.sats,
+        )
+    }
 
     private fun activityOf(attempt: PaykitMethodAttempt): Activity? {
         val send = attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.let { onchainSend(it.attemptId) }
