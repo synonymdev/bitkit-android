@@ -21656,7 +21656,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an on-chain request that savings can't cover waits for the larger channel spending may pay it over`() = test {
+    fun `an on-chain request that savings can't cover waits for no larger channel`() = test {
         val state = stubJustStartedNode("lnbcrt1unused")
         state.update {
             it.copy(
@@ -21666,13 +21666,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 )
             )
         }
-        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u, maxSendLightningSats = 5_000u)
         whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(20_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
 
         openRequest(incomingRequest(PaykitBitcoin.amount(20_000u)), onchainDestination(20_000u))
 
-        verify(lightningRepo).waitForUsableChannels(true, 20_000u)
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
     }
 
     @Test

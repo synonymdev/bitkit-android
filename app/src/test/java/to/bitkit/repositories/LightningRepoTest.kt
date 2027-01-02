@@ -7495,6 +7495,44 @@ class LightningRepoTest : BaseUnitTest() {
         assertWaitsForNoChannel(amountSats = 5_500u)
     }
 
+    @Test
+    fun `the wait for more channels ends once the phone goes offline, also with no usable channel left`() = test {
+        assertEndsOnceNoChannelIsUsable { isOnline.value = ConnectivityState.DISCONNECTED }
+    }
+
+    @Test
+    fun `the wait for more channels ends once Spark can pay, also with no usable channel left`() = test {
+        assertEndsOnceNoChannelIsUsable { whenever(sparkRepo.canSend(5_500u)).thenReturn(true) }
+    }
+
+    @Test
+    fun `the wait for a first usable channel goes on offline`() = test {
+        publishChannels(channel(5_000u, isUsable = false))
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        val wait = async { sut.waitForUsableChannels(amountSats = 5_000u) }
+
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT - 1.milliseconds)
+        assertFalse(wait.isCompleted)
+        testScheduler.advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertTrue(wait.isCompleted)
+    }
+
+    private suspend fun TestScope.assertEndsOnceNoChannelIsUsable(change: () -> Unit) {
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+        val wait = async { sut.waitForUsableChannels(amountSats = 5_500u) }
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY)
+        assertFalse(wait.isCompleted)
+
+        publishChannels(channel(1_000u, isUsable = false), channel(5_000u, isUsable = false))
+        change()
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY * 2)
+        runCurrent()
+        assertTrue(wait.isCompleted)
+    }
+
     private fun channel(sats: ULong, isUsable: Boolean = true) = createChannelDetails().copy(
         channelId = "channel$sats",
         isChannelReady = true,

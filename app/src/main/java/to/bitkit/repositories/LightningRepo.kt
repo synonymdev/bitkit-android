@@ -3116,7 +3116,7 @@ class LightningRepo @Inject constructor(
             delayNoUsableChannelsFeedback()
             return@withContext
         }
-        if (!state.awaitsUsableChannels(amountSats)) return@withContext
+        if (state.hasUsableChannels() && !state.awaitsOtherChannels(amountSats)) return@withContext
 
         Logger.info("Waiting for usable channels before sending payment", context = TAG)
 
@@ -3132,10 +3132,14 @@ class LightningRepo @Inject constructor(
 
     private suspend fun awaitUsableChannels(amountSats: ULong?): LightningState? =
         withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
-            while (_lightningState.value.awaitsUsableChannels(amountSats)) {
+            while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
                 // Another look can find a usable one meanwhile, so this one doesn't sleep past that.
+                withTimeoutOrNull(CHANNELS_USABLE_POLL_DELAY) { _lightningState.first { it.hasUsableChannels() } }
+                    ?: refreshChannelsAndPeers()
+            }
+            while (_lightningState.value.awaitsOtherChannels(amountSats)) {
                 withTimeoutOrNull(CHANNELS_USABLE_POLL_DELAY) {
-                    _lightningState.first { it.hasUsableChannels() && !it.awaitsUsableChannels(amountSats) }
+                    _lightningState.first { !it.awaitsOtherChannels(amountSats) }
                 } ?: refreshChannelsAndPeers()
             }
             _lightningState.value
@@ -3183,10 +3187,13 @@ class LightningRepo @Inject constructor(
     private fun LightningState.shouldStopWaitingForLoadedChannels() =
         !nodeLifecycleState.canRun() || nodeLifecycleState.isRunning() || channels.isNotEmpty()
 
-    private fun LightningState.awaitsUsableChannels(amountSats: ULong?): Boolean {
-        if (!nodeLifecycleState.canRun() || !channels.awaitsUsable(amountSats)) return false
-        if (!hasUsableChannels() || amountSats == null) return true
-        // The rest of the channels can't come back offline, and aren't needed once Spark can pay.
+    private fun LightningState.shouldStopWaitingForUsableChannels() =
+        !nodeLifecycleState.canRun() || channels.isEmpty() || hasUsableChannels()
+
+    /** Once a channel was usable, whether [amountSats] waits for more, also when that one isn't any longer. */
+    private fun LightningState.awaitsOtherChannels(amountSats: ULong?): Boolean {
+        if (amountSats == null || !nodeLifecycleState.canRun() || !channels.awaitsUsable(amountSats)) return false
+        // They can't come back offline, and aren't needed once Spark can pay.
         return connectivityRepo.isOnline.value != ConnectivityState.DISCONNECTED && !sparkRepo.canSend(amountSats)
     }
 
