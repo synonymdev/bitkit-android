@@ -7867,18 +7867,18 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a 171 sat request with one more sat available covers the largest allowed whole sat fee`() = runTest {
+    fun `a 571 sat request with five more sats available covers the largest allowed whole sat fee`() = runTest {
         startPaying()
         payingWallet.confirmedInsufficient = true
-        payingWallet.funds = 171uL
+        payingWallet.funds = 571uL
         pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
         nowMs += MINUTE
-        val key = receive(seed = 248, sats = 171uL)
+        val key = receive(seed = 248, sats = 571uL)
         sut.afterReceive()
-        assertEquals(1_710uL, paid.single().third?.lightningFeeCapMsats)
+        assertEquals(5_710uL, paid.single().third?.lightningFeeCapMsats)
         assertEquals(setOf(key), insufficientNotifications.active)
 
-        payingWallet.funds = 172uL
+        payingWallet.funds = 576uL
         sut.checkInsufficientBalanceNotices()
         assertTrue(insufficientNotifications.active.isEmpty())
         assertEquals(listOf(key), insufficientNotifications.postedCalls)
@@ -8089,22 +8089,23 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `under 100 sats the fee cap holds no fee, so Spark needs its own on top`() = runTest {
+    fun `a 20 sat request may pay 5 sats in fees, so it is short until Spark holds both`() = runTest {
         startPaying()
         payingWallet.confirmedInsufficient = true
-        payingWallet.funds = 50uL
-        payingWallet.sparkBalance = 50uL
-        pay = {
-            payingWallet.funds = 49uL
-            failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
-        }
+        payingWallet.funds = 20uL
+        payingWallet.sparkBalance = 24uL
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
         nowMs += MINUTE
-        val key = receive(seed = 315, sats = 50uL)
+        val key = receive(seed = 315, sats = 20uL)
         sut.afterReceive()
         sut.checkInsufficientBalanceNotices()
 
-        assertEquals(1, paid.size)
+        assertEquals(5_000uL, paid.single().third?.lightningFeeCapMsats)
         assertEquals(setOf(key), insufficientNotifications.active)
+
+        payingWallet.sparkBalance = 25uL
+        sut.checkInsufficientBalanceNotices()
+        assertTrue(insufficientNotifications.active.isEmpty())
     }
 
     @Test
