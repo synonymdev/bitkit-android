@@ -54,8 +54,9 @@ data class WatchOnlyAccountRecord(
 data class WatchOnlyAccountShop(val appId: String, val sellerPubky: String) {
     companion object {
         /** The shop [appId] of the seller [publicKey], written with or without prefix; null when that is no key. */
-        fun of(appId: String, publicKey: String): WatchOnlyAccountShop? = PubkyPublicKeyFormat.normalized(publicKey)
-            ?.let { WatchOnlyAccountShop(appId, sellerPubky = it.removePrefix("pubky")) }
+        fun of(appId: String, publicKey: String): WatchOnlyAccountShop? =
+            PubkyPublicKeyFormat.normalizedStored(publicKey)
+                ?.let { WatchOnlyAccountShop(appId, sellerPubky = it.removePrefix("pubky")) }
     }
 }
 

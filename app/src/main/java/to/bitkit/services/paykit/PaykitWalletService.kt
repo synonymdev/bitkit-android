@@ -6,6 +6,7 @@ import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowList
+import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
@@ -76,6 +77,7 @@ import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Event
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -161,6 +163,7 @@ class PaykitWalletService @Inject constructor(
     private val leftRecords: Lazy<PaykitLeftRecords>,
     private val storeBackups: PaykitStoreBackups,
     private val storeBackupStore: PaykitStoreBackupStore,
+    private val legacyBackup: PaykitLegacyBackupStore,
     private val settingsStore: SettingsStore,
     private val accountLoss: PaykitAccountLoss,
     private val timeSource: TimeSource,
@@ -233,6 +236,16 @@ class PaykitWalletService @Inject constructor(
          * contacts. On Bitkit 3.2 each request had as long.
          */
         private val DELETION_LIMIT = 30.seconds
+
+        /**
+         * How many requests of [REMOVALS_IN_REQUEST] one call of [deleteAllContacts] takes: as many as Paykit sends at
+         * the same time. More would need a second round within [DELETION_LIMIT], and leave open of more contacts
+         * whether they went, once a call is cut off.
+         */
+        private const val REQUESTS_AT_ONCE = 4
+
+        /** How many removals Paykit puts in one request. A contact who may also reply takes two, always in the same. */
+        private const val REMOVALS_IN_REQUEST = 8
 
         /**
          * How long a profile deletion waits in all for the withdrawals of the payment lists to reach the contacts, the
@@ -2646,8 +2659,8 @@ class PaykitWalletService @Inject constructor(
         whileOpen {
             val wallet = openWallet()
             contactLists.get().whileDeletingAll {
-                val contacts = deleting { allowList(wallet) }.peers.filter { it.kept }
-                    .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
+                val groups = removalGroups(deleting { allowList(wallet) }.peers.filter { it.kept })
+                val contacts = groups.flatten()
                 takeListsBack(wallet, contacts)
                 withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(contacts) }
                     ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
@@ -2655,7 +2668,7 @@ class PaykitWalletService @Inject constructor(
                     // One refused for good keeps no others from being removed. After any other failure the next call
                     // would most likely fail too, each after a long wait without a connection.
                     val failures = mutableMapOf<String, Throwable>()
-                    for (group in contacts.chunked(PaykitContactLists.CONTACTS_AT_ONCE)) {
+                    for (group in groups) {
                         val (failed, isAllRefused) = deleting { removeTogether(wallet, group, onRemoving) }
                         failures += failed
                         val kept = failed.filterValues { !it.mayHaveApplied() }
@@ -2668,6 +2681,28 @@ class PaykitWalletService @Inject constructor(
                 }
             }
         }
+    }
+
+    /** The contacts of [peers] in groups that Paykit removes in one round of requests, filled in order as it does. */
+    private fun removalGroups(peers: List<AllowedPeer>): List<List<String>> {
+        val groups = mutableListOf<MutableList<String>>()
+        var requests = REQUESTS_AT_ONCE
+        var inRequest = REMOVALS_IN_REQUEST
+        for (peer in peers) {
+            val contact = PubkyPublicKeyFormat.fromBytes(peer.pubky) ?: continue
+            val removals = if (peer.reply == null) 1 else 2
+            if (inRequest + removals > REMOVALS_IN_REQUEST) {
+                if (requests == REQUESTS_AT_ONCE) {
+                    groups += mutableListOf<String>()
+                    requests = 0
+                }
+                requests++
+                inRequest = 0
+            }
+            inRequest += removals
+            groups.last() += contact
+        }
+        return groups
     }
 
     private suspend fun takeListsBack(wallet: NativeWallet, contacts: List<String>) {
@@ -3447,7 +3482,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun ownPubky(): String? {
         if (ringPubky() != null) return null
         val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) ?: return null
-        return PubkyPublicKeyFormat.normalized(pubkyService.publicKeyFromSecret(secretKeyHex))?.removePrefix("pubky")
+        return PubkyPublicKeyFormat.normalizedStored(pubkyService.publicKeyFromSecret(secretKeyHex))
+            ?.removePrefix("pubky")
     }
 
     private suspend fun isOwn(pubky: String): Boolean = PubkyPublicKeyFormat.matches(ownPubky(), pubky)
@@ -3620,6 +3656,7 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
+            usdtRecordedBefore = legacyBackup::recordedUsdtTransfers,
             isWalletOpen = isWalletOpen,
         )
     }

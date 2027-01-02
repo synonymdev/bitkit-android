@@ -7,6 +7,7 @@ import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletPushRegistration
 import com.synonym.paykit.WalletPushRelay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -54,6 +55,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     private val feedReads = MutableSharedFlow<Unit>()
     private var isFeedRead = true
     private var calling: NativeWallet? = null
+    private var reconciled = CompletableDeferred(Unit)
     private val requests = mock<PaykitWalletRequests> {
         onBlocking { callingPush<Any?>(any(), any()) } doSuspendableAnswer {
             calling = it.getArgument(0)
@@ -63,6 +65,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
                 calling = null
             }
         }
+        onBlocking { awaitReconciled(any()) } doSuspendableAnswer { reconciled.await() }
         on { changes } doReturn feedReads
         on { isSynced } doAnswer { isFeedRead }
     }
@@ -107,6 +110,27 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         feedReads.emit(Unit)
         runCurrent()
         assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun `a restored wallet registers and withdraws only once it reconciled, but one that leaves does at once`() = test {
+        reconciled = CompletableDeferred()
+        val sut = createSut()
+        val wallet = wallet()
+        follow(sut, wallet)
+        advanceTimeBy(1.days)
+        assertEquals(emptyList(), calls)
+        reconciled.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("register $HOOK token"), calls)
+
+        reconciled = CompletableDeferred()
+        settings.update { it.copy(notificationsGranted = false) }
+        advanceTimeBy(1.days)
+        assertEquals(1, calls.size)
+
+        sut.unregister(wallet)
+        assertEquals(listOf("register $HOOK token", "unregister"), calls)
     }
 
     @Test

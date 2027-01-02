@@ -19,6 +19,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import to.bitkit.R
+import to.bitkit.ext.removeSpaces
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.PaymentAddressInput
@@ -74,7 +75,7 @@ fun SendAddressScreen(
             PrimaryButton(
                 text = stringResource(R.string.common__continue),
                 enabled = uiState.isAddressInputValid,
-                onClick = { onEvent(SendEvent.AddressContinue(uiState.addressInput)) },
+                onClick = { onEvent(SendEvent.AddressContinue(uiState.addressInput.removeSpaces())) },
                 modifier = Modifier.testTag("AddressContinue")
             )
             Spacer(modifier = Modifier.height(16.dp))

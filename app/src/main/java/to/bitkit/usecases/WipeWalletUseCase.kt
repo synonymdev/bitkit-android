@@ -209,6 +209,7 @@ class WipeWalletUseCase @Inject constructor(
         step("end Ring sign-in") { paykitWalletService.ringSignIn.cancel() }
         step("end Ring session") { paykitWalletService.ringSignIn.endSession() }
         pubkySwapsRouteRepo.resetForWipe()
+        pubkySwapsRouteRepo.awaitStoppedWork()
         // The check first, so none notifies after the presenter took the notifications away.
         paykitRequestCheck.get().resetForWipe()
         paymentRequestPresenter.get().resetForWipe()

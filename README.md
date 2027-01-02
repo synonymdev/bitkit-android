@@ -137,6 +137,8 @@ just install # install
 just test android # run
 ```
 
+On an Apple Silicon Mac, [apksim](docs/apksim.md) is an optional, lighter way to open a dev build for UI work. It does not replace the emulator for journeys, QA or release checks.
+
 ## Localization
 
 Translations live in this repository, in `app/src/main/res/values-*/strings.xml`. A PR that adds or changes an English string in `app/src/main/res/values/strings.xml` updates every shipped locale in the same PR.

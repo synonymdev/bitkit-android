@@ -62,6 +62,6 @@ class PrivatePaykitContactResolver @Inject constructor(
     private suspend fun PaykitReceivedPaymentContacts.contactsHolding(addresses: Collection<String>): Set<String> {
         val reserved = withContext(ioDispatcher) { addressReservationRepo.get().contacts(forAddresses = addresses) }
         return (reserved + contactsForAddresses(addresses))
-            .mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::normalized)
+            .mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::normalizedStored)
     }
 }
