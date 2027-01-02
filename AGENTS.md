@@ -291,6 +291,23 @@ screenshots can exceed image size limits. It does not see everything, though —
 in it, some tiles carry no text, and an element can be missing from one dump and present in the
 next. `journeys/README.md` lists what needs a screenshot instead.
 
+### apksim (optional, Apple Silicon only)
+
+[apksim](docs/apksim.md) runs a dev APK as a macOS process, using far less memory than an emulator. Read
+`docs/apksim.md` before using it; it has the setup, the limits and the benchmark.
+
+- USE it, when it is installed, to look at a screen, iterate on UI, or smoke check a flow on regtest. With `--adb`, the
+  `adb` and `android layout` commands above work against it.
+- ALWAYS pass `--jvm -Djdk.tls.namedGroups=secp256r1,secp384r1`; without it HTTPS calls from Kotlin fail.
+- NEVER enter a real recovery phrase or use real funds: its Keystore is simulated and wallet data sits in plain files.
+- NEVER report an apksim run as a journey result, QA evidence or a passed `ComposeUi` lane. Use an emulator or a device.
+- NEVER use it to judge Play services, push, Keystore, biometrics, hardware wallets, camera, background limits,
+  API-level differences or performance.
+- REPRODUCE a failure on an emulator before treating it as a Bitkit bug.
+- Do not install it without asking the user.
+- At the END of each session that used it, open issues in `aglose/apksim` for the failures and useful improvements found,
+  following [Report problems upstream](docs/apksim.md#report-problems-upstream). Skip when there is nothing useful.
+
 ## Journeys
 
 `journeys/` holds XML walkthroughs of app behaviour that an agent evaluates by driving a running
