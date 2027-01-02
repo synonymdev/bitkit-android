@@ -15876,6 +15876,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a load does not write over a profile copy that only its second look found`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy: PubkyProfileData? = null
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            copy = PubkyProfileData(name = "Newer", bio = "", tags = listOf("work"))
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+        assertEquals(listOf("work"), sut.profile.value?.tags)
+    }
+
+    @Test
     fun `a rename after a load that found no profile copy keeps the tags another phone saved`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         var copy: PubkyProfileData? = null
