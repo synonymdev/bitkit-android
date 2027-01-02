@@ -8626,11 +8626,11 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(true)
         store.removeLdkUncertainSend("hash")
         createSut(store).start(0).getOrThrow()
-        assertEquals(PaymentState.PENDING, row?.status, "A contact payment without an end")
+        assertEquals(PaymentState.PENDING, row.status, "A contact payment without an end")
 
         whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(false)
         createSut(store).start(0).getOrThrow()
-        assertEquals(PaymentState.FAILED, row?.status)
+        assertEquals(PaymentState.FAILED, row.status)
     }
 
     @Test
