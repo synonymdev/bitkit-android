@@ -15689,8 +15689,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a failure QuickPay told before its event hides none of a closed Send of the invoice`() = test {
         val told = stubPaymentMessages()
+        var isToldByQuickPay = true
+        whenever { quickPayRepo.noteSend("01") }.doSuspendableAnswer { isToldByQuickPay = false }
         whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
-            .thenReturn(QuickPayCompletionOutcome(sessionNotified = true))
+            .thenAnswer { QuickPayCompletionOutcome(sessionNotified = isToldByQuickPay) }
         emitNodeEvent(failed("01"))
         advanceUntilIdle()
         assertEquals(emptyList(), told)
@@ -15707,6 +15709,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(listOf("PaymentFailedToast"), told)
     }
+
+    @Test
+    fun `a failure QuickPay told before its event isn't told again after an earlier Send of the invoice failed`() =
+        test {
+            val told = stubPaymentMessages()
+            whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+                .thenReturn(QuickPayCompletionOutcome.None)
+            val lookUp = CompletableDeferred<Event?>()
+            payInOpenSend("01") { lookUp.await() }
+            sut.hideSheet()
+            lookUp.complete(failed("01"))
+            advanceUntilIdle()
+            emitNodeEvent(failed("01"))
+            advanceUntilIdle()
+            assertEquals(listOf("PaymentFailedToast"), told)
+
+            whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+                .thenReturn(QuickPayCompletionOutcome(sessionNotified = true))
+            emitNodeEvent(failed("01"))
+            advanceUntilIdle()
+
+            assertEquals(listOf("PaymentFailedToast"), told)
+        }
 
     @Test
     fun `a failure left to a Send that closed meanwhile is told once by a message`() = test {
