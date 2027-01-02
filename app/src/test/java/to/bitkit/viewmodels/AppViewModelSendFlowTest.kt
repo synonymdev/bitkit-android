@@ -3411,6 +3411,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second tap on a queued contact link waits from its own arrival, and the contact opens once`() = test {
+        stubClosedContactsWallet()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        val contacts = MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey)))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        val link = "bitkit://contact?pubky=$testPublicKey".toUri()
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link))
+            advanceUntilIdle()
+            timesLeft = 1
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link))
+            advanceUntilIdle()
+            sut.setIsAuthenticated(true)
+            advanceUntilIdle()
+
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(pubkyRepo).awaitContactsAvailable(waitsForUseSince = 1)
+        verify(pubkyRepo, never()).awaitContactsAvailable(waitsForUseSince = 0)
+    }
+
+    @Test
     fun `a payment code read again after a lock and a receipt stays the same scan`() = test {
         val bolt11 = "lnbcrt1readagainafterreceipt"
         enableQuickPay()

@@ -5346,6 +5346,8 @@ class AppViewModel @Inject constructor(
             suppressQuickPay = suppressQuickPay,
             receiptAtStart = scan.receiptAtStart,
             linkSignIn = scan.linkSignIn,
+            // The higher count is the newer tap's, also where an older scan that had to wait is queued again.
+            timesAppWasLeft = maxOf(timesAppWasLeft, scan.timesAppWasLeft),
         )
     }
 
