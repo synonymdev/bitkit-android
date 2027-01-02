@@ -1399,6 +1399,45 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a read from during a payment that was never made doesn't bring back what was dismissed since`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.wasNeverMade(OPEN.key)).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        val earlier = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            when (++reads) {
+                1 -> listOf(OPEN)
+                2 -> listOf(OPEN.shown(nowMs, isBeingPaid = true)).also { earlier.await() }
+                else -> awaitCancellation()
+            }
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        paying.value = setOf(OPEN.key)
+        changes.emit(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+        paying.value = emptySet()
+        runCurrent()
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+
+        assertTrue(sut.dismiss(OPEN))
+        earlier.complete(Unit)
+        runCurrent()
+
+        assertEquals(3, reads)
+        val declined = OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED)
+        assertEquals(listOf(declined), sut.uiState.value.incoming)
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
     fun `a request dismissed from its details leaves the list before any read of it ends`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
