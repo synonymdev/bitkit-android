@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.paykit.NativeWallet
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
@@ -117,6 +118,7 @@ import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.PaykitLegacyBackupStore
+import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
@@ -172,6 +174,7 @@ import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.services.paykit.PaykitPeers
+import to.bitkit.services.paykit.PaykitStoreBackupDeferred
 import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitUsdtContacts
@@ -243,7 +246,11 @@ class BackupRepoTest : BaseUnitTest() {
     private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val paykitUsdtContacts = mock<PaykitUsdtContacts>()
     private val paykitStoreChanges = MutableStateFlow(0L)
-    private val paykitStoreBackups = mock<PaykitStoreBackups> { on { changes } doReturn paykitStoreChanges }
+    private val paykitStoreBackups = mock<PaykitStoreBackups> {
+        on { changes } doReturn paykitStoreChanges
+        on { isReady } doReturn MutableStateFlow(false)
+    }
+    private val storedCopies = mock<PaykitStoreBackupStore> { on { save(any(), any()) } doReturn true }
     private val paykitWalletService = mock<PaykitWalletService>()
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
@@ -1468,6 +1475,91 @@ class BackupRepoTest : BaseUnitTest() {
         }
     }
 
+    private fun unreadStoreBackups() = PaykitStoreBackups(
+        remote = storedCopies,
+        sent = PaykitStoreBackups.sentFile(File(tempFolder.root, "backed-up.json")),
+        keychain = memoryKeychain(),
+        ioDispatcher = testDispatcher,
+    )
+
+    private suspend fun readToEnd(backups: PaykitStoreBackups) {
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1))
+        whenever(wallet.identity()).thenReturn(byteArrayOf(2))
+        whenever(wallet.backup()).thenReturn(byteArrayOf(3))
+        backups.onRead(wallet, mock { on { events } doReturn emptyList() })
+    }
+
+    @Test
+    fun `a change of the paykit store waits for the first read, also after a new start, and is uploaded then`() = test {
+        val statuses = stubPaykitStoreObserving(BackupItemStatus(synced = 1, required = 2))
+        try {
+            sut = createSut(storeBackups = unreadStoreBackups())
+            sut.startObservingBackups()
+            advanceTimeBy(61_000)
+            assertTrue(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+            sut.stopObservingBackups()
+            runCurrent()
+
+            val backups = unreadStoreBackups()
+            sut = createSut(storeBackups = backups)
+            sut.startObservingBackups()
+            advanceTimeBy(61_000)
+            assertTrue(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+
+            readToEnd(backups)
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(storedCopies, times(1)) { save(any(), any()) }
+            assertFalse(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a paykit store that waits for its first read, or has no app, counts as no failed backup`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        stubPaykitStoreObserving(BackupItemStatus(synced = 1_000, required = 2_000))
+        sut = createSut(storeBackups = unreadStoreBackups())
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(65.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `trying the backup of the paykit store again before its first read uploads nothing and says so`() = test {
+        val statuses = stubPaykitStoreObserving(BackupItemStatus(synced = 1, required = 2))
+        sut = createSut(storeBackups = unreadStoreBackups())
+
+        assertIs<PaykitStoreBackupDeferred>(sut.triggerBackup(BackupCategory.PAYKIT_STORE).exceptionOrNull())
+
+        val status = statuses.value.getValue(BackupCategory.PAYKIT_STORE)
+        assertTrue(status.isRequired)
+        assertFalse(status.running)
+    }
+
+    @Test
+    fun `a last upload of the paykit store before its first read is told as not made`() = test {
+        stubPaykitStoreObserving(BackupItemStatus(synced = 1, required = 2))
+        sut = createSut(storeBackups = unreadStoreBackups())
+        sut.setWiping(true)
+
+        assertIs<PaykitStoreBackupDeferred>(sut.finishPaykitStoreBackup().exceptionOrNull())
+
+        verifyBlocking(storedCopies, never()) { save(any(), any()) }
+    }
+
     @Test
     fun `an upload of the paykit store follows the payment an allowance is about to make, but never the last one`() =
         test {
@@ -2100,6 +2192,114 @@ class BackupRepoTest : BaseUnitTest() {
 
         verify(vssBackupClient, never()).putObject(argThat { startsWith(BackupRepo.SPARK_EXIT_REJECTED_KEY) }, any())
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+    }
+
+    @Test
+    fun `spark exit backup defers without uploading when merging stored exit data awaits reconciliation`() = test {
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        whenever(sparkRepo.hasMergedRemoteExitState).thenReturn(false)
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever(sparkRepo.mergeRemoteExitBackup(anyOrNull())).thenReturn(Result.failure(SparkExitBackupDeferred()))
+        whenever(sparkRepo.exitBackup()).thenReturn(
+            Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "fresh")),
+        )
+
+        val result = sut.triggerBackup(BackupCategory.SPARK_EXIT)
+
+        assertIs<SparkExitBackupDeferred>(result.exceptionOrNull())
+        verify(vssBackupClient, never()).putObject(argThat { startsWith(BackupRepo.SPARK_EXIT_REJECTED_KEY) }, any())
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+    }
+
+    @Test
+    fun `spark exit backup defers immediately when staged exit import stays pending`() = test {
+        whenever(sparkRepo.importStagedExitState()).thenReturn(StagedExitImport.Pending)
+
+        val result = sut.triggerBackup(BackupCategory.SPARK_EXIT)
+
+        assertIs<SparkExitBackupDeferred>(result.exceptionOrNull())
+        verify(sparkRepo, never()).exitBackup()
+        verify(vssBackupClient, never()).getObject(any())
+        verify(vssBackupClient, never()).putObject(any(), any())
+    }
+
+    @Test
+    fun `deferred spark exit backup uploads automatically once exitStateGeneration advances`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isSupported = true, isReady = true, hasSynced = true)),
+        )
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        var merged = false
+        whenever(sparkRepo.hasMergedRemoteExitState).thenAnswer { merged }
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever { sparkRepo.mergeRemoteExitBackup(anyOrNull()) }.doSuspendableAnswer {
+            merged = true
+            Result.failure(SparkExitBackupDeferred())
+        }
+        var reconciled = false
+        whenever { sparkRepo.exitBackup() }.doSuspendableAnswer {
+            if (!merged || reconciled) {
+                Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "clean"))
+            } else {
+                Result.success(null)
+            }
+        }
+        try {
+            sut.startObservingBackups()
+            exitStateGeneration.value = 1L
+            runCurrent()
+            advanceTimeBy(61_000)
+            runCurrent()
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+
+            reconciled = true
+            exitStateGeneration.value = 2L
+            runCurrent()
+            advanceTimeBy(61_000)
+            runCurrent()
+            verify(vssBackupClient, times(1)).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a slow spark exit reconciliation does not block other backup categories`() = test {
+        val stored = json.encodeToString(SparkExitBackupV1(createdAt = 500, network = "regtest", exitState = "v1"))
+            .toByteArray()
+        val mergeStarted = CompletableDeferred<Unit>()
+        val releaseMerge = CompletableDeferred<Unit>()
+        whenever(sparkRepo.hasMergedRemoteExitState).thenReturn(false)
+        whenever(vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name))
+            .thenReturn(Result.success(VssItem(key = BackupCategory.SPARK_EXIT.name, value = stored, version = 1)))
+        whenever(sparkRepo.exitBackup()).thenReturn(
+            Result.success(SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "clean")),
+        )
+        whenever { sparkRepo.mergeRemoteExitBackup(anyOrNull()) }.doSuspendableAnswer {
+            mergeStarted.complete(Unit)
+            releaseMerge.await()
+            Result.success(Unit)
+        }
+
+        val sparkBackup = async { sut.triggerBackup(BackupCategory.SPARK_EXIT) }
+        runCurrent()
+        assertTrue(mergeStarted.isCompleted)
+        assertFalse(sparkBackup.isCompleted)
+
+        sut.triggerBackup(BackupCategory.SETTINGS).getOrThrow()
+        verify(vssBackupClient).putObject(eq(BackupCategory.SETTINGS.name), any())
+        assertFalse(sparkBackup.isCompleted)
+
+        releaseMerge.complete(Unit)
+        sparkBackup.await().getOrThrow()
+        verify(vssBackupClient).putObject(eq(BackupCategory.SPARK_EXIT.name), any())
     }
 
     @Test
@@ -6447,6 +6647,7 @@ class BackupRepoTest : BaseUnitTest() {
         legacyBackupStore: PaykitLegacyBackupStore = paykitLegacyBackupStore,
         walletBackupStore: PaykitWalletBackupStore = paykitWalletBackupStore,
         phoneKeychain: Keychain = keychain,
+        storeBackups: PaykitStoreBackups = paykitStoreBackups,
     ) = BackupRepo(
         context = context,
         ioDispatcher = dispatcher,
@@ -6476,7 +6677,7 @@ class BackupRepoTest : BaseUnitTest() {
             keychain = memoryKeychain(),
             json = json,
         ),
-        paykitStoreBackups = paykitStoreBackups,
+        paykitStoreBackups = storeBackups,
         paykitWalletService = Provider { paykitWalletService },
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
@@ -6517,6 +6718,8 @@ class BackupRepoTest : BaseUnitTest() {
             sparkUnsavedOwnFailures = setOf(id),
             ldkSendHashes = listOf(id),
             ldkSendExpiries = mapOf(id to 1),
+            ldkUncertainSends = setOf(id),
+            ldkFailedSends = setOf(id),
             sparkSentDeposits = mapOf(id to SparkSentDeposit(amountSats = 1uL, sentAt = 1)),
             heldUsdtSends = mapOf(id to id),
         )

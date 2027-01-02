@@ -109,6 +109,8 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
 import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
 import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
@@ -317,8 +319,9 @@ private fun OnchainActivity.withRecoveredTransfer(recoveredChannelId: String?): 
  * Applies the latest LDK payment details to a stored Lightning activity.
  *
  * A retry of the same invoice reuses the payment hash, so the stored row must take the final
- * attempt's amount, fee and preimage. Missing values keep the stored ones. The stored message is
- * never replaced, because LDK reports a description-hash invoice's hash as its description.
+ * attempt's amount, fee and preimage, and its time while it is open. Missing values keep the stored
+ * ones. The stored message is never replaced, because LDK reports a description-hash invoice's hash
+ * as its description.
  */
 internal fun LightningActivity.withPaymentUpdate(
     payment: PaymentDetails,
@@ -329,6 +332,7 @@ internal fun LightningActivity.withPaymentUpdate(
     value = payment.amountSats ?: value,
     fee = payment.feePaidMsat?.let { msatFloorOf(it) } ?: fee,
     preimage = kind.preimage ?: preimage,
+    timestamp = if (state == PaymentState.PENDING) payment.latestUpdateTimestamp else timestamp,
     updatedAt = payment.latestUpdateTimestamp,
     status = state,
     contact = contact,
@@ -525,13 +529,19 @@ class ActivityService(
 
     /**
      * Inserts the [activities] this database does not hold yet, reading and writing in one Core-queue step, so a row a
-     * payment sync stores meanwhile is never written over with an older copy.
+     * payment sync stores meanwhile is never written over with an older copy. [isCurrent] is as in [upsert]. Returns
+     * whether it inserted any.
      */
-    suspend fun insertMissing(activities: List<Activity>) = ServiceQueue.CORE.background {
+    suspend fun insertMissing(
+        activities: List<Activity>,
+        isCurrent: () -> Boolean = { true },
+    ): Boolean = ServiceQueue.CORE.background {
+        check(isCurrent()) { "The wallet of the activities was wiped" }
         val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
-        if (missing.isEmpty()) return@background
+        if (missing.isEmpty()) return@background false
         invalidatePaykitContactBackfill()
         upsertActivities(missing)
+        true
     }
 
     /**
@@ -729,6 +739,19 @@ class ActivityService(
     suspend fun update(id: String, activity: Activity) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         updateActivity(activityId = id, activity = activity)
+    }
+
+    /**
+     * Marks the stored Lightning send [id] failed while it is still pending, read, checked and written in one
+     * core-queue operation, so a change saved meanwhile isn't overwritten. Returns its status after it, null for none.
+     */
+    suspend fun failPendingLightningSend(id: String): PaymentState? = ServiceQueue.CORE.background {
+        val send = (getActivityById(walletId = defaultWalletId, activityId = id) as? Activity.Lightning)?.v1
+            ?.takeIf { it.txType == PaymentType.SENT } ?: return@background null
+        if (send.status != PaymentState.PENDING) return@background send.status
+        invalidatePaykitContactBackfill()
+        updateActivity(activityId = id, activity = Activity.Lightning(send.copy(status = PaymentState.FAILED)))
+        PaymentState.FAILED
     }
 
     suspend fun backfillPaykitContacts(): Boolean = ServiceQueue.CORE.background {
@@ -1043,9 +1066,9 @@ class ActivityService(
             receipt.requireCurrent()
             val payment = payments.firstOrNull { it.id == paymentHash }
             if (payment != null) {
-                processSinglePayment(payment, false, emptyMap(), receipt)
+                processSinglePayment(withPaymentsMadeAgain(listOf(payment)).first(), false, emptyMap(), receipt)
             } else {
-                syncReceiptPayments(payments, false, emptyMap(), receipt)
+                syncReceiptPayments(withPaymentsMadeAgain(payments), false, emptyMap(), receipt)
             }
         }
     }
@@ -1056,12 +1079,34 @@ class ActivityService(
         forceUpdate: Boolean = false,
         channelIdsByTxId: suspend (List<PaymentDetails>) -> Map<String, String> = { emptyMap() },
     ) = withReceiptOperation { receipt ->
-        val capturedPayments = payments()
+        val capturedPayments = withPaymentsMadeAgain(payments())
         receipt.requireCurrent()
         val channels = channelIdsByTxId(capturedPayments)
         receipt.requireCurrent()
         ServiceQueue.CORE.background {
             syncReceiptPayments(capturedPayments, forceUpdate, channels, receipt)
+        }
+    }
+
+    /**
+     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as that payment: the
+     * node keeps that record until it saves the later one, and says nothing of it before.
+     */
+    private suspend fun withPaymentsMadeAgain(payments: List<PaymentDetails>): List<PaymentDetails> {
+        if (payments.none { it.status == PaymentStatus.FAILED }) return payments
+        val open = runSuspendCatching { privatePaykitContactResolver.get().paymentsMadeAgain() }
+            .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
+            .getOrNull().orEmpty()
+        return payments.map {
+            val recordedMs = it.latestUpdateTimestamp.toLong().seconds.inWholeMilliseconds
+            val again = open[it.id.lowercase()]?.takeIf { attempt ->
+                it.status == PaymentStatus.FAILED && attempt.earlierNodeRecordMs == recordedMs
+            } ?: return@map it
+            it.copy(
+                amountMsat = again.msats ?: it.amountMsat,
+                status = PaymentStatus.PENDING,
+                latestUpdateTimestamp = again.createdAtMs.milliseconds.inWholeSeconds.toULong(),
+            )
         }
     }
 

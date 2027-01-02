@@ -53,3 +53,5 @@ The Subscriptions screen layers its top bar, tabs and footer button over the scr
 blur, so list rows pass underneath them rather than stopping short. A row that is partially covered by
 the tab bar or the Create button is expected, not a layout fault; assert on row presence rather than
 on a row being fully visible.
+
+`offer-during-shutdown.xml` checks a notification during Android background shutdown. It needs a controlled delivery fixture and staging notifications. No funds or subscription acceptance are needed.

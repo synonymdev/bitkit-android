@@ -31,11 +31,17 @@ data class PaykitMethodAttempt(
     val failure: PaykitPaymentFailure? = null,
     /** The key of the request, or of the billing period of one, it pays; null when nobody asked for the payment. */
     val paysFor: String? = null,
+    /** The key of who is paid, as lowercase hex. One saved by an older version doesn't say so. */
+    val payee: String? = null,
+    /** The key of who pays, as lowercase hex. One saved by an older version doesn't say so. */
+    val payer: String? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
     /** The Lightning wallet it left from, saved with the invoice right before; null until then. */
     val lightningRail: LightningRail? = null,
+    /** Its invoice is saved, but the send to [lightningRail] was still being prepared, so nothing went out. */
+    val awaitsLightningAdmission: Boolean = false,
     /** When the node last changed its record of an earlier try of the invoice, read right before the send. */
     val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
@@ -99,6 +105,9 @@ data class PaykitMethodAttempt(
 
     /** The bitcoin amount in whole sats, null for a fraction of a sat. */
     val sats: ULong? get() = PaykitBitcoin.sats(Amount(PaykitBitcoin.ASSET, amountValue))
+
+    /** The bitcoin amount in millisats, null for a fraction of one. */
+    val msats: ULong? get() = PaykitBitcoin.msats(Amount(PaykitBitcoin.ASSET, amountValue))
 }
 
 /** A JSON file next to the Paykit store, so it goes with the store when the store is deleted. */
@@ -238,13 +247,19 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
                 paymentHash = paymentHash,
                 lightningRail = submission.rail,
                 earlierNodeRecordMs = submission.nodeRecordMs,
+                awaitsLightningAdmission = !submission.isLeaving,
             )
         }
     }
 
-    /** Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. */
+    /**
+     * Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. A
+     * payment for none can't have one either that still may be paid, see [claimInvoice].
+     */
     fun hasPaidInvoice(paymentHash: String, paysFor: String?): Boolean = attempts().any {
-        it.state == PaykitMethodAttempt.State.PAID && (it.paysFor == null || it.paysFor != paysFor) &&
+        val isTaken = it.state == PaykitMethodAttempt.State.PAID ||
+            paysFor == null && it.state == PaykitMethodAttempt.State.SUBMITTING
+        isTaken && (it.paysFor == null || it.paysFor != paysFor) &&
             it.paymentHash.equals(paymentHash, ignoreCase = true)
     }
 

@@ -242,6 +242,114 @@ class HwSendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send that may not be signed asks nothing of the device`() = test {
+        val fixture = stubSuccessfulPayment()
+
+        sut.signAndBroadcast(request(), maySign = { false })
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSigning)
+        assertFalse(sut.offersRetry(request()))
+        verify(hwWalletRepo, never()).ensureConnected(any())
+        verify(hwWalletRepo, never()).composeFundingTransaction(any(), any(), any(), any())
+        verify(hwWalletRepo, never()).signFunding(any(), any())
+
+        sut.signAndBroadcast(request(), maySign = { true })
+        advanceUntilIdle()
+        verify(hwWalletRepo).signFunding(WALLET_ID, fixture.funding)
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `leaving while it is asked whether a send may be signed signs nothing`() = test {
+        stubSuccessfulPayment()
+        val answer = CompletableDeferred<Boolean>()
+
+        sut.signAndBroadcast(request(), maySign = { answer.await() })
+        runCurrent()
+        assertTrue(sut.uiState.value.isSigning)
+        assertTrue(sut.uiState.value.canLeave)
+        sut.cancel()
+        answer.complete(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSigning)
+        verify(hwWalletRepo, never()).signFunding(any(), any())
+    }
+
+    @Test
+    fun `it is asked whether a send may be signed once the passphrase is in and not for a retry`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        whenever(hwWalletRepo.needsPassphrase(WALLET_ID)).thenReturn(true, false)
+        whenever(hwWalletRepo.reconnectWithPassphrase(WALLET_ID, "hidden wallet"))
+            .thenReturn(Result.success(Unit))
+        whenever(hwWalletRepo.broadcastFunding(fixture.signedTx))
+            .thenReturn(
+                Result.failure(BroadcastException.ElectrumException("connection failed")),
+                Result.success(fixture.broadcast),
+            )
+        var asked = 0
+        val sign = {
+            sut.signAndBroadcast(request()) {
+                assertFalse(sut.uiState.value.isPassphraseRequired)
+                asked++
+                true
+            }
+        }
+
+        sign()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isPassphraseRequired)
+        assertEquals(0, asked)
+
+        sut.submitPassphrase(WALLET_ID, "hidden wallet", onReady = sign)
+        advanceUntilIdle()
+        assertEquals(2, asked, "Before the device is connected and before it signs")
+        assertTrue(sut.offersRetry(request()))
+
+        sign()
+        advanceUntilIdle()
+        assertEquals(2, asked)
+        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
+        verify(hwWalletRepo, times(2)).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `it is asked again whether a send may be signed each time right before the device signs`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        val locked = AppError(JadeException.DeviceLocked())
+        val steps = mutableListOf<String>()
+        whenever(hwWalletRepo.ensureConnected(WALLET_ID)).doSuspendableAnswer {
+            steps += "connect"
+            Result.success(connectedDevice())
+        }
+        whenever(hwWalletRepo.signFunding(WALLET_ID, fixture.funding)).doSuspendableAnswer {
+            steps += "sign"
+            if (steps.count { it == "sign" } == 1) Result.failure(locked) else Result.success(fixture.signedTx)
+        }
+        val all = listOf("ask", "connect", "ask", "sign", "connect", "ask", "sign")
+        // Which answer is a no, none in the last one
+        for (refused in 1..4) {
+            steps.clear()
+            var isLeavable = true
+            sut.signAndBroadcast(request()) {
+                steps += "ask"
+                isLeavable = isLeavable && sut.uiState.value.canLeave
+                steps.count { it == "ask" } != refused
+            }
+            advanceUntilIdle()
+
+            val asks = all.withIndex().filter { it.value == "ask" }.map { it.index }
+            assertEquals(all.take(asks.getOrNull(refused - 1)?.plus(1) ?: all.size), steps, "$refused")
+            assertTrue(isLeavable, "$refused")
+            assertFalse(sut.uiState.value.isSigning, "$refused")
+        }
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
     fun `a device holding another wallet shows the wallet mismatch`() = test {
         val toasts = mutableListOf<Toast>()
         val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }

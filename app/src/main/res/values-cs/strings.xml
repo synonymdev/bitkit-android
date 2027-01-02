@@ -1072,6 +1072,8 @@
     <string name="subscriptions__allowance_error_unavailable">Tento rozpočet teď není k dispozici.</string>
     <string name="subscriptions__allowance_executed_description">Automatická platba odeslala {amount} uživateli {name}</string>
     <string name="subscriptions__allowance_executed_title">Platba provedena</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Žádost o platbu čeká na prostředky.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Nedostatečný zůstatek</string>
     <string name="subscriptions__allowance_limit_description">Žádost o {amount} od {name} překračuje váš rozpočet. Zkontrolujte ji a zaplaťte.</string>
     <string name="subscriptions__allowance_limit_title">Limit dosažen</string>
     <string name="subscriptions__allowance_monthly_allowance">Měsíční rozpočet</string>
@@ -1166,8 +1168,8 @@
     <string name="subscriptions__proposal_queued_headline">Návrh\n&lt;accent&gt;ve frontě&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Návrh ve frontě</string>
     <string name="subscriptions__proposal_queued_title">Ve frontě</string>
-    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sending_headline">Odesílání\n&lt;accent&gt;návrhu&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sent_headline">Návrh\n&lt;accent&gt;odeslán&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Návrh odeslán</string>
     <string name="subscriptions__proposals">Návrhy</string>
@@ -1397,6 +1399,10 @@
     <string name="wallet__boost_success_title">Posíleno!</string>
     <string name="wallet__boost_swipe">Přejetím posilte</string>
     <string name="wallet__boost_title">Posílit transakci</string>
+    <string name="wallet__contact_pay_again_check">Zkontrolovat Aktivitu</string>
+    <string name="wallet__contact_pay_again_continue">Přesto pokračovat</string>
+    <string name="wallet__contact_pay_again_text">Vaše předchozí platba tomuto kontaktu ještě může proběhnout. Odesláním další platby byste mohli zaplatit dvakrát.</string>
+    <string name="wallet__contact_pay_again_title">Předchozí platba čeká na vyřízení</string>
     <string name="wallet__contact_pay_clock_behind">Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.</string>
     <string name="wallet__contact_pay_refused">Tuto platbu teď nelze provést. Nic nebylo odesláno.</string>
     <string name="wallet__details_transfer_subtitle">Příchozí transakce: </string>
@@ -1785,6 +1791,8 @@
     <string name="hardware__remove_keep_error">Tagy této peněženky se nepodařilo ponechat v záloze. Zkuste to znovu, nebo ji odeberte bez jejich ponechání.</string>
     <string name="hardware__rename_error">Hardwarovou peněženku se nepodařilo přejmenovat. Zkuste to prosím znovu.</string>
     <string name="hardware__search_error">Hardwarové peněženky se nepodařilo vyhledat. Zkontrolujte připojení a zkuste to znovu.</string>
+    <string name="hardware__send_already_paid_text">Tato faktura již byla zaplacena přes Lightning.</string>
+    <string name="hardware__send_already_paid_title">Již zaplaceno</string>
     <string name="hardware__send_broadcast_failed_text">Zkontrolujte připojení a zkuste to znovu.</string>
     <string name="hardware__send_broadcast_failed_title">Platba nebyla potvrzena</string>
     <string name="hardware__send_broadcast_uncertain_text">Vaše transakce mohla být odeslána do sítě. Před dalším pokusem zkontrolujte svou aktivitu.</string>
@@ -1795,6 +1803,8 @@
     <string name="hardware__send_onchain_only_title">Je vyžadována bitcoinová adresa</string>
     <string name="hardware__send_open_connect">Otevřít Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Podepsat pomocí Jade</string>
+    <string name="hardware__send_payment_pending_text">Lightning platba této faktury stále čeká na vyřízení. Opětovné zaplacení by mohlo vést ke dvojí platbě.</string>
+    <string name="hardware__send_payment_pending_title">Platba čeká na vyřízení</string>
     <string name="hardware__send_sign_title">Podepsat zařízením</string>
     <string name="hardware__verify_address">Ověřit na zařízení</string>
     <string name="hardware__verify_address_error">Ověření adresy se nezdařilo. Zkontrolujte adresu na zařízení a zkuste to znovu.</string>

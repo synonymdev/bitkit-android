@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -1025,6 +1026,36 @@ class ActivityRepo @Inject constructor(
                 notifyActivitiesChanged()
             }.onFailure {
                 Logger.error("upsertActivity error", it, context = TAG)
+            }
+        }
+    }
+
+    /** Marks the stored Lightning send [id] failed while it is still pending; its status after it, null without one. */
+    suspend fun failPendingLightningSend(id: String): Result<PaymentState?> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            coreService.activity.failPendingLightningSend(id).also { notifyActivitiesChanged() }
+        }.onFailure {
+            Logger.error("failPendingLightningSend error for ID: $id", it, context = TAG)
+        }
+    }
+
+    /**
+     * Saves [activity] of the open wallet, unless there is one with its ID or the user deleted that. Saves none while
+     * the wallet is wiped, nor once it was.
+     */
+    suspend fun insertMissing(activity: Activity): Result<Unit> {
+        val walletGeneration = connectionRecovery.currentGeneration() ?: return Result.success(Unit)
+        return withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (cacheStore.data.first().isActivityDeleted(activity.rawId(), activity.walletId())) {
+                    return@runSuspendCatching
+                }
+                val isInserted = coreService.activity.insertMissing(listOf(activity)) {
+                    connectionRecovery.isCurrentGeneration(walletGeneration)
+                }
+                if (isInserted) notifyActivitiesChanged()
+            }.onFailure {
+                Logger.error("Failed to insert a missing activity", it, context = TAG)
             }
         }
     }

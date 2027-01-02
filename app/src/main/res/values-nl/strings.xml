@@ -1069,6 +1069,8 @@
     <string name="subscriptions__allowance_error_unavailable">Deze toelage is momenteel niet beschikbaar.</string>
     <string name="subscriptions__allowance_executed_description">Automatische betaling van {amount} verzonden naar {name}</string>
     <string name="subscriptions__allowance_executed_title">Betaling uitgevoerd</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Een betaalverzoek wacht op saldo.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Onvoldoende saldo</string>
     <string name="subscriptions__allowance_limit_description">Een verzoek van {name} voor {amount} overschrijdt uw toelage. Bekijk het om te betalen.</string>
     <string name="subscriptions__allowance_limit_title">Limiet bereikt</string>
     <string name="subscriptions__allowance_monthly_allowance">Maandelijkse toelage</string>
@@ -1163,8 +1165,8 @@
     <string name="subscriptions__proposal_queued_headline">Voorstel\n&lt;accent&gt;in de wachtrij&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Voorstel in de wachtrij</string>
     <string name="subscriptions__proposal_queued_title">In de wacht</string>
-    <string name="subscriptions__proposal_sent_description">U hebt een abonnementsvoorstel verzonden naar</string>
     <string name="subscriptions__proposal_sending_headline">Voorstel\n&lt;accent&gt;verzenden&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">U hebt een abonnementsvoorstel verzonden naar</string>
     <string name="subscriptions__proposal_sent_headline">Voorstel\n&lt;accent&gt;verzonden&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Voorstel verzonden</string>
     <string name="subscriptions__proposals">Voorstellen</string>
@@ -1394,6 +1396,10 @@
     <string name="wallet__boost_success_title">Geboost!</string>
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
+    <string name="wallet__contact_pay_again_check">Activiteit bekijken</string>
+    <string name="wallet__contact_pay_again_continue">Toch doorgaan</string>
+    <string name="wallet__contact_pay_again_text">Uw vorige betaling aan dit contact kan nog doorgaan. Als u nog een betaling verzendt, betaalt u mogelijk twee keer.</string>
+    <string name="wallet__contact_pay_again_title">Vorige betaling in behandeling</string>
     <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
     <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
@@ -1777,6 +1783,8 @@
     <string name="hardware__remove_keep_error">Kon de tags van deze wallet niet in uw backup bewaren. Probeer het opnieuw, of verwijder de wallet zonder ze te bewaren.</string>
     <string name="hardware__rename_error">Kon de naam van de hardwarewallet niet wijzigen. Probeer het opnieuw.</string>
     <string name="hardware__search_error">Kon niet zoeken naar hardwarewallets. Controleer uw verbinding en probeer het opnieuw.</string>
+    <string name="hardware__send_already_paid_text">Deze factuur is al betaald via Lightning.</string>
+    <string name="hardware__send_already_paid_title">Al betaald</string>
     <string name="hardware__send_broadcast_failed_text">Controleer uw verbinding en probeer het opnieuw.</string>
     <string name="hardware__send_broadcast_failed_title">Betaling niet bevestigd</string>
     <string name="hardware__send_broadcast_uncertain_text">Uw transactie is mogelijk uitgezonden. Controleer uw activiteit voordat u het opnieuw probeert.</string>
@@ -1787,6 +1795,8 @@
     <string name="hardware__send_onchain_only_title">Bitcoin-adres vereist</string>
     <string name="hardware__send_open_connect">Trezor Connect openen</string>
     <string name="hardware__send_open_connect_jade">Ondertekenen met Jade</string>
+    <string name="hardware__send_payment_pending_text">Er is nog een Lightning-betaling voor deze factuur in behandeling. Opnieuw betalen kan leiden tot een dubbele betaling.</string>
+    <string name="hardware__send_payment_pending_title">Betaling in behandeling</string>
     <string name="hardware__send_sign_title">Ondertekenen met apparaat</string>
     <string name="hardware__verify_address">Verifiëren op apparaat</string>
     <string name="hardware__verify_address_error">Adresverificatie mislukt. Controleer het adres op uw apparaat en probeer het opnieuw.</string>

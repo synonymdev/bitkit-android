@@ -13,10 +13,10 @@ in the foreground unless a step says otherwise.
 
 ## How it works
 
-- A request is sent from Contact Detail's Request (`ContactRequest`), or from the Payment Requests
-  list's Request Payment, which opens the Receive sheet on the recipient picker. Amount, then details
-  (note up to 256 characters, expiry, the accepted rails), then Send Request and the Sent screen,
-  whose card follows the request's status: Sending request, Waiting for payment, Proof submitted,
+- A request is sent from Contact Detail's Pay (`ContactPay`), whose sheet (`RequestOrPaySheet`) offers
+  Request and Pay, or from the Payment Requests list's Request Payment, which opens the Receive sheet
+  on the recipient picker. Amount, then details (note up to 256 characters, expiry, the accepted
+  rails), then Send Request and the Sent screen, whose card follows the request's status: Sending request, Waiting for payment, Proof submitted,
   Paid. Once Paykit has a request it can't deliver yet, the screen says it is queued and will send
   automatically; until then it says only that the request is being sent. Savings is offered only from 547 sats, above the dust limit; Spending only when Lightning can receive.
 - A payable incoming request opens Send on its confirmation (`PaymentRequestConfirm`) by itself, once
@@ -45,16 +45,16 @@ in the foreground unless a step says otherwise.
   with PAYMENT REQUESTS for active requests and TODAY, THIS WEEK, THIS MONTH, THIS YEAR and EARLIER for
   the others. A row opens the request's details, where tags for its payment can be added. A request that
   expires before the user opened it shows a toast once.
-- A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
-  Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request paid without a
-  payment proof has no receipt.
+- The payment received sheet shows the amount without a receipt line. The matching Activity row
+  shows Sending receipt, Receipt sent or Receipt failed (`PaykitReceiptStatus`) for verified
+  Paykit payments, including USDT. A payment without a proof has no receipt.
 - USDT that arrived for a sent request is shown under the request's amount in the list and as the status in
   its details, as Payment verified, Received · Underpaid, Received · After expiry or Received · Before
   request, with the exact amount.
 - A request's details quote why the other side rejected or canceled it (`PaymentRequestStopReason`), once
   Paykit tells it.
 
-`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay; it and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). Otherwise the picker is hidden and Contact Detail shows Request in Pay's place.
+`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay.
 
 `contact-request-or-pay-compact.xml` uses the same setup on a 320 x 640 dp display (`adb shell wm size` and `wm density`) at font scale 1.0 and 2.0; it resets both at the end. iOS runs it on an iPhone SE simulator with accessibility Dynamic Type.
 
@@ -141,8 +141,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   `PaymentRequestAmountContinue`, `PaymentRequestDetails`, `PaymentRequestNote`,
   `PaymentRequestAccept-savings` and `-spending`, `PaymentRequestSend`, `PaymentRequestSent`,
   `PaymentRequestSentCard`, `PaymentRequestSentOk`
-- Contact Detail: pay `ContactPay`, request `ContactRequest`; Request or Pay `RequestOrPaySheet`,
-  `RequestOrPayPay`, `RequestOrPayRequest`
+- Contact Detail: `ContactPay`, its sheet `RequestOrPaySheet` with `RequestOrPayPay` and `RequestOrPayRequest`
 - Paying a contact: `send_amount_screen`, `ContinueAmount`, `SendConfirm`; `ContactPaymentUnavailableToast` when it can't be paid
 - Send contact picker: `SendContactSelectScreen`, rows `SendContact_<pubky>`
 

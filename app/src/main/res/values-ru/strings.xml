@@ -1085,6 +1085,8 @@
     <string name="subscriptions__allowance_error_unavailable">Этот бюджет сейчас недоступен.</string>
     <string name="subscriptions__allowance_executed_description">Автоплатёж отправил {amount} получателю {name}</string>
     <string name="subscriptions__allowance_executed_title">Платёж Выполнен</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Запрос на оплату ожидает поступления средств.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Недостаточно средств</string>
     <string name="subscriptions__allowance_limit_description">Запрос на {amount} от {name} превышает ваш бюджет. Проверьте его, чтобы оплатить.</string>
     <string name="subscriptions__allowance_limit_title">Лимит Достигнут</string>
     <string name="subscriptions__allowance_monthly_allowance">Ежемесячный бюджет</string>
@@ -1179,8 +1181,8 @@
     <string name="subscriptions__proposal_queued_headline">Предложение\n&lt;accent&gt;в Очереди&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Предложение в очереди</string>
     <string name="subscriptions__proposal_queued_title">В очереди</string>
-    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sending_headline">Отправка\n&lt;accent&gt;предложения&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sent_headline">Предложение\n&lt;accent&gt;Отправлено&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Предложение отправлено</string>
     <string name="subscriptions__proposals">Предложения</string>
@@ -1410,6 +1412,10 @@
     <string name="wallet__boost_success_title">Ускорена!</string>
     <string name="wallet__boost_swipe">Ускорить</string>
     <string name="wallet__boost_title">Ускорить Транзакцию</string>
+    <string name="wallet__contact_pay_again_check">Проверить активность</string>
+    <string name="wallet__contact_pay_again_continue">Всё равно продолжить</string>
+    <string name="wallet__contact_pay_again_text">Ваш предыдущий платёж этому контакту ещё может пройти. Если отправить ещё один платёж, вы можете заплатить дважды.</string>
+    <string name="wallet__contact_pay_again_title">Предыдущий платёж в ожидании</string>
     <string name="wallet__contact_pay_clock_behind">Часы вашего устройства отстают. Исправьте их и попробуйте снова.</string>
     <string name="wallet__contact_pay_refused">Этот платёж сейчас невозможен. Ничего не отправлено.</string>
     <string name="wallet__details_transfer_subtitle">Входящий перевод: </string>
@@ -1799,6 +1805,8 @@
     <string name="hardware__remove_keep_error">Не удалось сохранить теги этого кошелька в резервной копии. Попробуйте снова или удалите его без сохранения тегов.</string>
     <string name="hardware__rename_error">Не удалось переименовать аппаратный кошелёк. Пожалуйста, попробуйте снова.</string>
     <string name="hardware__search_error">Не удалось найти аппаратные кошельки. Проверьте подключение и попробуйте снова.</string>
+    <string name="hardware__send_already_paid_text">Этот счёт уже оплачен через Lightning.</string>
+    <string name="hardware__send_already_paid_title">Уже оплачено</string>
     <string name="hardware__send_broadcast_failed_text">Проверьте подключение и попробуйте снова.</string>
     <string name="hardware__send_broadcast_failed_title">Платёж не подтверждён</string>
     <string name="hardware__send_broadcast_uncertain_text">Ваша транзакция могла быть передана в сеть. Проверьте активность, прежде чем повторить попытку.</string>
@@ -1809,6 +1817,8 @@
     <string name="hardware__send_onchain_only_title">Нужен Bitcoin-адрес</string>
     <string name="hardware__send_open_connect">Открыть Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Подписать на Jade</string>
+    <string name="hardware__send_payment_pending_text">Платёж Lightning по этому счёту всё ещё в ожидании. Повторная оплата может привести к двойному платежу.</string>
+    <string name="hardware__send_payment_pending_title">Платёж в ожидании</string>
     <string name="hardware__send_sign_title">Подписать на Устройстве</string>
     <string name="hardware__verify_address">Проверить на Устройстве</string>
     <string name="hardware__verify_address_error">Проверка адреса не удалась. Сверьте адрес на устройстве и попробуйте снова.</string>

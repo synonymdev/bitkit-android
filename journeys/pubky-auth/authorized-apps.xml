@@ -3,7 +3,7 @@
   <actions>
     <action>Open Profile. Verify the row "Authorized Apps" (id "ProfileAuthorizedApps") is under the edit, copy and share buttons, and tap it</action>
     <action>Verify the list starts with "Bitkit" and "This device", and that the server's own name is below it with "App ID" and a shortened ID</action>
-    <action>Tap Bitkit. Verify App Details shows its client ID, the full App ID and its permissions, and has no Disconnect. Close it</action>
+    <action>Tap Bitkit. On Android, verify there is no lighter strip behind the drag handle. Verify App Details shows its client ID, the full App ID and its permissions, and has no Disconnect. Close it</action>
     <action>Tap the server. Verify App Details shows its name, the full App ID, three permissions followed by "It cannot spend your funds." and an expiry date</action>
     <action>Tap Disconnect (id "AuthorizedAppDisconnect"). Verify the confirmation names the server, then tap Cancel and verify the server is still listed without a state</action>
     <action>Tap Disconnect again and confirm. Verify the details close and the server leaves the list</action>

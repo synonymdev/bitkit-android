@@ -78,7 +78,8 @@ class ContactDetailViewModel @Inject constructor(
         observeContactUpdates()
         viewModelScope.launch {
             pubkyRepo.isRingWalletPending().collect { isPending ->
-                _uiState.update { it.copy(isRequestAvailable = !isPending) }
+                _uiState.update { it.copy(isWalletReady = !isPending) }
+                if (isPending) dismissRequestOrPaySheet()
             }
         }
     }
@@ -175,7 +176,7 @@ class ContactDetailViewModel @Inject constructor(
 
     /** Asks whether to request or pay, or pays right away when the contact can't get a request. */
     fun onClickPay() {
-        if (payJob?.isActive == true) return
+        if (payJob?.isActive == true || !_uiState.value.isWalletReady) return
         payJob = viewModelScope.launch {
             _uiState.update { it.copy(isPayLoading = true) }
             // Sending is what decides, so one that can't be checked in time is offered a request too.
@@ -342,8 +343,8 @@ data class ContactDetailUiState(
     val showDeleteDialog: Boolean = false,
     val isPayLoading: Boolean = false,
     val showRequestOrPaySheet: Boolean = false,
-    /** A Ring identity can send no request until its wallet first opened. */
-    val isRequestAvailable: Boolean = true,
+    /** A Ring identity can neither pay nor request until its wallet first opened. */
+    val isWalletReady: Boolean = true,
 )
 
 sealed interface ContactDetailEffect {

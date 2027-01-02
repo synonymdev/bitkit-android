@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -323,7 +325,7 @@ private fun Content(
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
                 isPayLoading = uiState.isPayLoading,
-                isRequestAvailable = uiState.isRequestAvailable,
+                isWalletReady = uiState.isWalletReady,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
@@ -363,7 +365,7 @@ private fun ContactBody(
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
     isPayLoading: Boolean,
-    isRequestAvailable: Boolean,
+    isWalletReady: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
@@ -405,14 +407,14 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (PaykitFeatureFlags.canPayWithoutRequest) {
+            if (isWalletReady && PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_coins,
                     isLoading = isPayLoading,
                     modifier = Modifier.testTag("ContactPay")
                 )
-            } else if (isRequestAvailable) {
+            } else if (isWalletReady) {
                 val requestDescription = stringResource(R.string.wallet__payment_request_request)
                 ActionButton(
                     onClick = onClickRequest,
@@ -501,6 +503,22 @@ private fun ContactBody(
                 },
                 modifier = Modifier.testTag("ContactAddTag")
             )
+        }
+    }
+}
+
+@Composable
+internal fun ContactScanDialog(onCancel: () -> Unit) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    ) {
+        ScreenColumn(modifier = Modifier.testTag("ContactScanLoading")) {
+            AppTopBar(
+                titleText = stringResource(R.string.contacts__detail_title),
+                onBackClick = onCancel,
+            )
+            LoadingState()
         }
     }
 }

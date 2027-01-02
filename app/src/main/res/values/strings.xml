@@ -284,6 +284,8 @@
     <string name="hardware__remove_keep_error">Could not keep this wallet\'s tags in your backup. Try again, or remove it without keeping them.</string>
     <string name="hardware__rename_error">Could not rename the hardware wallet. Please try again.</string>
     <string name="hardware__search_error">Could not search for hardware wallets. Check your connection and try again.</string>
+    <string name="hardware__send_already_paid_text">This invoice has already been paid via Lightning.</string>
+    <string name="hardware__send_already_paid_title">Already Paid</string>
     <string name="hardware__send_broadcast_failed_text">Check your connection and try again.</string>
     <string name="hardware__send_broadcast_failed_title">Payment not confirmed</string>
     <string name="hardware__send_broadcast_uncertain_text">Your transaction may have been broadcast. Please check your activity before trying again.</string>
@@ -294,6 +296,8 @@
     <string name="hardware__send_onchain_only_title">Bitcoin address required</string>
     <string name="hardware__send_open_connect">Open Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Sign With Jade</string>
+    <string name="hardware__send_payment_pending_text">A Lightning payment for this invoice is still pending. Paying again could result in a double payment.</string>
+    <string name="hardware__send_payment_pending_title">Payment Pending</string>
     <string name="hardware__send_sign_title">Sign With Device</string>
     <string name="hardware__verify_address">Verify on Device</string>
     <string name="hardware__verify_address_error">Address verification failed. Check the address on your device and try again.</string>
@@ -1401,6 +1405,8 @@
     <string name="subscriptions__allowance_error_unavailable">This allowance is not available right now.</string>
     <string name="subscriptions__allowance_executed_description">Auto-pay sent {amount} to {name}</string>
     <string name="subscriptions__allowance_executed_title">Payment Executed</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">A payment request is waiting for funds.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Insufficient balance</string>
     <string name="subscriptions__allowance_limit_description">A {amount} request from {name} is above your allowance. Review it to pay.</string>
     <string name="subscriptions__allowance_limit_title">Limit Reached</string>
     <string name="subscriptions__allowance_monthly_allowance">Monthly allowance</string>
@@ -1501,8 +1507,8 @@
     <string name="subscriptions__proposal_queued_headline"><![CDATA[Queued\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>
     <string name="subscriptions__proposal_queued_title">Queued</string>
-    <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
     <string name="subscriptions__proposal_sending_headline"><![CDATA[Sending\n<accent>Proposal</accent>]]></string>
+    <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
     <string name="subscriptions__proposal_sent_headline"><![CDATA[Sent\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_status">Proposal sent</string>
     <string name="subscriptions__proposals">Proposals</string>
@@ -1735,6 +1741,10 @@
     <string name="wallet__boost_success_title">Boosted!</string>
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
+    <string name="wallet__contact_pay_again_check">Check Activity</string>
+    <string name="wallet__contact_pay_again_continue">Continue anyway</string>
+    <string name="wallet__contact_pay_again_text">Your previous payment to this contact may still go through. Sending another payment could result in paying twice.</string>
+    <string name="wallet__contact_pay_again_title">Previous payment pending</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
@@ -1821,8 +1831,8 @@
     <string name="wallet__payment_request_expiry_week">1 week</string>
     <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
     <string name="wallet__payment_request_for">For</string>
-    <string name="wallet__payment_request_mismatch">The payment details did not match the request. Payment cancelled.</string>
     <string name="wallet__payment_request_held_after_restore">This may have been canceled since your backup.</string>
+    <string name="wallet__payment_request_mismatch">The payment details did not match the request. Payment cancelled.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>

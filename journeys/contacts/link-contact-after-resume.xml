@@ -9,7 +9,7 @@
     <action>Save the contact and verify the saved contact screen (titled "Contact") shows the second identity's name (testTag "ContactViewName")</action>
     <action>Immediately press the device Home button, wait 5 seconds, then reopen Bitkit</action>
     <action>Open the saved contact from Contacts (testTag "Contact_&lt;pubky&gt;") without saving it again</action>
-    <action>Tap Request (testTag "ContactRequest") and verify the Payment Request amount screen (testTag "PaymentRequestAmount") opens</action>
+    <action>Tap Pay (testTag "ContactPay"), then Request (testTag "RequestOrPayRequest") and verify the Payment Request amount screen (testTag "PaymentRequestAmount") opens</action>
     <action>Close the request flow without sending, return to Contacts and verify the contact appears only once</action>
   </actions>
 </journey>

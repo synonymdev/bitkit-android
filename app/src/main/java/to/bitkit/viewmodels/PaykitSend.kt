@@ -13,12 +13,14 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt.Rail
+import to.bitkit.services.paykit.PaykitPayAgain
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.utils.AppError
+import java.util.UUID
 
 /** The payment to a contact that the Send sheet reviews, with the ways Paykit can make it now. */
 data class ContactPaymentContext(
@@ -90,6 +92,18 @@ data class ContactPaymentContext(
     private fun PaykitDestination.costsShown(state: SendUiState): Boolean =
         if (state.paykitUsesUsdt) usdtUnits != null && usdtUnits == state.usdtUnits else sats == state.amount
 }
+
+/**
+ * Asks whether to pay the contact [publicKey] as [again] says. Nothing is paid by the answer: Send opens for the
+ * payment as for any other, or takes another swipe if it [isReviewed] already. An answer counts for this question only,
+ * told by [id], and not for one that took its place.
+ */
+data class PayAgainPrompt(
+    val publicKey: String,
+    val again: PaykitPayAgain,
+    val isReviewed: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
+)
 
 private val PaykitDestination.isUsdt: Boolean get() = rail == Rail.USDT
 
@@ -225,8 +239,9 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
 internal class PaykitPaymentRefusedError(@StringRes val description: Int) : AppError("Paykit refused the payment")
 
 /**
- * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, or as its request is
- * over or may be paid already. Send shows which, and [leavesReview] unless the review shows where the payment goes now.
+ * Nothing was paid, as the payment goes elsewhere or costs something else than its review showed, as its request is
+ * over or may be paid already, or as an earlier payment holds it back. Send shows which, and [leavesReview] unless the
+ * review shows where the payment goes now or takes another swipe.
  */
 internal class PaykitPaymentChangedError(val leavesReview: Boolean) :
     AppError("Paykit payment changed since its review")
@@ -246,7 +261,7 @@ internal enum class PaykitRefusal(
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
 
-    /** An earlier payment to the contact has no answer yet, and this one can be made after that. */
+    /** An earlier payment to the contact holds this one back, see [PayAgainPrompt] for one with no known end. */
     EARLIER_WAITS(R.string.usdt__error_pending, "ContactPaymentPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
     ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
@@ -278,9 +293,12 @@ internal enum class PaykitRefusal(
     val keepsReview: Boolean
         get() = this in setOf(WAITING, CLOCK_BEHIND, CONTACT_UNCHECKED, EARLIER_WAITS)
 
-    /** Whether a USDT review is over with it, as for the other ways to pay, or shows where the payment goes now. */
+    /**
+     * Whether a USDT review is over with it, as for the other ways to pay, or shows where the payment goes now, or what
+     * holds it back.
+     */
     fun endsUsdtReview(isRequest: Boolean): Boolean = when (this) {
-        CHANGED, ALREADY_PAID, UNDER_WAY -> true
+        CHANGED, ALREADY_PAID, UNDER_WAY, EARLIER_WAITS -> true
         EXPIRED, ENDED -> isRequest
         else -> false
     }

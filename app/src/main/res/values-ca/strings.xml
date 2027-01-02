@@ -1068,6 +1068,8 @@
     <string name="subscriptions__allowance_error_unavailable">Aquesta assignació no està disponible ara mateix.</string>
     <string name="subscriptions__allowance_executed_description">El pagament automàtic ha enviat {amount} a {name}</string>
     <string name="subscriptions__allowance_executed_title">Pagament executat</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Una sol·licitud de pagament espera fons.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficient</string>
     <string name="subscriptions__allowance_limit_description">Una sol·licitud de {amount} de {name} supera la teva assignació. Revisa-la per pagar-la.</string>
     <string name="subscriptions__allowance_limit_title">Límit assolit</string>
     <string name="subscriptions__allowance_monthly_allowance">Assignació mensual</string>
@@ -1162,8 +1164,8 @@
     <string name="subscriptions__proposal_queued_headline">Proposta\n&lt;accent&gt;a la cua&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Proposta a la cua</string>
     <string name="subscriptions__proposal_queued_title">A la cua</string>
-    <string name="subscriptions__proposal_sent_description">Has enviat una proposta de subscripció a</string>
     <string name="subscriptions__proposal_sending_headline">Enviant\n&lt;accent&gt;la proposta&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Has enviat una proposta de subscripció a</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta enviada</string>
     <string name="subscriptions__proposals">Propostes</string>
@@ -1393,6 +1395,10 @@
     <string name="wallet__boost_success_title">Impulsat!</string>
     <string name="wallet__boost_swipe">Llisca per impulsar</string>
     <string name="wallet__boost_title">Impulsar transacció</string>
+    <string name="wallet__contact_pay_again_check">Consulta l’activitat</string>
+    <string name="wallet__contact_pay_again_continue">Continua igualment</string>
+    <string name="wallet__contact_pay_again_text">El teu pagament anterior a aquest contacte encara es pot completar. Si envies un altre pagament, podries pagar dues vegades.</string>
+    <string name="wallet__contact_pay_again_title">Pagament anterior pendent</string>
     <string name="wallet__contact_pay_clock_behind">El rellotge del teu dispositiu va endarrerit. Corregeix-lo i torna-ho a provar.</string>
     <string name="wallet__contact_pay_refused">Ara mateix no es pot fer aquest pagament. No s\'ha enviat res.</string>
     <string name="wallet__details_transfer_subtitle">Transferència entrant: </string>
@@ -1777,6 +1783,8 @@
     <string name="hardware__remove_keep_error">No s\'han pogut conservar les etiquetes d\'aquesta cartera a la còpia de seguretat. Torna-ho a provar o elimina-la sense conservar-les.</string>
     <string name="hardware__rename_error">No s\'ha pogut canviar el nom de la cartera de maquinari. Torna-ho a provar.</string>
     <string name="hardware__search_error">No s\'han pogut cercar carteres de maquinari. Comprova la connexió i torna-ho a provar.</string>
+    <string name="hardware__send_already_paid_text">Aquesta factura ja s\'ha pagat mitjançant Lightning.</string>
+    <string name="hardware__send_already_paid_title">Ja pagada</string>
     <string name="hardware__send_broadcast_failed_text">Comprova la connexió i torna-ho a provar.</string>
     <string name="hardware__send_broadcast_failed_title">Pagament no confirmat</string>
     <string name="hardware__send_broadcast_uncertain_text">És possible que la teva transacció s\'hagi difós. Comprova la teva activitat abans de tornar-ho a provar.</string>
@@ -1787,6 +1795,8 @@
     <string name="hardware__send_onchain_only_title">Cal una adreça Bitcoin</string>
     <string name="hardware__send_open_connect">Obrir Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Signar amb Jade</string>
+    <string name="hardware__send_payment_pending_text">Encara hi ha un pagament Lightning pendent per a aquesta factura. Tornar a pagar podria suposar un pagament doble.</string>
+    <string name="hardware__send_payment_pending_title">Pagament pendent</string>
     <string name="hardware__send_sign_title">Signar amb el dispositiu</string>
     <string name="hardware__verify_address">Verificar al dispositiu</string>
     <string name="hardware__verify_address_error">Ha fallat la verificació de l\'adreça. Comprova l\'adreça al teu dispositiu i torna-ho a provar.</string>

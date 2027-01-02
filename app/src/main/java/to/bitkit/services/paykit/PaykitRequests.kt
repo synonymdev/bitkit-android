@@ -109,8 +109,10 @@ data class PaykitIncomingRequest(
     val periodsBeforeLoss: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
-    /** The ways to pay a subscription the payee accepts; empty when it takes any. */
+    /** The ways to pay a request the payee accepts; empty when it takes any unless [hasExplicitAcceptedEndpoints]. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
+    /** Whether the request explicitly constrained [acceptedEndpointIdentifiers] (including an empty list). */
+    val hasExplicitAcceptedEndpoints: Boolean = false,
     /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
     val conversion: RequestConversion? = null,
     /**
@@ -206,6 +208,8 @@ data class PaykitIncomingRequest(
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
             isContradictory = isContradictory(request),
+            acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
+            hasExplicitAcceptedEndpoints = request.acceptedEndpointIdentifiers != null,
             paymentReference = request.paymentReference,
         )
 
@@ -642,6 +646,12 @@ enum class PaykitAutomaticPayResult {
      */
     LEFT_TO_USER,
 
+    /**
+     * Same as [LEFT_TO_USER], after the payment rail authoritatively refused submission due to confirmed insufficient
+     * balance ([PaykitPaymentFailure.BALANCE_TOO_LOW]).
+     */
+    INSUFFICIENT_BALANCE,
+
     /** Nothing was paid: right before it, the user, the Allowance or the app no longer let it go out. */
     STOPPED,
 }
@@ -745,7 +755,19 @@ class PaykitReceivedRead(
     val requests: List<PaykitIncomingRequest>,
     val hasAll: Boolean,
     val listed: Set<String> = requests.readKeys(),
+    /** Explicit blocks from this read. An absent or unread request alone proves nothing. */
+    val blocked: Set<String> = emptySet(),
 )
+
+/** Keep this evidence before mapping BLOCKED to UNAVAILABLE or excluding the request from the list. */
+internal inline fun List<OneTimeRequest>.blockedKeys(isBlocked: (ByteArray) -> Boolean): Set<String> =
+    mapNotNullTo(mutableSetOf()) {
+        if (it.status == OneTimeRequestStatus.BLOCKED || isBlocked(it.id.payee)) {
+            PaykitIncomingRequest.key(it.id)
+        } else {
+            null
+        }
+    }
 
 /**
  * Recurring [requests] as read at [atMs], which says the proposals that count as expired. With [hasAll] none is

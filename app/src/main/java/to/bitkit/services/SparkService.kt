@@ -519,6 +519,10 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
     /** Spark refused to pay an expired Lightning invoice, before anything left the wallet. */
     class InvoiceExpired(cause: Throwable? = null) : SendRefused("The Lightning invoice has expired", cause)
 
-    /** Refused a still-valid invoice created before the restore, as Spark can't show it didn't pay it then. */
-    class RestoredInvoiceUnverified : SendRefused("Spark can't show it didn't pay this invoice before the restore")
+    /**
+     * Refused a still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
+     * [operatorStatus] is that of the send the Spark operators show, null when they show none or can't be asked.
+     */
+    class RestoredInvoiceUnverified(val operatorStatus: PaymentStatus? = null) :
+        SendRefused("Spark can't show it didn't pay this invoice before the restore")
 }

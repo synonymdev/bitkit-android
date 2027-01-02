@@ -45,6 +45,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
+import to.bitkit.services.paykit.logListRead
 import to.bitkit.services.paykit.readingForList
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
@@ -204,7 +205,7 @@ class PaymentRequestsViewModel @Inject constructor(
                 // sign-out.
                 val isLasting = PaykitWalletService.isLasting(error)
                 if (error !is PaykitWalletClosedError) {
-                    Logger.warn("Failed to load payment requests", error, context = TAG)
+                    error.logListRead(TAG) { Logger.warn("Failed to load payment requests", error, context = TAG) }
                     // A failed read says nothing of what there is, unless none works later either. The payments of 3.2
                     // keep an empty list loading by themselves.
                     if (isLegacy || isLasting) store = current

@@ -86,6 +86,7 @@ import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.DrawerMenu
+import to.bitkit.ui.components.PayContactAgainDialog
 import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SheetDragHandle
@@ -110,6 +111,7 @@ import to.bitkit.ui.screens.contacts.ContactImportOverviewScreen
 import to.bitkit.ui.screens.contacts.ContactImportOverviewViewModel
 import to.bitkit.ui.screens.contacts.ContactImportSelectScreen
 import to.bitkit.ui.screens.contacts.ContactImportSelectViewModel
+import to.bitkit.ui.screens.contacts.ContactScanDialog
 import to.bitkit.ui.screens.contacts.ContactsIntroScreen
 import to.bitkit.ui.screens.contacts.ContactsScreen
 import to.bitkit.ui.screens.contacts.ContactsViewModel
@@ -597,6 +599,20 @@ fun ContentView(
                 modifier = Modifier.testTag("UsdtEnablePrompt")
             )
         }
+        val payAgainPrompt by appViewModel.payAgainPrompt.collectAsStateWithLifecycle()
+        payAgainPrompt?.let { prompt ->
+            key(prompt.id) {
+                PayContactAgainDialog(
+                    onCheckActivity = {
+                        if (appViewModel.leaveForEarlierPayment(prompt)) {
+                            navController.navigateToAllActivity(activityListViewModel::clearFilters)
+                        }
+                    },
+                    onContinue = { appViewModel.payContactAgain(prompt) },
+                    onDismiss = { appViewModel.dismissPayAgainPrompt(prompt) },
+                )
+            }
+        }
 
         val hasSeenWidgetsIntro by settingsViewModel.hasSeenWidgetsIntro.collectAsStateWithLifecycle()
         val hasSeenShopIntro by settingsViewModel.hasSeenShopIntro.collectAsStateWithLifecycle()
@@ -1011,7 +1027,12 @@ fun ContentView(
 
             BottomSheetOverlayHost(state = bottomSheetOverlayState)
 
-            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen
+            val contactScan by appViewModel.contactScan.collectAsStateWithLifecycle()
+            if (!LocalIsAppLocked.current) {
+                contactScan?.let { ContactScanDialog(onCancel = it::cancel) }
+            }
+            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen ||
+                contactScan != null
             LaunchedEffect(hasOverlaySheet) {
                 appViewModel.setPaymentRequestOverlayVisible(hasOverlaySheet)
             }

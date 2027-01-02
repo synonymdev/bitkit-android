@@ -39,12 +39,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -198,12 +202,14 @@ data object PubkySignInEndedError : AppError("Pubky Ring has to approve Bitkit a
  * The profile an edit starts from and the pubky.app revision it was read at; null when none exists yet. [tagsUnread] is
  * set when Bitkit's profile copy could not be read, so the profile's tags are not the stored ones and a save keeps
  * those. [signIn] is the sign-in it was read under, which its save belongs to; none when nobody was signed in.
+ * [keepsDeletion] is set for a save that never creates a profile again whose deletion is still open, as for a tag.
  */
 data class ProfileEditBase(
     val profile: PubkyProfile?,
     val revision: String?,
     val tagsUnread: Boolean = false,
     val signIn: PubkySignIn? = null,
+    val keepsDeletion: Boolean = false,
 )
 
 /** The pubky.app profile changed since Bitkit loaded it, so the save was not applied. */
@@ -218,6 +224,9 @@ private class PubkyProfileNotFoundError : AppError("Profile not found")
 private sealed interface DeletionMark {
     val signIn: PubkySignIn?
 
+    /** A delete can take effect even when the homeserver's reply never arrives. */
+    data class Deleting(override val signIn: PubkySignIn) : DeletionMark
+
     /** The profile of [signIn] is gone: its public endpoints stop. */
     data class Deleted(override val signIn: PubkySignIn) : DeletionMark
 
@@ -227,8 +236,16 @@ private sealed interface DeletionMark {
     /** A profile created for [signIn]: its public endpoints resume, whether a deletion was recorded or not. */
     data class Created(override val signIn: PubkySignIn) : DeletionMark
 
-    /** A deletion of [signIn] that left the profile: its public endpoints resume, and a removal it noted ends. */
-    data class Kept(override val signIn: PubkySignIn, val hasNotedRemoval: Boolean) : DeletionMark
+    /**
+     * A deletion of [signIn] that left the profile: its public endpoints resume, and a removal it noted ends, as does
+     * the record it made at the deletion generation [recordedAt]. One of an identity of Pubky Ring has no record.
+     */
+    data class Kept(
+        override val signIn: PubkySignIn,
+        val hasNotedRemoval: Boolean,
+        val recordedAt: Long?,
+        val isRings: Boolean,
+    ) : DeletionMark
 
     /** A teardown: the identity after it starts with no record. */
     data object TornDown : DeletionMark {
@@ -236,7 +253,13 @@ private sealed interface DeletionMark {
     }
 }
 
-private class LoadedProfile(val profile: PubkyProfile, val revision: String?, val tagsUnread: Boolean)
+private class LoadedProfile(
+    val profile: PubkyProfile,
+    val revision: String?,
+    val tagsUnread: Boolean,
+    // No copy, also when looked for again after a profile this phone had not seen. Only an edit goes by it.
+    val isCopyUnseen: Boolean = false,
+)
 
 private class SavedProfile(
     val profile: PubkyProfile,
@@ -390,6 +413,10 @@ class PubkyRepo @Inject constructor(
     private val completedProfileLoadVersion = AtomicLong()
     private var completedProfileSignInGeneration = -1L
     private var completedProfileWriteGeneration = -1L
+    private val completedProfileRetryVersion = AtomicLong()
+    private var completedProfileRetrySignInGeneration = -1L
+    private var completedProfileRetryWriteGeneration = -1L
+    private val pendingProfileRetrySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val loadContactsMutex = Mutex()
     private var contactRefresh: Pair<PubkySignIn, Deferred<Boolean>>? = null
     private var contactRefreshWaiters = 0
@@ -428,6 +455,10 @@ class PubkyRepo @Inject constructor(
     /** Whether the shown tags may omit tags from Bitkit's profile copy. */
     @Volatile
     private var tagsUnavailable = false
+    private var isCopyUnseen = false
+
+    /** Whether the own profile is shown without all its tags, so it has to be loaded again. */
+    val isMissingTags: Boolean get() = tagsUnavailable
 
     // Moved on each time a load sets tagsUnavailable, so a save clears it only if no load set it since the save began.
     private val tagsReadEpoch = AtomicLong(0L)
@@ -466,6 +497,18 @@ class PubkyRepo @Inject constructor(
 
     /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
     val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
+
+    /**
+     * Whether a deletion of the signed-in profile began and no live profile was read or saved since; also true while
+     * that can't be read.
+     */
+    val isProfileDeletionOpen: Flow<Boolean>
+        get() = combine(publicKey, settingsStore.deletedPubkyProfile) { key, deleted -> key != null && key == deleted }
+            .catch {
+                Logger.warn("Failed to read whether a profile deletion is open", it, context = TAG)
+                emit(true)
+            }
+            .distinctUntilChanged()
 
     // The sign-in whose new profile lacks its photo or Bitkit's copy, or whose Paykit v0.1 endpoints nobody tried to
     // remove yet. Extending the session can replace the one these are written with, so that waits. It is here before
@@ -565,15 +608,38 @@ class PubkyRepo @Inject constructor(
             .getOrDefault(true)
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayName: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.name ?: cached.cachedName
+    // A confirmed absence hides this sign-in's preview immediately while the store clear lands; a failed lookup without
+    // a confirmed absence leaves the cached preview available while offline.
+    private val missingProfile = MutableStateFlow<PubkySignIn?>(null)
+    private val visibleProfileCache = combine(
+        pubkyStore.data,
+        signIn,
+        missingProfile,
+    ) { data, current, missing ->
+        val cacheOwner = data.cachedProfileOwner ?: data.ownerPublicKey
+        val confirmedMissing = missing != null &&
+            missing == current &&
+            (cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, missing.publicKey))
+        data.takeUnless { confirmedMissing }
+    }
+
+    private val currentOwnerProfileCache = combine(visibleProfileCache, signIn) { data, current ->
+        data?.takeIf {
+            val activeOwner = current?.publicKey ?: it.ownerPublicKey
+            val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+            activeOwner == null || cacheOwner == null || PubkyPublicKeyFormat.matches(cacheOwner, activeOwner)
+        }
+    }
+
+    val displayName: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        profile?.name ?: cached?.cachedName
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val displayImageUri: StateFlow<String?> = combine(_profile, pubkyStore.data) { profile, cached ->
-        profile?.imageUrl ?: cached.cachedImageUri
+    val displayImageUri: StateFlow<String?> = combine(_profile, currentOwnerProfileCache) { profile, cached ->
+        if (profile != null) profile.imageUrl else cached?.cachedImageUri
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val cachedProfile: StateFlow<PubkyCachedProfile?> = pubkyStore.data.map { it.cachedProfile() }
+    val cachedProfile: StateFlow<PubkyCachedProfile?> = visibleProfileCache.map { it?.cachedProfile() }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private enum class RefusedSignIn { Ended, ApprovedSince, Unknown }
@@ -930,7 +996,11 @@ class PubkyRepo @Inject constructor(
         } else {
             currentSignIn()?.takeIf { _profile.value == null }?.let { signIn ->
                 scope.launch {
-                    if (!settingsStore.isPubkyProfileSetupPending.first()) loadProfile(signIn, onlyIfMissing = true)
+                    if (!settingsStore.isPubkyProfileSetupPending.first()) {
+                        loadProfile(signIn, onlyIfMissing = true)
+                    } else if (pendingProfileRetrySignIn.value == signIn) {
+                        refreshRecreatedProfile(signIn)
+                    }
                 }
             }
         }
@@ -1772,7 +1842,9 @@ class PubkyRepo @Inject constructor(
                     ownProfileRevision = loaded.revision
                     tagsReadEpoch.incrementAndGet()
                     tagsUnavailable = loaded.tagsUnread
+                    isCopyUnseen = loaded.isCopyUnseen
                     _profile.value = loaded.profile
+                    missingProfile.value = null
                     true
                 }
                 if (!installed) {
@@ -1783,6 +1855,7 @@ class PubkyRepo @Inject constructor(
                 cacheMetadata(loaded.profile, isCurrentLoad)
                 endProfileSetup(isOnPubkyApp = loaded.revision != null, isCurrentLoad)
                 if (loaded.revision != null) markDeletion(DeletionMark.Live(signIn, deletionAtStart))
+                pendingProfileRetrySignIn.compareAndSet(signIn, null)
             }.onFailure {
                 Logger.error("Failed to load profile", it, context = TAG)
                 // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -1791,16 +1864,23 @@ class PubkyRepo @Inject constructor(
                         if (!isCurrentLoad()) return@synchronized false
                         ownProfileRevision = null
                         tagsUnavailable = false
+                        isCopyUnseen = false
                         tagsReadEpoch.incrementAndGet()
+                        missingProfile.value = signIn
                         _profile.value = null
                         true
                     }
                     if (cleared) {
-                        settingsStore.setPubkyProfileSetupPending(true)
-                        // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
-                        if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        if (isCurrentLoad()) invalidateReadOnlyProfile()
+                        clearCachedProfileMetadata(signIn.publicKey, isCurrentLoad)
+                        if (isCurrentLoad()) {
+                            settingsStore.setPubkyProfileSetupPending(true)
+                            // A sign-out or wipe that began meanwhile may have cleared it before this write landed.
+                            if (currentSignIn() == null) settingsStore.setPubkyProfileSetupPending(false)
+                        }
                     }
                 }
+                updatePendingProfileRetry(signIn, isCurrentLoad, isTransientError = it !is PubkyProfileNotFoundError)
             }
             completedProfileSignInGeneration = signIn.generation
             completedProfileWriteGeneration = writeGeneration
@@ -1818,6 +1898,110 @@ class PubkyRepo @Inject constructor(
                 isOnPubkyApp && settingsStore.isPubkyProfileSetupPending.first()
             if (isEnded && isCurrentLoad()) settingsStore.setPubkyProfileSetupPending(false)
         }.onFailure { Logger.warn("Failed to end the profile setup", it, context = TAG) }
+    }
+
+    private suspend fun updatePendingProfileRetry(
+        signIn: PubkySignIn,
+        isCurrentLoad: () -> Boolean,
+        isTransientError: Boolean,
+    ) {
+        if (!isTransientError) {
+            pendingProfileRetrySignIn.compareAndSet(signIn, null)
+            return
+        }
+        val isPending = runSuspendCatching { settingsStore.isPubkyProfileSetupPending.first() }.getOrDefault(false)
+        if (isPending && isCurrentLoad()) pendingProfileRetrySignIn.value = signIn
+    }
+
+    // Safe read-only discovery after an offline restart with setup pending: checks pubky.app without creating,
+    // migrating, or republishing anything, and stops retrying once the server confirms no profile exists.
+    private suspend fun refreshRecreatedProfile(signIn: PubkySignIn) {
+        val loadVersion = completedProfileLoadVersion.get()
+        val retryVersion = completedProfileRetryVersion.get()
+        loadProfileMutex.withLock {
+            if (_profile.value != null || pendingProfileRetrySignIn.value != signIn || !isCurrent(signIn)) {
+                return@withLock
+            }
+            val writeGeneration = profileWriteGeneration.get()
+            val deletionAtStart = profileDeletionGeneration(signIn)
+            if (signIn in profileDeletions.value || deletionAtStart % 2 != 0L) return@withLock
+            val fullLoadCompleted = completedProfileLoadVersion.get() != loadVersion &&
+                completedProfileSignInGeneration == signIn.generation &&
+                completedProfileWriteGeneration == writeGeneration
+            val retryCompleted = completedProfileRetryVersion.get() != retryVersion &&
+                completedProfileRetrySignInGeneration == signIn.generation &&
+                completedProfileRetryWriteGeneration == writeGeneration
+            if (fullLoadCompleted || retryCompleted) return@withLock
+            val isCurrentLoad = {
+                isCurrent(signIn) &&
+                    signIn !in profileDeletions.value &&
+                    profileWriteGeneration.get() == writeGeneration &&
+                    deletionAtStart % 2 == 0L &&
+                    profileDeletionGeneration(signIn) == deletionAtStart
+            }
+            _isLoadingProfile.update { true }
+            try {
+                runSuspendCatching {
+                    withContext(ioDispatcher) {
+                        val fetched = pubkyService.fetchPubkyProfileWithRevision(signIn.publicKey)
+                            ?: return@withContext null
+                        val avatarPending = signIn.publicKey in pubkyStore.data.first().pubkyAppAvatarPending
+                        val pendingAvatar = if (avatarPending) {
+                            readCopyForLoad(signIn.publicKey).getOrNull()?.image?.takeIf { it.isPaykitStorage() }
+                        } else {
+                            null
+                        }
+                        val profile = PubkyProfile.fromPubkyProfile(signIn.publicKey, fetched.profile).let {
+                            it.copy(imageUrl = it.imageUrl ?: pendingAvatar)
+                        }
+                        // Bitkit's copy can still be a former profile's, so its tags wait for the ordinary load, and a
+                        // save before that reads them itself.
+                        LoadedProfile(profile, fetched.revision, tagsUnread = true)
+                    }
+                }.onSuccess { loaded ->
+                    if (loaded == null) {
+                        pendingProfileRetrySignIn.compareAndSet(signIn, null)
+                        return@onSuccess
+                    }
+                    val installed = synchronized(profileStateLock) {
+                        if (!isCurrentLoad()) return@synchronized false
+                        ownProfileRevision = loaded.revision
+                        tagsReadEpoch.incrementAndGet()
+                        tagsUnavailable = loaded.tagsUnread
+                        isCopyUnseen = loaded.isCopyUnseen
+                        _profile.value = loaded.profile
+                        missingProfile.value = null
+                        true
+                    }
+                    if (!installed) {
+                        Logger.debug(
+                            "Skipped stale reconnect profile refresh for '${redacted(signIn.publicKey)}'",
+                            context = TAG,
+                        )
+                        return@onSuccess
+                    }
+                    pendingProfileRetrySignIn.compareAndSet(signIn, null)
+                    if (isCurrentLoad()) invalidateReadOnlyProfile()
+                    runSuspendCatching {
+                        updateStoreWhile(signIn) {
+                            it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + signIn.publicKey)
+                        }
+                    }.onFailure { Logger.warn("Failed to record pubky.app profile owner", it, context = TAG) }
+                    cacheMetadata(loaded.profile, isCurrentLoad)
+                    // Keep any recorded deletion marker and public-endpoint hold intact during background discovery.
+                    val hasDeletedRecord = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
+                        .getOrDefault(signIn.publicKey) != null
+                    if (!hasDeletedRecord) endProfileSetup(isOnPubkyApp = true, isCurrentLoad)
+                }.onFailure {
+                    Logger.warn("Failed to check recreated profile on reconnect", it, context = TAG)
+                }
+                completedProfileRetrySignInGeneration = signIn.generation
+                completedProfileRetryWriteGeneration = writeGeneration
+                completedProfileRetryVersion.incrementAndGet()
+            } finally {
+                _isLoadingProfile.update { false }
+            }
+        }
     }
 
     private suspend fun loadReadOnlyProfile() = withContext(ioDispatcher) {
@@ -2215,7 +2399,7 @@ class PubkyRepo @Inject constructor(
      * against that revision and fails once that sign-in has ended.
      */
     fun profileEditBase() = synchronized(profileStateLock) {
-        ProfileEditBase(_profile.value, ownProfileRevision, tagsUnavailable, currentSignIn())
+        ProfileEditBase(_profile.value, ownProfileRevision, tagsUnavailable || isCopyUnseen, currentSignIn())
     }
 
     suspend fun saveProfile(
@@ -2257,6 +2441,7 @@ class PubkyRepo @Inject constructor(
                         expectedRevision = editBase.revision,
                         tagsUnread = editBase.tagsUnread,
                         signIn = signIn,
+                        keepsDeletion = editBase.keepsDeletion && editBase.revision == null,
                     )
                 }.getOrElse {
                     if (!it.isPubkyConcurrentUpdate()) throw it
@@ -2357,16 +2542,13 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteProfileOnce(signIn: PubkySignIn?, endsSubscriptions: Boolean): Result<ProfileDeletion> {
         var isSettled = false
-        // A retry after the profile went keeps it gone.
-        val isMarkedDeleted = signIn != null &&
-            runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrNull() == signIn.publicKey
-        val progress = DeletionProgress(isMarkedDeleted)
+        val progress = DeletionProgress()
         try {
             return deleteProfileSteps(signIn, endsSubscriptions, progress).also { isSettled = true }
         } finally {
             // A cancelled deletion that left the profile publishes its public endpoints again.
             if (!isSettled && progress.isOnlyWithdrawn && signIn != null) {
-                withContext(NonCancellable) { markDeletion(DeletionMark.Kept(signIn, progress.hasNotedRemoval)) }
+                withContext(NonCancellable) { markDeletion(progress.kept(signIn)) }
             }
         }
     }
@@ -2386,7 +2568,7 @@ class PubkyRepo @Inject constructor(
             if (!isStillOn(signIn) || teardowns.get() > 0) return@fold Result.failure(PubkyContactError.SignInChanged)
             // A profile that stays publishes its public endpoints again; a cancellation here still cancels.
             if (progress.isOnlyWithdrawn && signIn != null) {
-                runSuspendCatching { markDeletion(DeletionMark.Kept(signIn, progress.hasNotedRemoval)) }
+                runSuspendCatching { markDeletion(progress.kept(signIn)) }
                     .onFailure { Logger.warn("Failed to resume public endpoints of a kept profile", it, context = TAG) }
             }
             Result.failure(error)
@@ -2396,7 +2578,10 @@ class PubkyRepo @Inject constructor(
     private class SignOutFailure(val error: Throwable) : AppError(error.message, error)
 
     // How far a profile deletion got. One refused before it withdrew the public endpoints has none to publish again.
-    private class DeletionProgress(@Volatile var isProfileDeleted: Boolean) {
+    private class DeletionProgress {
+        @Volatile
+        var mayBeDeleted = false
+
         @Volatile
         var hasWithdrawn = false
 
@@ -2404,7 +2589,16 @@ class PubkyRepo @Inject constructor(
         @Volatile
         var hasNotedRemoval = false
 
-        val isOnlyWithdrawn: Boolean get() = hasWithdrawn && !isProfileDeleted
+        @Volatile
+        var isRings = false
+
+        /** The deletion generation this deletion made the record at; none where an earlier one may have made it. */
+        @Volatile
+        var recordedAt: Long? = null
+
+        val isOnlyWithdrawn: Boolean get() = (recordedAt != null || hasWithdrawn) && !mayBeDeleted
+
+        fun kept(signIn: PubkySignIn) = DeletionMark.Kept(signIn, hasNotedRemoval, recordedAt, isRings)
     }
 
     private suspend fun deleteProfileAndSignOut(
@@ -2419,14 +2613,19 @@ class PubkyRepo @Inject constructor(
             }
             // Asked once, before anything goes.
             val isRings = whileSignedIn(signIn) { readsRingAdoptedIdentity() }
+            progress.isRings = isRings
             // Opening the wallet here can restore an enrollment the screen never saw.
             val hasWallet = whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
                 requireNotPaused()
+                // Before anything goes, so a phone that can't save it keeps all: the subscriptions once they may end,
+                // else the contacts and the addresses, as a deletion not told to end any can still be refused.
+                if (endsSubscriptions) recordDeletion(signIn, progress)
                 requireDeletableWallet(signIn, endsSubscriptions)
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
+                recordDeletion(signIn, progress)
                 progress.hasWithdrawn = true
                 // Before the profile goes, as the deletion can end before the sign-out that removes them.
                 progress.hasNotedRemoval = noteLegacyWithdrawal(signIn.publicKey, isOwed = true)
@@ -2444,10 +2643,14 @@ class PubkyRepo @Inject constructor(
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRings) {
+                        // Again, as another deletion that stopped meanwhile can have ended the record.
+                        withContext(NonCancellable) {
+                            if (!markDeletion(DeletionMark.Deleting(signIn))) throw PubkyContactError.SignInChanged
+                            progress.mayBeDeleted = true
+                        }
+                        currentCoroutineContext().ensureActive()
                         whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
-                        // The profile is gone: no later failure, retry, nor a sign-out that keeps the user signed in,
-                        // publishes its endpoints again. A deletion that outlived its sign-in leaves the next one be.
-                        progress.isProfileDeleted = true
+                        // Only the request's success changes the sharing preference.
                         val isRecorded = withContext(NonCancellable) { markDeletion(DeletionMark.Deleted(signIn)) }
                         if (!isRecorded) throw PubkyContactError.SignInChanged
                     }
@@ -2465,11 +2668,37 @@ class PubkyRepo @Inject constructor(
             signOutWithWithdrawal(signIn, whileSignedOut = false, isProfileDeleted = true)
                 .getOrElse { throw SignOutFailure(it) }
         }
-        return if (progress.isProfileDeleted && hadWallet && !withdrawn) {
+        return if (progress.mayBeDeleted && hadWallet && !withdrawn) {
             ProfileDeletion.ADDRESSES_UNCONFIRMED
         } else {
             ProfileDeletion.COMPLETE
         }
+    }
+
+    private suspend fun recordDeletion(signIn: PubkySignIn, progress: DeletionProgress) {
+        if (progress.isRings || progress.recordedAt != null) return
+        withContext(NonCancellable) {
+            // Read before the record, so a request another deletion sends meanwhile keeps the record from this one.
+            val generation = profileDeletionGeneration(signIn)
+            val earlier = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }
+            if (!markDeletion(DeletionMark.Deleting(signIn))) throw PubkyContactError.SignInChanged
+            // One that can't be read may be an earlier deletion's.
+            if (earlier.isSuccess && earlier.getOrNull() != signIn.publicKey) progress.recordedAt = generation
+        }
+    }
+
+    /** Whether no record is left of a deletion that stopped before its request, which ends only the one it made. */
+    private suspend fun endDeletionRecord(mark: DeletionMark.Kept): Boolean {
+        if (mark.isRings) return true
+        if (mark.recordedAt == null) {
+            // A retry may have stopped before reaching the request that an earlier deletion sent.
+            val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrElse { return false }
+            return deleted != mark.signIn.publicKey
+        }
+        // Another deletion may have sent its request since.
+        if (profileDeletionGeneration(mark.signIn) != mark.recordedAt) return false
+        forgetDeletionRecord()
+        return true
     }
 
     private fun requireNotPaused() {
@@ -2515,15 +2744,14 @@ class PubkyRepo @Inject constructor(
         val signIn = mark.signIn
         if (signIn != null && (!isStillOn(signIn) || teardowns.get() > 0)) return@withLock false
         when (mark) {
-            is DeletionMark.Deleted -> {
-                runSuspendCatching { settingsStore.setDeletedPubkyProfile(mark.signIn.publicKey) }
-                    .onFailure { Logger.warn("Failed to record the profile deletion", it, context = TAG) }
-                stopSharingPublicEndpoints()
-            }
+            is DeletionMark.Deleting -> settingsStore.setDeletedPubkyProfile(mark.signIn.publicKey)
+            is DeletionMark.Deleted -> stopSharingPublicEndpoints()
 
             is DeletionMark.Live -> {
                 val startedAt = mark.deletionAtStart
                 if (startedAt % 2 != 0L || profileDeletionGeneration(signIn) != startedAt) return@withLock false
+                // The record of a deletion under way is made before its request.
+                if (isDeletingProfile()) return@withLock false
                 val deleted = runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrNull()
                     ?: return@withLock true
                 Logger.info("Found a live profile after deleting '${redacted(deleted)}'", context = TAG)
@@ -2538,6 +2766,7 @@ class PubkyRepo @Inject constructor(
             }
 
             is DeletionMark.Kept -> {
+                if (!endDeletionRecord(mark)) return@withLock false
                 if (mark.hasNotedRemoval) noteLegacyWithdrawal(mark.signIn.publicKey, isOwed = false)
                 paykitWalletService.resumePublicEndpoints()
             }
@@ -2684,6 +2913,7 @@ class PubkyRepo @Inject constructor(
         expectedRevision: String?,
         tagsUnread: Boolean = false,
         signIn: PubkySignIn? = null,
+        keepsDeletion: Boolean = false,
     ): SavedProfile {
         profileSaveEpoch.incrementAndGet()
         profileSavesRunning.incrementAndGet()
@@ -2701,6 +2931,7 @@ class PubkyRepo @Inject constructor(
                 tagsUnread,
                 signIn,
                 deletionAtStart,
+                keepsDeletion,
             )
             // Signing up has no sign-in yet: its identity creation clears the record as it finishes.
             signIn?.let { markDeletion(DeletionMark.Live(it, deletionAtStart)) }
@@ -2723,6 +2954,7 @@ class PubkyRepo @Inject constructor(
         tagsUnread: Boolean,
         signIn: PubkySignIn?,
         generation: Long,
+        keepsDeletion: Boolean,
     ): SavedProfile {
         val readEpoch = tagsReadEpoch.get()
         // Unread when the edit began or now: either way the form's tags are not the stored ones.
@@ -2752,6 +2984,7 @@ class PubkyRepo @Inject constructor(
                 ?.map { CorePubkyProfileLink(title = it.label, url = it.url) },
         )
         val snapshot = profileWrite(publicKey, generation, signIn) {
+            requireDeletionKept(keepsDeletion, publicKey)
             withPubkyAppScope(signIn) { pubkyService.publishPubkyProfile(update, expectedRevision, publicKey) }
         }
         // A save whose sign-in ended meanwhile writes nothing more: the store and revision are the next session's.
@@ -2955,20 +3188,25 @@ class PubkyRepo @Inject constructor(
         val writes = profileWrites(publicKey)
         val missingCopy = writes.missingCopy
         val copyToCome = copyToCome(publicKey)
+        val seenRevision = synchronized(profileStateLock) { ownProfileRevision }
         var paykitRead = readCopyForLoad(publicKey)
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
         // The copy that was still to come can have failed to be written meanwhile, and another phone's can be there.
         if (copyToCome != null && copyToCome(publicKey) == null && writes.missingCopy != null) {
             paykitRead = readCopyForLoad(publicKey)
         }
+        val readAgain = readCopyAgain(publicKey, paykitRead, fetched?.revision, seenRevision)
+        paykitRead = readAgain ?: paykitRead
         val paykitData = paykitRead.getOrNull()
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
         val hadPubkyAppProfile = publicKey in stored.pubkyAppProfileOwners
-        val migrating = fetched == null && !hadPubkyAppProfile
+        // A surviving copy keeps deletion reachable after a restart. It cannot prove the public profile still exists.
+        val deleting = fetched == null && settingsStore.deletedPubkyProfile.first() == publicKey
+        val migrating = fetched == null && !hadPubkyAppProfile && !deleting
         var snapshot = fetched ?: paykitData?.takeIf { migrating }?.let { migrateToPubkyApp(signIn, it, generation) }
         // While the move cannot finish, the Bitkit profile is shown and the next save creates the pubky.app profile.
-        snapshot ?: return paykitData?.takeIf { migrating }?.let {
+        snapshot ?: return paykitData?.takeIf { migrating || deleting }?.let {
             LoadedProfile(it.toPubkyProfile(publicKey), revision = null, tagsUnread = false)
         }
         val pendingAvatar = paykitData?.image?.takeIf { it.isPaykitStorage() }
@@ -2991,11 +3229,46 @@ class PubkyRepo @Inject constructor(
             it.copy(tags = paykitData?.tags.orEmpty(), imageUrl = if (avatarPending) pendingAvatar else it.imageUrl)
         }
         val missing = missingCopy?.takeIf { it.profile === paykitData }
-        if (!avatarPending && isCopyOutdated(publicKey, paykitData, profile, missing)) {
-            publishPaykitProfileCopy(signIn, profile, generation, saveEpoch, onlyIfMissing = missing != null)
+        // A copy only the second look found can be newer than the profile, so this load leaves it as it is.
+        val isOutdated = !avatarPending &&
+            isCopyOutdated(publicKey, paykitData.takeIf { readAgain == null }, profile, missing)
+        val copy = if (isOutdated) {
+            publishPaykitProfileCopy(signIn, profile, paykitData, generation, saveEpoch, missing)
+        } else {
+            paykitData
         }
-        // Shown without a stored copy, the profile lacks the tags of one that another phone saves.
-        return LoadedProfile(profile, snapshot.revision, tagsUnread = paykitRead.isFailure || missing != null)
+        return loadedProfile(profile, snapshot.revision, paykitRead, copy, missing, readAgain != null)
+    }
+
+    // Another phone can have saved a newer profile, and its copy, after the read that found none.
+    // Null where there is no need to look again, as for a revision this phone already loaded or wrote.
+    private suspend fun readCopyAgain(
+        publicKey: String,
+        read: Result<PubkyProfileData?>,
+        revision: String?,
+        seenRevision: String?,
+    ): Result<PubkyProfileData?>? {
+        if (read.isFailure || read.getOrNull() != null || revision == null || revision == seenRevision) return null
+        return readCopyForLoad(publicKey)
+    }
+
+    // Shown without a stored copy, the profile lacks the tags of one that another phone saves, unless it was found.
+    private fun loadedProfile(
+        profile: PubkyProfile,
+        revision: String,
+        read: Result<PubkyProfileData?>,
+        copy: PubkyProfileData?,
+        missing: MissingCopy?,
+        isReadAgain: Boolean,
+    ): LoadedProfile {
+        val data = read.getOrNull()
+        val isCopyUnread = if (missing != null) copy === data else copy == null && data != null
+        return LoadedProfile(
+            profile = profile.copy(tags = copy?.tags.orEmpty()),
+            revision = revision,
+            tagsUnread = !isReadAgain && (read.isFailure || isCopyUnread),
+            isCopyUnseen = isReadAgain && data == null,
+        )
     }
 
     private suspend fun readCopyForLoad(publicKey: String) = runSuspendCatching { readProfileCopy(publicKey) }
@@ -3069,18 +3342,36 @@ class PubkyRepo @Inject constructor(
         ("/pub/pubky.app/files/" in this || "/pub/social/v1/files/" in this) &&
             codePointCount(0, length) <= PUBKY_APP_LINK_URL_MAX_LENGTH
 
+    /**
+     * Writes nothing once the stored copy is no longer the one [read], and returns the one there is then. Null when it
+     * can't be read again, as its tags can have changed.
+     */
     private suspend fun publishPaykitProfileCopy(
         signIn: PubkySignIn,
         profile: PubkyProfile,
+        read: PubkyProfileData?,
         generation: Long,
         saveEpoch: Long,
-        onlyIfMissing: Boolean,
-    ) {
+        missing: MissingCopy?,
+    ): PubkyProfileData? {
         // After any copy write an earlier save left running, so that older write never lands over this one.
         val writes = profileWrites(signIn.publicKey)
-        writes.copyOrder.withLock {
+        return writes.copyOrder.withLock {
             writes.pendingCopy?.join()
-            if (onlyIfMissing && !isStoredCopyMissing(signIn.publicKey)) return@withLock
+            // Another phone can have saved the copy since.
+            val stored = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(signIn.publicKey) }
+                .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
+                .getOrElse { return@withLock read.takeIf { missing != null } }
+            if (missing == null) {
+                if (stored != read) return@withLock stored
+            } else {
+                // Written by a save of this phone meanwhile, which shows its own profile.
+                if (writes.missingCopy !== missing) return@withLock read
+                if (!missing.isMissingIn(stored)) {
+                    writes.missingCopy = null
+                    return@withLock stored
+                }
+            }
             runSuspendCatching {
                 profileWrite(signIn.publicKey, generation, signIn) {
                     // Checked under the write lock, so a save that starts after it writes its copy after this one.
@@ -3089,6 +3380,7 @@ class PubkyRepo @Inject constructor(
                     writes.missingCopy = null
                 }
             }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
+            read
         }
     }
 
@@ -3122,6 +3414,12 @@ class PubkyRepo @Inject constructor(
         // teardown runs beside it.
         signIn?.let { requireCurrent(it) }
         block()
+    }
+
+    /** Run under [profileWrite]'s lock, which a deletion takes once it is recorded and holds until it ends. */
+    private suspend fun requireDeletionKept(keepsDeletion: Boolean, publicKey: String) {
+        if (!keepsDeletion) return
+        check(settingsStore.deletedPubkyProfile.first() != publicKey) { "The profile's deletion is still open" }
     }
 
     private suspend fun <T> withPubkyAppScope(
@@ -3444,17 +3742,28 @@ class PubkyRepo @Inject constructor(
         resolveContactProfile(publicKey, retry = false).fold(onSuccess = { it == null }, onFailure = { null })
     }
 
+    /** See [PaykitWalletService.timesAppWasLeft]. */
+    val timesAppWasLeft: Int get() = paykitWalletService.timesAppWasLeft
+
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once
      * while Bitkit keeps the contacts itself, see [keepsRingContacts]; false too when the start ends without opening
-     * it, or the identity changes.
+     * it, or the identity changes. A start before the wallet may be open ends at once: with [waitsForUseSince] it first
+     * waits until it may, which the caller bounds, unless the app is left after it read that from [timesAppWasLeft].
      */
-    suspend fun awaitContactsAvailable(): Boolean {
+    suspend fun awaitContactsAvailable(waitsForUseSince: Int? = null): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
         if (isWalletOpen()) return true
         if (keepsRingContacts()) return false
+        if (waitsForUseSince != null) {
+            val isUsed = merge(
+                flow { emit(paykitWalletService.awaitInUseUnlessLeft(waitsForUseSince)) },
+                _signIn.filter { it != owner }.map { false },
+            ).first()
+            if (!isUsed || _signIn.value != owner) return false
+        }
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
@@ -4779,6 +5088,21 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    private suspend fun clearCachedProfileMetadata(publicKey: String, isCurrent: () -> Boolean) {
+        runSuspendCatching {
+            pubkyStore.update {
+                if (!isCurrent()) return@update it
+                val cacheOwner = it.cachedProfileOwner ?: it.ownerPublicKey
+                if (cacheOwner != null && !PubkyPublicKeyFormat.matches(cacheOwner, publicKey)) return@update it
+                it.copy(
+                    cachedProfileOwner = null,
+                    cachedName = null,
+                    cachedImageUri = null,
+                )
+            }
+        }.onFailure { Logger.warn("Failed to clear cached profile metadata", it, context = TAG) }
+    }
+
     private suspend fun managedSecretKeyFor(publicKey: String): String? = withContext(ioDispatcher) {
         val bareKey = publicKey.removePrefix(PUBKY_PREFIX)
         val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
@@ -4837,11 +5161,15 @@ class PubkyRepo @Inject constructor(
 
     private fun setProfile(profile: PubkyProfile?) = synchronized(profileStateLock) {
         profileWriteGeneration.incrementAndGet()
+        isCopyUnseen = false
         if (profile == null) {
             ownProfileRevision = null
             tagsUnavailable = false
+        } else {
+            pendingProfileRetrySignIn.value = null
         }
         _profile.value = profile
+        missingProfile.value = null
     }
 
     private fun installSavedProfile(
@@ -4882,6 +5210,7 @@ class PubkyRepo @Inject constructor(
         val generation = signInGeneration.incrementAndGet()
         val signIn = next?.let { PubkySignIn(it, generation) }
         unfinishedCreation.update { signIn.takeIf { isCreated } }
+        pendingProfileRetrySignIn.value = null
         _signIn.update { signIn }
         _awaitsSession.update { awaitsSession }
         // A lookup of the ended sign-in would drop its result, so the next one looks the contact up again.

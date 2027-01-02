@@ -1070,6 +1070,8 @@
     <string name="subscriptions__allowance_error_unavailable">Esta asignación no está disponible en este momento.</string>
     <string name="subscriptions__allowance_executed_description">El pago automático envió {amount} a {name}</string>
     <string name="subscriptions__allowance_executed_title">Pago ejecutado</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Una solicitud de pago está esperando fondos.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficiente</string>
     <string name="subscriptions__allowance_limit_description">Una solicitud de {amount} de {name} supera tu asignación. Revísala para pagarla.</string>
     <string name="subscriptions__allowance_limit_title">Límite alcanzado</string>
     <string name="subscriptions__allowance_monthly_allowance">Asignación mensual</string>
@@ -1164,8 +1166,8 @@
     <string name="subscriptions__proposal_queued_headline">Propuesta\n&lt;accent&gt;en cola&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Propuesta en cola</string>
     <string name="subscriptions__proposal_queued_title">En cola</string>
-    <string name="subscriptions__proposal_sent_description">Has enviado una propuesta de suscripción a</string>
     <string name="subscriptions__proposal_sending_headline">Enviando\n&lt;accent&gt;propuesta&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Has enviado una propuesta de suscripción a</string>
     <string name="subscriptions__proposal_sent_headline">Propuesta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Propuesta enviada</string>
     <string name="subscriptions__proposals">Propuestas</string>
@@ -1394,6 +1396,10 @@
     <string name="wallet__boost_success_title">Impulsada!</string>
     <string name="wallet__boost_swipe">Deslizar para impulsar</string>
     <string name="wallet__boost_title">Potenciar Transacción</string>
+    <string name="wallet__contact_pay_again_check">Ver la actividad</string>
+    <string name="wallet__contact_pay_again_continue">Continuar de todos modos</string>
+    <string name="wallet__contact_pay_again_text">Tu pago anterior a este contacto todavía podría completarse. Si envías otro pago, podrías pagar dos veces.</string>
+    <string name="wallet__contact_pay_again_title">Pago anterior pendiente</string>
     <string name="wallet__contact_pay_clock_behind">El reloj de tu dispositivo va atrasado. Corrígelo e inténtalo de nuevo.</string>
     <string name="wallet__contact_pay_refused">Este pago no se puede hacer ahora mismo. No se ha enviado nada.</string>
     <string name="wallet__details_transfer_subtitle">Transferencia entrante: </string>
@@ -1776,6 +1782,8 @@
     <string name="hardware__remove_keep_error">No se pudieron conservar las etiquetas de este monedero en tu copia de seguridad. Inténtalo de nuevo o elimínalo sin conservarlas.</string>
     <string name="hardware__rename_error">No se pudo cambiar el nombre del monedero de hardware. Inténtalo de nuevo.</string>
     <string name="hardware__search_error">No se pudieron buscar monederos de hardware. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="hardware__send_already_paid_text">Esta factura ya se ha pagado por Lightning.</string>
+    <string name="hardware__send_already_paid_title">Ya pagada</string>
     <string name="hardware__send_broadcast_failed_text">Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="hardware__send_broadcast_failed_title">Pago no confirmado</string>
     <string name="hardware__send_broadcast_uncertain_text">Es posible que tu transacción se haya difundido. Comprueba tu actividad antes de volver a intentarlo.</string>
@@ -1786,6 +1794,8 @@
     <string name="hardware__send_onchain_only_title">Se requiere una dirección de Bitcoin</string>
     <string name="hardware__send_open_connect">Abrir Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">Firmar con Jade</string>
+    <string name="hardware__send_payment_pending_text">Aún hay un pago Lightning pendiente para esta factura. Pagar de nuevo podría dar lugar a un pago doble.</string>
+    <string name="hardware__send_payment_pending_title">Pago pendiente</string>
     <string name="hardware__send_sign_title">Firmar con el dispositivo</string>
     <string name="hardware__verify_address">Verificar en el dispositivo</string>
     <string name="hardware__verify_address_error">Error al verificar la dirección. Comprueba la dirección en tu dispositivo e inténtalo de nuevo.</string>

@@ -315,7 +315,7 @@ android {
         unitTests {
             isReturnDefaultValues = true // mockito
             isIncludeAndroidResources = true // robolectric
-            all { it.maxHeapSize = "2g" }
+            all { it.maxHeapSize = "3g" }
         }
     }
     lint {
@@ -401,7 +401,10 @@ androidComponents {
             (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
         )
         buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
-        buildConfigFields.put("PAYKIT_TEST_PUSH_ENABLED", paykitTestPushEnv.booleanField())
+        buildConfigFields.put(
+            "PAYKIT_TEST_PUSH_ENABLED",
+            (if (isDebug) paykitTestPushEnv else provider { "false" }).booleanField(),
+        )
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
 
@@ -604,7 +607,7 @@ dependencies {
     implementation(libs.vss.client)
     if (localBitkitCoreAar == null) nativeDebugSymbols(libs.bitkit.core.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.ldk.node.android.nativeDebugSymbolsArtifact())
-    // No Paykit line: 0.2.0-rc1 publishes no native-debug-symbols archive. Add it back once one does.
+    nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase
     implementation(platform(libs.firebase.bom))

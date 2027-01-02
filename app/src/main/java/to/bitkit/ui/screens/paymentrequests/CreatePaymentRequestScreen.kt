@@ -84,6 +84,7 @@ import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.CaptionB
+import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.GradientCircularProgressIndicator
@@ -442,7 +443,7 @@ internal fun PaymentRequestDetailsContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Colors.Gray7)
+            .background(DefaultSheetContainerColor)
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 16.dp)

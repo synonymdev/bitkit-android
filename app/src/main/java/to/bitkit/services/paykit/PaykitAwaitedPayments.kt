@@ -72,6 +72,10 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         combine(count, openCount) { paying, open -> paying == 0 && open == 0 }.first { it }
     }
 
+    suspend fun awaitCurrentAutomatic() {
+        automatic?.join()
+    }
+
     suspend fun awaitNoAutomatic() {
         withTimeoutOrNull(AUTOMATIC_FIRST) { while (true) (automatic ?: break).join() }
     }

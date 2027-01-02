@@ -60,6 +60,8 @@ class PaykitRefusalTest {
 
         assertEquals(R.string.slashtags__error_pay_title, refusal.title(isRequest = false))
         assertEquals(R.string.usdt__error_pending, refusal.description(isRequest = false))
+        assertTrue(refusal.keepsReview)
+        assertTrue(refusal.endsUsdtReview(isRequest = false), "The review itself says or asks what holds it back")
     }
 
     @Test

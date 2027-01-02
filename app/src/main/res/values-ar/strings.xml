@@ -1057,6 +1057,8 @@
     <string name="subscriptions__allowance_error_unavailable">هذه الميزانية غير متاحة حاليًا.</string>
     <string name="subscriptions__allowance_executed_description">أرسل الدفع التلقائي {amount} إلى {name}</string>
     <string name="subscriptions__allowance_executed_title">تم تنفيذ الدفعة</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">طلب دفع في انتظار توفر الأموال.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">الرصيد غير كافٍ</string>
     <string name="subscriptions__allowance_limit_description">طلب بقيمة {amount} من {name} يتجاوز ميزانيتك. راجعه للدفع.</string>
     <string name="subscriptions__allowance_limit_title">تم بلوغ الحد</string>
     <string name="subscriptions__allowance_monthly_allowance">الميزانية الشهرية</string>
@@ -1151,8 +1153,8 @@
     <string name="subscriptions__proposal_queued_headline">عرض\n&lt;accent&gt;في الانتظار&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">العرض في قائمة الانتظار</string>
     <string name="subscriptions__proposal_queued_title">في الانتظار</string>
-    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sending_headline">جارٍ إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
     <string name="subscriptions__proposal_sent_headline">تم إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">تم إرسال العرض</string>
     <string name="subscriptions__proposals">العروض</string>
@@ -1377,6 +1379,10 @@
     <string name="wallet__boost_success_title">تم التعزيز!</string>
     <string name="wallet__boost_swipe">اسحب للتعزيز</string>
     <string name="wallet__boost_title">تعزيز المعاملة</string>
+    <string name="wallet__contact_pay_again_check">راجع النشاط</string>
+    <string name="wallet__contact_pay_again_continue">المتابعة على أي حال</string>
+    <string name="wallet__contact_pay_again_text">قد تتم دفعتك السابقة إلى جهة الاتصال هذه. إرسال دفعة أخرى قد يؤدي إلى الدفع مرتين.</string>
+    <string name="wallet__contact_pay_again_title">الدفعة السابقة معلقة</string>
     <string name="wallet__contact_pay_clock_behind">ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.</string>
     <string name="wallet__contact_pay_refused">لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__details_transfer_subtitle">تحويل وارد: </string>
@@ -1763,6 +1769,8 @@
     <string name="hardware__remove_keep_error">تعذر الاحتفاظ بعلامات هذه المحفظة في نسختك الاحتياطية. حاول مرة أخرى، أو أزلها دون الاحتفاظ بها.</string>
     <string name="hardware__rename_error">تعذرت إعادة تسمية محفظة الأجهزة. يرجى المحاولة مرة أخرى.</string>
     <string name="hardware__search_error">تعذر البحث عن محافظ الأجهزة. تحقق من اتصالك وحاول مرة أخرى.</string>
+    <string name="hardware__send_already_paid_text">تم دفع هذه الفاتورة بالفعل عبر Lightning.</string>
+    <string name="hardware__send_already_paid_title">مدفوعة بالفعل</string>
     <string name="hardware__send_broadcast_failed_text">تحقق من اتصالك وحاول مرة أخرى.</string>
     <string name="hardware__send_broadcast_failed_title">الدفعة غير مؤكدة</string>
     <string name="hardware__send_broadcast_uncertain_text">ربما تم بث معاملتك. يرجى التحقق من نشاطك قبل المحاولة مرة أخرى.</string>
@@ -1773,6 +1781,8 @@
     <string name="hardware__send_onchain_only_title">مطلوب عنوان Bitcoin</string>
     <string name="hardware__send_open_connect">فتح Trezor Connect</string>
     <string name="hardware__send_open_connect_jade">التوقيع باستخدام Jade</string>
+    <string name="hardware__send_payment_pending_text">لا تزال هناك دفعة Lightning معلقة لهذه الفاتورة. قد يؤدي الدفع مرة أخرى إلى دفعة مزدوجة.</string>
+    <string name="hardware__send_payment_pending_title">الدفعة معلقة</string>
     <string name="hardware__send_sign_title">التوقيع بالجهاز</string>
     <string name="hardware__verify_address">التحقق على الجهاز</string>
     <string name="hardware__verify_address_error">فشل التحقق من العنوان. تحقق من العنوان على جهازك وحاول مرة أخرى.</string>

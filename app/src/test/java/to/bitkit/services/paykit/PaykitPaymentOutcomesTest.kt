@@ -1,6 +1,9 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
@@ -24,12 +27,15 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.create
 import to.bitkit.ext.toHex
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -243,6 +249,45 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `an open lightning payment goes into the activity as pending, with its amount and contact`() = runTest {
+        val added = mutableListOf<LightningActivity>()
+        val effects = PaykitAppOutcomeEffects(
+            checks = mock(),
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            addMissing = { added += it },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_LNURL,
+            payload = "lnurl1",
+            amountValue = "0.000010001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 5_999,
+            payee = KEY,
+            bolt11 = "lnbcrt1",
+            paymentHash = "abcd",
+        )
+
+        WalletScope.pushTestOverride("wallet0").use {
+            effects.showOpen(attempt)
+            effects.showOpen(attempt.copy(bolt11 = null, paymentHash = null))
+        }
+
+        val expected = LightningActivity.create(
+            walletId = "wallet0",
+            id = "abcd",
+            txType = PaymentType.SENT,
+            status = PaymentState.PENDING,
+            value = 1_001uL,
+            invoice = "lnbcrt1",
+            timestamp = 5uL,
+            contact = IDENTITY,
+        )
+        assertEquals(listOf(expected), added)
+    }
+
+    @Test
     fun `payments that end in the same way are each told`() = runTest(UnconfinedTestDispatcher()) {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
@@ -283,6 +328,35 @@ class PaykitPaymentOutcomesTest {
             }
         }
     }
+
+    @Test
+    fun `the message about a payment that ended names a request only when there was one`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = mock<Context>()
+            whenever(context.getString(any())).thenAnswer { "${it.getArgument<Int>(0)}" }
+            val effects = PaykitAppOutcomeEffects(
+                context = context,
+                activityRepo = mock(),
+                checks = mock(),
+                usdtContacts = mock(),
+                rails = { mock() },
+                requests = { mock() },
+                pendingPaymentRepo = PendingPaymentRepo(),
+                automaticPayments = { mock() },
+            )
+            val titles = mutableListOf<String>()
+            backgroundScope.launch { ToastEventBus.events.collect { titles += it.title } }
+
+            for ((index, hash) in listOf(null, ByteArray(32)).withIndex()) {
+                val payment = mock<PaymentEntry> { on { requestHash } doReturn hash }
+                effects.apply(PaymentOutcome.Paid("paid $index", "message"), payment, attempt = null)
+                effects.apply(PaymentOutcome.Failed("failed $index", "not sent"), payment, attempt = null)
+            }
+
+            val request = R.string.wallet__payment_request
+            val contact = listOf(R.string.wallet__toast_payment_sent_title, R.string.slashtags__error_pay_title)
+            assertEquals((contact + request + request).map { "$it" }, titles)
+        }
 
     @Test
     fun `earlier payment details come from the original entry and can be hidden while the toast is visible`() =
@@ -382,6 +456,7 @@ class PaykitPaymentOutcomesTest {
             amountValue = "0.00001",
             rail = PaykitMethodAttempt.Rail.LIGHTNING,
             createdAtMs = 1,
+            paysFor = "request",
         )
         val warned = listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK)
         val cases = listOf(
@@ -416,7 +491,7 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
-    fun `a failed payment is told as the contact's when it was for no request`() = runTest {
+    fun `a payment that ended is told as the contact's when it was for no request`() = runTest {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
                 emptyList()
@@ -437,6 +512,21 @@ class PaykitPaymentOutcomesTest {
 
         val failed = PaykitAppOutcomeEffects.Notice.FAILED
         assertEquals(listOf(PaykitAppOutcomeEffects.Notice.CONTACT_FAILED, failed, failed), notices)
+        notices.clear()
+
+        for (payment in listOf(contact, request, null)) {
+            effects.apply(PaymentOutcome.Paid("a1", "message"), payment, attempt = null)
+        }
+
+        val paid = PaykitAppOutcomeEffects.Notice.PAID
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.CONTACT_PAID, paid, paid), notices)
+        notices.clear()
+
+        for (known in listOf(attempt("a1"), attempt("a1").copy(paysFor = "request"))) {
+            effects.apply(PaymentOutcome.Paid("a1", "message"), payment = null, attempt = known)
+        }
+
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.CONTACT_PAID, paid), notices)
     }
 
     @Test
