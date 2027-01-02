@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -8252,6 +8253,199 @@ class PaykitAutomaticPaymentsTest {
     private fun startPayment() = requests.journal.note { it.copy(begun = it.begun + 1) }
 
     private fun endPayment() = requests.journal.note { it.copy(ended = it.ended + 1) }
+
+    @Test
+    fun `a payment that fails for fees during a force close is told once the sweep ends`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val repo = lightning(
+            node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+            spark = MutableStateFlow(1_200uL),
+            covers = { it <= 1_200uL },
+        )
+        whenever(repo.isSpendingBalanceConfirmedShort(eq(1_204uL), anyOrNull())).thenReturn(true)
+        whenever(repo.sparkSpendingSats).thenAnswer { 1_200L }
+        val closing = mock<TransferEntity> { on { type } doReturn TransferType.FORCE_CLOSE }
+        val transfers = MutableStateFlow(listOf(closing))
+        val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn transfers }
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+        val watching = createSut(lightning = wallet)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { watching.follow() }
+        nowMs += MINUTE
+        val key = receive(seed = 321, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+        assertEquals(1, paid.size)
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        transfers.value = emptyList()
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a failure waiting for a transfer holds no other notice back`() = runTest {
+        startPaying()
+        pay = {
+            startPayment()
+            failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+        }
+        val held = HeldNotices()
+        held.synced.value = true
+        held.transfers.value = held.closing
+        val watching = held.follow(this)
+        runCurrent()
+        // Only now, as what runs at the start removes it as well.
+        insufficientNotifications.active += "gone"
+        nowMs += MINUTE
+        val key = receive(seed = 322, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+        endPayment()
+        runCurrent()
+
+        assertFalse("gone" in insufficientNotifications.active)
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        held.transfers.value = emptyList()
+        watching.awaitInsufficientBalanceNotices()
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+    }
+
+    @Test
+    fun `a failure held by a transfer and one held by a sync are each told after their own wait`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        val bySync = receive(seed = 323, sats = 1_193uL)
+        // The journal keeps one attempt per ID.
+        attemptId = "by-sync"
+        watching.afterReceive()
+        runCurrent()
+        held.transfers.value = held.closing
+        nowMs += MINUTE
+        val byTransfer = receive(seed = 324, sats = 1_192uL)
+        attemptId = "by-transfer"
+        watching.afterReceive()
+        runCurrent()
+        assertEquals(listOf("by-sync", "by-transfer"), requests.journal.attempts().map { it.attemptId })
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        held.transfers.value = emptyList()
+        runCurrent()
+        assertEquals(listOf(byTransfer), insufficientNotifications.postedCalls)
+
+        held.synced.value = true
+        watching.awaitInsufficientBalanceNotices()
+        assertEquals(listOf(byTransfer, bySync), insufficientNotifications.postedCalls)
+        assertEquals(2, paid.size)
+    }
+
+    @Test
+    fun `a failed sync drops no failure that a transfer holds`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        receive(seed = 325, sats = 1_193uL)
+        // The journal keeps one attempt per ID.
+        attemptId = "by-sync"
+        watching.afterReceive()
+        runCurrent()
+        held.transfers.value = held.closing
+        nowMs += MINUTE
+        val byTransfer = receive(seed = 326, sats = 1_192uL)
+        attemptId = "by-transfer"
+        watching.afterReceive()
+        runCurrent()
+        assertEquals(listOf("by-sync", "by-transfer"), requests.journal.attempts().map { it.attemptId })
+
+        held.synced.value = false
+        runCurrent()
+        held.transfers.value = emptyList()
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(byTransfer), insufficientNotifications.postedCalls)
+    }
+
+    @Test
+    fun `a failure that needs both a sync and the end of a transfer is told once`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        held.transfers.value = held.closing
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        val key = receive(seed = 327, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+
+        // The transfer ends while Spark's balance isn't confirmed, which names no sync to wait for.
+        held.isSparkUnconfirmed = true
+        held.transfers.value = emptyList()
+        runCurrent()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        held.synced.value = true
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a request the user opened while it was paid gets no notice once closed`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_200uL
+        pay = {
+            sut.setOpenRequest(PaykitIncomingRequest.key(it))
+            failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+        }
+        nowMs += MINUTE
+        receive(seed = 328, sats = 1_193uL)
+        sut.afterReceive()
+        runCurrent()
+        sut.setOpenRequest(null)
+        sut.awaitInsufficientBalanceNotices()
+
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+        assertEquals(1, paid.size)
+    }
+
+    /** The real wallet with 1,200 sats: 1,193 sats await a sync that [synced] ends, 1,192 sats only funds. */
+    private inner class HeldNotices {
+        val closing = listOf(mock<TransferEntity> { on { type } doReturn TransferType.FORCE_CLOSE })
+        val transfers = MutableStateFlow(emptyList<TransferEntity>())
+        val synced = MutableStateFlow<Boolean?>(null)
+        var isSparkUnconfirmed = false
+
+        suspend fun follow(test: TestScope): PaykitAutomaticPayments {
+            val repo = lightning(
+                node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+                spark = MutableStateFlow(1_200uL),
+                covers = { it <= 1_200uL },
+            )
+            whenever(repo.sparkSpendingSats).thenAnswer { 1_200L }
+            whenever(repo.isSpendingBalanceConfirmedShort(any(), anyOrNull())).doSuspendableAnswer {
+                val isShort = it.getArgument<Long>(0) != 1_204L || synced.value == true
+                if (!isShort && !isSparkUnconfirmed) {
+                    it.getArgument<((Flow<Boolean>) -> Unit)?>(1)?.invoke(synced.filterNotNull())
+                }
+                isShort
+            }
+            val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn transfers }
+            val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { repo }, Lazy { transferRepo })
+            val watching = createSut(lightning = wallet)
+            test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { watching.follow() }
+            return watching
+        }
+    }
 
     @Test
     fun `more capacity on the same channel and the last transfer ending clear notices without paying`() = runTest {

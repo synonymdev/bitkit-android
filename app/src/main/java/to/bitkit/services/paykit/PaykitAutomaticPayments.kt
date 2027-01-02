@@ -198,6 +198,12 @@ class PaykitAutomaticPayments internal constructor(
         suspend fun areSpendingRailsSettled(): Boolean = false
 
         /**
+         * What [isConfirmedInsufficient] hands to its `onSyncHold` when a transfer holds the answer: emits once no
+         * transfer is under way.
+         */
+        val transferEnd: Flow<Boolean>? get() = null
+
+        /**
          * Whether Spending is live, settled, and confirmed unable to send [sats], with no transfer under way.
          */
         suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)? = null): Boolean =
@@ -330,17 +336,28 @@ class PaykitAutomaticPayments internal constructor(
         }
 
         override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
-            if (!lightningRepo.get().isSpendingBalanceConfirmedShort(sats, onSyncHold)) return false
-            return hasNoActiveTransfer()
+            val wasTransferring = readTransferring() == true
+            val isShort = lightningRepo.get().isSpendingBalanceConfirmedShort(sats, onSyncHold)
+            val isTransferring = readTransferring()
+            // A caller that can't wait again takes the answer as soon as no transfer is open.
+            if (isShort && (!wasTransferring || onSyncHold == null) && isTransferring == false) return true
+            // Also one that ended while the balance was read, which the caller would not hear of again.
+            if (wasTransferring || isTransferring == true) onSyncHold?.invoke(transferEnd)
+            return false
+        }
+
+        override val transferEnd: Flow<Boolean> = flow {
+            transferRepo?.get()?.activeTransfers?.first { it.isEmpty() }
+            emit(true)
         }
 
         // One to Savings counts too: after a force close its funds are on no rail until they are swept.
-        private suspend fun hasNoActiveTransfer(): Boolean {
-            val transfers = transferRepo ?: return false
-            return runSuspendCatching {
-                transfers.get().activeTransfers.first().isEmpty()
-            }.getOrDefault(false)
-        }
+        private suspend fun hasNoActiveTransfer(): Boolean = readTransferring() == false
+
+        /** Whether a transfer is under way, null when that can't be read. */
+        private suspend fun readTransferring(): Boolean? = runSuspendCatching {
+            transferRepo?.get()?.activeTransfers?.first()?.isNotEmpty()
+        }.getOrNull()
 
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
@@ -1289,6 +1306,7 @@ class PaykitAutomaticPayments internal constructor(
         if (isHeldBack(request)) return false
         // In-memory invalidation only: notification I/O stays completely off the payment path.
         invalidateNoticeKey(request.key)
+        val noticeToken = keyInvalidation[request.key]
         val result = payUnderFirst(request, sats, fitting).let {
             val isTriedAgain = it == PaykitAutomaticPayResult.LIMIT_REACHED && looksUpAgain()
             if (isTriedAgain) payUnderFirst(request, sats, fitting) else it
@@ -1306,7 +1324,8 @@ class PaykitAutomaticPayments internal constructor(
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.INSUFFICIENT_BALANCE -> {
                 settle(request)
-                failedInsufficient += request to sats
+                // Not for one the user opened while it was paid: they have seen it.
+                if (keyInvalidation[request.key] == noticeToken) failedInsufficient += request to sats
             }
 
             PaykitAutomaticPayResult.NOT_SUBMITTED, PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
@@ -1502,6 +1521,13 @@ class PaykitAutomaticPayments internal constructor(
     private class DeferredFailure(val request: PaykitIncomingRequest, val sats: ULong, val keyToken: Long)
     private class DeferredNotices(val epoch: Long, val session: Long, val wallet: NativeWallet, val allToken: Long) {
         val failures = mutableMapOf<String, DeferredFailure>()
+
+        /** Keeps what [earlier] still holds, unless it belongs to another state or has a newer entry here. */
+        fun takeOver(earlier: DeferredNotices) {
+            if (epoch != earlier.epoch || session != earlier.session || wallet !== earlier.wallet) return
+            if (allToken != earlier.allToken) return
+            earlier.failures.forEach { (key, failure) -> failures.putIfAbsent(key, failure) }
+        }
     }
 
     // Only noticeMutex holders record a deferral or change its contents. Reset can discard it.
@@ -1511,8 +1537,11 @@ class PaykitAutomaticPayments internal constructor(
 
     private val afterSync = AtomicReference<DeferredNotices?>()
 
+    // Apart from the others, as a transfer can take days.
+    private val afterTransfer = AtomicReference<DeferredNotices?>()
+
     private fun waitForPayments(pending: DeferredNotices, sync: Flow<Boolean>? = null) = launchNoticeWork {
-        val queue = if (sync == null) deferredNotices else afterSync
+        val queue = queueFor(sync)
         try {
             if (sync?.first() == false) return@launchNoticeWork
             while (queue.get() === pending) {
@@ -1538,16 +1567,31 @@ class PaykitAutomaticPayments internal constructor(
                         val active = safePostedNotices()
                         val paying = payingAllowances()
                         for ((request, sats) in failures) {
-                            notifyInsufficientBalanceAfterFailure(request, sats, paying, pending.epoch, active)
+                            // After a transfer Spark may still have to sync, or another one have started.
+                            if (queue === afterTransfer) {
+                                checkFeeNotice(request, sats, paying, pending.epoch, active)
+                            } else {
+                                notifyInsufficientBalanceAfterFailure(request, sats, paying, pending.epoch, active)
+                            }
                         }
                     }
                     // This check can have met a payment too: the loop waits for it before the next one.
-                    if (!noticePutOff || !queue.compareAndSet(null, pending)) return@launchNoticeWork
+                    if (!noticePutOff) return@launchNoticeWork
+                    if (!queue.compareAndSet(null, pending)) {
+                        queue.get()?.takeOver(pending)
+                        return@launchNoticeWork
+                    }
                 }
             }
         } finally {
             queue.compareAndSet(pending, null)
         }
+    }
+
+    private fun queueFor(sync: Flow<Boolean>?) = when {
+        sync == null -> deferredNotices
+        sync === lightning.transferEnd -> afterTransfer
+        else -> afterSync
     }
 
     private suspend fun checkNotices(
@@ -1688,17 +1732,21 @@ class PaykitAutomaticPayments internal constructor(
         val wallet = wallet() ?: return false
         val allToken = allNoticesInvalidation.get()
         val keyToken = noticeInvalidation.get()
-        var hold: Flow<Boolean>? = null
-        val posted = notifyInsufficientBalanceAfterFailure(request, sats, paying, epoch, activeAtStart) { hold = it }
-        val sync = hold ?: return posted
+        // A sync and a transfer can both hold it. Each has its own wait, and a notice is posted once.
+        val holds = mutableListOf<Flow<Boolean>>()
+        val posted = notifyInsufficientBalanceAfterFailure(request, sats, paying, epoch, activeAtStart) { holds += it }
+        if (holds.isEmpty()) return posted
         if (session != signIn() || wallet !== wallet() || !isNoticeTokenFresh(request.key, epoch, allToken, keyToken)) {
             return false
         }
-        val pending = afterSync.get()?.takeIf {
-            it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
-        } ?: DeferredNotices(epoch, session, wallet, allToken)
-        pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
-        if (afterSync.getAndSet(pending) !== pending) waitForPayments(pending, sync)
+        for (sync in holds) {
+            val queue = queueFor(sync)
+            val pending = queue.get()?.takeIf {
+                it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
+            } ?: DeferredNotices(epoch, session, wallet, allToken)
+            pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
+            if (queue.getAndSet(pending) !== pending) waitForPayments(pending, sync)
+        }
         return false
     }
 
@@ -2227,6 +2275,7 @@ class PaykitAutomaticPayments internal constructor(
         noticeEpoch.incrementAndGet()
         deferredNotices.set(null)
         afterSync.set(null)
+        afterTransfer.set(null)
         invalidateAllNotices()
         keyInvalidation.clear()
         val jobs = synchronized(activeNoticeJobs) { activeNoticeJobs.toList() }
