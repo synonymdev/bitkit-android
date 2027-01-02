@@ -1126,6 +1126,31 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a payment the app died in before it was handed over isn't paid by another one's withdrawal`() = runTest {
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "attempt",
+                endpoint = onchain,
+                payload = ADDRESS,
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                createdAtMs = 1L,
+                viaSpending = true,
+                isUnsent = true,
+            ),
+        )
+        // The rail had saved its record already, which a later payment to the address matches too.
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
+
+        journal.running.start("attempt")
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        journal.running.end("attempt")
+
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+        assertNull(journal.attempt("attempt")?.txid)
+    }
+
+    @Test
     fun `a payment that went out before its wallet closed is still followed`() = runTest {
         var isWalletOpen = true
         rails.onPay = { isWalletOpen = false }

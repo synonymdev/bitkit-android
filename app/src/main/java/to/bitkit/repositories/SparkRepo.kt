@@ -2131,30 +2131,41 @@ class SparkRepo @Inject constructor(
     /**
      * What became of an attempt to withdraw exactly [amountSats] to [address]: sent once Spark's synced list holds a
      * completed withdrawal to it that is not one of [earlierTxids], unsent once Spark synced and no journaled or
-     * pending withdrawal to [address] is still settling, else unknown.
+     * pending withdrawal to [address] is still settling, else unknown. With the [paymentId] the attempt withdraws
+     * under, only the withdrawal of that id counts as sent, and another one not in [earlierTxids] leaves it unknown.
      */
     suspend fun withdrawalOutcome(
         address: String,
         amountSats: ULong,
         earlierTxids: Set<String>,
+        paymentId: String? = null,
     ): SparkWithdrawalOutcome = withContext(bgDispatcher) {
         // A withdrawal recorded as sent stays sent, also once Spark's list lacks it after a restart.
-        cacheStore.data.first().sentSparkWithdrawals.firstOrNull {
-            !it.isPending && it.address.isSameAddress(address) && it.amountSats == amountSats &&
-                it.txid !in earlierTxids
-        }?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
+        val recorded = cacheStore.data.first().sentSparkWithdrawals.filter {
+            !it.isPending && it.address.isSameAddress(address) && it.amountSats == amountSats
+        }
+        val ownRecord = if (paymentId == null) {
+            recorded.firstOrNull { it.txid !in earlierTxids }
+        } else {
+            recorded.firstOrNull { it.paymentId == paymentId }
+        }
+        ownRecord?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
         if (!_state.value.hasSynced || isWithdrawing) return@withContext SparkWithdrawalOutcome.Unknown
-        val attempts = listPayments().filter { payment ->
+        val payments = listPayments()
+        val own = paymentId?.let { id -> payments.firstOrNull { it.id == id } }
+        val attempts = if (own != null) listOf(own) else payments.filter { payment ->
             val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
             withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
                 withdraw.txId !in earlierTxids
         }
         // Spark keeps a withdrawal pending until its provider accepts the payout, which can still fail it.
         val txid = attempts.firstOrNull { it.status == PaymentStatus.COMPLETED }
-            ?.let { (it.details as PaymentDetails.Withdraw).txId }
+            ?.takeIf { paymentId == null || own != null }
+            ?.let { (it.details as? PaymentDetails.Withdraw)?.txId }
         when {
             txid != null -> SparkWithdrawalOutcome.Sent(txid)
-            attempts.any { it.status == PaymentStatus.PENDING } -> SparkWithdrawalOutcome.Unknown
+            attempts.any { it.status != PaymentStatus.FAILED } -> SparkWithdrawalOutcome.Unknown
+            own == null && recorded.any { it.txid !in earlierTxids } -> SparkWithdrawalOutcome.Unknown
             cacheStore.data.first().pendingSparkWithdrawal?.address.isSameAddress(address) ->
                 SparkWithdrawalOutcome.Unknown
 
@@ -2166,7 +2177,7 @@ class SparkRepo @Inject constructor(
      * Withdraws exactly [amountSats] to a Paykit [contact]'s on-chain [address] at medium speed and returns the
      * withdrawal's txid. A journal entry written before the send lets the next start settle a withdrawal the app was
      * killed during, from Spark's payment list, and refuses another withdrawal until then. Past [paymentDeadlineAt],
-     * it sends nothing.
+     * it sends nothing. Spark keeps [paymentId], a UUID, as the withdrawal's id.
      */
     suspend fun withdraw(
         address: String,
@@ -2177,6 +2188,7 @@ class SparkRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         recheckBeforeSend: suspend () -> Boolean = { true },
         onBeforeSend: suspend () -> Boolean = { true },
+        paymentId: String = UUID.randomUUID().toString(),
     ): Result<String> =
         withContext(bgDispatcher) {
             runSuspendCatching {
@@ -2213,7 +2225,7 @@ class SparkRepo @Inject constructor(
                         earlierTxids,
                         tags,
                         startedAt = clock.now().epochSeconds,
-                        paymentId = UUID.randomUUID().toString(),
+                        paymentId = paymentId,
                     )
                     journal = opened
                     cacheStore.update { it.copy(pendingSparkWithdrawal = opened) }
@@ -2241,7 +2253,7 @@ class SparkRepo @Inject constructor(
                             bestEffort("close Spark withdrawal journal") { clearJournal(opened) }
                             throw it
                         }
-                        runSuspendCatching { sparkService.send(prepared, opened.paymentId) }
+                        runSuspendCatching { sparkService.send(prepared, paymentId) }
                             .also { sendReturned = true }
                     }
                 } finally {
@@ -4097,6 +4109,7 @@ class SparkRepo @Inject constructor(
                 amountSats = payment.amount.toLong().toULong(),
                 txid = withdraw.txId,
                 isPending = payment.status == PaymentStatus.PENDING,
+                paymentId = payment.id,
             )
         }
         if (listed.isEmpty()) return
@@ -4175,13 +4188,19 @@ class SparkRepo @Inject constructor(
      * Clears [journal] only while it is still the open one, so a stale settle never drops a newer withdrawal's. Returns
      * whether it cleared it: only then is the settlement this attempt's to announce.
      */
-    private suspend fun clearJournal(journal: PendingSparkWithdrawal, sentTxid: String? = null): Boolean {
+    private suspend fun clearJournal(
+        journal: PendingSparkWithdrawal,
+        sentTxid: String? = null,
+        paymentId: String? = null,
+    ): Boolean {
         var cleared = false
         cacheStore.update {
             cleared = it.pendingSparkWithdrawal == journal
             if (!cleared) return@update it
             // The request's proof completes after the journal clears, so the sent withdrawal it records outlives it.
-            val sent = sentTxid?.let { txid -> SentSparkWithdrawal(journal.address, journal.amountSats, txid) }
+            val sent = sentTxid?.let { txid ->
+                SentSparkWithdrawal(journal.address, journal.amountSats, txid, paymentId = paymentId)
+            }
             it.copy(
                 pendingSparkWithdrawal = null,
                 sentSparkWithdrawals = it.sentSparkWithdrawals.filter { kept -> kept.txid != sentTxid } +
@@ -4592,7 +4611,7 @@ class SparkRepo @Inject constructor(
                 }
             }
             val sentTxid = txid.takeIf { payment.status == PaymentStatus.COMPLETED }
-            if (clearJournal(journal, sentTxid)) {
+            if (clearJournal(journal, sentTxid, payment.id)) {
                 _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, sentTxid))
             }
         }
@@ -4737,6 +4756,8 @@ data class SentSparkWithdrawal(
     val txid: String,
     /** Whether Spark listed it as pending when last asked, so it can still fail. */
     val isPending: Boolean = false,
+    /** Spark's id of it. One saved by an older version doesn't say so. */
+    val paymentId: String? = null,
 )
 
 /** A journaled withdrawal to [address] closed: sent as [txid], or never sent when [txid] is null. */

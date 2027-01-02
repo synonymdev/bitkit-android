@@ -2037,6 +2037,30 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal counts only for the attempt whose id it has, also after a restart`() = test {
+        val address = "bcrt1qcontact"
+        val own = contactWithdrawal().copy(id = "own-id")
+        val sut = journaledSpark()
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(own)
+        sut.withdraw(address, 20_000uL, "pubkycontact", paymentId = "own-id").getOrThrow()
+        verify(sparkService).send(any(), eq("own-id"))
+
+        suspend fun SparkRepo.outcome(paymentId: String, earlierTxids: Set<String> = emptySet()) =
+            withdrawalOutcome(address, 20_000uL, earlierTxids, paymentId)
+
+        // Whether Spark lists it or only the app recorded it.
+        for (listed in listOf(listOf(own), emptyList())) {
+            whenever { sparkService.listPayments() }.thenReturn(listed)
+            val restarted = createSut().also { it.start(0).getOrThrow() }
+
+            assertEquals(SparkWithdrawalOutcome.Sent("withdrawal"), restarted.outcome("own-id"), "$listed")
+            assertEquals(SparkWithdrawalOutcome.Unknown, restarted.outcome("other-id"), "$listed")
+            // Once it is known to be another's, the attempt itself is known to have sent nothing.
+            assertEquals(SparkWithdrawalOutcome.Unsent, restarted.outcome("other-id", setOf("withdrawal")), "$listed")
+        }
+    }
+
+    @Test
     fun `a cached withdrawal never settles a retry after a restart whose list lacks it`() = test {
         journaledSpark().also { whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(contactWithdrawal()) }
             .withdraw("bcrt1qcontact", 20_000uL, "pubkycontact").getOrThrow()

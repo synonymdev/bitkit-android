@@ -19,6 +19,7 @@ import to.bitkit.repositories.SparkWithdrawalOutcome
 import to.bitkit.services.SparkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.util.UUID
 import kotlin.time.Clock
 
 /** What paying an address from spending costs, or why spending can't pay it. */
@@ -216,7 +217,16 @@ class PaykitSpendingOnchain(
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
-        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids)
+        // Saved with the record, so only the withdrawal made under it ever counts as this payment's.
+        val paymentId = UUID.randomUUID().toString()
+        val record = PaykitRailOnchainSend(
+            route = PaykitRailOnchainSend.Route.SPARK,
+            address = address,
+            sats = sats,
+            startedAtMs = now(),
+            earlierTxids = earlierTxids,
+            paymentId = paymentId,
+        )
         begin(attemptId, record, isWalletOpen, onBegun)
         var refusal: Throwable? = null
         val sent = sparkRepo.withdraw(
@@ -229,12 +239,13 @@ class PaykitSpendingOnchain(
                 refusal = runCatching(beforeSubmit).exceptionOrNull()
                 refusal == null
             },
+            paymentId = paymentId,
         ).getOrElse {
             if (isWithdrawalUnsent(it)) {
                 noteNotSent(attemptId)
                 throw refusal ?: PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
             }
-            when (val outcome = sparkRepo.withdrawalOutcome(address, sats, earlierTxids)) {
+            when (val outcome = withdrawalOutcome(attemptId, record)) {
                 is SparkWithdrawalOutcome.Sent -> outcome.txid
                 SparkWithdrawalOutcome.Unsent -> {
                     noteNotSent(attemptId)
@@ -251,6 +262,15 @@ class PaykitSpendingOnchain(
         onTxid(txid)
         return txid
     }
+
+    // A withdrawal another attempt is known to have made is never this one's.
+    private suspend fun withdrawalOutcome(attemptId: String, send: PaykitRailOnchainSend): SparkWithdrawalOutcome =
+        sparkRepo.withdrawalOutcome(
+            address = send.address,
+            amountSats = send.sats,
+            earlierTxids = send.earlierTxids + sends.txidsOfOthers(attemptId),
+            paymentId = send.paymentId,
+        )
 
     @Suppress("LongParameterList")
     private suspend fun sendThroughSwap(
@@ -395,7 +415,7 @@ class PaykitSpendingOnchain(
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
         val status = when (send.route) {
             PaykitRailOnchainSend.Route.SPARK -> {
-                when (val outcome = sparkRepo.withdrawalOutcome(send.address, send.sats, send.earlierTxids)) {
+                when (val outcome = withdrawalOutcome(attemptId, send)) {
                     is SparkWithdrawalOutcome.Sent -> PaykitRailOnchainStatus.Sent(outcome.txid)
                     SparkWithdrawalOutcome.Unsent -> PaykitRailOnchainStatus.Failed
                     SparkWithdrawalOutcome.Unknown -> PaykitRailOnchainStatus.Pending
@@ -405,6 +425,10 @@ class PaykitSpendingOnchain(
             PaykitRailOnchainSend.Route.SWAP -> swapStatus(send)
             PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
+        // One transaction is the proof of one payment, also when two attempts had a hardware wallet sign the same one.
+        val isOfAnother = status is PaykitRailOnchainStatus.Sent && send.paymentId == null &&
+            sends.txidsOfOthers(attemptId).any { it.equals(status.txid, ignoreCase = true) }
+        if (isOfAnother) return PaykitRailOnchainStatus.Pending
         if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
         return status
     }
@@ -568,6 +592,8 @@ data class PaykitRailOnchainSend(
     val startedAtMs: Long,
     /** The withdrawals to [address] Spark knew before this one, so its own is told apart. */
     val earlierTxids: Set<String> = emptySet(),
+    /** The id Spark keeps its withdrawal under, which no other payment has. One saved by an older version has none. */
+    val paymentId: String? = null,
     /** The swap whose hold invoice was handed to the wallet to pay; null while nothing was. */
     val swapId: String? = null,
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
@@ -602,6 +628,11 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }
+
+    /** The transactions known to have paid for another attempt than [attemptId]. */
+    fun txidsOfOthers(attemptId: String): Set<String> = synchronized(lock) {
+        file.load().filterKeys { it != attemptId }.values.mapNotNull { it.txid }.toSet()
+    }
 
     fun mayHaveSent(txid: String, except: String): Boolean = synchronized(lock) {
         file.load().any { (attemptId, send) ->
