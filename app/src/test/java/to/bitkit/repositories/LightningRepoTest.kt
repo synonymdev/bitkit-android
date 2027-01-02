@@ -4287,7 +4287,9 @@ class LightningRepoTest : BaseUnitTest() {
             if (listedBefore == null) {
                 payment.getOrThrow()
             } else {
-                assertIs<PaymentPendingException>(payment.exceptionOrNull())
+                val error = assertIs<PaymentPendingException>(payment.exceptionOrNull())
+                // The first try may be out by the retry.
+                assertEquals(listedBefore == "send", error.isUnsent, "Listed before the $listedBefore")
             }
         }
     }

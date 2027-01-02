@@ -2638,8 +2638,14 @@ class LightningRepo @Inject constructor(
         var refusal: Throwable? = null
             private set
 
+        // Spark's first check admits the send and each later one comes right before it is sent or tried again, so
+        // nothing of it is out until two were allowed.
+        private var allowedChecks = 0
+
         /** [authorize] once the node's sends allow it, so that the caller's own check stays the last one. */
-        fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = { !isRefused() && authorize() }
+        fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = {
+            (!isRefused() && authorize()).also { if (it) allowedChecks++ }
+        }
 
         private suspend fun isRefused(): Boolean {
             val key = ldkSendKey(bolt11, paymentHash)
@@ -2649,7 +2655,7 @@ class LightningRepo @Inject constructor(
                 } else {
                     key in cacheStore.data.first().ldkSendHashes
                 }
-                if (isKept) throw PaymentPendingException(paymentHash ?: key)
+                if (isKept) throw PaymentPendingException(paymentHash ?: key, isUnsent = allowedChecks < 2)
             }.onFailure {
                 Logger.warn("Refused a Spark send of '$key' by what the node listed meanwhile", it, context = TAG)
             }.exceptionOrNull()
