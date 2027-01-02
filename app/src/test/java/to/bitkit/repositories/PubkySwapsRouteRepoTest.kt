@@ -893,10 +893,17 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         mockStatic(CORE).use { core ->
             core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
                 .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var hasSecrets = false
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                hasSecrets = true
+                null
+            }
             var drain: Job? = null
             whenever(keychain.loadWipePending()).thenAnswer {
-                sut.resetForWipe()
-                drain = launch { sut.awaitStoppedWork() }
+                if (hasSecrets) {
+                    sut.resetForWipe()
+                    drain = launch { sut.awaitStoppedWork() }
+                }
                 null
             }
 
@@ -905,6 +912,25 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             assertIs<PubkySwapWalletWipedException>(claim.exceptionOrNull())
             core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
             assertEquals(true, drain?.isCompleted)
+        }
+    }
+
+    @Test
+    fun `a swap call that read the erased wallet's secrets never starts once the wipe ended`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var pendingWipe: String? = "intent"
+            whenever(keychain.loadWipePending()).thenAnswer { pendingWipe }
+            whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenAnswer {
+                pendingWipe = null
+                null
+            }
+            sut.resetForWipe()
+
+            assertIs<PubkySwapWalletWipedException>(sut.claimTxid(SWAP_ID).exceptionOrNull())
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
         }
     }
 

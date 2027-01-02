@@ -599,7 +599,7 @@ class PubkySwapsRouteRepo @Inject constructor(
             recordCalls.add(running)
             running.invokeOnCompletion { recordCalls.remove(running) }
             // Only once it is listed: a wipe beginning now waits for the call, and one that began before is seen here.
-            if (wipes.value != wallet || keychain.isWipePendingOrUnreadable()) throw PubkySwapWalletWipedException()
+            if (keychain.isWipePendingOrUnreadable() || wipes.value != wallet) throw PubkySwapWalletWipedException()
             call()
         }.await()
 
@@ -608,6 +608,9 @@ class PubkySwapsRouteRepo @Inject constructor(
     ): Result<T> = withContext(ioDispatcher) {
         runSuspendCatching {
             val wallet = wipes.value
+            // A wipe raises the count before it erases the secrets, and is pending until they are gone. So none read
+            // here belong to a wallet the count already left behind.
+            if (keychain.isWipePendingOrUnreadable()) throw PubkySwapWalletWipedException()
             val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
                 ?: throw ServiceError.MnemonicNotFound()
             val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
