@@ -5955,6 +5955,8 @@ class AppViewModel @Inject constructor(
 
         val lnurl = _sendUiState.value.lnurl
         if (lnurl is LnurlParams.LnurlWithdraw) {
+            // Raised here too, so Confirm shows the amount its invoice is made for
+            _sendUiState.update { it.copy(amount = it.amount.coerceAtLeast(lnurl.data.minWithdrawableSat())) }
             setSendEffect(SendEffect.NavigateToWithdrawConfirm)
             return
         }

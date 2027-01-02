@@ -16971,6 +16971,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal entered below a minimum with a part of a sat is confirmed at the amount asked for`() = test {
+        val withdraw = withdrawal("lnurl1range", min = 1_000_500uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 1_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToWithdrawConfirm, awaitItem())
+        }
+
+        assertEquals(1_001uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `a withdrawal is never asked for below a minimum with a part of a sat`() = test {
         whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
         whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
