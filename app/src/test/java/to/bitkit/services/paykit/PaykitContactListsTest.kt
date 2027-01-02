@@ -733,6 +733,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a new channel replaces a list only once paykit answered for its fresh invoice`() = test {
+        makeOnChannel()
+        val wallet = wallet()
+        refusals += "transport"
+        val first = createSut()
+        val job = open(first, wallet = wallet)
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(any())
+        now += 1.days + 1.seconds
+        read(first)
+        close(job)
+        assertEquals(2, invoices)
+
+        channels = listOf("channel", "second")
+        val next = createSut()
+        open(next)
+        assertEquals(listOf(ALICE to listOf(list(2).first(), onchain(1))), seen())
+
+        read(next)
+        assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(2))), seen())
+    }
+
+    @Test
     fun `no list goes out any more once a sign-out took all back while an invoice was made`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()

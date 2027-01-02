@@ -1071,7 +1071,8 @@ class PaykitContactLists internal constructor(
                 usdt.getOrDefault(list.usdtAddress) != list.usdtAddress -> "usdt_changed"
                 contact in waiting -> "waiting_${waiting.getValue(contact).name.lowercase()}"
                 list.invoice == null && canAddLightning -> LIGHTNING_READY
-                canAddLightning && isOnOtherRail(list, goesToSpark) -> RAIL_CHANGED
+                // Not before Paykit answered for its fresh invoice, as it would refuse a third.
+                list.earlierInvoice == null && canAddLightning && isOnOtherRail(list, goesToSpark) -> RAIL_CHANGED
                 else -> null
             }
             reason?.let { contact to it }
