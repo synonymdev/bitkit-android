@@ -1,9 +1,12 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.DecodingException
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.Amount
 import dagger.Lazy
@@ -659,11 +662,8 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun earlierSend(bolt11: String, paymentHash: String): PaykitRailPayment.Status? {
         val lightning = lightningRepo.get()
-        val told = withTimeoutOrNull(EARLIER_SEND_TIMEOUT) {
-            // QuickPay has one open before a rail gets it, and while none can tell how it ended.
-            if (hasOpenQuickPay(paymentHash)) return@withTimeoutOrNull Result.success(EarlierSend.Pending(paymentHash))
-            lightning.earlierSend(bolt11, paymentHash)
-        } ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
+        val told = withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { askEarlierSend(bolt11, paymentHash) }
+            ?: Result.failure(AppError("Earlier send of an invoice not found out in time"))
         when (told.getOrNull()) {
             is EarlierSend.Paid -> return PaykitRailPayment.Status.SUCCEEDED
             is EarlierSend.Pending -> return PaykitRailPayment.Status.PENDING
@@ -675,6 +675,20 @@ class PaykitLivePaymentRails @Inject constructor(
         if (isOpen) return PaykitRailPayment.Status.PENDING
         told.onFailure { throw it }
         return null
+    }
+
+    /** What the app knows itself comes first, as a rail may not run or can take too long to tell. */
+    private suspend fun askEarlierSend(bolt11: String, paymentHash: String): Result<EarlierSend?> {
+        // An activity that can't be read says nothing of a payment.
+        val activity = activityRepo.get().getActivity(paymentHash).getOrNull() as? Activity.Lightning
+        when (activity?.v1?.takeIf { it.txType == PaymentType.SENT }?.status) {
+            PaymentState.SUCCEEDED -> return Result.success(EarlierSend.Paid(paymentHash))
+            PaymentState.PENDING -> return Result.success(EarlierSend.Pending(paymentHash))
+            PaymentState.FAILED, null -> Unit
+        }
+        // QuickPay has one open before a rail gets it, and while none can tell how it ended.
+        if (hasOpenQuickPay(paymentHash)) return Result.success(EarlierSend.Pending(paymentHash))
+        return lightningRepo.get().earlierSend(bolt11, paymentHash)
     }
 
     private suspend fun hasOpenQuickPay(paymentHash: String): Boolean =

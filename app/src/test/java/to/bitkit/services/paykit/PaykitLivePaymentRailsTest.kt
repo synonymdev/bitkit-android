@@ -1,13 +1,17 @@
 package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.AccountUtxo
+import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.BroadcastException
 import com.synonym.bitkitcore.DecodingException
+import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.Scanner
@@ -82,6 +86,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
+import to.bitkit.ext.create
 import to.bitkit.ext.toHex
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
@@ -245,53 +250,92 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, broken.failure)
     }
 
-    /** One that keeps no send as open. */
-    private suspend fun repoWithoutOpenSends() = mock<LightningRepo>().also {
-        whenever(it.isNodeSendOpen(any())).thenReturn(false)
-        whenever(it.isKeptSparkSendOpen(any())).thenReturn(false)
+    /** One that says [told] of an earlier payment of "invoice", and keeps no send as open. */
+    private fun repoTelling(told: Result<EarlierSend?>) = mock<LightningRepo>().also {
+        whenever { it.earlierSend("invoice", HASH) }.thenReturn(told)
+        whenever { it.isNodeSendOpen(any()) }.thenReturn(false)
+        whenever { it.isKeptSparkSendOpen(any()) }.thenReturn(false)
     }
+
+    private fun activityTelling(row: Result<Activity?> = Result.success(null)) = mock<ActivityRepo>().also {
+        whenever { it.getActivity(any(), any()) }.thenReturn(row)
+    }
+
+    private fun quickPayTelling(isOpen: Boolean = false) = mock<QuickPayRepo>().also {
+        whenever { it.hasOpen(any()) }.thenReturn(isOpen)
+    }
+
+    private suspend fun earlierSend(
+        told: Result<EarlierSend?>,
+        row: Result<Activity?> = Result.success(null),
+        quickPay: QuickPayRepo = quickPayTelling(),
+    ) = rails(repoTelling(told), activity = activityTelling(row), quickPay = quickPay).earlierSend("invoice", HASH)
 
     @Test
     fun `an earlier payment of an invoice is told from what the wallet knows of it`() = runTest {
-        val repo = repoWithoutOpenSends()
-        val rails = rails(repo)
         val told = mapOf(
             EarlierSend.Pending(HASH) to PaykitRailPayment.Status.PENDING,
             EarlierSend.Paid(HASH) to PaykitRailPayment.Status.SUCCEEDED,
             null to null,
         )
         for ((earlier, status) in told) {
-            whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.success(earlier))
-            assertEquals(status, rails.earlierSend("invoice", HASH))
+            assertEquals(status, earlierSend(Result.success(earlier)))
         }
 
-        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.failure(AppError("offline")))
-        assertFailsWith<AppError> { rails.earlierSend("invoice", HASH) }
+        assertFailsWith<AppError> { earlierSend(Result.failure(AppError("offline"))) }
     }
 
     @Test
-    fun `an invoice whose QuickPay is still open has a pending payment, whatever the rails know`() = runTest {
-        val repo = repoWithoutOpenSends()
-        val quickPay = mock<QuickPayRepo>()
-        val rails = rails(repo, quickPay = quickPay)
+    fun `an invoice its activity shows as sent has that payment, also while no rail can tell`() = runTest {
+        val offline = Result.failure<EarlierSend?>(AppError("offline"))
+        val sent = mapOf(
+            PaymentState.SUCCEEDED to PaykitRailPayment.Status.SUCCEEDED,
+            PaymentState.PENDING to PaykitRailPayment.Status.PENDING,
+        )
+        for ((state, status) in sent) {
+            assertEquals(status, earlierSend(offline, Result.success(lightningRow(state))), "$state")
+        }
 
+        val others = listOf(
+            lightningRow(PaymentState.FAILED),
+            lightningRow(PaymentState.SUCCEEDED, PaymentType.RECEIVED),
+        ).map { Result.success(it) } + Result.failure(AppError("unreadable"))
+        for (row in others) {
+            assertFailsWith<AppError>("$row") { earlierSend(offline, row) }
+            assertNull(earlierSend(Result.success(null), row), "$row")
+            val paid = earlierSend(Result.success(EarlierSend.Paid(HASH)), row)
+            assertEquals(PaykitRailPayment.Status.SUCCEEDED, paid, "$row")
+        }
+    }
+
+    private fun lightningRow(state: PaymentState, type: PaymentType = PaymentType.SENT) = Activity.Lightning(
+        LightningActivity.create(
+            id = HASH,
+            txType = type,
+            status = state,
+            value = 1uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+    )
+
+    @Test
+    fun `an invoice whose QuickPay is still open has a pending payment, whatever the rails know`() = runTest {
         for (told in listOf(Result.success(null), Result.failure(AppError("offline")))) {
-            whenever(repo.earlierSend("invoice", HASH)).thenReturn(told)
-            whenever(quickPay.hasOpen(HASH)).thenReturn(true)
-            assertEquals(PaykitRailPayment.Status.PENDING, rails.earlierSend("invoice", HASH), "$told")
+            val status = earlierSend(told, quickPay = quickPayTelling(isOpen = true))
+            assertEquals(PaykitRailPayment.Status.PENDING, status, "$told")
         }
 
         // One that can't be looked for leaves it to the rails.
-        whenever(quickPay.hasOpen(HASH)).doSuspendableAnswer { throw AppError("unreadable") }
-        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.success(null))
-        assertNull(rails.earlierSend("invoice", HASH))
+        val unreadable = mock<QuickPayRepo>()
+        whenever { unreadable.hasOpen(any()) }.doSuspendableAnswer { throw AppError("unreadable") }
+        assertNull(earlierSend(Result.success(null), quickPay = unreadable))
     }
 
     @Test
     fun `an invoice given to a rail that can't tell its end now has a pending payment`() = runTest {
-        val repo = repoWithoutOpenSends()
-        val rails = rails(repo)
-        whenever(repo.earlierSend("invoice", HASH)).thenReturn(Result.failure(AppError("offline")))
+        val repo = repoTelling(Result.failure(AppError("offline")))
+        val rails = rails(repo, activity = activityTelling(), quickPay = quickPayTelling())
 
         whenever(repo.isNodeSendOpen(HASH)).thenReturn(true)
         assertEquals(PaykitRailPayment.Status.PENDING, rails.earlierSend("invoice", HASH))
@@ -308,10 +352,11 @@ class PaykitLivePaymentRailsTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `an earlier payment of an invoice that isn't told within three seconds is unknown`() = runTest {
-        val repo = repoWithoutOpenSends()
+        val repo = repoTelling(Result.success(null))
         whenever(repo.earlierSend("invoice", HASH)).doSuspendableAnswer { awaitCancellation() }
+        val rails = rails(repo, activity = activityTelling(), quickPay = quickPayTelling())
 
-        assertFailsWith<AppError> { rails(repo).earlierSend("invoice", HASH) }
+        assertFailsWith<AppError> { rails.earlierSend("invoice", HASH) }
 
         assertEquals(3.seconds.inWholeMilliseconds, currentTime)
     }

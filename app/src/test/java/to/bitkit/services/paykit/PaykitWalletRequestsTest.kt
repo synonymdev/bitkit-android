@@ -3706,19 +3706,23 @@ class PaykitWalletRequestsTest {
             PaykitPaymentFailure.INVOICE_PENDING to "invoice_pending",
             PaykitPaymentFailure.ALREADY_PAID to "invoice_paid",
         )
+        var found = PaykitPaymentFailure.INVOICE_PENDING
+        var refusal: WalletException? = null
+        whenever { wallet.requestDestinationPreview(any(), any()) }.thenAnswer {
+            val invoices = checkNotNull(stage.preview).requestInvoices
+            invoices["expired"] = CompletableDeferred(value = null)
+            invoices["invoice"] = CompletableDeferred(found)
+            refusal?.let { throw it }
+            listOf(shown(reviewed))
+        }
         for ((sent, code) in codes) {
-            for (refusal in listOf(null, WalletException.NotSent(failure("no_destination")))) {
-                whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
-                    val found = checkNotNull(stage.preview).requestInvoices
-                    found["expired"] = CompletableDeferred(value = null)
-                    found["invoice"] = CompletableDeferred(sent)
-                    refusal?.let { throw it }
-                    listOf(shown(reviewed))
-                }
+            found = sent
+            for (answer in listOf(null, WalletException.NotSent(failure("no_destination")))) {
+                refusal = answer
 
                 val thrown = assertFailsWith<PaykitRequestsError> { sut.destinations(id, held = null) }
 
-                assertEquals(code, sut.refusalCode(thrown), "$refusal")
+                assertEquals(code, sut.refusalCode(thrown), "$answer")
             }
         }
     }
@@ -3734,8 +3738,8 @@ class PaykitWalletRequestsTest {
         var failure: PaykitPaymentFailure? = null
         whenever(rails.spendableSats()).thenReturn(PaykitSpendable(lightning = 0uL, onchain = 10_000uL))
         whenever(rails.preview()).thenAnswer { stage.preview }
-        whenever(rails.hasPaid(any())).thenReturn(false)
-        whenever(rails.earlierSend(any(), any())).thenAnswer { sent }
+        whenever { rails.hasPaid(any()) }.thenReturn(false)
+        whenever { rails.earlierSend(any(), any()) }.thenAnswer { sent }
         whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
             val listed = listOf(PaykitBitcoin.LIGHTNING_BOLT11 to "invoice", onchain.endpoint to address)
             val candidates = listed.mapIndexed { index, (identifier, payload) ->
@@ -3753,7 +3757,7 @@ class PaykitWalletRequestsTest {
                 payload = address,
                 amount = onchain.amount,
                 attemptId = "attempt",
-                paymentReference = null,
+                paymentReference = "Dinner",
                 userStarted = true,
             )
             assertEquals(MethodOutcome.Failed, method.pay(payment))
