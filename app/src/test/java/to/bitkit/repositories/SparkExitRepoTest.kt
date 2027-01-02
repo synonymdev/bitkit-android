@@ -2991,6 +2991,33 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertNotNull(store.load())
     }
 
+    @Test
+    fun `a cancel that can't list the funding address keeps the exit and its transfer`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord().copy(transferId = "transfer-1"))
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        File(Env.sparkExitEarlierAddressesPath(0)).apply { mkdirs() }.resolve("blocker").writeText("x")
+
+        assertIs<SparkExitCancelUnreadable>(sut.cancel().exceptionOrNull())
+
+        assertNotNull(store.load(), "a late payment goes unwatched")
+        verify(transferRepo, never()).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a cancel cut off as it gives the funding address back keeps the exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord())
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        whenever(cacheStore.update(any())).thenThrow(IllegalStateException("killed"))
+
+        assertTrue(sut.cancel().isFailure)
+
+        assertNotNull(store.load(), "the next exit skips the address")
+    }
+
     private fun balances(spendable: ULong) = BalanceDetails(
         totalOnchainBalanceSats = spendable,
         spendableOnchainBalanceSats = spendable,
