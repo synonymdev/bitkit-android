@@ -15969,8 +15969,10 @@ class PubkyRepoTest : BaseUnitTest() {
             resetForCase()
             checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = false)
         }
-        resetForCase()
-        checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, isRefused = true)
+        for (refusal in listOf(PubkyProfileIdentityChangedError(), PubkyException.Refused("refused"))) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, refusal = refusal)
+        }
     }
 
     @Test
@@ -15986,18 +15988,18 @@ class PubkyRepoTest : BaseUnitTest() {
     private suspend fun TestScope.checkRenameAfterUnreadSave(
         isUnreadAtOpening: Boolean,
         hasLostSave: Boolean,
-        isRefused: Boolean = false,
+        refusal: Throwable? = null,
     ) {
         stubStoredPubky()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old"))
         var isOffline = isUnreadAtOpening
         var isAnswerLost = false
-        var isSignedOut = false
+        var writeRefusal: Throwable? = null
         stubCopy(
             read = { if (isOffline) throw TestAppError("offline") else copy },
             write = {
-                if (isSignedOut) throw AppError(PubkyProfileIdentityChangedError())
+                writeRefusal?.let { error -> throw AppError(error) }
                 copy = it
                 if (isAnswerLost) throw TestAppError("timeout")
             },
@@ -16013,11 +16015,11 @@ class PubkyRepoTest : BaseUnitTest() {
             isAnswerLost = false
             assertTrue("lost" in copy.tags.orEmpty())
         }
-        isOffline = !isRefused
-        isSignedOut = isRefused
+        isOffline = refusal == null
+        writeRefusal = refusal
         base = failedTagSave(opened + "new", base)
         isOffline = false
-        isSignedOut = false
+        writeRefusal = null
         copy = copy.copy(tags = copy.tags.orEmpty() + "new")
 
         sut.saveProfile("Again", "", emptyList(), opened, imageUrl = null, editBase = base).getOrThrow()
