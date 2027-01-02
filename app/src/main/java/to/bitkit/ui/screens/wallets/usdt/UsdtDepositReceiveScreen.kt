@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,9 +82,10 @@ internal fun ColumnScope.UsdtDepositReceiveScreen(
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val walletUi by viewModel.state.collectAsStateWithLifecycle()
     val state by deposits.state.collectAsStateWithLifecycle()
-    var page by remember { mutableStateOf(ReceivePage.ADDRESS) }
-    var amount by remember { mutableStateOf("") }
-    var draftAmount by remember { mutableStateOf("") }
+    var page by rememberSaveable { mutableStateOf(ReceivePage.ADDRESS) }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var draftAmount by rememberSaveable { mutableStateOf("") }
+    var feesShownFor by rememberSaveable { mutableStateOf<String?>(null) }
     val app = appViewModel
     val back = {
         if (!state.busy) {
@@ -104,7 +106,16 @@ internal fun ColumnScope.UsdtDepositReceiveScreen(
     }
     LaunchedEffect(state.busy) { onBlockingChange(state.busy) }
     DisposableEffect(Unit) { onDispose { onBlockingChange(false) } }
-    LaunchedEffect(state.address) { if (state.address != null) page = ReceivePage.FEES }
+    LaunchedEffect(state.address) {
+        val address = state.address?.address
+        when {
+            // The app can restore the page without the address it was for.
+            address == null -> if (page == ReceivePage.FEES) page = ReceivePage.ADDRESS
+            // Only a new address, not one shown before the contacts were opened.
+            address != feesShownFor -> page = ReceivePage.FEES
+        }
+        feesShownFor = address
+    }
     UsdtRefreshEffect(viewModel, receiving = true, onReceived = { !state.busy })
     BackHandler(onBack = back)
     AnimatedContent(
