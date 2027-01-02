@@ -29,7 +29,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -212,7 +211,8 @@ class PubkySwapsRouteRepo @Inject constructor(
      * None is cut short, as it can be broadcasting a claim. Throws when one takes too long.
      */
     suspend fun awaitStoppedWork() = awaitWipeDrain {
-        while (recordCalls.isNotEmpty()) recordCalls.toList().joinAll()
+        // Never copied with toList(), which throws when the last call ends between its size check and its read.
+        while (recordCalls.isNotEmpty()) for (call in recordCalls) call.join()
     }
 
     /**
