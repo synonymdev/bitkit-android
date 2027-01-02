@@ -182,26 +182,43 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertEquals(0uL, sut.state.value.inTransferSats)
         verify(transferRepo).markSettled("transfer-1")
         verify(transferRepo, atLeastOnce()).markSettled("orphan")
+
+        // Once settled, a later read of the balances writes nothing.
+        whenever(transferRepo.isSettled(any())).thenReturn(Result.success(true))
+        sut.noteSavings(setOf("coop", "sweep"))
+        verify(transferRepo).markSettled("transfer-1")
     }
 
     @Test
-    fun `a payment savings never lists stops counting after two syncs, the second at a later block`() = test {
+    fun `a payment savings never lists stops counting once all synced past the tip it was first missed at`() = test {
         givenEndedExit()
         val lightningRepo = mock<LightningRepo>()
-        val sut = createSut(lightningRepo = lightningRepo)
-        sut.load(0).getOrThrow()
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
-        sut.noteSavingsSync(100u)
-        sut.noteSavingsSync(100u)
+        val spark = mock<SparkService> { on { networkName } doReturn "regtest" }
+        suspend fun restarted(http: HttpClient = fundingChain()) =
+            createSut(sparkService = spark, httpClient = http, lightningRepo = lightningRepo)
+                .also { it.load(0).getOrThrow() }
+
+        // Without the exit's chain, whose tip is 1,000, nothing is decided.
+        val offline = restarted(HttpClient(MockEngine { throw IOException("unreachable") }))
+        offline.noteSavingsSync(2_000u)
+        offline.noteSavingsSync(2_001u)
+        assertEquals(120_000uL, offline.state.value.inTransferSats)
+
+        val behind = restarted()
+        listOf(898u, 899u, 1_000u).forEach { behind.noteSavingsSync(it) }
+        assertEquals(120_000uL, behind.state.value.inTransferSats, "savings had not synced past the exit's block")
+
+        val sut = restarted()
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
-        sut.noteSavingsSync(101u)
+        sut.noteSavingsSync(1_001u)
         assertEquals(120_000uL, sut.state.value.inTransferSats)
         verify(transferRepo, never()).markSettled("transfer-1")
 
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
-        sut.noteSavingsSync(101u)
+        sut.noteSavingsSync(1_001u)
 
-        assertEquals(0uL, sut.state.value.inTransferSats)
+        assertEquals(0uL, sut.state.value.inTransferSats, "the restart forgot the height it was first missed at")
         verify(transferRepo).markSettled("transfer-1")
     }
 

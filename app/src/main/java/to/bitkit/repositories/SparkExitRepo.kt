@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.PaymentKind
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -102,10 +103,6 @@ class SparkExitRepo @Inject constructor(
     @Volatile
     private var walletIndex = 0
 
-    /** The height of the first sync of savings that ended without listing a payment of the exit, by txid. */
-    @Volatile
-    private var unlistedSince: Map<String, UInt> = emptyMap()
-
     /** The last read of a funding address and what it held, so an ask a held payment hid can show again. */
     @Volatile
     private var lastFundingRead: Pair<String, List<EsploraUtxo>>? = null
@@ -139,7 +136,6 @@ class SparkExitRepo @Inject constructor(
                     work.cancelAll()
                     _state.update { SparkExitState() }
                     lastFundingRead = null
-                    unlistedSince = emptyMap()
                     isLoaded = false
                     // A later exit, of a new or restored wallet, writes again.
                     isWriteClosed = false
@@ -432,43 +428,51 @@ class SparkExitRepo @Inject constructor(
      */
     suspend fun noteSavings(walletTxids: Set<String>) = withContext(bgDispatcher) {
         val record = _state.value.record ?: return@withContext
-        endArrival(record, SparkExitMath.paidToSavings(record).keys.filter { it.lowercase() in walletTxids })
+        _state.update { it.withHeld(walletTxids) }
+        settleIfArrived(record)
     }
 
     /**
-     * After a sync of savings that ended at [height]: a payment savings doesn't list after two of them, the second at
-     * a later block, never comes, as its address is no longer the wallet's or the payment was replaced. It then no
-     * longer counts as on its way.
+     * After a sync of savings, with the lowest [height] all its on-chain wallets synced to. A payment savings doesn't
+     * list then, and again once every wallet synced past that height and past the tip the exit's chain had then, never
+     * comes: its address is no longer the wallet's, or it was replaced. It then no longer counts as on its way. Nothing
+     * is decided while that tip can't be read.
      */
     suspend fun noteSavingsSync(height: UInt) = withContext(bgDispatcher) {
-        val state = _state.value
-        val record = state.record?.takeIf { state.arrivingSats > 0uL } ?: return@withContext
-        val transferId = record.transferId ?: return@withContext
-        if (height < (state.tipHeight ?: 0u) || transferRepo.isSettled(transferId).getOrDefault(true)) {
-            return@withContext
-        }
-        val listed = runSuspendCatching { lightningRepo.listPaymentsOrNull() }
-            .onFailure { Logger.warn("Failed to list the savings payments for the Spark exit", it, context = TAG) }
-            .getOrNull()
-            ?.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }
-            ?.toSet()
-            ?: return@withContext
-        // One that is listed leaves the transfer with the next read of the balances.
-        val unlisted = (SparkExitMath.paidToSavings(record).keys - state.savingsTxids)
-            .filterNot { it.lowercase() in listed }
-        val since = unlistedSince
-        val neverComing = unlisted.filter { txid -> since[txid]?.let { height > it } == true }
-        unlistedSince = unlisted.associateWith { since[it] ?: height }
-        if (neverComing.isNotEmpty()) {
+        // Under the tick lock, so no tick saves the record without the heights noted here.
+        tickMutex.withLock {
+            val state = _state.value
+            val record = state.record?.takeIf { state.arrivingSats > 0uL } ?: return@withLock
+            if (record.transferId?.let { transferRepo.isSettled(it).getOrDefault(true) } != false) return@withLock
+            val payments = lightningRepo.listPaymentsOrNull() ?: return@withLock
+            val listed = payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
+            val missing = (SparkExitMath.paidToSavings(record).keys - state.savingsTxids)
+                .filterNot { it.lowercase() in listed }
+            val (seen, fresh) = missing.partition { it in record.unlistedSince }
+            var since = record.unlistedSince.filterKeys { it in seen }
+            if (fresh.isNotEmpty()) {
+                val tip = runSuspendCatching { chain?.tipHeight() }
+                    .onFailure { Logger.warn("Failed to read the tip for the exit's payments", it, context = TAG) }
+                    .getOrNull()
+                if (tip != null) since = since + fresh.associateWith { maxOf(height, tip) }
+            }
+            if (since != record.unlistedSince) {
+                val updated = record.copy(unlistedSince = since)
+                saveRecord(updated)
+                _state.update { it.copy(record = updated) }
+            }
+            val neverComing = seen.filter { height > since.getValue(it) }.toSet()
+            if (neverComing.isEmpty()) return@withLock
             Logger.warn("Savings doesn't list the Spark exit's payments '$neverComing'", context = TAG)
-            endArrival(record, neverComing)
+            _state.update { it.copy(savingsTxids = it.savingsTxids + neverComing) }
+            settleIfArrived(record)
         }
     }
 
-    private suspend fun endArrival(record: SparkExitRecord, txids: Collection<String>) {
-        if (txids.isNotEmpty()) _state.update { it.copy(savingsTxids = it.savingsTxids + txids) }
+    private suspend fun settleIfArrived(record: SparkExitRecord) {
         val transferId = record.transferId ?: return
-        if (!record.isActive && !isArriving(record)) transferRepo.markSettled(transferId)
+        if (record.isActive || isArriving(record) || transferRepo.isSettled(transferId).getOrDefault(true)) return
+        transferRepo.markSettled(transferId)
     }
 
     /** Settles the exit transfers that belong to no exit that runs or paid savings. */
@@ -1704,6 +1708,18 @@ data class SparkExitState(
         get() = record?.let { SparkExitMath.paidToSavings(it) }.orEmpty()
             .filterKeys { it !in savingsTxids }.values
             .fold(0uL) { sum, sats -> sum.safe() + sats.safe() }
+
+    /** This state with the exit's payments among [walletTxids], which the savings wallet lists, as arrived. */
+    fun withHeld(walletTxids: Set<String>): SparkExitState {
+        val paid = record?.let { SparkExitMath.paidToSavings(it) }.orEmpty().keys
+        return copy(savingsTxids = savingsTxids + paid.filter { it.lowercase() in walletTxids })
+    }
+
+    /** The [open] transfers but for that of an ended exit, which only waits for savings to list what it paid. */
+    fun withoutEndedExit(open: List<TransferEntity>): List<TransferEntity> {
+        val ended = record?.takeIf { !it.isActive }?.transferId ?: return open
+        return open.filterNot { it.id == ended }
+    }
 
     /**
      * What the exit still brings to savings: what it expects less what savings holds already, and less the first

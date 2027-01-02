@@ -107,6 +107,10 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRecord
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.memoryKeychain
 import java.io.File
@@ -7429,6 +7433,7 @@ class PaykitAutomaticPaymentsTest {
             journal = journal,
             lightningRepo = Lazy { lightning },
             transferRepo = Lazy { mock { on { activeTransfers } doReturn flowOf(emptyList()) } },
+            sparkExitRepo = Lazy { mock { on { state } doReturn MutableStateFlow(SparkExitState()) } },
             settingsStore = mock {
                 on { areAllowancesEnabled } doReturn isEnabled
                 on { allowancesEnabledAtMs } doReturn enabledAtMs
@@ -8031,6 +8036,29 @@ class PaykitAutomaticPaymentsTest {
         transfers.value = emptyList()
         assertTrue(wallet.areSpendingRailsSettled())
         assertTrue(wallet.isConfirmedInsufficient(1_000uL))
+    }
+
+    @Test
+    fun `a spark exit holds payments back only until it ends, though its transfer stays open`() = runTest {
+        val repo = mock<LightningRepo> { on { areSpendingRailsSettled() } doReturn true }
+        val record = SparkExitFixtures.record(SparkExitRecord.Phase.Running)
+        val transfer = mock<TransferEntity> {
+            on { id } doReturn requireNotNull(record.transferId)
+            on { type } doReturn TransferType.SPARK_EXIT
+        }
+        val transferRepo = mock<TransferRepo> { on { activeTransfers } doReturn flowOf(listOf(transfer)) }
+        val exitState = MutableStateFlow(SparkExitState(record = record))
+        val exits = mock<SparkExitRepo> { on { state } doReturn exitState }
+        whenever(exits.load(anyOrNull())).thenReturn(Result.success(record))
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(
+            Lazy { repo },
+            Lazy { transferRepo },
+            Lazy { exits },
+        )
+        assertFalse(wallet.areSpendingRailsSettled())
+
+        exitState.value = SparkExitState(record = record.copy(phase = SparkExitRecord.Phase.Done))
+        assertTrue(wallet.areSpendingRailsSettled())
     }
 
     @Test

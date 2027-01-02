@@ -609,12 +609,28 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `should keep a spark exit's payment in transfer while the wallet's payments can't be read`() = test {
+    fun `should fail rather than count a spark exit twice while the payments can't be read`() = test {
         givenArrivingExit()
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
 
-        assertEquals(90_000uL, sut().getOrThrow().balanceInTransferToSavings)
+        assertTrue(sut().isFailure)
         verify(sparkExitRepo, never()).noteSavings(any())
+    }
+
+    @Test
+    fun `should count a spark exit's payment once when it confirms after the payments were listed`() = test {
+        givenArrivingExit()
+        val payments = listOf(newOnchainPayment("sweep"), newOnchainPayment("coop"))
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(payments)
+        whenever(sparkExitRepo.noteSavings(any())).thenAnswer {
+            val record = requireNotNull(sparkExitState.value.record)
+            sparkExitState.value = SparkExitState(
+                record = record.copy(earlierReceivedSats = record.earlierReceivedSats + ("coop" to 30_000uL)),
+                savingsTxids = setOf("sweep"),
+            )
+        }
+
+        assertEquals(0uL, sut().getOrThrow().balanceInTransferToSavings)
     }
 
     @Test

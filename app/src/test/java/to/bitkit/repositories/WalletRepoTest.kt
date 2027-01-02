@@ -2185,19 +2185,6 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `only an on-chain sync of savings is noted for a spark exit's payments`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
-        sut = createSut()
-
-        events.emit(NodeEventUpdate(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 99u)))
-        events.emit(NodeEventUpdate(Event.SyncCompleted(SyncType.ONCHAIN_WALLET, 100u)))
-
-        verify(sparkExitRepo).noteSavingsSync(100u)
-        verify(sparkExitRepo, never()).noteSavingsSync(99u)
-    }
-
-    @Test
     fun `irrelevant node events queued behind address maintenance keep invoice available`() = test {
         val received = Event.PaymentReceived("payment", "hash", 1000uL, emptyList())
         val onchain = Event.OnchainTransactionReceived("txid", mock<TransactionDetails>())

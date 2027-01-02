@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -38,7 +37,6 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.WordCount
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
@@ -191,14 +189,6 @@ class WalletRepo @Inject constructor(
                 .conflate()
                 // A child per read: one that a wallet change cancels leaves the collection running.
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
-        }
-        repoScope.launch {
-            lightningRepo.nodeEventUpdates.map { it.event }.filterIsInstance<Event.SyncCompleted>()
-                .filter { it.syncType == SyncType.ONCHAIN_WALLET }
-                .collect { event ->
-                    runSuspendCatching { sparkExitRepo.noteSavingsSync(event.syncedBlockHeight) }
-                        .onFailure { Logger.warn("Failed to note the savings sync for the exit", it, context = TAG) }
-                }
         }
         repoScope.launch {
             // Moves that end during one pass share the next one.

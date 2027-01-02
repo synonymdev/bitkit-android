@@ -1651,6 +1651,7 @@ class AppViewModel @Inject constructor(
     private suspend fun handleSyncCompleted(event: Event.SyncCompleted) {
         // Recorded before suspending, so a node restart that follows clears it.
         recordOnchainSync(event)
+        if (isOnchainSync(event)) noteSparkExitSync()
         val settings = settingsStore.data.first()
         val isNeeded = settings.pendingRestoreAddressTypePrune || settings.pendingRestoreActivitySeen ||
             migrationService.isShowingMigrationLoading.value || migrationService.isRestoringFromRNRemoteBackup.value ||
@@ -1689,6 +1690,15 @@ class AppViewModel @Inject constructor(
 
     private fun recordOnchainSync(event: Event.SyncCompleted) {
         if (isOnchainSync(event)) onchainSyncedSinceStart[event.syncType] = event.syncedBlockHeight
+    }
+
+    /** Tells a Spark exit whose payments savings doesn't list yet how far all its wallets synced. */
+    private fun noteSparkExitSync() {
+        if (sparkExitRepo.state.value.arrivingSats == 0uL) return
+        viewModelScope.launch {
+            runSuspendCatching { allOnchainWalletsSyncedHeight()?.let { sparkExitRepo.noteSavingsSync(it) } }
+                .onFailure { Logger.warn("Failed to note the savings sync for the Spark exit", it, context = TAG) }
+        }
     }
 
     private suspend fun allOnchainWalletsSyncedHeight(): UInt? {

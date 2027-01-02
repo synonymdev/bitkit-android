@@ -232,6 +232,8 @@ import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
 import to.bitkit.repositories.SettledReceiveAddress
 import to.bitkit.repositories.SettledReceiveInvoice
+import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkWithdrawalSettlement
@@ -6995,6 +6997,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
         assertFalse(settingsData.value.pendingRestoreActivitySeen)
         assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `a spark exit's unlisted payment hears the lowest height once all savings wallets synced`() = test {
+        val record = SparkExitFixtures.record(SparkExitRecord.Phase.Done)
+            .copy(earlierReceivedSats = mapOf("sweep" to 90_000uL))
+        whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState(record = record)))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(sparkExitRepo, never()).noteSavingsSync(any())
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(sparkExitRepo).noteSavingsSync(98u)
     }
 
     @Test
