@@ -412,6 +412,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         leftRecords = Lazy { mock() },
         storeBackups = mock(),
         storeBackupStore = mock(),
+        legacyBackup = mock(),
         settingsStore = settingsStore,
         accountLoss = PaykitAccountLoss(mock(), testDispatcher),
         timeSource = TimeSource.Monotonic,

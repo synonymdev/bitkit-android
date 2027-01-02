@@ -12,6 +12,7 @@ import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.WalletHomeserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.ext.PUBKY_SERVER_ANSWER
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 import kotlin.time.TimeSource
@@ -83,7 +84,7 @@ class PaykitHomeserver(
 
         /** A delete the homeserver answered 404: the file is already gone, which is what the delete asked for. */
         fun isMissingFile(error: Throwable): Boolean =
-            error is PubkyException.WriteFailed && "responded with an error: 404 " in error.reason
+            error is PubkyException.WriteFailed && "${PUBKY_SERVER_ANSWER}404 " in error.reason
 
         private fun isForbidden(error: Throwable): Boolean =
             error is PubkyException.Identity && error.reason == FORBIDDEN_REASON
@@ -161,7 +162,7 @@ class PaykitHomeserver(
 
     private suspend fun getPublic(publicKey: String, path: String, limitMs: ULong): ByteArray? {
         if (!isPublic(path)) throw HomeserverException.Unavailable()
-        val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
+        val rawKey = PubkyPublicKeyFormat.normalizedStored(publicKey)?.removePrefix("pubky")
             ?: throw HomeserverException.Unavailable()
         return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, limitMs)
     }

@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.ui.navigateTo
@@ -33,6 +34,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @Config(application = Application::class, sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -286,6 +289,24 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `switching the asset of a payment leaves one confirmation, also when that one is shown already`() {
+        setContent(SendRoute.Recipient)
+        val confirmations = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        for (shown in confirmations) {
+            for (route in confirmations) {
+                show(listOf(SendRoute.Recipient, shown))
+
+                composeRule.runOnUiThread { navController.replaceSendConfirmation(route) }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$shown, $route")
+                assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$shown, $route")
+            }
+        }
+    }
+
+    @Test
     fun `back from a withdrawal leads to its own amount alone`() {
         setContent(SendRoute.Recipient)
         val shown = listOf(
@@ -513,6 +534,7 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun `an error there is nothing to try again for can only be closed`() {
         var closed = 0
         var onClose by mutableStateOf<(() -> Unit)?>(null)
@@ -535,6 +557,8 @@ class SendErrorNavigationTest {
 
         composeRule.onNodeWithTag("Retry").assertDoesNotExist()
         composeRule.onNodeWithTag("Support").assertDoesNotExist()
+        // Robolectric's clock starts inside the click debounce window.
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithTag("Close").performClick()
         composeRule.runOnIdle { assertEquals(1, closed) }
     }

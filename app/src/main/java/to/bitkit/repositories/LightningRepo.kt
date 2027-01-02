@@ -995,7 +995,7 @@ class LightningRepo @Inject constructor(
         val paymentHash = event.paymentHash ?: return false
         // Spark can still tell of the failure once it has returned the retry as paid, or took it and holds it.
         if (isOfSpark) {
-            return isLdkSend(paymentHash) || hasSparkRetry(paymentHash) || isNodeSendUncertain(paymentHash, sent = null)
+            return isLdkSend(paymentHash) || hasSparkRetry(paymentHash) || mayNodePaySince(paymentHash)
         }
         if (isSparkSend(paymentHash)) return true
         val key = paymentHash.lowercase()
@@ -1027,6 +1027,13 @@ class LightningRepo @Inject constructor(
     }
         .onFailure { Logger.warn("Failed to read whether a node send is uncertain", it, context = TAG) }
         .getOrDefault(true)
+
+    /**
+     * Whether the node was given [paymentHash] after Spark failed it, and can still pay it or did. After a restart only
+     * the kept sends tell, and Spark sends an invoice only once the node's failed send of it isn't kept any more.
+     */
+    private suspend fun mayNodePaySince(paymentHash: String): Boolean =
+        isNodeSendUncertain(paymentHash, sent = null) || isNodeSendOpen(paymentHash)
 
     private suspend fun onSparkEvent(event: Event) {
         if (event is Event.PaymentFailed && isOfEarlierAttempt(event, isOfSpark = true)) {
@@ -2638,8 +2645,14 @@ class LightningRepo @Inject constructor(
         var refusal: Throwable? = null
             private set
 
+        // Spark's first check admits the send and each later one comes right before it is sent or tried again, so
+        // nothing of it is out until two were allowed.
+        private var allowedChecks = 0
+
         /** [authorize] once the node's sends allow it, so that the caller's own check stays the last one. */
-        fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = { !isRefused() && authorize() }
+        fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = {
+            (!isRefused() && authorize()).also { if (it) allowedChecks++ }
+        }
 
         private suspend fun isRefused(): Boolean {
             val key = ldkSendKey(bolt11, paymentHash)
@@ -2649,7 +2662,7 @@ class LightningRepo @Inject constructor(
                 } else {
                     key in cacheStore.data.first().ldkSendHashes
                 }
-                if (isKept) throw PaymentPendingException(paymentHash ?: key)
+                if (isKept) throw PaymentPendingException(paymentHash ?: key, isUnsent = allowedChecks < 2)
             }.onFailure {
                 Logger.warn("Refused a Spark send of '$key' by what the node listed meanwhile", it, context = TAG)
             }.exceptionOrNull()
@@ -2755,9 +2768,7 @@ class LightningRepo @Inject constructor(
         val key = paymentHash.lowercase()
         val recordedAt = ldkSendRecordedAt[key]
         if (ldkSendsInFlight.containsKey(key)) return true
-        val isKeptOpen = runSuspendCatching {
-            cacheStore.data.first().let { key in it.ldkSendHashes && key !in it.ldkFailedSends }
-        }
+        val isKeptOpen = runSuspendCatching { cacheStore.data.first().isLdkSendOpen(key) }
             .onFailure { Logger.warn("Failed to read the node's kept sends", it, context = TAG) }
             .getOrDefault(false)
         // Another one can begin, and even return, while the kept ones are read.
@@ -2772,8 +2783,7 @@ class LightningRepo @Inject constructor(
         val key = paymentHash.lowercase()
         // The kept ones again, as they can have been unreadable just before.
         cacheStore.data.first().let {
-            !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null ||
-                key in it.ldkSendHashes && key !in it.ldkFailedSends
+            !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null || it.isLdkSendOpen(key)
         }
     }.getOrDefault(true)
 
@@ -2830,7 +2840,10 @@ class LightningRepo @Inject constructor(
         return isLeaving
     }
 
-    /** Ends the hold of a send of [key] the node never got. When it can't be saved, the send stays held. */
+    /**
+     * Ends the hold of a send of [key] the node never got, or refused without a record. When it can't be saved, the
+     * send stays held.
+     */
     private suspend fun dropUnsentNodeSend(key: String, before: AppCacheData) = withContext(NonCancellable) {
         runSuspendCatching { cacheStore.dropLdkUnsentSend(key, before) }
             .onFailure { Logger.warn("Failed to end the hold of unsent node send '$key'", it, context = TAG) }
@@ -2854,26 +2867,6 @@ class LightningRepo @Inject constructor(
         lightningService.sentPayment(key)?.let { it.status != PaymentStatus.FAILED } == true
 
     /**
-     * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
-     * sending. The errors below come before that. A repeat it refuses can be one of a send it has no record of, and a
-     * cancelled caller can miss the node's answer, so those may be out too.
-     */
-    private fun Throwable.mayBeOut(): Boolean {
-        val isBeforeSend = generateSequence(this) { it.cause }.any {
-            it is ServiceError || it is WalletBackupRestorePendingError
-        }
-        return !isBeforeSend && when (asNodeException()) {
-            is NodeException.NotRunning,
-            is NodeException.InvalidInvoice,
-            is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed,
-            -> false
-
-            else -> true
-        }
-    }
-
-    /**
      * The error that says the node never got the payment, as it was stopped, the node was gone right before, or another
      * phone's send of it is held.
      */
@@ -2883,6 +2876,9 @@ class LightningRepo @Inject constructor(
             it is ServiceError.PaymentStoppedAtSubmission || it is ServiceError.NodeNotSetup ||
                 it is PaymentPendingException
         }
+
+    /** Whether the node never got the payment, or refused it without a record, so nothing of it has to stay held. */
+    private fun Throwable.leftNoNodeSend(): Boolean = beforeNodeGotIt() != null || isRefusedUnrecorded()
 
     /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince], or for [isPaidByEarlierSparkSend]. */
     fun sparkSendMark(): Long = sparkRepo.sendRecordMark()
@@ -3002,11 +2998,11 @@ class LightningRepo @Inject constructor(
             // Ended while it still counts as in flight, so nothing takes the failure before it for its own.
             val isOwn = error?.asNodeException() is NodeException.DuplicatePayment && lightningService.isOwnInvoice(key)
             val isRepeat = error != null && !isOwn && isRecordedRepeat(key, error, wasOpen)
-            val isUncertain = isHeld && error != null && error.mayBeOut() && !isOwn && !isRepeat
+            val isUncertain = isHeld && error != null && error.mayNodeHaveSent() && !isOwn && !isRepeat
             val beforeNode = error?.beforeNodeGotIt()
             when {
                 !isHeld || isUncertain -> Unit
-                beforeNode != null -> dropUnsentNodeSend(key, cacheBefore)
+                error?.leftNoNodeSend() == true -> dropUnsentNodeSend(key, cacheBefore)
                 else -> endUncertainNodeSend(key)
             }
             if (isOwn) cacheStore.removeLdkSendHash(key)
@@ -4548,9 +4544,8 @@ class LightningRepo @Inject constructor(
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
         val event = sparkRepo.settledSendEvent(paymentHash)
         if (event !is Event.PaymentFailed) return event
-        // After a restart only the hold tells that the node was given the payment after Spark failed it.
         val isOfNode = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) || isLdkSend(paymentHash) ||
-            isNodeSendUncertain(paymentHash, sent = null)
+            mayNodePaySince(paymentHash)
         return event.takeUnless { isOfNode }
     }
 
@@ -5190,6 +5185,28 @@ private data class PaymentRoutingRefreshStatus(
 }
 
 class RecoveryModeError : AppError("App in recovery mode, skipping node start")
+
+/**
+ * Whether a node send that ended in this error may be out without a record of it, which the node saves only after
+ * sending. The errors below come before that. A repeat it refuses can be one of a send it has no record of, and a
+ * cancelled caller can miss the node's answer, so those may be out too.
+ */
+fun Throwable.mayNodeHaveSent(): Boolean {
+    val isBeforeSend = generateSequence(this) { it.cause }.any {
+        it is ServiceError || it is WalletBackupRestorePendingError
+    }
+    return !isBeforeSend && !isRefusedUnrecorded() && asNodeException() !is NodeException.PaymentSendingFailed
+}
+
+/** Whether the node refused a send before it made a record of it, so nothing tells later that it failed. */
+private fun Throwable.isRefusedUnrecorded(): Boolean = when (asNodeException()) {
+    is NodeException.NotRunning,
+    is NodeException.InvalidInvoice,
+    is NodeException.InvalidAmount,
+    -> true
+
+    else -> false
+}
 
 class WipeInProgressError : AppError("Wallet wipe in progress, refusing node start")
 class NodeSetupError : AppError("Unknown node setup error")

@@ -107,6 +107,7 @@ import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
+import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitHoldPayer
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPaymentFailure
@@ -214,6 +215,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(null))
+        whenever { contactResolver.hasOpenNodePayment(any()) }.thenReturn(false)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.networkName).thenReturn("regtest")
         whenever(sparkService.sendKey(any(), any())).thenAnswer {
@@ -6912,6 +6914,24 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an automatic payment of 20 sats goes out for a fee of 5 sats and not of 6`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val dear = prepared(feeSats = 6uL).copy(amount = BigInteger.valueOf(20))
+        val affordable = prepared(feeSats = 5uL).copy(amount = BigInteger.valueOf(20))
+        whenever { sparkService.prepareSend(eq("lnbc1"), eq(20uL), anyOrNull()) }.thenReturn(dear, affordable)
+        whenever { sparkService.send(any(), anyOrNull()) }
+            .thenReturn(sentPayment(fees = 5).copy(amount = BigInteger.valueOf(20)))
+        val cap = PaykitBitcoin.automaticFeeCapMsats(20uL)
+        val sut = createSut()
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 20uL, maxTotalFeeMsat = cap).exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 20uL, maxTotalFeeMsat = cap).getOrThrow())
+        verify(sparkService).send(eq(affordable), anyOrNull())
+    }
+
+    @Test
     fun `a spark send goes out whatever the activity list says of its invoice`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -8662,6 +8682,46 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(false)
         createSut(store).start(0).getOrThrow()
         assertEquals(PaymentState.FAILED, row.status)
+    }
+
+    @Test
+    fun `a spark failure shows as pending until the node's later send of the invoice failed`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.listPayments())
+            .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        var row = storedSend(PaymentState.PENDING)
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
+            Result.success(Activity.Lightning(row))
+        }
+        whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
+            row = (it.getArgument<Activity>(0) as Activity.Lightning).v1
+            Result.success(Unit)
+        }
+        val listed = setOf("hash")
+        store.addLdkUncertainSend("hash", expiresAt = null, failedBefore = 0L)
+        // The node lists it as pending.
+        store.trimLdkSendHashes(
+            paid = emptySet(),
+            failed = emptySet(),
+            listed = listed,
+            live = listed,
+            reopened = listed,
+        )
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row.status, "The node can still pay it")
+
+        store.addLdkFailedSend("hash")
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row.status, "The node told of its failure")
+
+        row = storedSend(PaymentState.PENDING)
+        store.trimLdkSendHashes(paid = emptySet(), failed = listed, listed = listed, live = emptySet())
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row.status, "The node lists it as failed, as it has to before Spark sends")
     }
 
     @Test

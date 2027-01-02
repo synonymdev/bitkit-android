@@ -473,6 +473,11 @@ class PaykitWalletPaymentMethod(
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
     /**
+     * The settlement IDs of the USDT transfers recorded before Paykit v0.2, which pay nothing any more. Throws while
+     * they can't be read.
+     */
+    private val usdtRecordedBefore: () -> Set<String> = { emptySet() },
+    /**
      * Whether the wallet that pays by this method is still open and in use. Otherwise it hands no payment to a rail and
      * waits for no USDT server.
      */
@@ -1389,6 +1394,15 @@ class PaykitWalletPaymentMethod(
         throw MethodException.Unknown("received payments unavailable")
     }
 
+    private suspend fun isRecordedBefore(proof: PaykitUsdtProfile.Proof): Boolean {
+        val recorded = runSuspendCatching { usdtRecordedBefore() }.getOrElse {
+            // The error isn't logged, because it would quote a receipt.
+            Logger.warn("Failed to read the USDT transfers recorded before", context = TAG)
+            throw MethodException.Unknown("received payments unavailable")
+        }
+        return proof.settlementId.decodeToString() in recorded
+    }
+
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null
         val parsed = PaykitUsdtProfile.Proof.parse(proof.proofJson) ?: return null
@@ -1400,6 +1414,8 @@ class PaykitWalletPaymentMethod(
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
         val verified = received { usdt.verify(payer, payee, parsed) } ?: return null
         if (verified.recipient.lowercase() != own) return null
+        // Before anyone is told of it, as it would show with this request. Paykit asks again while this can't be read.
+        if (isRecordedBefore(parsed)) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
         runCatching { onUsdtReceived(requestAttemptId(proof), proof, received) }

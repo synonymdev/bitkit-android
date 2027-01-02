@@ -178,7 +178,10 @@ class PaykitPushRegistration internal constructor(
         isAllowed.collectLatest { allowed ->
             // Retry a failed withdrawal only while the same signed-in wallet is open, never by opening it for that.
             while (!allowed || registrations()[owner] == true) {
-                if (owner in registrations()) awaitPause(Call.WITHDRAW, owner)
+                if (owner in registrations()) {
+                    awaitPause(Call.WITHDRAW, owner)
+                    requests.get().awaitReconciled(wallet)
+                }
                 val last = pauses[Call.WITHDRAW]
                 if (runSuspendCatching { unregister(wallet) }.isSuccess) break
                 Logger.warn("Could not withdraw request notifications", context = TAG)
@@ -224,6 +227,8 @@ class PaykitPushRegistration internal constructor(
         var refused: Registration? = null
         while (true) {
             awaitPause(Call.REGISTER, owner)
+            // Else, while the relay is asked, a request that an Allowance covers is left to the user.
+            requests.get().awaitReconciled(wallet)
             if (wallet.paused() != null) return
             val registration = refused ?: Registration(owner, token() ?: return)
             val error = mutex.withLock {

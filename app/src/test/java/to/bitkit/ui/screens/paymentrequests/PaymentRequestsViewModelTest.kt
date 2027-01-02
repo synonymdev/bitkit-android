@@ -98,8 +98,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val storeVersion = MutableStateFlow(0L)
+    private val dismissed = MutableStateFlow<List<String>>(emptyList())
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        on { dismissed } doReturn dismissed
         on { storeVersion } doReturn storeVersion
         onBlocking { receivedSoFar() } doReturn emptyList()
         onBlocking { recurringSoFar() } doReturn PaykitRecurringRead(emptyList(), atMs = 0L)
@@ -1345,6 +1347,205 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `what was dismissed leaves the list before any read ends, and no read from before brings it back`() = test {
+        val kept = incoming(3)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(BillingPeriod(0uL, 10uL)))
+        val due = subscription.duePayments().single()
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        val earlier = CompletableDeferred<Unit>()
+        val later = CompletableDeferred<Unit>()
+        suspend fun awaitRead(number: Int) = when (number) {
+            1 -> Unit
+            2 -> earlier.await()
+            else -> later.await()
+        }
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            awaitRead(++reads)
+            listOf(OPEN, kept)
+        }
+        var periodReads = 0
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            val read = ++periodReads
+            awaitRead(read)
+            // A dismissed period is never due again.
+            listOf(if (read > 2) subscription.copy(duePeriods = emptyList()) else subscription)
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun waiting() = sut.uiState.value.waiting.map { it.key }.toSet()
+        advanceUntilIdle()
+        assertEquals(setOf(OPEN.key, due.key, kept.key), waiting())
+        changes.emit(Unit)
+        runCurrent()
+        assertEquals(2 to 2, reads to periodReads)
+
+        val dismissals = listOf(OPEN, due).map { async { sut.dismiss(it) } }
+        runCurrent()
+        assertTrue(dismissals.all { it.isCompleted && it.await() })
+        val declined = OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED)
+        assertEquals(listOf(declined, kept), sut.uiState.value.incoming)
+
+        earlier.complete(Unit)
+        runCurrent()
+        assertEquals(3 to 3, reads to periodReads)
+        assertEquals(listOf(declined, kept), sut.uiState.value.incoming)
+
+        // Open again, as Paykit says of a dismissal that it kept and that was refused for good.
+        later.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(setOf(OPEN.key, kept.key), waiting())
+    }
+
+    @Test
+    fun `a read from during a payment that was never made doesn't bring back what was dismissed since`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.wasNeverMade(OPEN.key)).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        val earlier = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            when (++reads) {
+                1 -> listOf(OPEN)
+                2 -> listOf(OPEN.shown(nowMs, isBeingPaid = true)).also { earlier.await() }
+                else -> awaitCancellation()
+            }
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        paying.value = setOf(OPEN.key)
+        changes.emit(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+        paying.value = emptySet()
+        runCurrent()
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+
+        assertTrue(sut.dismiss(OPEN))
+        earlier.complete(Unit)
+        runCurrent()
+
+        assertEquals(3, reads)
+        val declined = OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED)
+        assertEquals(listOf(declined), sut.uiState.value.incoming)
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `what is dismissed during a payment that was never made can't be paid again, and the others can`() = test {
+        val kept = incoming(3)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(BillingPeriod(0uL, 10uL)))
+        val due = subscription.duePayments().single()
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.wasNeverMade(any())).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            if (++reads > 1) awaitCancellation()
+            listOf(OPEN, kept)
+        }
+        var periodReads = 0
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (++periodReads > 1) awaitCancellation()
+            listOf(subscription)
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun open() = sut.uiState.value.incoming.filter { it.isOpen }.map { it.key }.toSet()
+        advanceUntilIdle()
+        val all = setOf(OPEN.key, due.key, kept.key)
+        assertEquals(all, open())
+        paying.value = all
+        runCurrent()
+        assertEquals(emptySet(), open())
+
+        assertTrue(sut.dismiss(OPEN))
+        assertTrue(sut.dismiss(due))
+        runCurrent()
+        paying.value = emptySet()
+        runCurrent()
+
+        assertEquals(setOf(kept.key), open())
+        // No read has ended since, so nothing else takes them out of "Pending".
+        assertEquals(
+            listOf(OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED), kept),
+            sut.uiState.value.incoming,
+        )
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a request dismissed from its details leaves the list before any read of it ends`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        // Each screen has its own.
+        val list = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        val details = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(1, list.uiState.value.waiting.size)
+        val reads = CompletableDeferred<Unit>()
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            reads.await()
+            emptyList()
+        }
+
+        assertTrue(details.dismiss(OPEN))
+        runCurrent()
+
+        assertTrue(list.uiState.value.waiting.isEmpty())
+        reads.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `a slow read of the payments of 3_2 hides no request that paykit opened again`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        stubDismissals()
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        val legacy = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.legacyPayments()).doSuspendableAnswer {
+            legacy.await()
+            emptyMap()
+        }
+        changes.emit(Unit)
+        runCurrent()
+
+        assertTrue(sut.dismiss(OPEN))
+        // The next read of the requests lists it as open again.
+        runCurrent()
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+        legacy.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+    }
+
+    private suspend fun stubDismissals() {
+        whenever(requests.dismiss(any())).doSuspendableAnswer {
+            dismissed.value += it.getArgument<PaykitIncomingRequest>(0).key
+        }
+    }
+
+    @Test
     fun `a dismissal paykit refuses shows a retry hint`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(requests.changes).thenReturn(MutableSharedFlow())
@@ -1476,6 +1677,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        on { dismissed } doReturn MutableStateFlow(emptyList())
         on { storeVersion } doReturn MutableStateFlow(0L)
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { isHistoryLoading() } doReturn false

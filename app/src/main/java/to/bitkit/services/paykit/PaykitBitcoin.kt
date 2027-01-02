@@ -11,6 +11,7 @@ import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
+import to.bitkit.models.safe
 import to.bitkit.repositories.AddressScript
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -25,6 +26,13 @@ object PaykitBitcoin {
     const val ONCHAIN_FRACTION_DIGITS = 8
 
     private const val MSATS_PER_SAT = 1000uL
+
+    /** The share of its amount an automatic payment may pay in fees: 1 %. */
+    private const val AUTOMATIC_FEE_MSATS_PER_SAT = 10uL
+
+    /** What an automatic payment may pay in fees when that share is less: 5 sats. */
+    private const val AUTOMATIC_FEE_FLOOR_MSATS = 5_000uL
+
     private const val P2WPKH_SCRIPT_BYTES = 22
     private const val P2TR_SCRIPT_BYTES = 34
     private val DECIMAL = Regex("^[0-9]+(\\.[0-9]+)?$")
@@ -109,6 +117,10 @@ object PaykitBitcoin {
 
     /** The whole sats [msats] pays, rounded up, without overflowing near [ULong.MAX_VALUE]. */
     fun satsRoundedUp(msats: ULong): ULong = msats / MSATS_PER_SAT + if (msats % MSATS_PER_SAT == 0uL) 0uL else 1uL
+
+    /** The most an automatic payment of [sats] may pay in fees: 1 % of its amount or 5 sats, whichever is higher. */
+    fun automaticFeeCapMsats(sats: ULong): ULong =
+        maxOf(sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(), AUTOMATIC_FEE_FLOOR_MSATS)
 
     /** The count of 10^-[digits] units in a plain decimal; null when it has more fraction digits or overflows. */
     fun units(value: String, digits: Int): ULong? {
