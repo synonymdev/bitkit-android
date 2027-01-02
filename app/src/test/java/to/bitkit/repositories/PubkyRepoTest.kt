@@ -3203,10 +3203,10 @@ class PubkyRepoTest : BaseUnitTest() {
 
             restarted.saveProfile(shown.name, shown.bio, shown.links, tags, shown.imageUrl, base).getOrThrow()
 
+            assertEquals(listOf("friend", "other") + (tags - "friend"), restarted.profile.value?.tags)
             val update = argumentCaptor<PubkyProfileUpdate>()
             verifyBlocking(pubkyService) { publishPubkyProfile(update.capture(), isNull(), eq(VALID_SELF_KEY)) }
             assertEquals("Surviving" to "Hello", update.firstValue.name to update.firstValue.bio)
-            assertEquals(listOf("friend", "other") + (tags - "friend"), restarted.profile.value?.tags)
             assertNull(deletedProfile.value)
             verify(paykitWalletService).resumePublicEndpoints()
         }
