@@ -625,9 +625,9 @@ class PaykitWalletPaymentMethod(
     }
 
     // Asked again right before a payment another way leaves, as the review can be open for long. Not for the invoice
-    // [paid] itself, which a rail never pays twice.
-    private suspend fun refusalByInvoices(plan: PaykitPaymentPlan?, paid: String? = null): PaykitPaymentFailure? {
-        val invoices = plan?.destination?.requestInvoices.orEmpty().filter { it != paid }
+    // with [paidHash], the one about to be paid, as a rail never pays one twice.
+    private suspend fun refusalByInvoices(plan: PaykitPaymentPlan?, paidHash: String? = null): PaykitPaymentFailure? {
+        val invoices = plan?.destination?.requestInvoices.orEmpty().filter { rails.paymentHash(it) != paidHash }
         return coroutineScope { invoices.map { async { refusalByPaymentOf(it) } }.awaitAll() }
             .firstNotNullOfOrNull { it }
     }
@@ -892,7 +892,7 @@ class PaykitWalletPaymentMethod(
         if (bolt11 == null) return markFailed(attempt, "no invoice of the LNURL")
         val paymentHash = rails.paymentHash(bolt11)
             ?: return markFailed(attempt, "invalid invoice", PaykitPaymentFailure.ENDPOINT_UNUSABLE)
-        refusalByInvoices(plan, paid = bolt11)?.let { return markFailed(attempt, "invoice paid otherwise", it) }
+        refusalByInvoices(plan, paymentHash)?.let { return markFailed(attempt, "invoice paid otherwise", it) }
         // Heard from before the send, so no news of its end is missed.
         return hearingPayments { changed ->
             runSuspendCatching {

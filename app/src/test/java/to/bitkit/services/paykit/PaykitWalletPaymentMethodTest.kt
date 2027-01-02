@@ -707,6 +707,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `a request whose invoice was sent as an ordinary code is paid by no lnurl and no second invoice`() = runTest {
         val second = "lnbcrt1second"
+        rails.hashes[second] = "second"
         val lnurl = payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl")
         val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, second, attemptId = "invoice")
         val plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
@@ -717,12 +718,20 @@ class PaykitWalletPaymentMethodTest {
             Triple(plan, invoice, listOf(INVOICE, second)),
         )
         val told = mapOf(
-            null to null,
-            PaykitRailPayment.Status.PENDING to PaykitPaymentFailure.INVOICE_PENDING,
-            PaykitRailPayment.Status.SUCCEEDED to PaykitPaymentFailure.ALREADY_PAID,
+            "unsent" to null,
+            "unknown" to null,
+            "open" to PaykitPaymentFailure.INVOICE_PENDING,
+            "paid" to PaykitPaymentFailure.ALREADY_PAID,
         )
         for ((sent, failure) in told) {
-            rails.onEarlierSend = { bolt11 -> sent.takeIf { bolt11 == INVOICE } }
+            rails.onEarlierSend = { bolt11 ->
+                when (sent.takeIf { bolt11 == INVOICE }) {
+                    "unknown" -> error("offline")
+                    "open" -> PaykitRailPayment.Status.PENDING
+                    "paid" -> PaykitRailPayment.Status.SUCCEEDED
+                    else -> null
+                }
+            }
             for ((way, payment, invoices) in ways) {
                 val usdt = freshStart()
                 rails.plan = forRequest(way, payment, invoices)
@@ -739,14 +748,27 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `a request's only invoice is paid without another look for a payment of it`() = runTest {
         val looks = mutableListOf<String>()
-        rails.onEarlierSend = { bolt11 -> null.also { looks += bolt11 } }
-        val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
-        rails.plan = forRequest(spendingPlan(sats = 1_000uL, onchainFeeCapSats = null), payment)
+        rails.onEarlierSend = { bolt11 -> PaykitRailPayment.Status.SUCCEEDED.also { looks += bolt11 } }
+        val plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
+        val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "invoice")
+        val lnurl = payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl")
+        val automatic = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "automatic")
+            .copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x0A))
+        val ways = listOf(
+            forRequest(plan, invoice) to invoice,
+            // The LNURL gives the same invoice, written another way.
+            forRequest(plan.copy(lnurlInvoice = INVOICE.uppercase()), lnurl) to lnurl,
+            plan.copy(request = PaykitReviewedRequest("request", null, allowance = "0a")) to automatic,
+        )
+        for ((way, payment) in ways) {
+            val usdt = freshStart()
+            rails.plan = way
 
-        sut.pay(payment)
+            method(usdt).pay(payment)
 
-        assertEquals(1, rails.lightningSends)
-        assertTrue(looks.isEmpty())
+            assertEquals(1, rails.lightningSends, payment.attemptId)
+            assertTrue(looks.isEmpty(), payment.attemptId)
+        }
     }
 
     /** Savings, Spending, a hardware wallet and USDT. */
@@ -3881,6 +3903,9 @@ class PaykitWalletPaymentMethodTest {
         /** Where the plan pays, unless it says so itself or is an allowance's. */
         var reviewed: PaykitDestination? = null
         var hash: String? = HASH
+
+        /** Of the invoices that have another one than [hash]. */
+        val hashes = mutableMapOf<String, String>()
         var lightning: PaykitRailPayment? = null
         var lightningRail = LightningRail.Ldk
         var nodeRecordMs: Long? = null
@@ -3953,7 +3978,7 @@ class PaykitWalletPaymentMethodTest {
         override fun preview() = preview
         override fun estimatedSats(amount: Amount) = estimate
         override fun began(plan: PaykitPaymentPlan, attemptId: String) = begun.add(attemptId)
-        override fun paymentHash(bolt11: String) = hash
+        override fun paymentHash(bolt11: String) = hashes[bolt11] ?: hash
 
         override fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure? {
             val isOtherAmount = amountMsats != null && invoiceMsats[bolt11]?.let { it != amountMsats } == true
