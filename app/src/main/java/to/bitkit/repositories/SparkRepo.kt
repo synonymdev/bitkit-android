@@ -421,6 +421,11 @@ class SparkRepo @Inject constructor(
     private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
     val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
 
+    private val _syncs = MutableStateFlow(0L)
+
+    /** Counts Spark's finished syncs, as each can change what its payment list shows. */
+    val syncs: StateFlow<Long> = _syncs.asStateFlow()
+
     // A completed send is told before the balance it left is read.
     private val isReadingAfterSend = MutableStateFlow(false)
 
@@ -1576,6 +1581,7 @@ class SparkRepo @Inject constructor(
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
             it.copy(hasSynced = true)
         }
+        _syncs.update { it + 1 }
         if (reconciled && connectionRecovery.isCurrentGeneration(walletGeneration)) {
             _exitStateGeneration.update { it + 1 }
         }
@@ -3504,7 +3510,7 @@ class SparkRepo @Inject constructor(
      * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
      * null while it can't list its payments, so a send it may hold is never read as one it never made.
      */
-    suspend fun lightningSendStatuses(): Map<String, PaymentStatus>? = withContext(bgDispatcher) {
+    suspend fun lightningSendStatuses(): Map<String, SparkSendStatus>? = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext emptyMap()
         if (!canListPayments()) return@withContext null
         val unlisted = unexpiredStartedSends()
@@ -3520,12 +3526,14 @@ class SparkRepo @Inject constructor(
             }
             .distinct()
             .associateWith { hash ->
-                val status = requireNotNull(payments.latestSend(hash)).status
+                val send = requireNotNull(payments.latestSend(hash))
                 // A failed row may be an earlier attempt's, while Spark may still finish the uncertain retry.
-                if (status == PaymentStatus.FAILED && hash.lowercase() in uncertain) PaymentStatus.PENDING else status
+                val isOpen = send.status == PaymentStatus.FAILED && hash.lowercase() in uncertain
+                if (isOpen) return@associateWith SparkSendStatus(PaymentStatus.PENDING)
+                SparkSendStatus(send.status, feePaidMsat = send.fees.toLong().toULong() * MSATS_PER_SAT)
             }
         val listedHashes = listed.keys.mapTo(mutableSetOf()) { it.lowercase() }
-        listed + (unlisted + uncertain - listedHashes).associateWith { PaymentStatus.PENDING }
+        listed + (unlisted + uncertain - listedHashes).associateWith { SparkSendStatus(PaymentStatus.PENDING) }
     }
 
     /**
@@ -3787,6 +3795,13 @@ class SparkRepo @Inject constructor(
     }
         .onFailure { Logger.warn("Failed to read the kept Spark sends", it, context = TAG) }
         .getOrDefault(true)
+
+    /**
+     * Whether Spark may have a send of [paymentHash] that can still go through, or did, for when it can't list its
+     * own: one kept as open, or any while the kept ones can lack some, as after a restore, or can't be read.
+     */
+    suspend fun mayHaveSend(paymentHash: String): Boolean = isKeptSendOpen(paymentHash) ||
+        runSuspendCatching { cacheStore.data.first().sparkHistoryUnseededSince != null }.getOrDefault(true)
 
     private suspend fun startedSend(paymentHash: String?): String? {
         val hash = paymentHash?.lowercase() ?: return null
@@ -4636,6 +4651,9 @@ sealed interface SparkLightningSend {
         val timestampSeconds: ULong? = null,
     ) : SparkLightningSend
 }
+
+/** How a Lightning send of Spark's stands, and the fee Spark lists for it, if it lists one. */
+data class SparkSendStatus(val status: PaymentStatus, val feePaidMsat: ULong? = null)
 
 /** A Lightning payment Spark sent or is sending, by its invoice's hash and the amount paid to the payee. */
 data class SparkSentLightning(val paymentHash: String, val sats: ULong, val settled: Boolean)

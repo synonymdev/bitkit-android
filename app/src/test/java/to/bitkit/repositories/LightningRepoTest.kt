@@ -120,6 +120,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
+import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
@@ -129,6 +130,9 @@ import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityService
@@ -4393,6 +4397,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment the node made after spark failed stays open in QuickPay past its invoice's expiry`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-01",
+            invoicePaymentHash = "h",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val cache = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkSendExpiries = mapOf("h" to 1L),
+            ldkSendHashesSeeded = true,
+            quickPayLedger = QuickPayLedger(version = 1, dayKey = "2027-01-01", spentCents = 100, listOf(record)),
+        )
+        val store = CacheStore(InMemoryDataStore(cache))
+        sut = repoWith(store)
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.SUCCEEDED)))
+        startNodeForTesting()
+
+        // Restarted, so that only what is kept tells of it while the node can't list its payments.
+        whenever(lightningService.listPayments()).thenReturn(null)
+        whenever(sparkRepo.lightningSendStatuses())
+            .thenReturn(mapOf("h" to SparkSendStatus(SparkPaymentStatus.FAILED)))
+        val listing = RepoModule.provideQuickPayPaymentLookup(repoWith(store), sparkRepo).listing(setOf("h"))
+
+        assertEquals(QuickPayReconcileRow.Status.FAILED, listing.rows.single().status)
+        assertEquals(setOf("h"), listing.unread)
+    }
+
+    @Test
     fun `a node retry in flight keeps its hash while an older listing shows it failed`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
         sut = repoWith(store)
@@ -4536,6 +4570,7 @@ class LightningRepoTest : BaseUnitTest() {
             send().getOrThrow()
             assertTrue(sut.isNodeSendOpen("H"), name)
             assertFalse(sut.isNodeSendOpen("other"), name)
+            assertFalse(sut.mayHaveNodeSend("other"), name)
 
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
             tell(nodeFailure("h"))
@@ -4549,6 +4584,32 @@ class LightningRepoTest : BaseUnitTest() {
             assertTrue(sut.isNodeSendOpen("h"), "$name again, the first failure told late")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "$name again, restarted")
         }
+        // Never listed, and restored: the kept sends can lack one then.
+        val incomplete = listOf(AppCacheData(), AppCacheData(ldkSendHashesSeeded = true, ldkHistoryUnseededSince = 1L))
+        for (cache in incomplete) {
+            assertTrue(repoWith(CacheStore(InMemoryDataStore(cache))).mayHaveNodeSend("other"), "$cache")
+        }
+    }
+
+    @Test
+    fun `a kept node send counts also when the first read of the kept ones fails`() = test {
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesSeeded = true))
+        var isFailing = false
+        val store = object : DataStore<AppCacheData> by kept {
+            override val data = flow {
+                if (isFailing) {
+                    isFailing = false
+                    throw IOException("unreadable")
+                }
+                emitAll(kept.data)
+            }
+        }
+        val sut = repoWith(CacheStore(store))
+
+        isFailing = true
+        assertTrue(sut.mayHaveNodeSend("H"))
+        isFailing = true
+        assertFalse(sut.mayHaveNodeSend("other"))
     }
 
     @Test
@@ -4573,6 +4634,7 @@ class LightningRepoTest : BaseUnitTest() {
         tell(nodeFailure("h"))
         assertFalse(sut.isNodeSendOpen("h"), "Failed itself")
         assertFalse(repoWith(store).isNodeSendOpen("h"), "Failed itself, restarted")
+        assertEquals(emptySet(), sut.uncertainNodeSends())
     }
 
     @Test
@@ -4641,6 +4703,7 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow(), "Listed: $error")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "Listed, restarted: $error")
+            assertEquals(setOf("h"), repoWith(store).uncertainNodeSends(), "$error")
         }
 
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -6277,6 +6340,22 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.getPayments()
         assertTrue(result.isSuccess)
         assertEquals(testPayments, result.getOrNull())
+    }
+
+    @Test
+    fun `spark's syncs are told from the first since it connected and each after it`() = test {
+        val spark = MutableStateFlow(SparkState())
+        val syncs = MutableStateFlow(4L)
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.syncs).thenReturn(syncs)
+
+        sut.sparkSyncs.test {
+            expectNoEvents()
+            spark.value = SparkState(hasSynced = true)
+            assertEquals(4L, awaitItem())
+            syncs.value = 5L
+            assertEquals(5L, awaitItem())
+        }
     }
 
     @Test

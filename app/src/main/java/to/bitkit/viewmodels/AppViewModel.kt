@@ -1352,7 +1352,10 @@ class AppViewModel @Inject constructor(
             merge(
                 lightningRepo.nodeEvents.filterIsInstance<Event.SyncCompleted>(),
                 lightningRepo.isSparkReady.filter { it },
-            ).conflate().collect { endFailedPendingSends() }
+            ).conflate().collect {
+                quickPayRepo.reconcileAgainstLdk()
+                endFailedPendingSends()
+            }
         }
     }
 
@@ -1950,7 +1953,7 @@ class AppViewModel @Inject constructor(
         if (paymentHash != null) {
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
-            if (isAwaited) return
+            if (isAwaited || outcome.isHeld) return
             val isUnconfirmed = outcome.isOfEarlierPayment || lightningRepo.canStillPay(paymentHash, isOfSpark)
             // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
             if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
@@ -1964,7 +1967,9 @@ class AppViewModel @Inject constructor(
             if (isPending) return failPending(paymentHash, event.reason)
             // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
             // It has no request before QuickPay reserved the invoice, or that of a screen that another one replaced.
-            if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            // What QuickPay told before its event is no reason to leave out the failure of a payment that Send made.
+            val isToldByQuickPay = outcome.sessionNotified && (outcome.wasQuickPay || attempt == null)
+            if (isToldByQuickPay || isQuickPayShown(outcome.requestId)) return
             if (isQuickPayHandling(paymentHash)) return
             if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send

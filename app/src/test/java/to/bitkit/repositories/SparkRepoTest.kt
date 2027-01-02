@@ -64,6 +64,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentKind
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -87,11 +89,15 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
@@ -141,6 +147,8 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import com.synonym.bitkitcore.PaymentType as ActivityPaymentType
+import org.lightningdevkit.ldknode.PaymentDetails as NodePaymentDetails
+import org.lightningdevkit.ldknode.PaymentStatus as NodePaymentStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkRepoTest : BaseUnitTest() {
@@ -1041,6 +1049,9 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(restarted.isKeptSendOpen("HASH"), "Started")
         assertTrue(restarted.isKeptSendOpen("uncertain"), "Uncertain")
         assertFalse(restarted.isKeptSendOpen("other"), "Not kept")
+        assertFalse(restarted.mayHaveSend("other"), "Not kept")
+        cacheData.value = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)
+        assertTrue(restarted.mayHaveSend("other"), "Restored, so the kept ones can lack some")
         whenever(cacheStore.data).thenReturn(flow { throw IOException("locked") })
         assertTrue(restarted.isKeptSendOpen("other"), "Not readable")
         whenever(cacheStore.data).thenReturn(cacheData)
@@ -1131,7 +1142,7 @@ class SparkRepoTest : BaseUnitTest() {
             sut.earlierLightningSend("lnbc1280n1send", "hash"),
             "The node may pay an invoice whose Spark send a later sync can still resume",
         )
-        assertEquals(PaymentStatus.PENDING, sut.lightningSendStatuses()?.get("hash"))
+        assertEquals(SparkSendStatus(PaymentStatus.PENDING), sut.lightningSendStatuses()?.get("hash"))
         assertEquals(setOf("hash"), sut.attemptedLightningPaymentHashes())
         assertNull(sut.earlierLightningSend("lnbc1280n1expired", "expired"))
     }
@@ -1152,6 +1163,49 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertEquals(EarlierSend.Pending("hash"), earlier, "The node may pay an unexpired invoice Spark already paid")
     }
+
+    @Test
+    fun `a payment spark made after the node failed stays open in QuickPay past its invoice's expiry`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-01",
+            invoicePaymentHash = "hash",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val ledger = QuickPayLedger(version = 1, dayKey = "2027-01-01", spentCents = 100, records = listOf(record))
+        val store = CacheStore(InMemoryDataStore(AppCacheData(quickPayLedger = ledger)), clock)
+        store.addSparkSendHash("hash", expiresAt = now.epochSeconds - 1)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        assertEquals(
+            SparkSendStatus(PaymentStatus.COMPLETED, feePaidMsat = 2_000uL),
+            sut.lightningSendStatuses()?.get("hash"),
+        )
+
+        // Restarted, so that only what is kept tells of it while Spark can't list its payments.
+        whenever { sparkService.listPayments() }.thenThrow(IllegalStateException("list failed"))
+        val node = mock<LightningRepo> {
+            on { uncertainNodeSends() } doReturn emptySet()
+            on { listPaymentsOrNull() } doReturn listOf(failedNodeSend("hash"))
+        }
+        val listing = RepoModule.provideQuickPayPaymentLookup(node, createSut(store)).listing(setOf("hash"))
+
+        assertEquals(QuickPayReconcileRow.Status.FAILED, listing.rows.single().status)
+        assertEquals(setOf("hash"), listing.unread)
+    }
+
+    private fun failedNodeSend(hash: String) = NodePaymentDetails(
+        id = hash,
+        kind = PaymentKind.Bolt11(hash = hash, preimage = null, secret = null, description = null, bolt11 = hash),
+        amountMsat = 128_000uL,
+        feePaidMsat = null,
+        direction = PaymentDirection.OUTBOUND,
+        status = NodePaymentStatus.FAILED,
+        latestUpdateTimestamp = 0uL,
+    )
 
     @Test
     fun `an uncertain send is pending while spark can't list`() = test {
@@ -7220,6 +7274,24 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `each sync that reached spark is counted`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals(0L, sut.syncs.value, "It never reached Spark")
+
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL))
+        repeat(2) {
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+        }
+        assertEquals(2L, sut.syncs.value)
+    }
+
+    @Test
     fun `spark's figures count as read since its first sync only once a read after that succeeds`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
@@ -8840,7 +8912,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
         assertEquals(
-            PaymentStatus.PENDING,
+            SparkSendStatus(PaymentStatus.PENDING),
             sut.lightningSendStatuses()?.get("hash"),
             "QuickPay reads an uncertain retry as failed",
         )
