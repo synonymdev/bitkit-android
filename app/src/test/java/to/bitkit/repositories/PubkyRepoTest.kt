@@ -13535,10 +13535,7 @@ class PubkyRepoTest : BaseUnitTest() {
             load.await()
 
             assertEquals(listOf("other"), copy?.tags)
-            // With the copy's write over, the load had looked before the other phone saved it.
-            if (running in listOf("the copy's write", "the photo")) {
-                assertEquals(listOf("other"), sut.profile.value?.tags)
-            }
+            assertEquals(listOf("other"), sut.profile.value?.tags)
             sut.loadProfile()
             assertEquals(listOf("other"), sut.profile.value?.tags)
             assertEquals(listOf("other"), copy?.tags)
@@ -15884,6 +15881,174 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
         finishSaves.complete(Unit)
         saves.awaitAll()
+    }
+
+    @Test
+    fun `a load keeps the tags another phone saves between its two reads`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            copy = PubkyProfileData(name = "Renamed", bio = "", tags = listOf("new"))
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+        assertEquals("Renamed" to listOf("new"), sut.profile.value?.let { it.name to it.tags })
+
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+        val tags = checkNotNull(sut.profile.value).tags
+        sut.saveProfile(name = "Again", bio = "", links = emptyList(), tags = tags, imageUrl = null).getOrThrow()
+
+        assertEquals("Again" to listOf("new"), copy.name to copy.tags)
+    }
+
+    @Test
+    fun `a load updates a profile copy that is unchanged`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed")))
+
+        sut.loadProfile()
+
+        assertEquals("Renamed" to listOf("old"), copy.name to copy.tags)
+        assertFalse(sut.profileEditBase().tagsUnread)
+    }
+
+    @Test
+    fun `a load shows the tags of a profile copy saved after it found none`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy: PubkyProfileData? = null
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            copy = PubkyProfileData(name = "Renamed", bio = "", tags = listOf("work"))
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+
+        sut.loadProfile()
+
+        assertEquals(listOf("work"), sut.profile.value?.tags)
+        assertFalse(sut.profileEditBase().tagsUnread)
+    }
+
+    @Test
+    fun `a load does not write over a profile copy that only its second look found`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy: PubkyProfileData? = null
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            copy = PubkyProfileData(name = "Newer", bio = "", tags = listOf("work"))
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+        assertEquals(listOf("work"), sut.profile.value?.tags)
+    }
+
+    @Test
+    fun `a rename after a load that found no profile copy keeps the tags another phone saved`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy: PubkyProfileData? = null
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed")))
+        sut.loadProfile()
+        assertTrue(sut.profileEditBase().tagsUnread)
+        copy = PubkyProfileData(name = "Renamed", bio = "", tags = listOf("work"))
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+
+        sut.saveProfile(name = "Again", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null).getOrThrow()
+        runCurrent()
+
+        assertEquals("Again" to listOf("work"), copy?.let { it.name to it.tags })
+    }
+
+    @Test
+    fun `a profile without a copy has its tags read once it is loaded again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var reads = 0
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            reads++
+            null
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed")))
+        sut.loadProfile()
+        assertTrue(sut.profileEditBase().tagsUnread)
+
+        sut.loadProfile()
+
+        assertFalse(sut.profileEditBase().tagsUnread)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun `a load writes no profile copy when it cannot read it again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var reads = 0
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (++reads > 1) throw TestAppError("offline")
+            PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed")))
+
+        sut.loadProfile()
+
+        assertEquals(2, reads)
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+        assertEquals(emptyList(), sut.profile.value?.tags)
+        assertTrue(sut.profileEditBase().tagsUnread)
+    }
+
+    @Test
+    fun `a rename after a load that could not read the copy again keeps the tags another phone saved`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old", "kept"))
+        var isOffline = false
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (isOffline) throw TestAppError("offline")
+            copy
+        }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            // Another phone removes a tag and adds one, and this one can't read that.
+            copy = PubkyProfileData(name = "Renamed", bio = "", tags = listOf("kept", "new"))
+            isOffline = true
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+
+        sut.loadProfile()
+        isOffline = false
+        val tags = checkNotNull(sut.profile.value).tags
+        sut.saveProfile(name = "Again", bio = "", links = emptyList(), tags = tags, imageUrl = null).getOrThrow()
+
+        assertEquals("Again" to listOf("kept", "new"), copy.name to copy.tags)
     }
 
     @Test
