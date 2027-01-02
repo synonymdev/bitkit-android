@@ -140,6 +140,23 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a photo that the other phone's edit uses by the time it is deleted is put back`() = test {
+        val mine = pick(PHOTO)
+        val theirs = add("theirs".toByteArray())
+        add("unused".toByteArray())
+        // The other phone stores its edit and still finds the photo listed, right before it goes.
+        whenever { client.deleteObject(any()) }.doSuspendableAnswer {
+            storedEdits = """{"pubkyContactEdits":{"$ME":{"$BOB":{"profile":{"image":"$theirs"}}}}}"""
+            Result.success(entries.remove(it.getArgument<String>(0)) != null)
+        }
+
+        sut.backUp()
+
+        assertEquals(setOf(mine, theirs), entries.keys)
+        assertContentEquals("theirs".toByteArray(), entries[theirs])
+    }
+
+    @Test
     fun `a photo that came with stored edits goes too when its contact is deleted before the next backup`() = test {
         val reference = pick(PHOTO)
         sut.checkAgain("""{"pubkyContactEdits":{"$ME":{"$ALICE":{"profile":{"image":"$reference"}}}}}""".toByteArray())

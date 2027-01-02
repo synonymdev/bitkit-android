@@ -64,7 +64,8 @@ class ContactPhotos @Inject constructor(
     /**
      * Uploads the photos the backup lacks and deletes those no edit uses any more, here and there. The backup of the
      * edits calls it once they are stored, on every phone. So a listed photo has its edit there already, and one that
-     * neither the edits here nor those stored use is unused.
+     * neither the edits here nor those stored use is unused. Another phone can store an edit with such a photo just
+     * before it goes, and then finds it still listed, so the stored edits are read again and it is put back.
      */
     suspend fun backUp() = withContext(ioDispatcher) {
         val used = mutex.withLock {
@@ -83,14 +84,27 @@ class ContactPhotos @Inject constructor(
         }
         val unused = stored - used
         if (unused.isNotEmpty()) {
-            vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow()?.value?.let { edits ->
-                (unused - referencesIn(edits.decodeToString())).forEach {
-                    vssBackupClient.deleteObject(it).getOrThrow()
-                }
-            }
+            storedReferences()?.let { deleteUnused(unused - it) }
         }
         pubkyStore.update { it.copy(contactPhotosInBackup = used) }
     }
+
+    private suspend fun deleteUnused(unused: Set<String>) {
+        if (unused.isEmpty()) return
+        val photos = unused.associateWith { vssBackupClient.getObject(it).getOrThrow()?.value }
+        unused.forEach { vssBackupClient.deleteObject(it).getOrThrow() }
+        val usedSince = storedReferences().orEmpty()
+        photos.forEach { (reference, photo) ->
+            if (reference in usedSince && photo?.isIntact(reference) == true) {
+                vssBackupClient.putObject(reference, photo).getOrThrow()
+            }
+        }
+    }
+
+    /** The photos the stored edits use; null without stored edits. */
+    private suspend fun storedReferences(): Set<String>? =
+        vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow()?.value
+            ?.let { referencesIn(it.decodeToString()) }
 
     /**
      * Has the next backup look at the stored photos again, once the edits of the [stored] copy were restored or merged:
