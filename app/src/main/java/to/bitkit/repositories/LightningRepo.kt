@@ -4225,6 +4225,10 @@ class LightningRepo @Inject constructor(
         return isShortWithSparkAlone(amountSats, bolt11 = null)
     }
 
+    /** Whether there is a Spark balance that isn't current and settled yet. */
+    val isSparkBalanceAwaited: Boolean
+        get() = sparkRepo.state.value.let { it.isSupported && !it.isBalanceSettled }
+
     /** Spark's balance in Spending, fees not taken off. */
     val sparkSpendingSats: ULong get() = sparkRepo.state.value.spendingSats
 

@@ -8391,11 +8391,66 @@ class PaykitAutomaticPaymentsTest {
         runCurrent()
         assertTrue(insufficientNotifications.postedCalls.isEmpty())
 
+        held.isSparkUnconfirmed = false
         held.synced.value = true
         watching.awaitInsufficientBalanceNotices()
 
         assertEquals(listOf(key), insufficientNotifications.postedCalls)
         assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a Spark balance that went stale as the transfer ended is waited for`() = runTest {
+        startPaying()
+        pay = { failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW) }
+        val held = HeldNotices()
+        held.synced.value = true
+        held.transfers.value = held.closing
+        val watching = held.follow(this)
+        nowMs += MINUTE
+        val key = receive(seed = 329, sats = 1_193uL)
+        watching.afterReceive()
+        runCurrent()
+
+        // As when the app comes back to the foreground: nothing names a sync to wait for.
+        held.isSparkUnconfirmed = true
+        held.synced.value = null
+        held.transfers.value = emptyList()
+        runCurrent()
+        assertTrue(insufficientNotifications.postedCalls.isEmpty())
+
+        held.isSparkUnconfirmed = false
+        held.synced.value = true
+        watching.awaitInsufficientBalanceNotices()
+
+        assertEquals(listOf(key), insufficientNotifications.postedCalls)
+        assertEquals(1, paid.size)
+    }
+
+    @Test
+    fun `a request opened and closed between its failure and the check gets no notice`() = runTest {
+        startPaying()
+        payingWallet.confirmedInsufficient = true
+        payingWallet.funds = 1_200uL
+        var first: String? = null
+        pay = {
+            val key = PaykitIncomingRequest.key(it)
+            // The journal keeps one attempt per ID.
+            attemptId = key
+            // The one that failed is opened while the pass still pays the next.
+            val failed = first
+            if (failed == null) first = key else sut.setOpenRequest(failed)
+            failedResult(it, failure = PaykitPaymentFailure.BALANCE_TOO_LOW)
+        }
+        nowMs += MINUTE
+        val keys = listOf(receive(seed = 330, sats = 1_193uL), receive(seed = 331, sats = 1_193uL))
+        sut.afterReceive()
+        runCurrent()
+        sut.setOpenRequest(null)
+        sut.awaitInsufficientBalanceNotices()
+
+        assertEquals(keys - listOfNotNull(first).toSet(), insufficientNotifications.postedCalls)
+        assertEquals(2, paid.size)
     }
 
     @Test
@@ -8429,9 +8484,11 @@ class PaykitAutomaticPaymentsTest {
             val repo = lightning(
                 node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
                 spark = MutableStateFlow(1_200uL),
+                sparkChanges = synced.map {},
                 covers = { it <= 1_200uL },
             )
             whenever(repo.sparkSpendingSats).thenAnswer { 1_200L }
+            whenever(repo.isSparkBalanceAwaited).thenAnswer { isSparkUnconfirmed }
             whenever(repo.isSpendingBalanceConfirmedShort(any(), anyOrNull())).doSuspendableAnswer {
                 val isShort = it.getArgument<Long>(0) != 1_204L || synced.value == true
                 if (!isShort && !isSparkUnconfirmed) {

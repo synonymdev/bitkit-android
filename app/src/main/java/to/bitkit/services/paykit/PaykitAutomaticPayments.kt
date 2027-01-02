@@ -198,10 +198,10 @@ class PaykitAutomaticPayments internal constructor(
         suspend fun areSpendingRailsSettled(): Boolean = false
 
         /**
-         * What [isConfirmedInsufficient] hands to its `onSyncHold` when a transfer holds the answer: emits once no
-         * transfer is under way.
+         * What [isConfirmedInsufficient] hands to its `onSyncHold` when a transfer, or a Spark balance that isn't
+         * current, holds the answer: emits once no transfer is under way and the balance is current.
          */
-        val transferEnd: Flow<Boolean>? get() = null
+        val holdEnd: Flow<Boolean>? get() = null
 
         /**
          * Whether Spending is live, settled, and confirmed unable to send [sats], with no transfer under way.
@@ -337,17 +337,21 @@ class PaykitAutomaticPayments internal constructor(
 
         override suspend fun isConfirmedInsufficient(sats: ULong, onSyncHold: ((Flow<Boolean>) -> Unit)?): Boolean {
             val wasTransferring = readTransferring() == true
+            val wasSparkAwaited = lightningRepo.get().isSparkBalanceAwaited
             val isShort = lightningRepo.get().isSpendingBalanceConfirmedShort(sats, onSyncHold)
             val isTransferring = readTransferring()
             // A caller that can't wait again takes the answer as soon as no transfer is open.
             if (isShort && (!wasTransferring || onSyncHold == null) && isTransferring == false) return true
+            val isSparkStale = !isShort && (wasSparkAwaited || lightningRepo.get().isSparkBalanceAwaited)
             // Also one that ended while the balance was read, which the caller would not hear of again.
-            if (wasTransferring || isTransferring == true) onSyncHold?.invoke(transferEnd)
+            if (wasTransferring || isTransferring == true || isSparkStale) onSyncHold?.invoke(holdEnd)
             return false
         }
 
-        override val transferEnd: Flow<Boolean> = flow {
+        override val holdEnd: Flow<Boolean> = flow {
             transferRepo?.get()?.activeTransfers?.first { it.isEmpty() }
+            val repo = lightningRepo.get()
+            repo.sparkAloneChanges.first { !repo.isSparkBalanceAwaited }
             emit(true)
         }
 
@@ -768,7 +772,7 @@ class PaykitAutomaticPayments internal constructor(
 
     @VisibleForTesting
     internal suspend fun pay() = withContext(ioDispatcher) {
-        var failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>> = emptyList()
+        var failedInsufficient: List<DeferredFailure> = emptyList()
         var scheduleNotices = false
         passMutex.withLock {
             logged {
@@ -785,17 +789,17 @@ class PaykitAutomaticPayments internal constructor(
         if (scheduleNotices) scheduleInsufficientBalanceNoticeWork(failedInsufficient)
     }
 
-    private suspend fun payOpen(): Pair<List<Pair<PaykitIncomingRequest, ULong>>, Boolean> {
-        val wallet = wallet() ?: return emptyList<Pair<PaykitIncomingRequest, ULong>>() to false
+    private suspend fun payOpen(): Pair<List<DeferredFailure>, Boolean> {
+        val wallet = wallet() ?: return emptyList<DeferredFailure>() to false
         val paying = startNew(wallet)
         if (paying.isEmpty()) {
             // Disabled allowances already triggered review()'s scheduleNoticeClear(); avoid a duplicate pass.
-            return emptyList<Pair<PaykitIncomingRequest, ULong>>() to isEnabled.first()
+            return emptyList<DeferredFailure>() to isEnabled.first()
         }
         requests().awaitPaymentsByHand()
         // Only now, as the lists and what opens by itself would wait for each pass that has nothing to pay as well.
         if (!requests().isAutomaticPaymentFirst && hasPayable(paying)) requests().expectPaymentInPass()
-        if (!isReconciled(wallet)) return emptyList<Pair<PaykitIncomingRequest, ULong>>() to false
+        if (!isReconciled(wallet)) return emptyList<DeferredFailure>() to false
         return payCovered(endEarlier(wallet, paying)) to true
     }
 
@@ -1207,14 +1211,14 @@ class PaykitAutomaticPayments internal constructor(
 
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
-    private suspend fun payCovered(atStart: List<PaykitAllowance>): List<Pair<PaykitIncomingRequest, ULong>> {
+    private suspend fun payCovered(atStart: List<PaykitAllowance>): List<DeferredFailure> {
         val received = requests().receivedRequests()
         val keptAtStart = journal.read()
         received.forEach { logLeftToUser(it, atStart, keptAtStart) }
         // Allowances pay only bitcoin amounts.
         val unanswered = unanswered(received, atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
-        val failedInsufficient = mutableListOf<Pair<PaykitIncomingRequest, ULong>>()
+        val failedInsufficient = mutableListOf<DeferredFailure>()
         var hasStarted = false
         for ((index, asked) in unanswered.withIndex()) {
             val (request, sats) = asked
@@ -1299,14 +1303,13 @@ class PaykitAutomaticPayments internal constructor(
         sats: ULong,
         fitting: List<PaykitAllowance>,
         paying: List<PaykitAllowance>,
-        failedInsufficient: MutableList<Pair<PaykitIncomingRequest, ULong>>,
+        failedInsufficient: MutableList<DeferredFailure>,
     ): Boolean {
         val isNodeRunning = lightning.isNodeRunning()
         if (isNodeRunning) awaitingNode -= request.key else if (request.key in awaitingNode) return false
         if (isHeldBack(request)) return false
         // In-memory invalidation only: notification I/O stays completely off the payment path.
-        invalidateNoticeKey(request.key)
-        val noticeToken = keyInvalidation[request.key]
+        val noticeToken = invalidateNoticeKey(request.key)
         val result = payUnderFirst(request, sats, fitting).let {
             val isTriedAgain = it == PaykitAutomaticPayResult.LIMIT_REACHED && looksUpAgain()
             if (isTriedAgain) payUnderFirst(request, sats, fitting) else it
@@ -1324,8 +1327,8 @@ class PaykitAutomaticPayments internal constructor(
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.INSUFFICIENT_BALANCE -> {
                 settle(request)
-                // Not for one the user opened while it was paid: they have seen it.
-                if (keyInvalidation[request.key] == noticeToken) failedInsufficient += request to sats
+                // Its token, so that a request the user opens from now on is told no more.
+                failedInsufficient += DeferredFailure(request, sats, noticeToken)
             }
 
             PaykitAutomaticPayResult.NOT_SUBMITTED, PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
@@ -1413,9 +1416,8 @@ class PaykitAutomaticPayments internal constructor(
         return periodUsed.safe() + sats.safe() <= monthlyLimit
     }
 
-    private fun invalidateNoticeKey(key: String) {
-        keyInvalidation[key] = noticeInvalidation.incrementAndGet()
-    }
+    private fun invalidateNoticeKey(key: String): Long =
+        noticeInvalidation.incrementAndGet().also { keyInvalidation[key] = it }
 
     private fun invalidateAllNotices() {
         allNoticesInvalidation.incrementAndGet()
@@ -1466,7 +1468,7 @@ class PaykitAutomaticPayments internal constructor(
     private fun scheduleNoticeClear() = scheduleNoticeWork { safeClearAllNotices() }
 
     private fun scheduleInsufficientBalanceNoticeWork(
-        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>> = emptyList(),
+        failedInsufficient: List<DeferredFailure> = emptyList(),
     ) = scheduleNoticeWork { epoch -> evaluateInsufficientBalanceNotices(epoch, failedInsufficient) }
 
     @VisibleForTesting
@@ -1497,12 +1499,11 @@ class PaykitAutomaticPayments internal constructor(
      */
     private suspend fun evaluateInsufficientBalanceNotices(
         epoch: Long,
-        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>>,
+        failedInsufficient: List<DeferredFailure>,
     ) {
         val session = signIn() ?: return
         val wallet = wallet() ?: return
         val allToken = allNoticesInvalidation.get()
-        val keyToken = noticeInvalidation.get()
         noticePutOff = false
         if (!paymentHasPriority()) checkNotices(epoch, failedInsufficient)
         if (!noticePutOff || session != signIn() || wallet !== wallet()) return
@@ -1510,9 +1511,7 @@ class PaykitAutomaticPayments internal constructor(
         val pending = deferredNotices.get()?.takeIf {
             it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
         } ?: DeferredNotices(epoch, session, wallet, allToken)
-        for ((request, sats) in failedInsufficient) {
-            pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
-        }
+        for (failure in failedInsufficient) pending.failures[failure.request.key] = failure
         if (deferredNotices.getAndSet(pending) !== pending) waitForPayments(pending)
     }
 
@@ -1559,19 +1558,25 @@ class PaykitAutomaticPayments internal constructor(
                     if (!queue.compareAndSet(pending, null)) return@launchNoticeWork
                     val failures = pending.failures.values.filter {
                         isNoticeTokenFresh(it.request.key, pending.epoch, pending.allToken, it.keyToken)
-                    }.map { it.request to it.sats }
+                    }
                     noticePutOff = false
                     if (sync == null) {
                         checkNotices(pending.epoch, failures)
                     } else if (failures.isNotEmpty() && requests().isSynced && safeIsNoticeAllowed() == true) {
                         val active = safePostedNotices()
                         val paying = payingAllowances()
-                        for ((request, sats) in failures) {
+                        for (failure in failures) {
                             // After a transfer Spark may still have to sync, or another one have started.
                             if (queue === afterTransfer) {
-                                checkFeeNotice(request, sats, paying, pending.epoch, active)
+                                checkFeeNotice(failure, paying, pending.epoch, active)
                             } else {
-                                notifyInsufficientBalanceAfterFailure(request, sats, paying, pending.epoch, active)
+                                notifyInsufficientBalanceAfterFailure(
+                                    failure.request,
+                                    failure.sats,
+                                    paying,
+                                    pending.epoch,
+                                    active,
+                                )
                             }
                         }
                     }
@@ -1590,13 +1595,13 @@ class PaykitAutomaticPayments internal constructor(
 
     private fun queueFor(sync: Flow<Boolean>?) = when {
         sync == null -> deferredNotices
-        sync === lightning.transferEnd -> afterTransfer
+        sync === lightning.holdEnd -> afterTransfer
         else -> afterSync
     }
 
     private suspend fun checkNotices(
         epoch: Long,
-        failedInsufficient: List<Pair<PaykitIncomingRequest, ULong>>,
+        failedInsufficient: List<DeferredFailure>,
     ) {
         val allowed = safeIsNoticeAllowed() ?: return
         if (noticeEpoch.get() != epoch) return
@@ -1641,14 +1646,14 @@ class PaykitAutomaticPayments internal constructor(
         }
         if (noticeEpoch.get() != epoch) return
         if (!revokedMidPass) {
-            for ((request, sats) in failedInsufficient) {
+            for (failure in failedInsufficient) {
                 if (noticeEpoch.get() != epoch) break
                 if (!revokedMidPass && safeIsNoticeAllowed() == false) {
                     revokedMidPass = true
                 } else if (!revokedMidPass &&
-                    checkFeeNotice(request, sats, paying, epoch, activeAtStart)
+                    checkFeeNotice(failure, paying, epoch, activeAtStart)
                 ) {
-                    confirmedInsufficient += request.key
+                    confirmedInsufficient += failure.request.key
                 }
             }
         }
@@ -1722,8 +1727,7 @@ class PaykitAutomaticPayments internal constructor(
 
     /** Only the initial fee check can ask for a fresh sync. The recheck cannot schedule itself. */
     private suspend fun checkFeeNotice(
-        request: PaykitIncomingRequest,
-        sats: ULong,
+        failure: DeferredFailure,
         paying: List<PaykitAllowance>,
         epoch: Long,
         activeAtStart: Set<String>?,
@@ -1731,20 +1735,22 @@ class PaykitAutomaticPayments internal constructor(
         val session = signIn() ?: return false
         val wallet = wallet() ?: return false
         val allToken = allNoticesInvalidation.get()
-        val keyToken = noticeInvalidation.get()
+        val request = failure.request
+        val sats = failure.sats
+        // The one of its payment: the user may have opened the request since.
+        if (!isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
         // A sync and a transfer can both hold it. Each has its own wait, and a notice is posted once.
         val holds = mutableListOf<Flow<Boolean>>()
         val posted = notifyInsufficientBalanceAfterFailure(request, sats, paying, epoch, activeAtStart) { holds += it }
         if (holds.isEmpty()) return posted
-        if (session != signIn() || wallet !== wallet() || !isNoticeTokenFresh(request.key, epoch, allToken, keyToken)) {
-            return false
-        }
+        val isCurrent = session == signIn() && wallet === wallet()
+        if (!isCurrent || !isNoticeTokenFresh(request.key, epoch, allToken, failure.keyToken)) return false
         for (sync in holds) {
             val queue = queueFor(sync)
             val pending = queue.get()?.takeIf {
                 it.epoch == epoch && it.session == session && it.wallet === wallet && it.allToken == allToken
             } ?: DeferredNotices(epoch, session, wallet, allToken)
-            pending.failures[request.key] = DeferredFailure(request, sats, keyToken)
+            pending.failures[request.key] = failure
             if (queue.getAndSet(pending) !== pending) waitForPayments(pending, sync)
         }
         return false
