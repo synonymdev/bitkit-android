@@ -440,6 +440,30 @@ class CacheStoreTest : BaseUnitTest() {
         assertEquals(emptyList(), store.data.first().ldkSendHashes)
     }
 
+    @Test
+    fun `another phone's uncertain send ends here too, and its copy doesn't bring it back`() = test {
+        val longAgo = NOW - UNLISTED_SEND_SETTLE_SECS
+        val theirs = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkSendExpiries = mapOf("h" to longAgo),
+            ldkUncertainSends = setOf("h"),
+        )
+        val store = expiringStore()
+        store.update { it.withUncertainSendsOf(theirs) }
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT))
+        assertEquals(setOf("h"), store.data.first().ldkUncertainSends)
+
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT + LDK_SEND_SETTLE_BLOCKS + 1))
+        assertEquals(emptyList(), store.data.first().ldkSendHashes)
+
+        store.update { it.withUncertainSendsOf(theirs) }
+        assertEquals(emptyList(), store.data.first().ldkSendHashes, "Two phones would hold it in turns for ever")
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+
+        store.update { it.withUncertainSendsOf(theirs.copy(ldkSendExpiries = mapOf("h" to NOW))) }
+        assertEquals(setOf("h"), store.data.first().ldkUncertainSends, "A later invoice's send")
+    }
+
     private fun outlook(height: Long) = LdkSendOutlook(height, openHashes = emptySet(), hasUnnamed = false)
 
     /** A listing without the node's send "h", or with only an earlier one's failure where it is [listed]. */
