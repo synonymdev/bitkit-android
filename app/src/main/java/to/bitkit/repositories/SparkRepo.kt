@@ -1023,13 +1023,13 @@ class SparkRepo @Inject constructor(
                 // Spark's list, synced or unreadable, can lack a send it made before the restore, as on the node's
                 // path, so the operators decide. Before Spark syncs, its list can lack an earlier attempt they show
                 // failed, so that one is refused too.
-                else -> restoredPendingSend(
+                else -> ensureUnsentBeforeRestore(
                     bolt11,
                     paymentHash,
                     invoice.timestamp.toEpochSeconds(),
                     expiresAt.toEpochSeconds(),
                     isFailedUnsent = canList,
-                )?.let { throw PaymentPendingException(it.paymentHash) }
+                )
             }
             // Spark's local list picks the attempt's key and, before Spark's first sync, shows the invoice's earlier
             // sends, as the synced list did above.
@@ -3905,6 +3905,18 @@ class SparkRepo @Inject constructor(
     suspend fun mayLackPayments(madeAt: Long? = null): Boolean {
         val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return false
         return sparkService.isSupported && (madeAt == null || madeAt <= restoredAt)
+    }
+
+    /** [restoredPendingSend] for this rail's own send, which a pending one stops. */
+    private suspend fun ensureUnsentBeforeRestore(
+        bolt11: String,
+        paymentHash: String,
+        invoiceCreatedAt: Long,
+        invoiceExpiresAt: Long,
+        isFailedUnsent: Boolean,
+    ) {
+        restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt, isFailedUnsent)
+            ?.let { throw PaymentPendingException(it.paymentHash) }
     }
 
     /**
