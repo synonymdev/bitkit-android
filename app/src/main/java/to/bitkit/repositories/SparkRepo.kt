@@ -36,6 +36,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -319,12 +320,14 @@ class SparkRepo @Inject constructor(
     private val optimizationEvents = AtomicLong(0)
     private val spendStarts = AtomicLong(0)
 
-    /** Held from before a Lightning send's quote until Spark's balance lacks it, so no two pass on the same sats. */
+    /** Held from before a Lightning send's quote until it ended, so no two pass on the same sats. */
     private val sendTurn = Mutex()
 
-    /** The sync that ends a pending send's turn, cancelled with Spark's connection, as no other one answers it. */
-    @Volatile
-    private var sendTurnSync: Job? = null
+    /** The pending sends Spark's balance can still count, which the next send waits for as well. */
+    private val unsyncedSends = MutableStateFlow(0)
+
+    /** Runs the syncs after pending sends. Another one for each connection of Spark, as no other answers them. */
+    private val sendSyncs = AtomicReference(SupervisorJob())
 
     /** Latest epoch second of leaf-swap activity (optimization or spend), to guard background syncs. */
     private val lastLeafSwapActivityAtSecs = AtomicLong(0)
@@ -638,7 +641,7 @@ class SparkRepo @Inject constructor(
         suppressedImportRead.set(null)
         exitImportBatch.updateAndGet { it.copy(batchUnclean = false, overlappedCredit = null) }
         lastLeafSwapActivityAtSecs.set(0L)
-        sendTurnSync?.cancel()
+        endSendSyncs()
         noticeRun = null
         noticeWallet = null
         noticeSync.value = null
@@ -679,7 +682,7 @@ class SparkRepo @Inject constructor(
         }
         runSuspendCatching {
             onOptimizationCutShort()
-            sendTurnSync?.cancel()
+            endSendSyncs()
             sparkService.disconnect()
             expectSync()
             connect(walletIndex, isExiting)
@@ -794,41 +797,44 @@ class SparkRepo @Inject constructor(
     private class SendTurn(val walletGeneration: Long?) {
         /** Set once Spark told the payment as pending, so only a sync makes its balance lack it. */
         var isPending = false
+
+        /** The [sendSyncs] of the connection the payment went out on. */
+        var syncs: Job? = null
     }
 
     private suspend fun <T> inSendTurn(turn: SendTurn, send: suspend () -> T): T {
         // Set once it is taken, as the wait can also end right then.
         var hasTurn = sendTurn.tryLock()
         try {
-            if (!hasTurn) {
-                withTimeoutOrNull(SEND_TURN_WAIT) {
+            withTimeoutOrNull(SEND_TURN_WAIT) {
+                if (!hasTurn) {
                     sendTurn.lock()
                     hasTurn = true
                 }
+                unsyncedSends.first { it == 0 }
             }
             return send()
         } finally {
-            when {
-                !hasTurn -> Unit
-                turn.isPending && connectionRecovery.isCurrentGeneration(turn.walletGeneration) ->
-                    endSendTurnOnceSynced()
-                else -> sendTurn.unlock()
-            }
+            // Also of one that went on without the turn, and before the next one gets it.
+            val syncs = turn.syncs
+            if (turn.isPending && syncs != null) syncPendingSend(syncs)
+            if (hasTurn) sendTurn.unlock()
         }
     }
 
     /**
      * Spark's balance lacks a payment it told as pending only once a sync after that reached it, so without one the
-     * turn lasts [SEND_TURN_WAIT]. The payer doesn't wait.
+     * next send waits [SEND_TURN_WAIT]. The payer doesn't wait.
      */
-    private fun endSendTurnOnceSynced() {
-        val sync = scope.launch {
+    private fun syncPendingSend(syncs: Job) {
+        unsyncedSends.update { it + 1 }
+        // Cancelled at once when the connection in [syncs] ended meanwhile, and then it completes without a start.
+        scope.launch(syncs) {
             withTimeoutOrNull(SEND_TURN_WAIT) { if (!hasSyncedNow()) awaitCancellation() }
-        }
-        sendTurnSync = sync
-        // Also when it is cancelled before it starts.
-        sync.invokeOnCompletion { sendTurn.unlock() }
+        }.invokeOnCompletion { unsyncedSends.update { it - 1 } }
     }
+
+    private fun endSendSyncs() = sendSyncs.getAndSet(SupervisorJob()).cancel()
 
     /** Syncs, and tells whether that reached Spark, which also answers a sync that failed. */
     private suspend fun hasSyncedNow(): Boolean = runSuspendCatching {
@@ -1248,6 +1254,7 @@ class SparkRepo @Inject constructor(
                         dropUnsentSend()
                         throw it
                     }
+                    turn.syncs = sendSyncs.get()
                     notingDoubt(walletGeneration, isReusedKey) {
                         sendRetryingLeafSelection(
                             paymentHash,
