@@ -50,6 +50,17 @@ class PubkyPublicKeyFormatTest {
     }
 
     @Test
+    fun `a prefixed key cut to the length of a bare one is not read as another key`() {
+        val cut = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg".dropLast(5)
+
+        assertEquals(52, cut.length)
+        assertNull(PubkyPublicKeyFormat.normalized(cut))
+        assertNull(PubkyPublicKeyFormat.canonicalized(cut.uppercase()))
+        assertNull(PubkyPublicKeyFormat.toBytes(cut))
+        assertFalse(PubkyPublicKeyFormat.matches(cut, cut))
+    }
+
+    @Test
     fun `canonicalized clears final padding bits`() {
         val nonCanonicalKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val canonicalKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
