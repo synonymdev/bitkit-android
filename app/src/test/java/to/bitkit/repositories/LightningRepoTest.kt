@@ -4,9 +4,14 @@ import androidx.datastore.core.DataStore
 import app.cash.turbine.test
 import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.FeePolicy
+import breez_sdk_spark.GetInfoResponse
 import breez_sdk_spark.Payment
+import breez_sdk_spark.PaymentMethod
 import breez_sdk_spark.PrepareSendPaymentResponse
+import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SendPaymentMethod
+import breez_sdk_spark.SparkHtlcDetails
+import breez_sdk_spark.SparkHtlcStatus
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.FeeRates
@@ -113,6 +118,8 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -146,6 +153,7 @@ import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
+import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitLivePaymentRails
@@ -186,7 +194,9 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import breez_sdk_spark.PaymentDetails as SparkPaymentDetails
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
+import breez_sdk_spark.PaymentType as SparkPaymentType
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.Network as LdkNetwork
 
@@ -4213,6 +4223,123 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark only send whose first try was paid stays paid once its repeat is refused`() = test {
+        holdNodeListing()
+        val store = launchWhileNodeStarts()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorize = it.getArgument<suspend () -> Boolean>(4)
+            check(authorize())
+            store.update { data -> data.copy(ldkSendHashesCompleteAt = null) }
+            check(!authorize())
+            Result.success("hash")
+        }
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+
+        assertEquals("hash", payment.getOrThrow())
+        assertTrue(sut.isSparkSend("hash"), "Spark's send must stay the one that settles it")
+    }
+
+    @Test
+    fun `a spark only retry that the node's send refuses last is paid once its earlier try was`() = test {
+        holdNodeListing()
+        Env.initAppStoragePath(exitStorage.root.absolutePath)
+        val madeAt = Clock.System.now().epochSeconds
+        val details = mock<Bolt11InvoiceDetails> {
+            on { paymentHash } doReturn "bolt11"
+            on { timestamp } doReturn madeAt.toULong()
+            on { expiry } doReturn 3_600uL
+        }
+        val prepared = PrepareSendPaymentResponse(
+            paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 1uL),
+            amount = BigInteger.valueOf(1_000),
+            tokenIdentifier = null,
+            conversionEstimate = null,
+            feePolicy = FeePolicy.FEES_EXCLUDED,
+        )
+        val paid = Payment(
+            id = "earlier",
+            paymentType = SparkPaymentType.SEND,
+            status = SparkPaymentStatus.COMPLETED,
+            amount = BigInteger.valueOf(1_000),
+            fees = BigInteger.ONE,
+            timestamp = madeAt.toULong(),
+            method = PaymentMethod.LIGHTNING,
+            details = SparkPaymentDetails.Lightning(
+                description = null,
+                invoice = "bolt11",
+                destinationPubkey = "pubkey",
+                htlcDetails = SparkHtlcDetails("bolt11", "preimage", 1uL, SparkHtlcStatus.PREIMAGE_SHARED),
+                lnurlPayInfo = null,
+                lnurlWithdrawInfo = null,
+                lnurlReceiveMetadata = null,
+                conversionInfo = null,
+            ),
+            conversionDetails = null,
+        )
+        val info = GetInfoResponse("pubkey", 10_000uL, emptyMap(), 0uL, null, madeAt.toULong())
+        val sparkEvents = MutableSharedFlow<SparkEvent>()
+        val sparkService = mock<SparkService>()
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.events).thenReturn(sparkEvents)
+        whenever(sparkService.sendKey(any(), any())).thenReturn("key")
+        whenever(sparkService.connect(any(), any())).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info)
+        whenever(sparkService.listUnclaimedDeposits()).thenReturn(emptyList())
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        val activityRepo = mock<ActivityRepo>()
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
+
+        // Right before the retry goes out, its earlier try succeeds and the node comes to list a send of the invoice.
+        val stored = InMemoryDataStore(
+            knownNode.copy(
+                sparkSendHashes = listOf("bolt11"),
+                sparkSendExpiries = mapOf("bolt11" to madeAt + 3_600),
+                sparkUncertainSends = mapOf("bolt11" to madeAt),
+                sparkSendAttemptIds = mapOf("bolt11" to "key"),
+                sparkSendAttempts = mapOf("bolt11" to SparkSendAttempt(0, madeAt + 3_600, 1_000uL)),
+            )
+        )
+        var onWrite: (suspend () -> Unit)? = null
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by stored {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                    stored.updateData(transform).also {
+                        val hook = onWrite
+                        onWrite = null
+                        hook?.invoke()
+                    }
+            }
+        )
+        val recovery = connectionRecoveryFixture(settingsStore)
+        val spark = sparkRepoOn(sparkService, store, activityRepo, recovery)
+        sut = repoWith(store, spark)
+        sut.setInitNodeLifecycleState()
+        spark.start(0).getOrThrow()
+        runCurrent()
+
+        val mark = sut.sparkSendMark()
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
+            onWrite = {
+                sparkEvents.emit(SparkEvent(SdkEvent.PaymentSucceeded(paid), recovery.currentGeneration()))
+                stored.updateData { it.copy(ldkSendHashes = listOf("bolt11")) }
+            }
+            true
+        }
+        runCurrent()
+
+        assertTrue(spark.isToldPaid("bolt11"), "The earlier try wasn't paid before the last check")
+        assertTrue(sut.isPaidByEarlierSparkSend("bolt11", mark))
+        assertEquals("bolt11", payment.getOrNull())
+        assertTrue(sut.isSparkSend("bolt11"), "Spark's send must stay the one that settles it")
+        assertIs<Event.PaymentSuccessful>(sut.settledSparkSendEvent("bolt11"))
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
     fun `a paykit payment spark alone makes is told as not sent once the node may have paid its invoice`() = test {
         holdNodeListing()
         val store = launchWhileNodeStarts()
@@ -5569,11 +5696,16 @@ class LightningRepoTest : BaseUnitTest() {
         latestUpdateTimestamp = updatedAt.toULong(),
     )
 
-    private fun sparkRepoOn(sparkService: SparkService) = SparkRepo(
+    private fun sparkRepoOn(
+        sparkService: SparkService,
+        store: CacheStore = cacheStore,
+        activityRepo: ActivityRepo = mock(),
+        connectionRecovery: WalletConnectionRecovery = connectionRecoveryFixture(settingsStore),
+    ) = SparkRepo(
         bgDispatcher = testDispatcher,
         sparkService = sparkService,
-        activityRepo = { mock() },
-        cacheStore = cacheStore,
+        activityRepo = { activityRepo },
+        cacheStore = store,
         pendingPaymentRepo = PendingPaymentRepo(),
         clock = Clock.System,
         coreService = { coreService },
@@ -5582,7 +5714,7 @@ class LightningRepoTest : BaseUnitTest() {
         payoutChain = mock(),
         watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
         nodeServiceFgState = NodeServiceFgState(),
-        connectionRecovery = connectionRecoveryFixture(settingsStore),
+        connectionRecovery = connectionRecovery,
     )
 
     private fun repoWith(store: CacheStore, spark: SparkRepo = sparkRepo) = LightningRepo(

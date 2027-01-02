@@ -970,10 +970,40 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a success counts only if spark was given quickpay's send`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever(lightningRepo.sparkSendMark()).thenReturn(7L)
+        for (isEarlier in listOf(true, false)) {
+            whenever(lightningRepo.isPaidByEarlierSparkSend(hash, 7L)).thenReturn(isEarlier)
+            val outcomes = mutableListOf<QuickPayCompletionOutcome>()
+            whenever {
+                lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            }.doSuspendableAnswer { invocation ->
+                assertTrue(invocation.getArgument<suspend () -> Boolean>(3)())
+                outcomes += sut.signalCompletion(paymentId = hash, paymentHash = hash, success = true)
+                Result.success(hash)
+            }
+            val session = QuickPaySession()
+
+            sut.attach(session).test {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+                assertIs<QuickPaySessionEvent.Success>(awaitItem(), "Paid by an earlier send: $isEarlier")
+            }
+            val outcome = outcomes.single()
+            assertEquals(!isEarlier, outcome.wasQuickPay)
+            assertTrue(outcome.isShownByQuickPay)
+            assertEquals(if (isEarlier) 0L else 250L, spentCents())
+            assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+        }
+    }
+
+    @Test
     fun `quickpay's own send opened again after a restart is counted once`() = test {
         val (bolt11, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
         markSubmitted(hash, "pid")
+        // Spark was given it before the restart, which it no longer tells.
+        whenever(lightningRepo.isPaidByEarlierSparkSend(any(), any())).thenReturn(true)
         val reloaded = repo()
         paymentRows = listOf(pendingRow(hash))
         val session = QuickPaySession()

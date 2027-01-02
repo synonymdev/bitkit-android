@@ -2624,11 +2624,12 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * The refusal of [recheck] in place of Spark's answer that it was told not to send. A pending answer stays, as
-     * then a repeat was refused, and the try before it may have gone out.
+     * The refusal of [recheck] in place of Spark's answer that it was told not to send. A paid or pending answer stays,
+     * as then a repeat was refused, and the try before it went out or may have.
      */
     private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> {
-        val refusal = recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException } ?: return this
+        val refusal = recheck.refusal?.takeIf { isFailure && exceptionOrNull() !is PaymentPendingException }
+            ?: return this
         // The node has a send of it, so its caller settles from the node's payment.
         if (refusal is PaymentPendingException) recordSendRail(refusal.paymentHash, LightningRail.Ldk)
         return Result.failure(refusal)
@@ -2793,7 +2794,7 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince]. */
+    /** Spark's count of sends, read before [earlierSend] for [hasSparkSendSince], or for [isPaidByEarlierSparkSend]. */
     fun sparkSendMark(): Long = sparkRepo.sendRecordMark()
 
     /** Whether Spark is sending [paymentHash], or began to since [sparkSendMark] read [mark], as after its answer. */
@@ -3069,6 +3070,13 @@ class LightningRepo @Inject constructor(
     /** The success of the send of [paymentHash] if Spark told it as paid in this launch, also before its list does. */
     fun toldSparkSuccess(paymentHash: String): Event.PaymentSuccessful? =
         sparkRepo.toldSuccess(paymentHash) as? Event.PaymentSuccessful
+
+    /** The sats, without the fee, that the send of [paymentHash] sent if Spark told it as paid in this launch. */
+    fun toldSparkSats(paymentHash: String): ULong? = sparkRepo.toldPaidSats(paymentHash)
+
+    /** Whether Spark told [paymentHash] as paid while the send authorized at [mark] was never handed to it. */
+    fun isPaidByEarlierSparkSend(paymentHash: String, mark: Long): Boolean =
+        sparkRepo.isPaidByEarlierSend(paymentHash, mark)
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
