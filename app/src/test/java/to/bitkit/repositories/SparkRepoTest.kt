@@ -214,6 +214,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(null))
+        whenever { contactResolver.hasOpenNodePayment(any()) }.thenReturn(false)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.networkName).thenReturn("regtest")
         whenever(sparkService.sendKey(any(), any())).thenAnswer {
