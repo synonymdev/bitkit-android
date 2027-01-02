@@ -7540,6 +7540,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `an automatic payment of 20 sats goes out for a fee of 5 sats and not of 6`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
         val dear = prepared(feeSats = 6uL).copy(amount = BigInteger.valueOf(20))
         val affordable = prepared(feeSats = 5uL).copy(amount = BigInteger.valueOf(20))
         whenever { sparkService.prepareSend(eq("lnbc1"), eq(20uL), anyOrNull()) }.thenReturn(dear, affordable)
