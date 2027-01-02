@@ -2408,7 +2408,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         inOrder(lightningRepo) {
             verify(lightningRepo).awaitPendingNodeStart()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
             verify(lightningRepo).canSend(50_000u)
         }
         assertTrue(sut.sendUiState.value.isAddressInputValid)
@@ -2435,7 +2435,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         inOrder(lightningRepo) {
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
             verify(lightningRepo).canSend(50_000u)
         }
     }
@@ -2458,7 +2458,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(lightningRepo, times(1)).syncState()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         verify(lightningRepo).canSend(50_000u)
     }
 
@@ -2484,7 +2484,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         inOrder(lightningRepo) {
             verify(lightningRepo).syncState()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
             verify(lightningRepo).canSend(50_000u)
         }
     }
@@ -2501,7 +2501,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         inOrder(lightningRepo) {
             verify(lightningRepo).awaitPendingNodeStart()
-            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
             verify(lightningRepo).canSend(50_000u)
         }
     }
@@ -2550,7 +2550,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(awaitUsable = true)
+        verify(lightningRepo, never()).waitForUsableChannels(eq(true), anyOrNull())
     }
 
     @Test
@@ -2595,6 +2595,53 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual invoice waits for a larger channel when only a small one is usable`() = test {
+        val bolt11 = "lnbcrt1manuallarger"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val channels = persistentListOf(
+            justStartedChannel(sats = 1_000u, isUsable = true),
+            justStartedChannel(sats = 49_000u, isUsable = false),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = channels))
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).waitForUsableChannels(true, 50_000u)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `a scanned invoice, unified code or LNURL waits for the channels its amount needs`() = test {
+        val bolt11 = "lnbcrt1channelamount"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00005&lightning=$bolt11"
+        val lnurl = "lnurl1channelamount"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 5_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        val data = LnurlPayData(lnurl, "https://example.com", 5_000_000u, 5_000_000u, "[]", null, false, null)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.setIsAuthenticated(true)
+
+        for (input in listOf(bolt11, uri, lnurl)) {
+            clearInvocations(lightningRepo)
+            sut.onScanResult(input)
+            advanceUntilIdle()
+
+            verify(lightningRepo).waitForUsableChannels(true, 5_000u)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `manual invoice with the node running checks capacity without waiting`() = test {
         val bolt11 = "lnbcrt1manualrunning"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
@@ -2607,7 +2654,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         verify(lightningRepo).canSend(50_000u)
     }
 
@@ -2618,7 +2665,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
         whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val nodeReady = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
+        whenever(lightningRepo.waitForUsableChannels(any(), anyOrNull())).doSuspendableAnswer { nodeReady.await() }
         sut.showSheet(Sheet.Send())
         sut.setSendEvent(SendEvent.AddressChange(bolt11))
         advanceTimeBy(5_000)
@@ -9743,7 +9790,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubLightningScan(bolt11 = input, amountSats = 500u)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(eq(true), anyOrNull())).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -9776,7 +9823,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(input)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels()
+        verify(lightningRepo, never()).waitForUsableChannels(eq(true), anyOrNull())
     }
 
     @Test
@@ -9804,7 +9851,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(input)
         advanceUntilIdle()
 
-        verify(lightningRepo).waitForUsableChannels()
+        verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
     }
 
     @Test
@@ -9813,7 +9860,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubLightningScan(bolt11 = input, amountSats = 500u)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(eq(true), anyOrNull())).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -9906,7 +9953,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.canSend(1_000uL)).thenReturn(true)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        whenever(lightningRepo.waitForUsableChannels()).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(eq(true), anyOrNull())).doSuspendableAnswer {
             entered.complete(Unit)
             release.await()
             Unit
@@ -10110,7 +10157,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val toastCaptor = argumentCaptor<Toast>()
         verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
-        verify(lightningRepo, never()).waitForUsableChannels()
+        verify(lightningRepo, never()).waitForUsableChannels(eq(true), anyOrNull())
         verify(lightningRepo, never()).canSend(any())
         assertNull(sut.sendUiState.value.decodedInvoice)
         assertNull(sut.currentSheet.value)
@@ -10184,7 +10231,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
             ),
         )
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(any(), anyOrNull())).doSuspendableAnswer {
             balanceState.value = BalanceState(maxSendOnchainSats = 1_099_753u)
             Unit
         }
@@ -10533,7 +10580,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         var canSend = false
         whenever(lightningRepo.canSend(500uL)).thenAnswer { canSend }
         var isQuickPaySetBeforeWait = false
-        whenever(lightningRepo.waitForUsableChannels()).thenAnswer {
+        whenever(lightningRepo.waitForUsableChannels(eq(true), anyOrNull())).thenAnswer {
             isQuickPaySetBeforeWait = sut.quickPayData.value != null
             nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
             canSend = true
@@ -10543,7 +10590,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(bolt11)
         advanceUntilIdle()
 
-        verify(lightningRepo).waitForUsableChannels()
+        verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
         assertFalse(isQuickPaySetBeforeWait)
         assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
     }
@@ -10724,7 +10771,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
         verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         // On a cold start the node id is not known yet; the own-invoice check that waits for it is skipped
         verify(lightningRepo, never()).awaitNodeId()
     }
@@ -10759,7 +10806,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
         verify(lightningRepo, never()).awaitPendingNodeStart()
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         verify(lightningRepo, never()).awaitNodeId()
         verify(lightningRepo, never()).earlierSend(any(), any())
     }
@@ -16642,7 +16689,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(bolt11)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
     }
@@ -16662,7 +16709,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(input)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         assertEquals(QuickPayData.LnurlPay(sats = 1_000u, data = data), sut.quickPayData.value?.data)
     }
 
@@ -16679,7 +16726,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(uri)
         advanceUntilIdle()
 
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
         assertEquals(QuickPayData.Bolt11(sats = 20_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
     }
 
@@ -16992,7 +17039,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
-        verify(lightningRepo, times(1)).waitForUsableChannels()
+        verify(lightningRepo, times(1)).waitForUsableChannels(eq(true), anyOrNull())
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
     }
 
@@ -21585,10 +21632,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendRoute.Confirm, sheet.route, "usable: $isUsable")
             assertTrue(sut.sendUiState.value.isAmountInputValid)
             verify(toastManager, never()).enqueue(any())
-            verify(lightningRepo, times(if (isUsable) 0 else 1)).waitForUsableChannels(true)
+            verify(lightningRepo, times(if (isUsable) 0 else 1)).waitForUsableChannels(eq(true), anyOrNull())
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a request the one usable channel can't pay waits for the larger one`() = test {
+        val bolt11 = "lnbcrt1largerchannel"
+        stubJustStartedNode(
+            bolt11,
+            justStartedChannel(sats = 500u, isUsable = true),
+            justStartedChannel(sats = 1_500u, isUsable = false),
+        )
+
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        verify(toastManager, never()).enqueue(any())
+        verify(lightningRepo).waitForUsableChannels(true, 2_000u)
+    }
+
+    @Test
+    fun `an on-chain request that savings can't cover waits for the larger channel spending may pay it over`() = test {
+        val state = stubJustStartedNode("lnbcrt1unused")
+        state.update {
+            it.copy(
+                channels = persistentListOf(
+                    justStartedChannel(sats = 5_000u, isUsable = true),
+                    justStartedChannel(sats = 45_000u, isUsable = false),
+                )
+            )
+        }
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u)
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(20_000u), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+
+        openRequest(incomingRequest(PaykitBitcoin.amount(20_000u)), onchainDestination(20_000u))
+
+        verify(lightningRepo).waitForUsableChannels(true, 20_000u)
     }
 
     @Test
@@ -21624,7 +21708,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
         assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
         assertTrue(state.value.channels.single().isUsable, "The syncing screen would cover the review")
-        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
     }
 
     @Test
@@ -21657,7 +21741,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertTrue(isSwipeOnScreen(state.value), "$isStarted")
             assertFalse(isSwipeOnScreen(state.value.copy(nodeStatus = null)), "Savings never synced")
             assertEquals(disconnected, state.value.channels)
-            verify(lightningRepo, never()).waitForUsableChannels(any())
+            verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
             sut.hideSheet()
             advanceUntilIdle()
         }
@@ -21675,15 +21759,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         openRequest(incomingRequest(PaykitBitcoin.amount(20_000u)), onchainDestination(20_000u))
 
-        verify(lightningRepo).waitForUsableChannels(true)
+        verify(lightningRepo).waitForUsableChannels(eq(true), anyOrNull())
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
         assertEquals(PaykitRouteUi.SpendingOnchain(feeSats = 300u), sut.sendUiState.value.spendingOnchain)
         assertFalse(sut.sendUiState.value.needsNoChannel)
     }
 
     @Test
-    fun `a request no channel of a node that just started can pay is refused without a wait`() = test {
-        for (channels in listOf(emptyList(), listOf(justStartedChannel(sats = 1_999u, isUsable = true)))) {
+    fun `a request the channels of a node that just started can't pay is refused without a wait`() = test {
+        val usable = justStartedChannel(sats = 999u, isUsable = true)
+        val disconnected = justStartedChannel(sats = 1_000u, isUsable = false)
+        for (channels in listOf(emptyList(), listOf(usable), listOf(usable, disconnected))) {
             val bolt11 = "lnbcrt1juststartedshort${channels.size}"
             clearInvocations(lightningRepo, toastManager)
             stubJustStartedNode(bolt11, *channels.toTypedArray())
@@ -21692,7 +21778,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route, "$channels")
             verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
-            verify(lightningRepo, never()).waitForUsableChannels(any())
+            verify(lightningRepo, never()).waitForUsableChannels(any(), anyOrNull())
             sut.hideSheet()
             advanceUntilIdle()
         }
@@ -21724,7 +21810,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val state = stubFailedNode(bolt11)
         openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
         var isStopping = true
-        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(any(), anyOrNull())).doSuspendableAnswer {
             if (isStopping) state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
         }
 
@@ -21894,7 +21980,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             it.getArgument<() -> Unit>(0).invoke()
             Result.success(Unit)
         }
-        whenever(lightningRepo.waitForUsableChannels(true)).doSuspendableAnswer {
+        whenever(lightningRepo.waitForUsableChannels(eq(true), anyOrNull())).doSuspendableAnswer {
             state.update { it.copy(channels = usable) }
         }
         whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {

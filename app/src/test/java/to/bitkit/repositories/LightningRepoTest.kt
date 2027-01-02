@@ -7420,6 +7420,99 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment the first usable channel can't make waits until the channels together can`() = test {
+        publishChannels(channel(1_000u, isUsable = false), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+        val wait = async { sut.waitForUsableChannels(amountSats = 5_500u) }
+        runCurrent()
+
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        testScheduler.advanceTimeBy(5.seconds)
+        assertFalse(wait.isCompleted)
+        assertFalse(sut.canSend(5_500u))
+
+        publishChannels(channel(1_000u), channel(5_000u))
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_POLL_DELAY)
+        runCurrent()
+        assertTrue(wait.isCompleted)
+        assertTrue(sut.canSend(5_500u))
+    }
+
+    @Test
+    fun `the wait for the channels together doesn't begin anew with each of them`() = test {
+        publishChannels(channel(1_000u, isUsable = false), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+        val wait = async { sut.waitForUsableChannels(amountSats = 5_500u) }
+        testScheduler.advanceTimeBy(10.seconds)
+
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT - 10.seconds - 1.milliseconds)
+        assertFalse(wait.isCompleted)
+        testScheduler.advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertTrue(wait.isCompleted)
+    }
+
+    @Test
+    fun `a payment one usable channel can make waits for no other`() = test {
+        publishChannels(channel(5_000u), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+
+        assertWaitsForNoChannel(amountSats = 5_000u)
+    }
+
+    @Test
+    fun `a payment above all usable channels waits for none`() = test {
+        publishChannels(channel(1_000u), channel(5_000u))
+        startNodeForTesting()
+
+        assertWaitsForNoChannel(amountSats = 6_001u)
+    }
+
+    @Test
+    fun `a payment above all channels together doesn't wait for the ones that aren't usable`() = test {
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+
+        assertWaitsForNoChannel(amountSats = 6_001u)
+    }
+
+    @Test
+    fun `a payment Spark can make waits for no other channel`() = test {
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        whenever(sparkRepo.canSend(5_500u)).thenReturn(true)
+        startNodeForTesting()
+
+        assertWaitsForNoChannel(amountSats = 5_500u)
+    }
+
+    @Test
+    fun `a payment waits for no other channel while the phone is offline`() = test {
+        publishChannels(channel(1_000u), channel(5_000u, isUsable = false))
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+
+        assertWaitsForNoChannel(amountSats = 5_500u)
+    }
+
+    private fun channel(sats: ULong, isUsable: Boolean = true) = createChannelDetails().copy(
+        channelId = "channel$sats",
+        isChannelReady = true,
+        isUsable = isUsable,
+        nextOutboundHtlcLimitMsat = sats * 1_000u,
+    )
+
+    private fun publishChannels(vararg channels: ChannelDetails) {
+        whenever(lightningService.channels).thenReturn(channels.toList())
+    }
+
+    private fun TestScope.assertWaitsForNoChannel(amountSats: ULong) {
+        val wait = async { sut.waitForUsableChannels(amountSats = amountSats) }
+        runCurrent()
+        assertTrue(wait.isCompleted)
+    }
+
+    @Test
     fun `refreshChannelsAndPeers publishes the channels of a node whose start still lists its payments`() = test {
         sut.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())

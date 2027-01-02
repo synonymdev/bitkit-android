@@ -131,6 +131,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.WatchResult
 import to.bitkit.ext.amountOnClose
 import to.bitkit.ext.amountSats
+import to.bitkit.ext.awaitsUsable
 import to.bitkit.ext.callbackAmountMsats
 import to.bitkit.ext.channelId
 import to.bitkit.ext.claimableAtHeight
@@ -552,12 +553,14 @@ class AppViewModel @Inject constructor(
      * send limit reads, and a node not running yet is skipped, so a payment opened right after launch does not wait for
      * the node to start, but for what [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait
      * ends then in a wallet known to have no channel, unless the payment [needsNode], as one to a contact does. Without
-     * [needsChannel], asked once no start is pending any more, the wait is only for the node.
+     * [needsChannel], asked once no start is pending any more, the wait is only for the node. The channels are to send
+     * [channelSats], which differs from [amountSats] for an address that Spending pays.
      */
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         amountSats: ULong? = null,
         needsNode: Boolean = false,
+        channelSats: ULong? = amountSats,
         needsChannel: () -> Boolean = { true },
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
@@ -570,7 +573,7 @@ class AppViewModel @Inject constructor(
                 val sparkSats = amountSats.takeUnless { needsNode }
                 waitUnless({ sparkSats?.let { awaitSparkAlonePays(it) } ?: awaitCancellation() }) {
                     lightningRepo.awaitPendingNodeStart()
-                    if (needsChannel()) lightningRepo.waitForUsableChannels(awaitUsable = true)
+                    if (needsChannel()) lightningRepo.waitForUsableChannels(true, channelSats)
                 }
             }
             isNodeRunning -> lightningRepo.waitForUsableChannels(awaitUsable = false)
@@ -2645,8 +2648,7 @@ class AppViewModel @Inject constructor(
             val isRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
             if (isRunning) lightningRepo.syncState()
             val channels = lightningRepo.lightningState.value.channels
-            val isReconnecting = channels.isNotEmpty() && channels.none { it.isUsable }
-            if (!isRunning || isReconnecting) {
+            if (!isRunning || channels.awaitsUsable(invoice.amountSatoshis)) {
                 awaitFirstNodeRun(invoice.amountSatoshis)
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
                 lightningRepo.syncState()
@@ -4022,11 +4024,21 @@ class AppViewModel @Inject constructor(
             lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
         }
         val lightning = lightningRepo.lightningState.value
-        val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
-        val waitsForChannel = isReconnecting && needsChannel(route)
+        val waitsForChannel = lightning.channels.awaitsUsable(route.channelSats) && needsChannel(route)
         if (wasRunning && lightning.nodeLifecycleState.isRunning() && !waitsForChannel) return
-        waitForUsableChannels(walletGeneration, route.lightningSats, needsNode = true) { needsChannel(route) }
+        waitForRouteChannels(route, walletGeneration)
     }
+
+    private suspend fun waitForRouteChannels(route: PaykitRouteUi, walletGeneration: Long?) = waitForUsableChannels(
+        walletGeneration = walletGeneration,
+        amountSats = route.lightningSats,
+        needsNode = true,
+        channelSats = route.channelSats,
+        needsChannel = { needsChannel(route) },
+    )
+
+    /** What the channels are to send at least. Spending pays fees on top of it to reach an address. */
+    private val PaykitRouteUi.channelSats: ULong? get() = lightningSats ?: onchainSats
 
     /** Whether Spending may pay [route]: its Lightning endpoint, or an on-chain one that Savings doesn't cover. */
     private fun needsChannel(route: PaykitRouteUi): Boolean = route.lightningSats != null || !savingsCover(route)
@@ -4046,7 +4058,7 @@ class AppViewModel @Inject constructor(
             val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
             if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
             lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
-            waitForUsableChannels(walletGeneration, route.lightningSats, needsNode = true) { needsChannel(route) }
+            waitForRouteChannels(route, walletGeneration)
         }
     }
 
