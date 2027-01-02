@@ -38,8 +38,9 @@ class PubkyContactLinkTest {
         val partial = "bitkit://contact?pubky=${nonCanonicalKey.dropLast(1)}"
         assertEquals(partial, PubkyContactLink.boundedKeyOrLink(partial))
         assertEquals(key, PubkyContactLink.boundedKeyOrLink(" bitkit://contact?pubky=$nonCanonicalKey "))
-        assertEquals(nonCanonicalKey, PubkyContactLink.boundedKeyOrLink(" ${nonCanonicalKey.uppercase()}\n"))
+        assertEquals(" $nonCanonicalKey\n", PubkyContactLink.boundedKeyOrLink(" ${nonCanonicalKey.uppercase()}\n"))
         assertEquals("$nonCanonicalKey…", PubkyContactLink.boundedKeyOrLink("$nonCanonicalKey extra"))
+        assertEquals("$partial ", PubkyContactLink.boundedKeyOrLink("$partial "))
     }
 
     @Test

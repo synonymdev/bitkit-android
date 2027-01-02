@@ -66,6 +66,17 @@ class AddContactValidationResultTest {
     }
 
     @Test
+    fun `a word typed after a shortened key and a space does not complete the key`() {
+        var field = PubkyContactLink.boundedKeyOrLink(VALID_PUBLIC_KEY.take(52) + " ")
+        for (character in "today") field = PubkyContactLink.boundedKeyOrLink(field + character)
+
+        assertEquals(
+            AddContactValidationResult.InvalidKey,
+            resolveAddContactValidation(field, ownPublicKey = null),
+        )
+    }
+
+    @Test
     fun `resolveAddContactValidation returns own key for self`() {
         assertEquals(
             AddContactValidationResult.OwnKey,

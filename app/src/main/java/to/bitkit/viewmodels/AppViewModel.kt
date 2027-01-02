@@ -2542,11 +2542,15 @@ class AppViewModel @Inject constructor(
 
     private fun onAddressChange(value: String) {
         val valueWithoutSpaces = value.removeSpaces()
+        val isAuthUrl = PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)
+        // Without the space between them, part of a Pubky key and a word could read as another key.
+        val keepsSpaces = !isAuthUrl && PubkyPublicKeyFormat.canBecomeKey(valueWithoutSpaces) &&
+            PubkyPublicKeyFormat.normalized(value) == null
 
         // Update text immediately, reset validity until validation completes
         _sendUiState.update {
             it.copy(
-                addressInput = valueWithoutSpaces,
+                addressInput = if (keepsSpaces) value else valueWithoutSpaces,
                 isAddressInputValid = false,
             )
         }
@@ -2557,11 +2561,11 @@ class AppViewModel @Inject constructor(
         // Skip validation for empty input
         if (valueWithoutSpaces.isEmpty()) return
 
-        if (PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)) return
+        if (isAuthUrl) return
 
         if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) {
             // A Pubky key opens its contact, which comes with Paykit payments; Continue routes it only then.
-            if (!PaykitFeatureFlags.arePaymentsAvailable) return
+            if (keepsSpaces || !PaykitFeatureFlags.arePaymentsAvailable) return
             addressValidationJob = viewModelScope.launch {
                 // A hardware wallet pays on-chain only, so it refuses a contact as any other target it can't pay.
                 if (activeHardwareWalletId != null) {

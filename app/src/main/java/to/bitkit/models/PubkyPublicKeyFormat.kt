@@ -43,6 +43,12 @@ object PubkyPublicKeyFormat {
         return prefixedOrNull(rawKey)
     }
 
+    /** Whether [input], without whitespace, is a key or can become one with further edits. */
+    fun canBecomeKey(input: String): Boolean {
+        val text = input.lowercase(Locale.US)
+        return text.isNotEmpty() && (text.startsWith(pubkyPrefix) || text.all { it in zBase32Alphabet })
+    }
+
     /**
      * [publicKey] with the prefix, for a key no user typed. It is whole, so its length tells whether it is bare, also
      * when a bare one starts with the letters of the prefix.
