@@ -21864,14 +21864,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val disconnected = justStartedChannel(sats = 1_500u, isUsable = false)
         val state = stubJustStartedNode(bolt11, usable, disconnected)
         if (!isRunning) state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
-        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+        // Stubbed this way round, as the answer of an earlier one would else run here and change what is stubbed.
+        doSuspendableAnswer {
             state.update {
                 it.copy(
                     nodeLifecycleState = NodeLifecycleState.Running,
                     channels = persistentListOf(usable, disconnected),
                 )
             }
-        }
+        }.whenever(lightningRepo).awaitPendingNodeStart()
     }
 
     @Test
