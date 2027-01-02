@@ -16871,6 +16871,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal whose room is taken while its invoice is made is never requested`() = test {
+        var hasRoom = true
+        whenever { lightningRepo.awaitCanReceive(20_000_000uL) }.doSuspendableAnswer { hasRoom }
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
+            hasRoom = false
+            Result.success("lnbcrt1withdraw")
+        }
+        val withdraw = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 20_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.sendEffect.test {
+            sut.onConfirmWithdraw()
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToWithdrawError, awaitItem())
+        }
+
+        assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
+        verify(lightningRepo).createInvoice(eq(20_000uL), any(), any(), any())
+        verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
+    }
+
+    @Test
     fun `a withdrawal confirmed before its send closed leaves the next send's amount alone`() = test {
         val canReceive = CompletableDeferred<Boolean>()
         whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }

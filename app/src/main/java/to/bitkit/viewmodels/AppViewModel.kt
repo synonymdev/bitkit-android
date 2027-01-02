@@ -8512,6 +8512,13 @@ class AppViewModel @Inject constructor(
                 return@launch
             }
 
+            // Making the invoice can wait for the node, and another payment can have taken the room meanwhile
+            if (!lightningRepo.awaitCanReceive(withdrawAmountMsats)) {
+                Logger.warn("Dropped an LNURL withdrawal that can't be received any more", context = TAG)
+                onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
+                return@launch
+            }
+
             lightningRepo.requestLnurlWithdraw(
                 k1 = lnurl.data.k1,
                 callback = lnurl.data.callback,
