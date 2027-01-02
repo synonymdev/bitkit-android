@@ -77,6 +77,7 @@ import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.LdkSendOutlook
 import to.bitkit.data.ListedLdkSends
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
@@ -3034,13 +3035,16 @@ class LightningRepo @Inject constructor(
             hash?.let { it to payment.latestUpdateTimestamp.toEpochSeconds() }
         }.toMap()
         // Once the kept sends were complete only a later one can be missing, so no older invoice is read again.
-        val completeAt = cacheStore.data.first().ldkSendHashesCompleteAt
+        val cache = cacheStore.data.first()
+        val completeAt = cache.ldkSendHashesCompleteAt
         val newSince = completeAt?.let { it - LISTED_AGAIN_SECS } ?: 0L
         val expiries = sends
             .filter { it.latestUpdateTimestamp.toEpochSeconds() >= newSince }
             .mapNotNull { it.kind as? PaymentKind.Bolt11 }
             .groupBy({ it.hash.lowercase() }, { it.bolt11?.let(::invoiceExpiresAt) })
             .mapValues { (_, expiresAt) -> expiresAt.filterNotNull().maxOrNull() }
+        val hasUnlisted = cache.ldkSendHashes.any { it !in listed || it in cache.ldkUncertainSends }
+        val outlook = if (hasUnlisted) ldkSendOutlook() else null
         // A send recorded while the listing was read or trimmed keeps its hash and its record.
         cacheStore.trimLdkSendHashes(
             paid = paid - live,
@@ -3049,6 +3053,7 @@ class LightningRepo @Inject constructor(
             live = live,
             sends = ListedLdkSends(expiries, listedAt, isWhole = completeAt == null, failedAt = failedAt),
             reopened = endedBefore intersect (pending + paid) - sentSince,
+            outlook = outlook,
             isWalletCurrent = isWalletCurrent,
         ) {
             ldkSendsInFlight.containsKey(it) || (ldkSendRecordedAt[it] ?: 0L) > recordsBefore
@@ -3057,6 +3062,10 @@ class LightningRepo @Inject constructor(
             ldkSendRecordedAt.computeIfPresent(hash) { _, at -> at.takeIf { at > recordsBefore } }
         }
     }
+
+    private suspend fun ldkSendOutlook(): LdkSendOutlook? = runSuspendCatching { lightningService.sendOutlook() }
+        .onFailure { Logger.warn("Failed to read what can still move the node's sends", it, context = TAG) }
+        .getOrNull()
 
     /** When [bolt11] expires, in epoch seconds, or null when it can't be parsed. */
     private fun invoiceExpiresAt(bolt11: String): Long? = runCatching {

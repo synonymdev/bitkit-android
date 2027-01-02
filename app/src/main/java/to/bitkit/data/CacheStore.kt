@@ -41,9 +41,15 @@ internal const val MAX_SPARK_OWN_INVOICES = 2_000
 /**
  * How long past its invoice's expiry a send no listing shows may still be pending: no send starts after the expiry,
  * and one settles within its HTLC timeout, which LDK caps at 1008 blocks (about a week) and Spark's routes keep
- * shorter, so twice that cap leaves room for slow blocks.
+ * shorter, so twice that cap leaves room for slow blocks. The node's own sends also wait for [LDK_SEND_SETTLE_BLOCKS].
  */
 internal const val UNLISTED_SEND_SETTLE_SECS = 14L * 24 * 60 * 60
+
+/**
+ * How many blocks after the node's send its HTLCs may still be open: a route's most total CLTV expiry delta (1008), the
+ * grace before the node closes the channel of an expired one (3) and the confirmations that settle it on chain (6).
+ */
+internal const val LDK_SEND_SETTLE_BLOCKS = 1008L + 3 + 6
 
 /**
  * The pending and paid sends in a listing of the node's payments that began at [listedAt], by payment hash, oldest
@@ -56,6 +62,16 @@ data class ListedLdkSends(
     val isWhole: Boolean,
     val failedAt: Map<String, Long> = emptyMap(),
 )
+
+/**
+ * What can still move the running node's sends, at the [height] of its best block after a sync: the payment hashes of
+ * the HTLCs its balances list, [openHashes], and whether there can be any that they don't name, [hasUnnamed].
+ */
+data class LdkSendOutlook(val height: Long, val openHashes: Set<String>, val hasUnnamed: Boolean) {
+    /** Whether a send of [hash], which was not under way anymore at [since], can't go through anymore. */
+    fun isOver(hash: String, since: Long): Boolean =
+        height - since > LDK_SEND_SETTLE_BLOCKS && hash !in openHashes && !hasUnnamed
+}
 
 private val Context.appCacheDataStore: DataStore<AppCacheData> by dataStore(
     fileName = "app_cache.json",
@@ -395,6 +411,7 @@ class CacheStore internal constructor(
                 ldkSendExpiries = it.ldkSendExpiries.with(hash, expiresAt),
                 ldkUncertainSends = it.ldkUncertainSends + hash,
                 ldkFailedBeforeUncertain = if (failedBefore == null) others else others + (hash to failedBefore),
+                ldkUnlistedSinceHeights = it.ldkUnlistedSinceHeights - hash,
                 ldkFailedSends = it.ldkFailedSends - hash,
             )
         }
@@ -501,7 +518,8 @@ class CacheStore internal constructor(
 
     /**
      * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, and ones it
-     * didn't show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS]. One whose
+     * didn't show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS] and that the
+     * node's [outlook] shows to be over since the first listing without it. None are while that is null. One whose
      * invoice's expiry isn't known stays, as does one that may be pending ([live], or [isLive] inside the write, as
      * for one recorded since the listing), or a paid one that QuickPay has open. Writes nothing unless
      * [isWalletCurrent], as [seedLdkSendHashes] does.
@@ -520,6 +538,7 @@ class CacheStore internal constructor(
         live: Set<String>,
         sends: ListedLdkSends? = null,
         reopened: Set<String> = emptySet(),
+        outlook: LdkSendOutlook? = null,
         isWalletCurrent: () -> Boolean = { true },
         isLive: (String) -> Boolean = { false },
     ) {
@@ -534,14 +553,23 @@ class CacheStore internal constructor(
             val uncertain = data.ldkUncertainSends
                 .filter { it in listing.live || data.isLdkSendUncertain(it, failedAt[it]) }
                 .toSet() - open
-            val (kept, expiries) =
-                withoutSettled(hashes.toList(), data.ldkSendExpiries.withLater(listedExpiries), listing, uncertain)
+            val sinceHeights = data.ldkUnlistedSinceHeights
+            val (kept, expiries) = withoutSettled(
+                hashes = hashes.toList(),
+                expiries = data.ldkSendExpiries.withLater(listedExpiries),
+                listing = listing,
+                uncertain = uncertain,
+            ) { hash -> sinceHeights[hash]?.let { outlook?.isOver(hash, it) } == true }
+            val unlisted = kept.filter { it !in listing.live && (it !in listing.listed || it in uncertain) }
             val completeAt = data.ldkSendHashesCompleteAt
             data.copy(
                 ldkSendHashes = kept,
                 ldkSendExpiries = expiries,
                 ldkUncertainSends = uncertain intersect kept.toSet(),
                 ldkFailedBeforeUncertain = data.ldkFailedBeforeUncertain.filterKeys { it in uncertain && it in kept },
+                ldkUnlistedSinceHeights = unlisted
+                    .mapNotNull { hash -> (sinceHeights[hash] ?: outlook?.height)?.let { hash to it } }
+                    .toMap(),
                 ldkFailedSends = data.ldkFailedSends intersect kept.toSet() - open,
                 ldkSendHashesCompleteAt = when {
                     sends == null -> completeAt
@@ -578,6 +606,7 @@ class CacheStore internal constructor(
         expiries: Map<String, Long>,
         listing: SendListing,
         uncertain: Set<String> = emptySet(),
+        isOver: (String) -> Boolean = { true },
     ): Pair<List<String>, Map<String, Long>> {
         val now = clock.now().epochSeconds
 
@@ -586,7 +615,8 @@ class CacheStore internal constructor(
         fun isSettled(hash: String) = hash !in listing.live && (
             hash in listing.failed && hash !in uncertain ||
                 hash in listing.paid && isExpired(hash) ||
-                (hash !in listing.listed || hash in uncertain) && isExpired(hash, UNLISTED_SEND_SETTLE_SECS)
+                (hash !in listing.listed || hash in uncertain) && isExpired(hash, UNLISTED_SEND_SETTLE_SECS) &&
+                isOver(hash)
             )
         val kept = hashes.filterNot(::isSettled)
         val keptSet = kept.toSet()
@@ -607,6 +637,7 @@ class CacheStore internal constructor(
                 ldkSendExpiries = it.ldkSendExpiries - hash,
                 ldkUncertainSends = it.ldkUncertainSends - hash,
                 ldkFailedBeforeUncertain = it.ldkFailedBeforeUncertain - hash,
+                ldkUnlistedSinceHeights = it.ldkUnlistedSinceHeights - hash,
                 ldkFailedSends = it.ldkFailedSends - hash,
             )
         }
@@ -783,6 +814,13 @@ data class AppCacheData(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkFailedBeforeUncertain: Map<String, Long> = mapOf(),
     /**
+     * The height of the synced node's best block at the first listing that lacked each of the [ldkSendHashes] after its
+     * send ended, by hash, see [LdkSendOutlook.isOver]. Written only when there are any, as the backup leaves them out:
+     * a later send can be missing there.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ldkUnlistedSinceHeights: Map<String, Long> = mapOf(),
+    /**
      * The node's ID, which the recovery phrase sets, so it is known before the node runs. Null before it first ran and
      * after a wipe. Written only when known, as the backup leaves it out.
      */
@@ -813,9 +851,10 @@ data class AppCacheData(
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
      * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
-     * number of channels, when the node's sends were complete, which failed and what the node had before the uncertain
-     * ones, the node's ID and the deposits this install sent. The receive address stays, since a restore keeps it out
-     * of reuse, and so does the Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * number of channels, when the node's sends were complete, which failed, what the node had before the uncertain
+     * ones and since when it lacks them, the node's ID and the deposits this install sent. The receive address stays,
+     * since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a restored install
+     * needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -834,6 +873,7 @@ data class AppCacheData(
         ldkSendHashesCompleteAt = null,
         ldkFailedSends = setOf(),
         ldkFailedBeforeUncertain = mapOf(),
+        ldkUnlistedSinceHeights = mapOf(),
         nodeId = null,
     )
 

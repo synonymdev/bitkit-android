@@ -6081,6 +6081,7 @@ class LightningRepoTest : BaseUnitTest() {
                 live = eq(setOf("pending")),
                 sends = argThat { isWhole && expiries == mapOf<String, Long?>("pending" to null, "paid" to null) },
                 reopened = eq(emptySet()),
+                outlook = anyOrNull(),
                 isWalletCurrent = any(),
                 isLive = any(),
             )

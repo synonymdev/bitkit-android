@@ -73,10 +73,12 @@ class AppCacheDataTest : BaseUnitTest() {
             ldkSendHashes = listOf("h"),
             ldkUncertainSends = setOf("h"),
             ldkFailedBeforeUncertain = mapOf("h" to 1L),
+            ldkUnlistedSinceHeights = mapOf("h" to 1L),
         )
         assertFalse(json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).isLdkSendUncertain("h", 2L))
         val kept = json.encodeToString(backedUp.withoutDeviceOnlyFields())
         assertFalse("ldkFailedBeforeUncertain" in kept)
+        assertFalse("ldkUnlistedSinceHeights" in kept)
 
         for (stored in listOf(older, kept)) {
             val restored = json.decodeFromString<AppCacheData>(stored)

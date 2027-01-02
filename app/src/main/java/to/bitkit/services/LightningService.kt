@@ -70,6 +70,7 @@ import org.lightningdevkit.ldknode.defaultConfig
 import to.bitkit.App
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.async.ServiceQueue
+import to.bitkit.data.LdkSendOutlook
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssStoreIdProvider
@@ -80,6 +81,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
+import to.bitkit.ext.channelId
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
@@ -307,6 +309,9 @@ class LightningService internal constructor(
     /** Whether a start was tried on [node], which one that is only built has not had. */
     @Volatile
     private var isStartTried = false
+
+    /** When the node last synced its Lightning wallet before its latest start, as it tells that from before too. */
+    private var lightningSyncBeforeStart: ULong? = null
 
     @Volatile
     var currentWalletIndex: Int = 0
@@ -542,6 +547,9 @@ class LightningService internal constructor(
 
         ServiceQueue.LDK.background(ldkQueue) {
             try {
+                runCatching { node.status() }.getOrNull()?.takeUnless { it.isRunning }?.let {
+                    lightningSyncBeforeStart = it.latestLightningWalletSyncTimestamp
+                }
                 node.start()
                 // Published before the queue returns, so a start whose caller was cancelled still shows it.
                 Env.activeElectrumServerUrl.update { chainElectrumUrl }
@@ -1861,6 +1869,21 @@ class LightningService internal constructor(
         val node = this.node ?: return null
         return offLdkQueue(node) { node.listPayments() }
     }
+
+    /** What can still move the node's sends, or null unless it runs and has synced since it started. */
+    suspend fun sendOutlook(): LdkSendOutlook? {
+        val node = this.node ?: return null
+        return offLdkQueue(node) {
+            val status = node.status()
+            val syncedAt = status.latestLightningWalletSyncTimestamp
+            if (!status.isRunning || syncedAt == null || syncedAt == lightningSyncBeforeStart) return@offLdkQueue null
+            sendOutlookOf(
+                height = status.currentBestBlock.height,
+                balances = node.listBalances().lightningBalances,
+                openChannelIds = node.listChannels().mapTo(mutableSetOf()) { it.channelId },
+            )
+        }
+    }
     // endregion
 
     // region debug
@@ -1954,3 +1977,27 @@ internal class NodeRuntimeMonitor {
         detached.set(true)
     }
 }
+
+/**
+ * What can still move the node's sends by its [balances]. They don't name an HTLC too small for an output of its own,
+ * which shows only in what the channel rounds off, and not each one of a channel whose close isn't settled on chain.
+ */
+internal fun sendOutlookOf(
+    height: UInt,
+    balances: List<LightningBalance>,
+    openChannelIds: Set<String>,
+) = LdkSendOutlook(
+    height = height.toLong(),
+    openHashes = balances.mapNotNullTo(mutableSetOf()) {
+        when (it) {
+            is LightningBalance.ContentiousClaimable -> it.paymentHash.lowercase()
+            is LightningBalance.MaybeTimeoutClaimableHtlc -> it.paymentHash.lowercase()
+            is LightningBalance.MaybePreimageClaimableHtlc -> it.paymentHash.lowercase()
+            else -> null
+        }
+    },
+    hasUnnamed = balances.any {
+        it.channelId() !in openChannelIds ||
+            it is LightningBalance.ClaimableOnChannelClose && it.outboundPaymentHtlcRoundedMsat > 0uL
+    },
+)

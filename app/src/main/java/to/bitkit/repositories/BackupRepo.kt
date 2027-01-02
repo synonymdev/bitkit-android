@@ -3048,5 +3048,6 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     ldkUncertainSends = emptySet(),
     ldkFailedSends = emptySet(),
     ldkFailedBeforeUncertain = emptyMap(),
+    ldkUnlistedSinceHeights = emptyMap(),
     backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldRowIds = null) },
 )

@@ -380,22 +380,80 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node's uncertain send listed as failed is kept until its invoice expired long ago`() = test {
-        for ((expiresAt, left) in listOf(
-            NOW - UNLISTED_SEND_SETTLE_SECS + 1 to setOf("h"),
-            NOW - UNLISTED_SEND_SETTLE_SECS to emptySet(),
-        )) {
-            val store = expiringStore()
-            store.addLdkUncertainSend("H", expiresAt, failedBefore = null)
-            store.addLdkFailedSend("h")
-            assertEquals(emptySet(), store.data.first().ldkFailedSends, "The failure can be an earlier one's")
+    fun `a node's send it lacks ends only once its invoice expired long ago and nothing can move it`() = test {
+        val longAgo = NOW - UNLISTED_SEND_SETTLE_SECS
+        val over = outlook(SENT_HEIGHT + LDK_SEND_SETTLE_BLOCKS + 1)
+        val cases = listOf(
+            Triple("over", longAgo, over) to true,
+            Triple("expired later", longAgo + 1, over) to false,
+            Triple("no expiry known", null, over) to false,
+            Triple("node off or not synced", longAgo, null) to false,
+            Triple("too few blocks", longAgo, over.copy(height = over.height - 1)) to false,
+            Triple("HTLC open", longAgo, over.copy(openHashes = setOf("h"))) to false,
+            Triple("another HTLC open", longAgo, over.copy(openHashes = setOf("other"))) to true,
+            Triple("HTLC without a name", longAgo, over.copy(hasUnnamed = true)) to false,
+        )
+        // Listed as failed, which can be an earlier one's, and not listed at all
+        for (listed in listOf(setOf("h"), emptySet())) {
+            for ((case, isOver) in cases) {
+                val (name, expiresAt, outlook) = case
+                val store = expiringStore()
+                store.addLdkUncertainSend("H", expiresAt, failedBefore = null)
+                store.addLdkFailedSend("h")
+                assertEquals(emptySet(), store.data.first().ldkFailedSends, "The failure can be an earlier one's")
+                store.trimLacking(listed, outlook(SENT_HEIGHT))
 
-            store.trimLdkSendHashes(paid = emptySet(), failed = setOf("h"), listed = setOf("h"), live = emptySet())
+                store.trimLacking(listed, outlook)
 
-            assertEquals(left.toList(), store.data.first().ldkSendHashes)
-            assertEquals(left, store.data.first().ldkUncertainSends)
+                val left = if (isOver) emptySet() else setOf("h")
+                assertEquals(left.toList(), store.data.first().ldkSendHashes, "$name, listed: $listed")
+                assertEquals(left, store.data.first().ldkUncertainSends, "$name, listed: $listed")
+                if (isOver) assertEquals(emptyMap(), store.data.first().ldkUnlistedSinceHeights, name)
+            }
         }
     }
+
+    @Test
+    fun `the blocks since a node's send count from the first listing after it ended`() = test {
+        val longAgo = NOW - UNLISTED_SEND_SETTLE_SECS
+        val later = SENT_HEIGHT + LDK_SEND_SETTLE_BLOCKS + 1
+        // As one held since before the heights were kept
+        val store = expiringStore(
+            AppCacheData(
+                ldkSendHashes = listOf("h"),
+                ldkSendExpiries = mapOf("h" to longAgo),
+                ldkUncertainSends = setOf("h"),
+            ),
+        )
+        store.trimLacking(emptySet(), outlook = null)
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT), isLive = true)
+        assertEquals(emptyMap(), store.data.first().ldkUnlistedSinceHeights)
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT))
+        store.trimLacking(emptySet(), outlook(SENT_HEIGHT + 1))
+        assertEquals(mapOf("h" to SENT_HEIGHT), store.data.first().ldkUnlistedSinceHeights)
+
+        store.addLdkUncertainSend("h", longAgo, failedBefore = null)
+        store.trimLacking(emptySet(), outlook(later))
+        assertEquals(listOf("h"), store.data.first().ldkSendHashes, "It was sent again")
+
+        store.trimLacking(emptySet(), outlook(later + LDK_SEND_SETTLE_BLOCKS + 1))
+        assertEquals(emptyList(), store.data.first().ldkSendHashes)
+    }
+
+    private fun outlook(height: Long) = LdkSendOutlook(height, openHashes = emptySet(), hasUnnamed = false)
+
+    /** A listing without the node's send "h", or with only an earlier one's failure where it is [listed]. */
+    private suspend fun CacheStore.trimLacking(
+        listed: Set<String>,
+        outlook: LdkSendOutlook?,
+        isLive: Boolean = false,
+    ) = trimLdkSendHashes(
+        paid = emptySet(),
+        failed = listed,
+        listed = listed,
+        live = emptySet(),
+        outlook = outlook,
+    ) { isLive }
 
     @Test
     fun `a node's uncertain send ends by a failure only if its record changed since the one before`() = test {
@@ -747,5 +805,6 @@ class CacheStoreTest : BaseUnitTest() {
 
     private companion object {
         const val NOW = 1_800_000_000L
+        const val SENT_HEIGHT = 900_000L
     }
 }
