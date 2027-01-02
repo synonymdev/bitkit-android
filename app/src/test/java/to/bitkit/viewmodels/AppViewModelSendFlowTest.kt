@@ -12016,6 +12016,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an amountless invoice the node has pending shows the node's amount when its activity can't be read`() = test {
+        val bolt11 = "lnbcrt1onlynodeknows"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+        whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(1_000uL)
+        setSendState(
+            SendUiState(address = bolt11, amount = 2_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(1_000L, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).amount)
+        }
+    }
+
+    @Test
+    fun `an amountless invoice the node paid before shows the amount the node has when its activity can't be read`() =
+        test {
+            val bolt11 = "lnbcrt1onlynodepaid"
+            val invoice = lightningInvoice(bolt11, 0u)
+            val paymentHash = invoice.paymentHash.toHex()
+            whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+            whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(1_000uL)
+            whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
+            whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any()))
+                .thenReturn(paymentSuccessful(paymentHash))
+            setSendState(
+                SendUiState(
+                    address = bolt11,
+                    amount = 2_000u,
+                    payMethod = SendMethod.LIGHTNING,
+                    decodedInvoice = invoice,
+                )
+            )
+
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            }
+            assertEquals(1_000L, sut.successSendUiState.value.sats)
+        }
+
+    @Test
     fun `repaying an invoice paid before a restart shows the amount its earlier send paid`() = test {
         val bolt11 = "lnbcrt1beforerestart"
         val invoice = lightningInvoice(bolt11, 0u)

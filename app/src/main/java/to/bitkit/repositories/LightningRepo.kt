@@ -104,6 +104,7 @@ import to.bitkit.models.OpenChannelResult
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
+import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.satsToMsat
 import to.bitkit.models.toAddressType
@@ -3212,6 +3213,11 @@ class LightningRepo @Inject constructor(
 
     /** The sats, without the fee, that the send of [paymentHash] sent if Spark told it as paid in this launch. */
     fun toldSparkSats(paymentHash: String): ULong? = sparkRepo.toldPaidSats(paymentHash)
+
+    /** The sats, without the fee, of the node's own send of [paymentHash], unless it has none or that one failed. */
+    suspend fun nodeSentSats(paymentHash: String): ULong? =
+        lightningService.sentPayment(paymentHash)?.takeIf { it.status != PaymentStatus.FAILED }
+            ?.amountMsat?.let(::msatFloorOf)
 
     /** Whether Spark told [paymentHash] as paid while the send authorized at [mark] was never handed to it. */
     fun isPaidByEarlierSparkSend(paymentHash: String, mark: Long): Boolean =
