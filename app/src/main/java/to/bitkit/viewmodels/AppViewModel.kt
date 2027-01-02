@@ -7250,12 +7250,15 @@ class AppViewModel @Inject constructor(
         val maxWithdrawable = data.maxWithdrawableSat()
 
         if (!isFixed && minWithdrawable > maxWithdrawable) {
-            hideSheet()
-            toast(
-                type = Toast.ToastType.WARNING,
-                title = context.getString(R.string.other__lnurl_withdr_error),
-                description = context.getString(R.string.other__lnurl_withdr_error_minmax)
-            )
+            rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_minmax)
+            return
+        }
+
+        val canReceive = showingNodeWait { lightningRepo.awaitCanReceive(minWithdrawable.coerceAtLeast(1u)) }
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (!canReceive) {
+            Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
+            rejectLnurlWithdrawScan(R.string.wallet__withdraw_error)
             return
         }
 
@@ -7281,6 +7284,15 @@ class AppViewModel @Inject constructor(
         }
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+    }
+
+    private fun rejectLnurlWithdrawScan(@StringRes description: Int) {
+        hideSheet()
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.other__lnurl_withdr_error),
+            description = context.getString(description),
+        )
     }
 
     @VisibleForTesting
@@ -8461,16 +8473,27 @@ class AppViewModel @Inject constructor(
                 return@launch
             }
 
-            val invoice = if (lnurl.data.isFixedAmount()) {
+            val isFixed = lnurl.data.isFixedAmount()
+            val withdrawAmountSats = if (isFixed) {
+                msatCeilOf(lnurl.data.maxWithdrawable)
+            } else {
+                _sendUiState.value.amount.coerceAtLeast(msatFloorOf(lnurl.data.minWithdrawable ?: 0u))
+            }
+            // Asked again, as the amount is chosen only now and the inbound can have changed since the scan. The
+            // service accepts any invoice, so one that can't be paid would read as a withdrawal under way.
+            if (!lightningRepo.awaitCanReceive(withdrawAmountSats)) {
+                Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
+                onWithdrawFailed()
+                return@launch
+            }
+
+            val invoice = if (isFixed) {
                 lightningRepo.createInvoiceMsats(
                     amountMsats = lnurl.data.maxWithdrawable,
                     description = lnurl.data.defaultDescription,
                     expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
                 )
             } else {
-                val withdrawAmountSats = _sendUiState.value.amount.coerceAtLeast(
-                    msatFloorOf(lnurl.data.minWithdrawable ?: 0u)
-                )
                 _sendUiState.update { it.copy(amount = withdrawAmountSats) }
                 lightningRepo.createInvoice(
                     amountSats = withdrawAmountSats,

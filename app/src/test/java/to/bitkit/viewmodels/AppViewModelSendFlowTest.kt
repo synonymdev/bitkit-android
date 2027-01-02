@@ -839,6 +839,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
         whenever { lightningRepo.canStillPay(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.awaitCanReceive(any()) }.thenReturn(true)
         whenever { lightningRepo.isOfEarlierAttempt(any(), any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
@@ -16809,6 +16810,58 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onConfirmWithdraw()
         advanceUntilIdle()
         verify(lightningRepo).createInvoiceMsats(eq(5_000_000uL), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal whose least amount can't arrive is refused at the scan`() = test {
+        whenever(context.getString(R.string.other__lnurl_withdr_error)).thenReturn("Withdraw Failed")
+        whenever { lightningRepo.awaitCanReceive(1_001uL) }.thenReturn(false)
+        for ((min, isTaken) in listOf(1_000_000uL to true, 1_000_500uL to false)) {
+            whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max = 50_000_000uL))
+            setSendState(SendUiState())
+            sut.showSheet(Sheet.Send(SendRoute.Recipient))
+            advanceUntilIdle()
+            clearInvocations(toastManager)
+
+            sut.onScanResult("lnurl1range")
+            advanceUntilIdle()
+
+            assertEquals(isTaken, sut.sendUiState.value.lnurl != null, "$min")
+            assertEquals(isTaken, sut.currentSheet.value != null, "$min")
+            if (!isTaken) verify(toastManager).enqueue(check { assertEquals("Withdraw Failed", it.title) })
+        }
+    }
+
+    @Test
+    fun `a withdrawal that can't arrive any more at confirm is never requested`() = test {
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
+            .thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        for ((scan, neededSats) in listOf(
+            withdrawal("lnurl1fixed", min = 5_000_500uL, max = 5_000_500uL) to 5_001uL,
+            withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL) to 20_000uL,
+        )) {
+            whenever { lightningRepo.awaitCanReceive(neededSats) }.thenReturn(false)
+            sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+            runCurrent()
+            setSendState(
+                SendUiState(
+                    payMethod = SendMethod.LIGHTNING,
+                    amount = 20_000uL,
+                    lnurl = LnurlParams.LnurlWithdraw(scan.data),
+                )
+            )
+
+            sut.sendEffect.test {
+                sut.onConfirmWithdraw()
+                advanceUntilIdle()
+                assertEquals(SendEffect.NavigateToWithdrawError, awaitItem())
+            }
+            assertFalse(sut.sendUiState.value.isLoading)
+        }
+        verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
     }
 
     private fun withdrawal(uri: String, min: ULong, max: ULong) = Scanner.LnurlWithdraw(

@@ -2131,6 +2131,25 @@ class LightningRepo @Inject constructor(
         )
     }
 
+    /**
+     * Whether a payment of [amountSats] can arrive: through Spark, or over the ready channels, whose inbound adds up,
+     * as the node's invoices take a payment in several parts. While neither takes it, waits for a node that starts, up
+     * to [NODE_RUN_WAIT_TIMEOUT], and then for a Spark that connects, up to [SPARK_CONNECT_WAIT_TIMEOUT].
+     */
+    suspend fun awaitCanReceive(amountSats: ULong): Boolean = withContext(bgDispatcher) {
+        val canReceive = { sparkRepo.canReceive() || canChannelsReceive(amountSats, isContactEndpoint = false) }
+        val changes = combine(_lightningState, pendingStartCount, sparkRepo.state) { _, _, _ -> }
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            changes.first { canReceive() || !isNodeStartPending(isStopAwaited = true) }
+        }
+        withTimeoutOrNull(SPARK_CONNECT_WAIT_TIMEOUT) {
+            changes.first {
+                canReceive() || !sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting }
+            }
+        }
+        canReceive()
+    }
+
     /** Pays with Spark when no channel has the outbound capacity for the invoice amount. */
     private fun shouldPayWithSpark(bolt11: String, sats: ULong?): Boolean {
         val amountSats = invoiceAmountSats(bolt11, sats) ?: return false
@@ -4269,13 +4288,14 @@ class LightningRepo @Inject constructor(
     private suspend fun awaitNodeStart(timeout: Duration, isStopAwaited: Boolean) {
         val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
         withTimeoutOrNull(timeout) {
-            changes.first {
-                val lifecycle = _lightningState.value.nodeLifecycleState
-                val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
-                val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
-                lifecycle.isRunning() || !isComing
-            }
+            changes.first { !isNodeStartPending(isStopAwaited) }
         }
+    }
+
+    private fun isNodeStartPending(isStopAwaited: Boolean): Boolean {
+        val lifecycle = _lightningState.value.nodeLifecycleState
+        val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
+        return !lifecycle.isRunning() && (lifecycle.canRun() || isStopping || pendingStartCount.value > 0)
     }
 
     /** Whether [bolt11], with [paymentHash] in hex, pays this wallet's Spark balance, see [SparkRepo.isOwnInvoice]. */
@@ -4930,6 +4950,7 @@ class LightningRepo @Inject constructor(
 
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
+        private val SPARK_CONNECT_WAIT_TIMEOUT = 10.seconds
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
 
         /**

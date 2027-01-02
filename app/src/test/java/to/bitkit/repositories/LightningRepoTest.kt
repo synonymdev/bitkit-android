@@ -6313,6 +6313,64 @@ class LightningRepoTest : BaseUnitTest() {
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
+    @Test
+    fun `without spark the inbound of the ready channels now, added up, decides what can arrive`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        startNodeForTesting()
+        readyChannelWithInbound(0uL)
+        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 30_000_000uL)
+        val pending = channel.copy(isChannelReady = false)
+        // A payment brings inbound with no channel event, so nothing syncs the state.
+        whenever(lightningService.channels).thenReturn(listOf(channel, channel, pending))
+
+        assertTrue(sut.awaitCanReceive(60_000uL))
+        assertFalse(sut.awaitCanReceive(60_001uL))
+    }
+
+    @Test
+    fun `what can arrive waits for a spark that connects, until it is ready, fails or takes 10 seconds`() = test {
+        val connecting = SparkState(isSupported = true)
+        val spark = MutableStateFlow(connecting)
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.canReceive()).thenAnswer { spark.value.isUsable }
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(emptyList())
+
+        for ((end, isTaken) in listOf(
+            connecting.copy(isReady = true) to true,
+            connecting.copy(hasStartFailed = true) to false,
+        )) {
+            spark.value = connecting
+            val answer = async { sut.awaitCanReceive(1_000uL) }
+            runCurrent()
+            assertFalse(answer.isCompleted)
+            spark.value = end
+            runCurrent()
+            assertTrue(answer.isCompleted)
+            assertEquals(isTaken, answer.await())
+        }
+
+        spark.value = connecting
+        val startedAt = currentTime
+        assertFalse(sut.awaitCanReceive(1_000uL))
+        assertEquals(10_000L, currentTime - startedAt)
+    }
+
+    @Test
+    fun `what can arrive waits for a node that starts`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 60_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        sut.setInitNodeLifecycleState()
+
+        val answer = async { sut.awaitCanReceive(1_000uL) }
+        runCurrent()
+        assertFalse(answer.isCompleted)
+
+        startNodeForTesting()
+        assertTrue(answer.await())
+    }
+
     private fun readyChannelWithInbound(sats: ULong) {
         val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
