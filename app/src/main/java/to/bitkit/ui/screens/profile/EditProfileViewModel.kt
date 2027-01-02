@@ -413,8 +413,14 @@ class EditProfileViewModel @Inject constructor(
 
         // pubky.app takes an avatar only for a profile it has, so one it doesn't have yet is saved without it first.
         val created = when (val error = save(edited, base).exceptionOrNull()) {
-            null -> pubkyRepo.profileEditBase()
-                .copy(signIn = base.signIn, deletionGeneration = base.deletionGeneration)
+            // The form's tags are saved, so others it has by now are another phone's, not ones the user took out.
+            null -> pubkyRepo.profileEditBase().let {
+                it.copy(
+                    profile = it.profile?.copy(tags = state.tags),
+                    signIn = base.signIn,
+                    deletionGeneration = base.deletionGeneration,
+                )
+            }
             is PubkyProfileTagsNotSavedError -> error.base
             else -> return Result.failure(error)
         }

@@ -591,6 +591,26 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new photo takes out no tag another phone added to what a deletion left`() = test {
+        val stored = createProfile(emptyList()).copy(tags = listOf("friend", "theirs"))
+        val saves = mutableListOf<Pair<List<String>, List<String>?>>()
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any())).doSuspendableAnswer {
+            saves += it.getArgument<List<String>>(3) to it.getArgument<ProfileEditBase>(5).profile?.tags
+            Result.success(Unit)
+        }
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(SIGN_IN))).thenReturn(Result.success("pubky://avatar"))
+        val sut = createSut(revision = null)
+        selectAvatar(sut)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(stored, "created", signIn = SIGN_IN))
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(2, saves.size)
+        assertEquals(listOf("friend") to listOf("friend"), saves.last())
+    }
+
+    @Test
     fun `a photo that fails on a new profile is told, and the next save goes on from that profile`() = test {
         val created = ProfileEditBase(createProfile(emptyList()), "created", signIn = SIGN_IN)
         val steps = mutableListOf<String>()
