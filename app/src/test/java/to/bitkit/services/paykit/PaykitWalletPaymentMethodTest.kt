@@ -2874,9 +2874,11 @@ class PaykitWalletPaymentMethodTest {
         runTest {
             val usdt = FakeUsdt()
             val verified = mutableListOf<String>()
+            val told = mutableListOf<String?>()
             val recorded = mutableSetOf("42161:$USDT_HASH:1")
             val sut = method(
                 usdt,
+                onUsdtReceived = { attemptId, _, _ -> told += attemptId },
                 onVerified = { attemptId, _, _ -> verified += attemptId },
                 usdtRecordedBefore = { recorded },
             )
@@ -2891,6 +2893,7 @@ class PaykitWalletPaymentMethodTest {
 
             PaidFor.entries.forEach { assertNull(sut.verify(proof(it)), "$it") }
             assertTrue(verified.isEmpty())
+            assertTrue(told.isEmpty(), "It would show with the new request")
 
             // Another transfer of the same transaction.
             recorded.clear()
@@ -2903,9 +2906,11 @@ class PaykitWalletPaymentMethodTest {
     fun `a usdt transfer is neither confirmed nor refused while nobody knows what v0 1 recorded`() = runTest {
         val usdt = FakeUsdt()
         val verified = mutableListOf<String>()
+        val told = mutableListOf<String?>()
         var isCaptured = false
         val sut = method(
             usdt,
+            onUsdtReceived = { attemptId, _, _ -> told += attemptId },
             onVerified = { attemptId, _, _ -> verified += attemptId },
             usdtRecordedBefore = {
                 check(isCaptured) { "not captured yet" }
@@ -2917,9 +2922,11 @@ class PaykitWalletPaymentMethodTest {
 
         assertFailsWith<MethodException.Unknown> { sut.verify(proof) }
         assertTrue(verified.isEmpty())
+        assertTrue(told.isEmpty())
 
         isCaptured = true
         assertEquals(9_000uL, sut.verify(proof))
+        assertEquals(listOf<String?>("a"), told)
     }
 
     @Test

@@ -1302,6 +1302,8 @@ class PaykitWalletPaymentMethod(
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
         val verified = received { usdt.verify(payer, payee, parsed) } ?: return null
         if (verified.recipient.lowercase() != own) return null
+        // Before anyone is told of it, as it would show with this request. Paykit asks again while this can't be read.
+        if (isRecordedBefore(parsed)) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
         runCatching { onUsdtReceived(requestAttemptId(proof), proof, received) }
@@ -1311,7 +1313,6 @@ class PaykitWalletPaymentMethod(
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
-        if (isRecordedBefore(parsed)) return null
         tellVerified(proof, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }
