@@ -401,6 +401,9 @@ class PaykitSpendingOnchain(
      * refused it before anything went out or that it never got to paying the swap, failed while the rail reads it as
      * ended unpaid (Spark sent nothing, the swap or its hold failed), else pending, as one whose record can't be read.
      * A missing record says nothing of the send: a restore onto a fresh store loses those of sends that went out.
+     * One transaction pays for one attempt. A hardware wallet can sign the same one for two, and an attempt is only
+     * ever broadcast with the one it was made with, so it failed once that paid for another: nothing else can go out
+     * for it.
      * [other] reads a send that didn't go out from spending. It saves only a txid it found: only the send itself marks
      * a send never sent.
      */
@@ -413,6 +416,9 @@ class PaykitSpendingOnchain(
             .getOrElse { return PaykitRailOnchainStatus.Pending } ?: return PaykitRailOnchainStatus.NoRecord
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
+        if (send.route == PaykitRailOnchainSend.Route.SIGNED && isPaidForAnother(attemptId, send.candidateTxid)) {
+            return PaykitRailOnchainStatus.Failed
+        }
         val status = when (send.route) {
             PaykitRailOnchainSend.Route.SPARK -> {
                 when (val outcome = withdrawalOutcome(attemptId, send)) {
@@ -425,13 +431,17 @@ class PaykitSpendingOnchain(
             PaykitRailOnchainSend.Route.SWAP -> swapStatus(send)
             PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
-        // One transaction is the proof of one payment, also when two attempts had a hardware wallet sign the same one.
-        val isOfAnother = status is PaykitRailOnchainStatus.Sent && send.paymentId == null &&
-            sends.txidsOfOthers(attemptId).any { it.equals(status.txid, ignoreCase = true) }
-        if (isOfAnother) return PaykitRailOnchainStatus.Pending
-        if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
-        return status
+        if (status !is PaykitRailOnchainStatus.Sent) return status
+        // A withdrawal's own id is proof enough.
+        if (send.paymentId != null) {
+            noteSent(attemptId, status.txid)
+            return status
+        }
+        return if (claimSent(attemptId, status.txid)) status else PaykitRailOnchainStatus.Pending
     }
+
+    private fun isPaidForAnother(attemptId: String, txid: String?): Boolean =
+        txid != null && runCatching { sends.isPaidForAnother(attemptId, txid) }.getOrDefault(false)
 
     // A swap bitkit-core failed ends it, and so does one whose hold payment failed: the provider never funds it, so it
     // ends now rather than at the swap's lockup timeout, and its background claim stops. An error reading either leaves
@@ -514,6 +524,14 @@ class PaykitSpendingOnchain(
 
     /** Notes the transaction a send went out with. */
     fun noteSent(attemptId: String, txid: String) = sends.update(attemptId) { it.copy(txid = txid) }
+
+    /**
+     * Notes that [txid] paid for [attemptId] unless it paid for another attempt, in one step, as the look-up of one can
+     * find it while the other still broadcasts it. False when it did or that can't be read.
+     */
+    fun claimSent(attemptId: String, txid: String): Boolean = runCatching { sends.claim(attemptId, txid) }
+        .onFailure { Logger.warn("Failed to read Paykit on-chain sends for '$attemptId'", it, context = TAG) }
+        .getOrDefault(false)
 
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
@@ -632,6 +650,18 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
     /** The transactions known to have paid for another attempt than [attemptId]. */
     fun txidsOfOthers(attemptId: String): Set<String> = synchronized(lock) {
         file.load().filterKeys { it != attemptId }.values.mapNotNull { it.txid }.toSet()
+    }
+
+    fun isPaidForAnother(attemptId: String, txid: String): Boolean =
+        txidsOfOthers(attemptId).any { it.equals(txid, ignoreCase = true) }
+
+    /** Saves that [txid] paid for [attemptId]. False, with nothing saved, when it paid for another attempt. */
+    fun claim(attemptId: String, txid: String): Boolean = synchronized(lock) {
+        file.withFile {
+            if (isPaidForAnother(attemptId, txid)) return@withFile false
+            update(attemptId) { it.copy(txid = txid) }
+            true
+        }
     }
 
     fun mayHaveSent(txid: String, except: String): Boolean = synchronized(lock) {

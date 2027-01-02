@@ -2413,6 +2413,33 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a signed transaction that paid for an earlier attempt during its broadcast doesn't pay for this one`() =
+        runTest {
+            val signed = signedTransaction(SCRIPT to 1_000uL)
+            journal.begin(signedAttempt(signed, "first")) { true }
+            rails.plan = signedPlan(signed)
+            rails.beforeCheck = { journal.markPaidOnchain("first", signed.txid) }
+
+            assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS, attemptId = "second")))
+
+            assertIs<MethodOutcome.Paid>(sut.payment("first"))
+            assertEquals(MethodOutcome.Failed, sut.payment("second"))
+        }
+
+    @Test
+    fun `a signed payment ends unpaid once the rail kept its transaction for another attempt`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+        rails.onchainStatuses["first"] = PaykitRailOnchainStatus.Failed
+        rails.onchainStatuses["second"] = PaykitRailOnchainStatus.Sent(signed.txid)
+
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        assertIs<MethodOutcome.Paid>(sut.payment("second"))
+    }
+
+    @Test
     fun `a signed payment a server may have had stays pending when this send stops`() = runTest {
         val signed = signedTransaction(SCRIPT to 1_000uL)
         rails.signedError = PaykitRailNotSent("no record")

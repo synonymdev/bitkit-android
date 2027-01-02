@@ -323,6 +323,21 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             changed
         }
 
+    /**
+     * Saves that [attemptId] was paid with the transaction [txid]. One a hardware wallet signed pays for one attempt,
+     * so the attempt stays as it is when that paid for another already.
+     */
+    fun markPaidOnchain(attemptId: String, txid: String): PaykitMethodAttempt? = writing {
+        val isTaken = load().any {
+            it.attemptId != attemptId && it.state == PaykitMethodAttempt.State.PAID &&
+                it.txid.equals(txid, ignoreCase = true)
+        }
+        update(attemptId) {
+            if (isTaken && it.signedTransaction != null) return@update it
+            it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID)
+        }
+    }
+
     /** Saves that the user was told that [attemptId] was paid. */
     fun noteToldPaid(attemptId: String) {
         update(attemptId) { it.copy(isToldPaid = true) }

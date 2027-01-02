@@ -1782,7 +1782,27 @@ class PaykitLivePaymentRailsTest {
         assertEquals(SIGNED.txid, sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "another"))
 
         assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend("another"))
-        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction found paid for one attempt while another broadcasts it pays only the first`() = runTest {
+        val onchain = mock<OnchainService>()
+        val output = mock<AccountUtxo> { on { txid } doReturn SIGNED.txid }
+        whenever(onchain.unspentOutputs(eq(ADDRESS), any(), anyOrNull())).thenReturn(listOf(output))
+        val trezor = broadcaster(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+            Result.success(SIGNED.txid)
+        }
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "another") }
+
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.onchainSend("another"))
     }
 
     @Test

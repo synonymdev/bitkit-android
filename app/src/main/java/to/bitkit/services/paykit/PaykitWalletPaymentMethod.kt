@@ -942,8 +942,7 @@ class PaykitWalletPaymentMethod(
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
             return MethodOutcome.Pending
         }
-        return saveAfterSend(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
-            ?.let(::paidOutcome) ?: MethodOutcome.Pending
+        return paidOnchain(attempt.attemptId, txid)
     }
 
     private suspend fun payUsdt(payment: MethodPayment): MethodOutcome {
@@ -1170,14 +1169,20 @@ class PaykitWalletPaymentMethod(
         } else {
             txid.takeIf { runSuspendCatching { rails.isOnchainSent(it) }.getOrDefault(false) }
         } ?: return MethodOutcome.Pending
-        return saveAfterSend(attempt.attemptId) { it.copy(txid = sent, state = PaykitMethodAttempt.State.PAID) }
-            ?.let(::paidOutcome) ?: MethodOutcome.Pending
+        return paidOnchain(attempt.attemptId, sent)
     }
+
+    // Pending when a signed transaction paid for another attempt meanwhile: the next look-up ends this one.
+    private fun paidOnchain(attemptId: String, txid: String): MethodOutcome =
+        runCatching { journal.markPaidOnchain(attemptId, txid) }
+            .onFailure { Logger.warn("Failed to save Paykit method attempt '$attemptId'", it, context = TAG) }
+            .getOrNull()?.let(::paidOutcome) ?: MethodOutcome.Pending
 
     /**
      * A server may have a stored signed transaction whatever became of the attempt, as from an earlier send of the
      * hardware wallet. So the attempt stays open until the chain shows that transaction or another spend of its coins,
-     * unless no server had it before and the rail kept that it was never handed over or its only broadcast refused.
+     * unless no server had it before and the rail kept that it was never handed over or its only broadcast refused, or
+     * the rail kept that it paid for another attempt.
      */
     private suspend fun signedStatus(
         attempt: PaykitMethodAttempt,
@@ -1193,7 +1198,8 @@ class PaykitWalletPaymentMethod(
         val kept = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()
         val isNeverSent = kept == PaykitRailOnchainStatus.NeverSent ||
             kept == PaykitRailOnchainStatus.NoRecord && attempt.isUnsent
-        val isKept = kept is PaykitRailOnchainStatus.Sent || isNeverSent && !signed.mayBeOut
+        val isSettled = kept is PaykitRailOnchainStatus.Sent || kept == PaykitRailOnchainStatus.Failed
+        val isKept = isSettled || isNeverSent && !signed.mayBeOut
         if (kept != null && isKept) return kept
         return runSuspendCatching { rails.signedSend(attempt.payload, signed) }
             .getOrDefault(PaykitRailOnchainStatus.Pending)
