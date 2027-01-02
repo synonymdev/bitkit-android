@@ -153,7 +153,7 @@ class SparkRepo @Inject constructor(
         /** The longest an exit quote waits for a running leaf optimization to end. */
         private val OPTIMIZATION_WAIT = 2.minutes
 
-        /** The longest a Lightning send waits for the one before it, as that one can hang. */
+        /** The longest a Lightning send waits for the one before it, or for the sync after that, as both can hang. */
         private val SEND_TURN_WAIT = 30.seconds
 
         /** How long a send's settlement waits for the send screen to track it as pending before it reports. */
@@ -318,7 +318,7 @@ class SparkRepo @Inject constructor(
     private val optimizationEvents = AtomicLong(0)
     private val spendStarts = AtomicLong(0)
 
-    /** Held from a Lightning send's balance check until its call returns, so no two pass it on the same sats. */
+    /** Held from a Lightning send's balance check until Spark's balance lacks it, so no two pass on the same sats. */
     private val sendTurn = Mutex()
 
     /** When a Lightning send's call last ended without a payment, in epoch seconds, which can cut short a leaf swap. */
@@ -789,7 +789,11 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> inSendTurn(send: suspend (hasWaited: Boolean) -> T): T {
+    private suspend fun inSendTurn(
+        walletGeneration: Long?,
+        send: suspend (hasWaited: Boolean) -> Result<Payment>,
+    ): Result<Payment> {
+        var isPending = false
         // Set once it is taken, as the wait can also end right then.
         var hasTurn = sendTurn.tryLock()
         val hasWaited = !hasTurn
@@ -800,9 +804,27 @@ class SparkRepo @Inject constructor(
                     hasTurn = true
                 }
             }
-            return send(hasWaited)
+            return send(hasWaited).also { isPending = it.getOrNull()?.status == PaymentStatus.PENDING }
         } finally {
-            if (hasTurn) sendTurn.unlock()
+            when {
+                !hasTurn -> Unit
+                isPending && connectionRecovery.isCurrentGeneration(walletGeneration) -> endSendTurnOnceSynced()
+                else -> sendTurn.unlock()
+            }
+        }
+    }
+
+    /** Spark's balance lacks a payment it told as pending only once it synced after that. The payer doesn't wait. */
+    private fun endSendTurnOnceSynced() {
+        scope.launch {
+            try {
+                withTimeoutOrNull(SEND_TURN_WAIT) {
+                    runSuspendCatching { sparkService.syncWallet() }
+                        .onFailure { Logger.warn("Failed to sync Spark after a pending send", it, context = TAG) }
+                }
+            } finally {
+                sendTurn.unlock()
+            }
         }
     }
 
@@ -1145,7 +1167,7 @@ class SparkRepo @Inject constructor(
                         uncertainSends.remove(paymentHash.lowercase())
                     }
                 }
-                val sent = inSendTurn { hasWaited ->
+                val sent = inSendTurn(walletGeneration) { hasWaited ->
                     ensureSendWallet(paymentHash, walletGeneration)
                     returnedSends.remove(paymentHash.lowercase())
                     sendRecordedAt[paymentHash.lowercase()] = sendRecords.incrementAndGet()
