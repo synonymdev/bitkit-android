@@ -276,10 +276,13 @@ class TransferViewModelTest : BaseUnitTest() {
         for (ended in listOf(Result.success(Unit), Result.failure(AppError(PAY_ERROR)))) {
             var isWiped = false
             doReturn({ !isWiped }, { true }).whenever(lightningRepo).walletCheck()
-            clearInvocations(sparkRepo)
+            clearInvocations(sparkRepo, walletRepo)
             val withdrawals = List(2) { CompletableDeferred<Result<Unit>>() }
             val calls = ArrayDeque(withdrawals)
-            doSuspendableAnswer { calls.removeFirst().await() }.whenever(sparkRepo).withdrawAll(any(), any(), any())
+            doSuspendableAnswer {
+                it.getArgument<suspend () -> Unit>(2)()
+                calls.removeFirst().await()
+            }.whenever(sparkRepo).withdrawAll(any(), any(), any())
             sparkState.value = SparkState(balanceSats = SPARK_SATS)
             sut = createSut()
             sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -300,10 +303,12 @@ class TransferViewModelTest : BaseUnitTest() {
             withdrawals.first().complete(ended)
             runCurrent()
 
+            verify(walletRepo, never()).endSparkMove()
             assertFalse(next.isCompleted, "Ended: $ended")
             assertFalse(sut.isSparkWithdrawFailed.value, "Ended: $ended")
             withdrawals.last().complete(Result.failure(AppError(PAY_ERROR)))
             next.join()
+            verify(walletRepo).endSparkMove()
             assertTrue(sut.isSparkWithdrawFailed.value, "Ended: $ended")
         }
     }
