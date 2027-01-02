@@ -1037,7 +1037,9 @@ class QuickPayRepo @Inject constructor(
     }
 
     /** Whether another send paid the invoice of [op]: the node refused it as a repeat, or Spark was never given it. */
-    private fun isPaidByEarlierSend(op: InFlightOp): Boolean = op.refusedAsDuplicate ||
+    private fun isPaidByEarlierSend(op: InFlightOp): Boolean = op.refusedAsDuplicate || isPaidByEarlierSparkSend(op)
+
+    private fun isPaidByEarlierSparkSend(op: InFlightOp): Boolean =
         op.sparkMark?.let { lightningRepo.isPaidByEarlierSparkSend(op.invoiceHash, it) } == true
 
     /**
@@ -1101,13 +1103,15 @@ class QuickPayRepo @Inject constructor(
                 val isFreshDuplicate = duplicate &&
                     record.phase == QuickPayRecordPhase.SUBMITTING &&
                     record.paymentId == null
-                if (isFreshDuplicate) {
+                // Any other repeat that the node refused is of QuickPay's own send, which counts whatever Spark tells.
+                val isEarlierSend = !duplicate &&
+                    opsByKey[record.invoicePaymentHash]?.let { isPaidByEarlierSparkSend(it) } == true
+                if (isFreshDuplicate || isEarlierSend) {
                     spend.release(record.invoicePaymentHash)
-                    AmbiguousApply.ALREADY_PAID
                 } else {
                     spend.drop(record.invoicePaymentHash)
-                    AmbiguousApply.SUCCEEDED
                 }
+                if (isFreshDuplicate) AmbiguousApply.ALREADY_PAID else AmbiguousApply.SUCCEEDED
             }
             QuickPayReconcileRow.Status.FAILED -> {
                 val attributed = isAttributedFailure(

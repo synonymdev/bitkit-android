@@ -998,6 +998,53 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier payment found after quickpay's send failed before spark was given it isn't counted`() = test {
+        val (bolt11, _) = testInvoice()
+
+        for (error in listOf(PaymentPendingException(TEST_HASH), IOException("unsaved hold"))) {
+            stubPaidAfterFailedSend(error, isEarlier = true)
+            val session = QuickPaySession()
+
+            sut.attach(session).test {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+                assertIs<QuickPaySessionEvent.Success>(awaitItem(), "$error")
+            }
+            assertEquals(0L, spentCents(), "$error")
+            assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty(), "$error")
+        }
+    }
+
+    @Test
+    fun `quickpay's own payment found after its send failed is counted`() = test {
+        val (bolt11, _) = testInvoice()
+        stubPaidAfterFailedSend(PaymentPendingException(TEST_HASH), isEarlier = false)
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPaySessionEvent.Success>(awaitItem())
+        }
+        assertEquals(250L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `a repeat the node refused of a send that has its payment id stays counted`() = test {
+        val (bolt11, hash) = testInvoice()
+        stubPaidAfterFailedSend(LdkError(NodeException.DuplicatePayment("dup")), isEarlier = true) {
+            markSubmitted(hash, "pid")
+        }
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPaySessionEvent.Success>(awaitItem())
+        }
+        assertEquals(250L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
     fun `quickpay's own send opened again after a restart is counted once`() = test {
         val (bolt11, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
@@ -3598,6 +3645,27 @@ class QuickPayRepoTest : BaseUnitTest() {
             val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
             if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
             Result.failure(LdkError(error))
+        }
+    }
+
+    /**
+     * Has the next send end in [error] once it was authorized and [onAuthorized] ran, with its invoice listed as paid:
+     * by an earlier Spark send if [isEarlier], else by a send that Spark was given since.
+     */
+    private fun stubPaidAfterFailedSend(
+        error: Throwable,
+        isEarlier: Boolean,
+        onAuthorized: suspend () -> Unit = {},
+    ) {
+        paymentRows = listOf(succeededRow(TEST_HASH))
+        whenever(lightningRepo.sparkSendMark()).thenReturn(7L)
+        whenever(lightningRepo.isPaidByEarlierSparkSend(TEST_HASH, 7L)).thenReturn(isEarlier)
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            assertTrue(invocation.getArgument<suspend () -> Boolean>(3)())
+            onAuthorized()
+            Result.failure(error)
         }
     }
 
