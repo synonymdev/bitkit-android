@@ -15942,7 +15942,7 @@ class PubkyRepoTest : BaseUnitTest() {
         // The tags stored by the time of the save, those of its form, and those stored after it.
         val cases = listOf(
             Triple(listOf("a", "c", "d"), opened, listOf("a", "c", "d")),
-            Triple(listOf("a", "c", "d"), listOf("a", "b", "e"), listOf("a", "d", "e")),
+            Triple(listOf("a", "c", "d"), listOf("a", "b", "e"), listOf("a", "d", "b", "e")),
             Triple(opened, listOf("c", "b", "a"), listOf("c", "b", "a")),
         )
         for ((stored, tags, expected) in cases) {
@@ -15961,6 +15961,133 @@ class PubkyRepoTest : BaseUnitTest() {
 
             assertEquals("Again" to expected, copy.name to copy.tags)
         }
+    }
+
+    @Test
+    fun `a rename keeps a tag another phone added after a save that wrote no tags`() = test {
+        for (isUnreadAtOpening in listOf(true, false)) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = false)
+        }
+        resetForCase()
+        checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, isRefused = true)
+    }
+
+    @Test
+    fun `a rename after a lost answer and a failed read takes out only the tag that can be stored`() = test {
+        for (isUnreadAtOpening in listOf(true, false)) {
+            resetForCase()
+            checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = true)
+        }
+    }
+
+    // A save adds "new" but can't read the stored tags, or its write is refused. The form takes it out again and
+    // another phone adds it.
+    private suspend fun TestScope.checkRenameAfterUnreadSave(
+        isUnreadAtOpening: Boolean,
+        hasLostSave: Boolean,
+        isRefused: Boolean = false,
+    ) {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old"))
+        var isOffline = isUnreadAtOpening
+        var isAnswerLost = false
+        var isSignedOut = false
+        stubCopy(
+            read = { if (isOffline) throw TestAppError("offline") else copy },
+            write = {
+                if (isSignedOut) throw AppError(PubkyProfileIdentityChangedError())
+                copy = it
+                if (isAnswerLost) throw TestAppError("timeout")
+            },
+        )
+        sut.loadProfile()
+        var base = sut.profileEditBase()
+        val opened = checkNotNull(base.profile).tags
+        stubRename()
+        if (hasLostSave) {
+            isOffline = false
+            isAnswerLost = true
+            base = failedTagSave(opened + "lost", base)
+            isAnswerLost = false
+            assertTrue("lost" in copy.tags.orEmpty())
+        }
+        isOffline = !isRefused
+        isSignedOut = isRefused
+        base = failedTagSave(opened + "new", base)
+        isOffline = false
+        isSignedOut = false
+        copy = copy.copy(tags = copy.tags.orEmpty() + "new")
+
+        sut.saveProfile("Again", "", emptyList(), opened, imageUrl = null, editBase = base).getOrThrow()
+        runCurrent()
+
+        assertEquals("Again" to listOf("old", "new"), copy.name to copy.tags)
+    }
+
+    @Test
+    fun `a saved profile has the tags its save stored`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old", "theirs"))
+        stubRename()
+
+        sut.saveProfile("Again", "", emptyList(), listOf("old", "gone", "mine"), null, opened).getOrThrow()
+
+        assertEquals(listOf("old", "theirs", "mine"), copy.tags)
+        assertEquals(copy.tags, sut.profile.value?.tags)
+        val base = sut.profileEditBase()
+        assertEquals(copy.tags, base.profile?.tags)
+        val again = checkNotNull(base.profile).tags + "gone"
+        sut.saveProfile("Again", "", emptyList(), again, imageUrl = null, editBase = base).getOrThrow()
+        assertEquals(listOf("old", "theirs", "mine", "gone"), copy.tags)
+    }
+
+    @Test
+    fun `a retry takes out a copy of a tag that a lost save can have stored`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("a", "b", "b"))
+        var isAnswerLost = true
+        stubCopy(
+            read = { copy },
+            write = {
+                copy = it
+                if (isAnswerLost) throw TestAppError("timeout")
+            },
+        )
+        sut.loadProfile()
+        stubRename()
+        val base = failedTagSave(listOf("b", "b"), sut.profileEditBase())
+        assertEquals(listOf("b", "b"), copy.tags)
+        isAnswerLost = false
+
+        sut.saveProfile("Again", "", emptyList(), listOf("b"), imageUrl = null, editBase = base).getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("b"), copy.tags)
+    }
+
+    @Test
+    fun `a save takes out one copy of a tag and keeps one another phone added`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("b", "b"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("b", "b", "c"))
+        stubRename()
+
+        sut.saveProfile("Again", "", emptyList(), listOf("b"), imageUrl = null, editBase = opened).getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("c", "b"), copy.tags)
     }
 
     @Test
@@ -15997,7 +16124,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val tried = listOf("old", "new")
         val cases = listOf(
             Triple(false, tried to tried, listOf("old", "theirs", "new")),
-            Triple(true, tried to tried, listOf("old", "new", "theirs")),
+            Triple(true, tried to tried, listOf("old", "theirs", "new")),
             Triple(true, tried to listOf("old"), listOf("old", "theirs")),
             Triple(true, emptyList<String>() to listOf("old"), listOf("theirs", "old")),
         )

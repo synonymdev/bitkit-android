@@ -274,6 +274,9 @@ private class SavedProfile(
     val owedCopy: PubkyProfileData? = null,
 )
 
+/** A write of Bitkit's profile copy: the tags it writes, and whether it was sent, as a failed one can be stored. */
+private class CopyWrite(val tags: List<String>, val error: Throwable? = null, val isSent: Boolean = false)
+
 /** An identity's creation once its sign-in has begun, for [PubkyRepo.createIdentity] to finish however it ended. */
 private class IdentityCreation {
     var signIn: PubkySignIn? = null
@@ -3026,24 +3029,24 @@ class PubkyRepo @Inject constructor(
         val copyData = profile.toProfileData()
         // Signing up has no sign-in yet to check a copy against that isn't waited for, so that one follows once it has.
         val isCopyOwed = signIn == null && keptTags == openedTags
-        val copyError = if (isCopyOwed) {
-            null
+        val write = if (isCopyOwed) {
+            CopyWrite(openedTags)
         } else {
             writeProfileCopy(keptTags, unchangedTags, publicKey) {
                 val comparedTags = base?.tags.takeUnless { copyUnread }
                 updateProfileCopy(copyData, comparedTags, triedTags, publicKey, generation, signIn)
             }
         }
-        val copySaved = keptTags != null && copyError == null
-        val saved = if (copySaved) profile else profile.copy(tags = openedTags)
+        val copySaved = keptTags != null && write.error == null
+        val saved = profile.copy(tags = if (copySaved) write.tags else openedTags)
         val wroteTags = copySaved && keptTags != unchangedTags
         val isCopyMissing = signIn != null && profileWrites(publicKey).missingCopy != null
         val tagsUnreadAfterSave =
             unreadTagsAfterCopy(copyUnread, isCopyMissing, copySaved, stored?.tags != null, wroteTags)
-        val triedNow = triedTags + changedTags(openedTags, tags)
+        val triedNow = triedTags + changedTags(openedTags, tags).takeIf { write.isSent }.orEmpty()
         val tagError = PubkyProfileTagsNotSavedError(
             ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn, triedTags = triedNow),
-            copyError
+            write.error
         ).takeIf { !copySaved && tags != unchangedTags }
         return SavedProfile(
             profile = saved,
@@ -3087,11 +3090,11 @@ class PubkyRepo @Inject constructor(
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
-    ): Throwable? {
+    ): CopyWrite {
         if (openedTags == null) return publishProfileCopy(copy, publicKey, generation, signIn)
         val stored = runSuspendCatching { readStoredCopy(publicKey) }.getOrElse {
             Logger.warn("Failed to read Bitkit profile copy", it, context = TAG)
-            return it
+            return CopyWrite(copy.tags, it)
         }
         val tags = stored?.takeIf { it.tags != openedTags }
             ?.let { mergedTags(it.tags, openedTags, triedTags, copy.tags) }
@@ -3107,23 +3110,29 @@ class PubkyRepo @Inject constructor(
         form: List<String>,
     ): List<String> {
         val changed = tried + changedTags(opened, form)
-        return stored.filter { it in form || it !in changed } + form.filter { it in changed && it !in stored }
+        return stored.filter { it !in changed } + form.filter { it in changed }
     }
 
     private fun changedTags(opened: List<String>, form: List<String>): Set<String> =
-        (opened union form) - (opened intersect form.toSet())
+        (opened union form).filterTo(mutableSetOf()) { tag -> opened.count { it == tag } != form.count { it == tag } }
 
     private suspend fun publishProfileCopy(
         copy: PubkyProfileData,
         publicKey: String,
         generation: Long,
         signIn: PubkySignIn?,
-    ): Throwable? = runSuspendCatching {
-        profileWrite(publicKey, generation, signIn) {
-            pubkyService.publishBitkitProfileCopy(copy, publicKey)
-            profileWrites(publicKey).missingCopy = null
-        }
-    }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
+    ): CopyWrite {
+        var isSent = false
+        val error = runSuspendCatching {
+            profileWrite(publicKey, generation, signIn) {
+                isSent = true
+                pubkyService.publishBitkitProfileCopy(copy, publicKey)
+                profileWrites(publicKey).missingCopy = null
+            }
+        }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
+        // Refused for lack of the identity's session, nothing is sent.
+        return CopyWrite(copy.tags, error, isSent && error?.isPubkyProfileIdentityChanged() != true)
+    }
 
     private fun unreadTagsAfterCopy(
         copyUnread: Boolean,
@@ -3143,9 +3152,9 @@ class PubkyRepo @Inject constructor(
         tags: List<String>?,
         baseTags: List<String>?,
         publicKey: String,
-        writeCopy: suspend () -> Throwable?,
-    ): Throwable? {
-        if (tags == null) return null
+        writeCopy: suspend () -> CopyWrite,
+    ): CopyWrite {
+        if (tags == null) return CopyWrite(emptyList())
         val writes = profileWrites(publicKey)
         return writes.copyOrder.withLock {
             // A copy write left running by an earlier save lands first, so it never overwrites this one.
@@ -3154,7 +3163,7 @@ class PubkyRepo @Inject constructor(
                 // With no tag change to report, the save does not wait for the copy; a deletion refuses or waits
                 // for it. Its outcome leaves the unread flag alone, which a load may have set since.
                 writes.pendingCopy = scope.launch { writeCopy() }
-                null
+                CopyWrite(tags)
             } else {
                 writeCopy()
             }
