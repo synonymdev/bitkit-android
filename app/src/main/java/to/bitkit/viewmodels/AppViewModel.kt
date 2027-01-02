@@ -3072,7 +3072,9 @@ class AppViewModel @Inject constructor(
         }
 
         Logger.debug("Starting scan from '${source.label}': '$scanId'", context = TAG)
+        val queuedForContact = takeQueuedScansOfContact(deferrable)
         nextJob.start()
+        queuedForContact.forEach { it.admission.cancel() }
         previousJob?.let {
             Logger.info("Cancelling prior scan for new '${source.label}': '$scanId'", context = TAG)
             it.cancel()
@@ -3083,22 +3085,46 @@ class AppViewModel @Inject constructor(
     /**
      * Whether a contact of this scan may no longer open, so the same one read again as [newer] is a new scan: a
      * receipt came after it, the sign-in its link was for has ended, the link is read again under one this scan
-     * doesn't have, or the app was left since its link came in.
+     * doesn't have, or the app was left since its link came in. After that alone it takes no other scan's place in the
+     * queue.
      */
     private fun ScheduledScan.noLongerOpensContact(newer: DeferredScan) =
         receiptAtStart != newer.receiptAtStart || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
             newer.linkSignIn != null && newer.linkSignIn != linkSignIn ||
-            waitsForUseSince != null && waitsForUseSince != newer.timesAppWasLeft
+            waitsForUseSince != null && waitsForUseSince != newer.timesAppWasLeft && !isOtherThanContactQueued()
+
+    private fun isOtherThanContactQueued() = synchronized(deferredScanLock) {
+        listOfNotNull(deferredScan, scanAfterPubkyAuth).any { !it.opensContact() }
+    }
 
     /** Ends [active] for the queued [scan] of the same contact, as both could open it. */
     private fun replaceContactScan(active: ScheduledScan, scan: DeferredScan) {
         val isSameContact = scan.opensContact() && scan.walletGeneration == active.walletGeneration &&
             scan.data.removeLightningSchemes() == active.normalizedInput
-        // Under a sheet the queued one can't start yet.
-        if (!isSameContact || _currentSheet.value != null || sheetTransitionJob?.isActive == true) return
+        if (!isSameContact) return
         Logger.info("Replacing scan of the same contact: '${scanLogId(scan.data)}'", context = TAG)
         active.job.cancel()
-        flushDeferredScan()
+        flushDeferredScanAfterSheetTransition()
+    }
+
+    /** A sheet on its way may still not open, and then nothing else starts the queued scan. */
+    private fun flushDeferredScanAfterSheetTransition() {
+        val transition = sheetTransitionJob?.takeIf { it.isActive } ?: return flushDeferredScan()
+        transition.invokeOnCompletion { viewModelScope.launch { flushDeferredScanAfterSheetTransition() } }
+    }
+
+    /** Takes the queued scans of the contact that [scan] is about to open out of the queue, so it opens once. */
+    private fun takeQueuedScansOfContact(scan: DeferredScan): List<DeferredScan> {
+        if (!scan.opensContact()) return emptyList()
+        val normalized = scan.data.removeLightningSchemes()
+        fun DeferredScan.isSameContact() = opensContact() && walletGeneration == scan.walletGeneration &&
+            data.removeLightningSchemes() == normalized
+        return synchronized(deferredScanLock) {
+            listOfNotNull(
+                deferredScan?.takeIf { it.isSameContact() }?.also { deferredScan = null },
+                scanAfterPubkyAuth?.takeIf { it.isSameContact() }?.also { scanAfterPubkyAuth = null },
+            )
+        }
     }
 
     private fun DeferredScan.opensContact(): Boolean {
@@ -3164,7 +3190,7 @@ class AppViewModel @Inject constructor(
                     showPubkyIdentityUnavailableToast(scan.walletGeneration)
                     return false
                 }
-                showContactLinkError(scan.walletGeneration, waitedSignIn)
+                showContactLinkError(scan, waitedSignIn)
                 return false
             }
         }
@@ -3177,8 +3203,10 @@ class AppViewModel @Inject constructor(
         return pubkyKeyRoute(key, scan.walletGeneration) != PubkyKeyRoute.Dropped
     }
 
-    private suspend fun showContactLinkError(walletGeneration: Long?, signIn: PubkySignIn?) {
-        actIfCurrent(walletGeneration) {
+    private suspend fun showContactLinkError(scan: DeferredScan, signIn: PubkySignIn?) {
+        actIfCurrent(scan.walletGeneration) {
+            // The user left the app, which ends the wait: the link is opened again by tapping it.
+            if (scan.timesAppWasLeft != pubkyRepo.timesAppWasLeft) return@actIfCurrent
             // A sign-in restored during the wait is no other one.
             if (!_isAuthenticated.value || hasDeferredScan()) return@actIfCurrent
             if (signIn != null && !pubkyRepo.isCurrent(signIn)) return@actIfCurrent
