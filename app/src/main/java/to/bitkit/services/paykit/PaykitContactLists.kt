@@ -1015,8 +1015,8 @@ class PaykitContactLists internal constructor(
     private fun isEndpointReused(error: Throwable): Boolean = requests.get().refusalCode(error) == ENDPOINT_REUSED
 
     // For a list that waited to be sent, so its invoice lasts as long as Paykit keeps the list. The address stays, as a
-    // backup knows whose it is. While no invoice can be made, the list goes out as it is. One whose fresh invoice got no
-    // answer yet keeps it: Paykit holds the list with that one or the one before it, and would refuse a third.
+    // backup knows whose it is. While no invoice can be made, the list goes out as it is. One whose fresh invoice got
+    // no answer yet keeps it: Paykit holds the list with that one or the one before it, and would refuse a third.
     private suspend fun withFreshInvoice(
         open: OpenWallet,
         contact: String,
