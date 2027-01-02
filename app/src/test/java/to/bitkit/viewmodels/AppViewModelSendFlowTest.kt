@@ -17167,6 +17167,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.sendUiState.value.session > session)
     }
 
+    @Test
+    fun `a withdrawal scanned again while the first scan waits still opens`() = test {
+        val scan = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL)
+        for (isDecoded in listOf(true, false)) {
+            val decoded = CompletableDeferred<Scanner>()
+            whenever(coreService.decode("lnurl1range")).doSuspendableAnswer { decoded.await() }
+            val canReceive = CompletableDeferred<Boolean>()
+            whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+            if (isDecoded) decoded.complete(scan)
+            scanFromHome("lnurl1range")
+
+            sut.showScannerSheet()
+            runCurrent()
+            sut.onScannerSheetResult("lnurl1range")
+            runCurrent()
+            decoded.complete(scan)
+            canReceive.complete(true)
+            advanceUntilIdle()
+
+            assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value, "$isDecoded")
+            assertEquals(LnurlParams.LnurlWithdraw(scan.data), sut.sendUiState.value.lnurl, "$isDecoded")
+            sut.hideSheet()
+            runCurrent()
+        }
+    }
+
     /** Unlocked first, as a scan behind the lock only waits for the unlock. */
     private fun TestScope.scanFromHome(data: String) {
         sut.setIsAuthenticated(true)

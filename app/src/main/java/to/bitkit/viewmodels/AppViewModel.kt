@@ -3005,6 +3005,7 @@ class AppViewModel @Inject constructor(
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
             !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart, linkSignIn)) &&
+            scheduled.source.isCurrent() &&
             scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
@@ -3057,6 +3058,7 @@ class AppViewModel @Inject constructor(
             walletGeneration = walletGeneration,
             receiptAtStart = receiptAtStart,
             linkSignIn = linkSignIn,
+            source = contactSource,
         )
 
         scheduledScan = nextScheduledScan
@@ -6289,6 +6291,7 @@ class AppViewModel @Inject constructor(
         val session = sendSession
         // No Send began and no sheet opened since the scan
         val isCurrent = { session == sendSession && contactSource.visit == sheetVisit }
+        contactSource.isCurrent = isCurrent
         val fromMainScanner = isMainScanner
 
         SamRockSetupRequest.parse(input)?.let {
@@ -6333,6 +6336,9 @@ class AppViewModel @Inject constructor(
             }
             .onSuccess { Logger.info("Handling decoded scan data: $it", context = TAG) }
             .getOrNull()
+
+        // Every other kind goes on over a newer sheet
+        if (scan !is Scanner.LnurlWithdraw) contactSource.isCurrent = { true }
 
         currentCoroutineContext().ensureActive()
         if (!canPrepareSend(walletGeneration)) {
@@ -10722,9 +10728,14 @@ private data class ScheduledScan(
     val walletGeneration: Long?,
     val receiptAtStart: Long?,
     var linkSignIn: PubkySignIn?,
+    val source: ContactScanSource,
 )
 
-private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?)
+private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?) {
+    /** False once a newer sheet or Send ends the scan, so the same code read again is a new scan. */
+    @Volatile
+    var isCurrent: () -> Boolean = { true }
+}
 
 /** The sign-in a contact link's wait loaded the contacts under; the link routes only while it lasts. */
 private class AwaitedContacts(val signIn: PubkySignIn?)
