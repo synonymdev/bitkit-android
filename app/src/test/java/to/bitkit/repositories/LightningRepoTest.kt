@@ -283,6 +283,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(true)
         whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(true)
+        whenever(lightningService.isOwnInvoice(any())).thenReturn(false)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
@@ -4909,7 +4910,8 @@ class LightningRepoTest : BaseUnitTest() {
                 queued.await()
             }
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
-            val send = launch { sut.payInvoice("h") }
+            // Begins here, as after the first case's wait a launched one would only begin once this test waits again.
+            val send = launch(start = CoroutineStart.UNDISPATCHED) { sut.payInvoice("h") }
             runCurrent()
             tell(nodeFailure("h"))
             assertTrue(sut.isNodeSendOpen("h"), "$status, under way")
@@ -6140,8 +6142,12 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         whenever(lightningService.listPayments()).thenReturn(emptyList())
 
-        assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        var sends = 0
+        stubNodeSend { "h".also { sends++ } }
+
+        // The write is the last step on the node's queue before the node gets the payment.
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(sut.payInvoice("h").exceptionOrNull())
+        assertEquals(0, sends)
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success("h"))
