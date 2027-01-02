@@ -102,8 +102,9 @@ class DeriveBalanceStateUseCase @Inject constructor(
             )
 
             // A payment of the exit that went out or confirmed meanwhile can be in the balances read before. Payments
-            // only add up.
-            if (sentToSavings(sparkExitRepo.state.value) != sentToSavings(exit)) {
+            // only add up. An exit started meanwhile took over what the one before it still has on its way.
+            val latest = sparkExitRepo.state.value
+            if (latest.record?.transferId != exit.record?.transferId || sentToSavings(latest) != sentToSavings(exit)) {
                 return@runSuspendCatching invoke(savingsLimitsFrom).getOrThrow()
             }
 

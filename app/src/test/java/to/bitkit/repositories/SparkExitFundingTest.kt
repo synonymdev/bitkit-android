@@ -648,6 +648,10 @@ class SparkExitFundingTest {
         assertEquals(4u, SparkExitMath.nextFundingIndex(kept = 4, stored = old))
         val later = old.copy(funding = old.funding.map { it.copy(index = 6u) })
         assertEquals(7u, SparkExitMath.nextFundingIndex(kept = 4, stored = later))
+        val cancelled = later.copy(isCancelled = true)
+        assertEquals(6u, SparkExitMath.nextFundingIndex(kept = 6, stored = cancelled), "a late payment goes unused")
+        val funded = cancelled.copy(leftover = listOf(SparkExitRecord.Leftover("late", 0u, 5_000uL)))
+        assertEquals(7u, SparkExitMath.nextFundingIndex(kept = 6, stored = funded))
     }
 
     @Test

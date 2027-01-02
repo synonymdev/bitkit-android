@@ -590,10 +590,12 @@ object SparkExitMath {
 
     /**
      * The funding key index of the next exit: past the one the last exit took ([kept]), and past the [stored] record's,
-     * which covers exits started before the index was kept.
+     * which covers exits started before the index was kept. A record kept for an exit cancelled before it was funded
+     * holds no index back: a payment landing late at its address is then seen by the next exit, which uses it.
      */
     fun nextFundingIndex(kept: Int?, stored: SparkExitRecord?): UInt {
-        val pastStored = stored?.funding?.maxOfOrNull { it.index + 1u } ?: 0u
+        val used = stored?.takeUnless { it.isCancelled && it.leftover.isEmpty() }
+        val pastStored = used?.funding?.maxOfOrNull { it.index + 1u } ?: 0u
         return maxOf(kept?.toUInt() ?: 0u, pastStored)
     }
 
