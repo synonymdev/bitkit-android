@@ -52,6 +52,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -346,6 +347,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClientLdk.setup() }.thenReturn(Result.success(Unit))
+        whenever { contactPhotos.missingInBackup() }.thenReturn(emptySet())
         whenever { transferDao.getAll() }.thenReturn(emptyList())
         whenever(usdtRepo.state).thenReturn(MutableStateFlow(UsdtWalletState()))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
@@ -4736,9 +4738,10 @@ class BackupRepoTest : BaseUnitTest() {
         stubMetadataBackupReads()
         var looks = 0
         var isOnline = false
-        whenever { contactPhotos.checkAgain() }.doSuspendableAnswer { looks += 1 }
-        whenever { contactPhotos.backUp() }.doSuspendableAnswer {
+        whenever { contactPhotos.missingInBackup() }.doSuspendableAnswer {
+            looks += 1
             if (!isOnline) throw VssException.NetworkException("offline")
+            emptySet()
         }
 
         try {
@@ -4762,11 +4765,57 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a slow look for the contacts' photos holds no backup up`() = test {
+        stubPhotoCheck()
+        stubMetadataBackupReads()
+        val listed = CompletableDeferred<Set<String>>()
+        whenever { contactPhotos.missingInBackup() }.doSuspendableAnswer { listed.await() }
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            verifyBlocking(contactPhotos) { missingInBackup() }
+
+            val backup = withTimeoutOrNull(1.minutes) { sut.triggerBackup(BackupCategory.METADATA) }
+            assertTrue(backup?.isSuccess == true, "The backup waits for the look")
+
+            listed.complete(setOf(CONTACT_PHOTO))
+            runCurrent()
+            verifyBlocking(contactPhotos) { upload(CONTACT_PHOTO) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a start whose merge failed uploads the contacts' photos but deletes none`() = test {
+        stubPhotoCheck()
+        whenever { vssBackupClient.getObject(any()) }
+            .thenReturn(Result.failure(VssException.NetworkException("offline")))
+        whenever { contactPhotos.missingInBackup() }.thenReturn(setOf(CONTACT_PHOTO))
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            verifyBlocking(contactPhotos, never()) { missingInBackup() }
+            // Past the retries of a merge.
+            advanceTimeBy(2.minutes)
+            runCurrent()
+
+            verifyBlocking(contactPhotos) { upload(CONTACT_PHOTO) }
+            // That also deletes the photos no edit here uses, which another phone's edit still can.
+            verifyBlocking(contactPhotos, never()) { backUp() }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `a wipe ends the look for the contacts' photos`() = test {
         stubPhotoCheck()
         var looks = 0
         var hasEnded = false
-        whenever { contactPhotos.backUp() }.doSuspendableAnswer {
+        whenever { contactPhotos.missingInBackup() }.doSuspendableAnswer {
             looks += 1
             try {
                 awaitCancellation()
@@ -6600,16 +6649,14 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     private suspend fun TestScope.assertStartLooksForContactPhotos() {
+        whenever { contactPhotos.missingInBackup() }.thenReturn(setOf(CONTACT_PHOTO))
         try {
             sut.startObservingBackups()
             runCurrent()
             // Past the retries of a merge.
             advanceTimeBy(2.minutes)
             runCurrent()
-            inOrder(contactPhotos) {
-                verifyBlocking(contactPhotos, atLeastOnce()) { checkAgain() }
-                verifyBlocking(contactPhotos) { backUp() }
-            }
+            verifyBlocking(contactPhotos) { upload(CONTACT_PHOTO) }
 
             sut.stopObservingBackups()
             runCurrent()
@@ -6617,7 +6664,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
             advanceTimeBy(2.minutes)
             runCurrent()
-            verifyBlocking(contactPhotos) { backUp() }
+            verifyBlocking(contactPhotos) { missingInBackup() }
             verifyBlocking(vssBackupClient, never()) { putObject(eq(BackupCategory.METADATA.name), any()) }
         } finally {
             sut.stopObservingBackups()
@@ -6855,6 +6902,7 @@ class BackupRepoTest : BaseUnitTest() {
 
         /** The startup merge's first retry delay. */
         val STARTUP_MERGE_RETRY = 10.seconds
+        const val CONTACT_PHOTO = "contact-photo:alice"
 
         const val LEGACY_METADATA_JSON =
             """[{"paymentId":"p1","tags":["coffee"],"isReceive":true,"feeRate":1,""" +

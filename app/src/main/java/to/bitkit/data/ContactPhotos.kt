@@ -86,6 +86,24 @@ class ContactPhotos @Inject constructor(
     }
 
     /**
+     * The photos here that an edit uses and the backup lacks. Unlike [backUp] it deletes none, as another phone's
+     * edit that isn't here yet can still use one.
+     */
+    suspend fun missingInBackup(): Set<String> = withContext(ioDispatcher) {
+        val kept = usedReferences().filterTo(mutableSetOf()) { file(it) != null }
+        if (kept.isEmpty()) return@withContext kept
+        vssBackupClient.ensureSetupForUpload()
+        kept - vssBackupClient.listKeys().getOrThrow().map { it.key }.toSet()
+    }
+
+    /** Uploads the photo [reference] if an edit still uses it. */
+    suspend fun upload(reference: String) = withContext(ioDispatcher) {
+        val photo = file(reference)?.takeIf { reference in usedReferences() } ?: return@withContext
+        vssBackupClient.putObject(reference, photo).getOrThrow()
+        Unit
+    }
+
+    /**
      * Has the next backup look at the stored photos again, once the edits of a stored copy were restored or merged: an
      * older Bitkit on the other phone may have deleted a photo that a later edit here still uses.
      */

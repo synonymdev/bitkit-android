@@ -183,6 +183,37 @@ class ContactPhotosTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start uploads the used photos the backup lacks and deletes none`() = test {
+        val reference = pick(PHOTO)
+        val other = add("other".toByteArray())
+        edit(ME, BOB, other)
+        listOf(reference, other).forEach { sut.photo(it) }
+        sut.backUp()
+        entries.clear()
+        // Another phone's edit that isn't here yet can still use it.
+        edit(ME, BOB, null)
+
+        assertEquals(setOf(reference), sut.missingInBackup())
+        sut.upload(reference)
+
+        assertEquals(setOf(reference), entries.keys)
+        assertEquals(setOf(reference, other), files().toSet())
+    }
+
+    @Test
+    fun `a photo that went unused since a start looked isn't uploaded`() = test {
+        val reference = pick(PHOTO)
+        sut.photo(reference)
+        entries.clear()
+        assertEquals(setOf(reference), sut.missingInBackup())
+
+        edit(ME, ALICE, null)
+        sut.upload(reference)
+
+        assertTrue(entries.isEmpty())
+    }
+
+    @Test
     fun `a photo an earlier build only took for backed up is uploaded once it's here`() = test {
         val reference = add(PHOTO)
         val stored = """{"contactPhotosInBackup":["$reference"]}"""

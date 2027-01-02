@@ -1802,19 +1802,22 @@ class BackupRepo @Inject constructor(
     /**
      * Looks for the contacts' photos in the backup once per app start, if this phone has one that is in use, and
      * uploads those missing there. An older Bitkit on the other phone may have deleted one after this phone found it,
-     * and nothing else starts a backup for that. Tries again until it succeeds or the observers stop.
+     * and nothing else starts a backup for that. Tries again until it succeeds or the observers stop. A slow server can
+     * take minutes, so only each upload holds the other backups up.
      */
     private suspend fun checkContactPhotos(owner: BackupOwner) {
         var retryDelay = STARTUP_MERGE_RETRY_DELAY
         while (!hasCheckedContactPhotos) {
             runSuspendCatching {
-                walletBackupMutex.withLock {
-                    if (shouldSkipBackup(BackupCategory.METADATA) || hasPendingWalletRestore()) return@withLock
-                    if (synchronized(lifecycleLock) { resetting || !ownsState(owner) }) return@withLock
-                    contactPhotos.checkAgain()
-                    contactPhotos.backUp()
-                    hasCheckedContactPhotos = true
+                if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                for (reference in contactPhotos.missingInBackup()) {
+                    walletBackupMutex.withLock {
+                        // A restore, wipe or other wallet can have come since the last one.
+                        if (!canCheckContactPhotos(owner)) return@runSuspendCatching
+                        contactPhotos.upload(reference)
+                    }
                 }
+                if (canCheckContactPhotos(owner)) hasCheckedContactPhotos = true
             }.onFailure {
                 Logger.warn("Failed to look for the contacts' photos in the backup", it, context = TAG)
             }
@@ -1823,6 +1826,10 @@ class BackupRepo @Inject constructor(
             retryDelay = minOf(retryDelay * 2, CONTACT_PHOTOS_MAX_RETRY_DELAY)
         }
     }
+
+    private suspend fun canCheckContactPhotos(owner: BackupOwner): Boolean =
+        !shouldSkipBackup(BackupCategory.METADATA) && !hasPendingWalletRestore() &&
+            synchronized(lifecycleLock) { !resetting && ownsState(owner) }
 
     private fun endStartupImport(session: Any?) {
         if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - session }
