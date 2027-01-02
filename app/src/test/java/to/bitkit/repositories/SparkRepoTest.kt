@@ -7067,6 +7067,59 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the next spark send waits until spark synced a pending one and the payer of that doesn't`() = test {
+        val synced = CompletableDeferred<Unit>()
+        val sut = stubPendingSend(synced)
+        val first = async { sut.payInvoice("one", 600uL) }
+        val second = async { sut.payInvoice("two", 600uL) }
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertEquals("one", first.await().getOrThrow())
+        assertFalse(second.isCompleted)
+
+        synced.complete(Unit)
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertIs<SparkError.SendOverBalance>(second.await().exceptionOrNull())
+        verify(sparkService).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a sync that hangs after a pending spark send holds up the next ones only for a while`() = test {
+        val synced = CompletableDeferred<Unit>()
+        val sut = stubPendingSend(synced)
+        assertEquals("one", sut.payInvoice("one", 600uL).getOrThrow())
+        runCurrent()
+        val second = async { sut.payInvoice("two", 600uL) }
+
+        advanceTimeBy(30.seconds)
+        assertFalse(second.isCompleted)
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertEquals("two", second.await().getOrThrow())
+        synced.complete(Unit)
+    }
+
+    /** As Spark does, tells the send of "one" as pending at once and takes its 600 of 1,000 sats only at a sync. */
+    private suspend fun stubPendingSend(synced: CompletableDeferred<Unit>): SparkRepo {
+        stubSendsByHash()
+        var balanceSats = 1_000uL
+        whenever(sparkService.getInfo()).thenAnswer { info(balanceSats) }
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            synced.await()
+            balanceSats = 400uL
+        }
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer {
+            val hash = sentHash(it.getArgument(0))
+            val status = if (hash == "one") PaymentStatus.PENDING else PaymentStatus.COMPLETED
+            sentPayment(fees = 0).withHash(hash).copy(status = status)
+        }
+        return createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+    }
+
+    @Test
     fun `a spark send that hangs holds up the next one only for a while and refuses it nothing`() = test {
         stubSendsByHash()
         whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
