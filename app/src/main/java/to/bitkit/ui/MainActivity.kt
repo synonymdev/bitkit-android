@@ -49,6 +49,7 @@ import to.bitkit.androidServices.LightningNodeService
 import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SERVICE
 import to.bitkit.androidServices.LightningNodeService.Companion.CHANNEL_ID_NODE
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.nfc.NfcRepeatGuard
@@ -520,6 +521,8 @@ private fun OnboardingNav(
     walletViewModel: WalletViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val isOpeningWallet by walletViewModel.isOpeningWallet.collectAsStateWithLifecycle()
+
     NavHost(
         navController = startupNavController,
         startDestination = StartupRoutes.Terms,
@@ -546,12 +549,12 @@ private fun OnboardingNav(
             val route = navBackEntry.toRoute<StartupRoutes.Slides>()
             OnboardingSlidesScreen(
                 currentTab = route.tab,
+                isOpeningWallet = isOpeningWallet,
                 onAdvancedSetupClick = { startupNavController.navigateTo(StartupRoutes.Advanced) },
                 onCreateClick = {
                     scope.launch {
-                        runCatching {
+                        runSuspendCatching {
                             appViewModel.resetIsAuthenticatedState()
-                            walletViewModel.setInitNodeLifecycleState()
                             walletViewModel.createWallet(bip39Passphrase = null)
                         }.onFailure {
                             appViewModel.toast(it)
@@ -577,10 +580,11 @@ private fun OnboardingNav(
         }
         composableWithDefaultTransitions<StartupRoutes.Restore> {
             RestoreWalletScreen(
+                isOpeningWallet = isOpeningWallet,
                 onBackClick = { startupNavController.popBackStack() },
                 onRestoreClick = { mnemonic, passphrase ->
                     scope.launch {
-                        runCatching {
+                        runSuspendCatching {
                             appViewModel.resetIsAuthenticatedState()
                             walletViewModel.restoreWallet(mnemonic, passphrase)
                         }.onFailure {
@@ -592,10 +596,11 @@ private fun OnboardingNav(
         }
         composableWithDefaultTransitions<StartupRoutes.Advanced> {
             CreateWalletWithPassphraseScreen(
+                isOpeningWallet = isOpeningWallet,
                 onBackClick = { startupNavController.popBackStack() },
                 onCreateClick = { passphrase ->
                     scope.launch {
-                        runCatching {
+                        runSuspendCatching {
                             appViewModel.resetIsAuthenticatedState()
                             walletViewModel.createWallet(bip39Passphrase = passphrase)
                         }.onFailure {

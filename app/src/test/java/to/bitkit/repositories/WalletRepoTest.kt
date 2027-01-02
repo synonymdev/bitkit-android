@@ -14,6 +14,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -62,6 +64,8 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -99,6 +103,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class WalletRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     private lateinit var sut: WalletRepo
 
     private val keychain = mock<Keychain>()
@@ -230,6 +235,7 @@ class WalletRepoTest : BaseUnitTest() {
         backupRepo = backupRepo,
         vssClients = vssClients,
         invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
+        walletSessions = walletSessions,
     )
 
     @Test
@@ -1128,7 +1134,8 @@ class WalletRepoTest : BaseUnitTest() {
         val settlement = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    session = WalletSession(1),
+                    event = Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
                     settledReceiveAddress = SettledReceiveAddress(ADDRESS),
                 ),
             )
@@ -1267,10 +1274,16 @@ class WalletRepoTest : BaseUnitTest() {
             false
         }
         val maintenance = launch { sut.refreshReusableReceiveAddress() }
-        events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
         events.emit(
             NodeEventUpdate(
-                Event.PaymentReceived("received", "hash", 1000uL, emptyList()),
+                session = WalletSession(1),
+                event = Event.PaymentSuccessful("payment", "hash", "preimage", 10uL),
+            ),
+        )
+        events.emit(
+            NodeEventUpdate(
+                session = WalletSession(1),
+                event = Event.PaymentReceived("received", "hash", 1000uL, emptyList()),
                 settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
             ),
         )
@@ -1303,7 +1316,7 @@ class WalletRepoTest : BaseUnitTest() {
             sut.setOnchainAddress(ADDRESS)
             sut.setBolt11(INVOICE)
 
-            events.emit(NodeEventUpdate(channelReady))
+            events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
             testScheduler.runCurrent()
 
             assertTrue(sut.walletState.value.hasReceiveInvoiceError)
@@ -1331,7 +1344,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
         decodeStarted.await()
         val pendingDuringOldValidation = sut.walletState.value.isReceiveInvoiceUpdating
 
@@ -1450,7 +1463,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBolt11(INVOICE)
         val previousBip21 = sut.walletState.value.bip21
 
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
 
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         assertEquals(previousBip21, sut.walletState.value.bip21)
@@ -1468,7 +1481,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
 
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
 
         assertTrue(sut.walletState.value.hasReceiveInvoiceError)
         assertEquals("", sut.walletState.value.bolt11)
@@ -1522,7 +1535,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBolt11(INVOICE)
         assertTrue(sut.updateBip21Invoice(SATS, "failed edit").isFailure)
 
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
 
         assertTrue(sut.walletState.value.hasReceiveInvoiceError)
         assertEquals(INVOICE, sut.walletState.value.bolt11)
@@ -1533,12 +1546,23 @@ class WalletRepoTest : BaseUnitTest() {
         val received = Event.PaymentReceived("payment", "hash", 1000uL, emptyList())
         val onchain = Event.OnchainTransactionReceived("txid", mock<TransactionDetails>())
         val updates = listOf(
-            NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)),
-            NodeEventUpdate(Event.SyncCompleted(SyncType.ONCHAIN_WALLET, 100u)),
-            NodeEventUpdate(received),
-            NodeEventUpdate(received, settledReceiveInvoice = SettledReceiveInvoice(INVOICE_REPLACEMENT)),
-            NodeEventUpdate(onchain),
-            NodeEventUpdate(onchain, settledReceiveAddress = SettledReceiveAddress(ADDRESS_NEW)),
+            NodeEventUpdate(
+                session = WalletSession(1),
+                event = Event.PaymentSuccessful("payment", "hash", "preimage", 10uL),
+            ),
+            NodeEventUpdate(session = WalletSession(1), event = Event.SyncCompleted(SyncType.ONCHAIN_WALLET, 100u)),
+            NodeEventUpdate(session = WalletSession(1), event = received),
+            NodeEventUpdate(
+                session = WalletSession(1),
+                event = received,
+                settledReceiveInvoice = SettledReceiveInvoice(INVOICE_REPLACEMENT),
+            ),
+            NodeEventUpdate(session = WalletSession(1), event = onchain),
+            NodeEventUpdate(
+                session = WalletSession(1),
+                event = onchain,
+                settledReceiveAddress = SettledReceiveAddress(ADDRESS_NEW),
+            ),
         )
         val pendingStates = mutableListOf<Boolean>()
         for (update in updates) {
@@ -1590,7 +1614,8 @@ class WalletRepoTest : BaseUnitTest() {
         val settlement = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.PaymentReceived("payment", "hash", 1000uL, emptyList()),
+                    session = WalletSession(1),
+                    event = Event.PaymentReceived("payment", "hash", 1000uL, emptyList()),
                     settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
                 ),
             )
@@ -1625,7 +1650,8 @@ class WalletRepoTest : BaseUnitTest() {
         val event = launch {
             events.emit(
                 NodeEventUpdate(
-                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    session = WalletSession(1),
+                    event = Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
                     settledReceiveAddress = SettledReceiveAddress(ADDRESS),
                 ),
             )
@@ -1801,6 +1827,26 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verify(lightningRepo, never()).markLegacyRoutingDataCleared(any())
+    }
+
+    @Test
+    fun `restoreWallet saves nothing while a wiped wallet's work still runs`() = test {
+        whenever(keychain.saveString(any(), any())).thenReturn(Unit)
+        val finish = CompletableDeferred<Unit>()
+        val payment = async {
+            runCatching { walletSessions.bound { withContext(NonCancellable) { finish.await() } } }
+        }
+        walletSessions.end()
+
+        val blocked = sut.restoreWallet("next mnemonic", null)
+
+        assertTrue(blocked.exceptionOrNull() is PreviousWalletStillStopping)
+        verify(keychain, never()).saveString(any(), any())
+        finish.complete(Unit)
+        payment.await()
+
+        assertTrue(sut.restoreWallet("next mnemonic", null).isSuccess)
+        assertFalse(walletSessions.current.isEnded)
     }
 
     @Test
@@ -2114,10 +2160,10 @@ class WalletRepoTest : BaseUnitTest() {
             Unit
         }
         sut = createSut()
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
         assertTrue(sut.walletState.value.hasReceiveInvoiceError)
 
-        events.emit(NodeEventUpdate(channelReady))
+        events.emit(NodeEventUpdate(session = WalletSession(1), event = channelReady))
 
         verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
         assertFalse(sut.walletState.value.hasReceiveInvoiceError)

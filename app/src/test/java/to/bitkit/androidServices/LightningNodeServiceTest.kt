@@ -50,6 +50,7 @@ import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.DbModule
 import to.bitkit.di.DispatchersModule
 import to.bitkit.di.ViewModelModule
@@ -117,6 +118,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
     @BindValue
     val appWidgetRefreshScheduler = mock<AppWidgetRefreshScheduler>()
+
+    @BindValue
+    val walletSessions = WalletSessions()
 
     private var capturedHandler: NodeEventHandler? = null
     private val cacheData = MutableSharedFlow<AppCacheData>(replay = 1)
@@ -195,6 +199,41 @@ class LightningNodeServiceTest : BaseUnitTest() {
         assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, service.foregroundServiceType)
         assertNotNull(Shadows.shadowOf(service).lastForegroundNotification)
         assertNotNull(capturedHandler, "Event handler should be captured")
+    }
+
+    @Test
+    fun `a start that ends after its wallet was wiped refreshes nothing`() = test {
+        val finish = CompletableDeferred<Unit>()
+        lightningRepo.stub {
+            on {
+                start(
+                    any(),
+                    anyOrNull(),
+                    any(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    any(),
+                    any(),
+                    anyOrNull(),
+                )
+            } doSuspendableAnswer {
+                finish.await()
+                Result.success(Unit)
+            }
+        }
+        createService().onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+
+        walletSessions.end()
+        walletSessions.open()
+        finish.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 1)
+        verify(walletRepo, never()).setWalletExistsState()
+        verify(walletRepo, never()).syncBalances()
     }
 
     @Test

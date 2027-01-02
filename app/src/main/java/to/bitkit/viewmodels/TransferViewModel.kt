@@ -14,16 +14,18 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.env.Env
 import to.bitkit.ext.amountOnClose
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Toast
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
@@ -48,6 +50,7 @@ class TransferViewModel @Inject constructor(
     private val transferRepo: TransferRepo,
     private val sparkRepo: SparkRepo,
     private val clock: Clock,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     private val _isForceTransferLoading = MutableStateFlow(false)
@@ -109,7 +112,7 @@ class TransferViewModel @Inject constructor(
         _sparkWithdrawFeeSats.update { null }
         _isSparkWithdrawTooSmall.update { false }
         _isSparkFeePricing.update { true }
-        val job = viewModelScope.launch {
+        val job = walletSessions.launchIn(viewModelScope) {
             val address = sparkWithdrawAddress()
             val result = address?.let {
                 withTimeoutOrNull(SPARK_FEE_TIMEOUT) { sparkRepo.estimateWithdrawAllFeeSats(it) }
@@ -195,7 +198,7 @@ class TransferViewModel @Inject constructor(
         // Read when the job starts, so a transfer confirmed while it runs never changes what it closes.
         val channels = channelsToClose
         val withdraws = withdrawsSpark
-        val job = closeJob ?: viewModelScope.async {
+        val job = closeJob ?: walletSessions.asyncIn(viewModelScope) {
             if (withdraws) withdrawSparkToSavings()
             closeChannels(channels)
         }.also { closeJob = it }
@@ -204,7 +207,8 @@ class TransferViewModel @Inject constructor(
 
     private suspend fun withdrawSparkToSavings() {
         // Once per confirmed transfer, in viewModelScope, so leaving the progress screen cannot cut it short.
-        val job = sparkWithdrawJob ?: viewModelScope.launch { runSparkWithdrawal() }.also { sparkWithdrawJob = it }
+        val job = sparkWithdrawJob
+            ?: walletSessions.launchIn(viewModelScope) { runSparkWithdrawal() }.also { sparkWithdrawJob = it }
         job.join()
     }
 
@@ -273,7 +277,7 @@ class TransferViewModel @Inject constructor(
         channelsToClose = channels
         coopCloseRetryJob?.cancel()
 
-        coopCloseRetryJob = viewModelScope.launch {
+        coopCloseRetryJob = walletSessions.launchIn(viewModelScope) {
             val giveUpTime = startTimeMs + GIVE_UP_MS
             while (isActive && System.currentTimeMillis() < giveUpTime) {
                 Logger.info("Trying coop close...")
@@ -282,7 +286,7 @@ class TransferViewModel @Inject constructor(
                 if (channelsFailedToCoopClose.isEmpty()) {
                     channelsToClose = emptyList()
                     Logger.info("Coop close success.")
-                    return@launch
+                    return@launchIn
                 } else {
                     channelsToClose = channelsFailedToCoopClose
                     Logger.info("Coop close failed: ${channelsFailedToCoopClose.map { it.channelId }}")
@@ -291,14 +295,15 @@ class TransferViewModel @Inject constructor(
                 delay(RETRY_INTERVAL_MS)
             }
 
+            ensureActive()
             Logger.info("Giving up on coop close.", context = TAG)
             onGiveUp()
         }
     }
 
-    fun forceTransfer(onComplete: () -> Unit) = viewModelScope.launch {
+    fun forceTransfer(onComplete: () -> Unit) = walletSessions.launchIn(viewModelScope) {
         _isForceTransferLoading.value = true
-        runCatching {
+        runSuspendCatching {
             val failedChannels = forceCloseChannels(channelsToClose)
             channelsToClose = failedChannels
 
@@ -326,9 +331,8 @@ class TransferViewModel @Inject constructor(
                 description = context.getString(R.string.lightning__force_failed_msg)
             )
         }
-        _isForceTransferLoading.value = false
         onComplete()
-    }
+    }.also { job -> job.invokeOnCompletion { _isForceTransferLoading.update { false } } }
 
     private suspend fun forceCloseChannels(channels: List<ChannelDetails>): List<ChannelDetails> {
         val channelsFailedToClose = coroutineScope {

@@ -10,6 +10,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.services.UsdtService
 import to.bitkit.test.InMemoryDataStore
@@ -25,7 +26,12 @@ internal class UsdtEndpointTestWallet(dispatcher: CoroutineDispatcher) : AutoClo
     var derivationAvailable = true
     private val keychain = mock<Keychain>()
     private val native = mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt"))
-    val repo = UsdtRepo(UsdtService(keychain, mock()), CacheStore(InMemoryDataStore(AppCacheData())), dispatcher)
+    val repo = UsdtRepo(
+        UsdtService(keychain, mock()),
+        CacheStore(InMemoryDataStore(AppCacheData())),
+        dispatcher,
+        WalletSessions(),
+    )
 
     init {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer {

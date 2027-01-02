@@ -43,6 +43,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.json
 import to.bitkit.models.ConvertedAmount
 import to.bitkit.models.NodeLifecycleState
@@ -301,6 +302,23 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertNull(sut.pendingSettingsChange.value)
         assertIs<QuickPayChangeNotPendingError>(sut.applyAuthorizedSettingsChange(check).exceptionOrNull())
         assertEquals(gated, settingsData.value)
+    }
+
+    @Test
+    fun `a wiped wallet's cancelSettingsChange leaves the next wallet's check open`() = test {
+        stubSettingsUpdate()
+        val sessions = WalletSessions()
+        val sut = repo(walletSessions = sessions)
+        val wiped = sessions.current
+        sessions.end()
+        sessions.open()
+        settingsData.value = pinSettings(quickPayAmount = 1)
+        sut.requestSettingsChange(QuickPayChange.Amount(50)).await().getOrThrow()
+
+        withContext(wiped) { sut.cancelSettingsChange() }
+        runCurrent()
+
+        assertNotNull(sut.pendingSettingsChange.value)
     }
 
     @Test
@@ -2661,6 +2679,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         paymentLookup: QuickPayPaymentLookup = QuickPayPaymentLookup {
             paymentRows ?: lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) }
         },
+        walletSessions: WalletSessions = WalletSessions(),
     ): QuickPayRepo {
         return QuickPayRepo(
             cacheStore = cacheStore,
@@ -2675,6 +2694,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             clock = clock,
             watchGuards = watchGuards,
+            walletSessions = walletSessions,
         )
     }
 

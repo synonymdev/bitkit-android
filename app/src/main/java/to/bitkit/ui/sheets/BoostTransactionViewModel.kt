@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.Txid
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.BoostType
 import to.bitkit.ext.boostType
 import to.bitkit.ext.nowTimestamp
@@ -41,6 +42,7 @@ class BoostTransactionViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val blocktankRepo: BlocktankRepo,
     private val rbfBoostRepo: RbfBoostRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BoostTransactionUiState())
@@ -169,7 +171,7 @@ class BoostTransactionViewModel @Inject constructor(
 
     private fun initializeFeeEstimates() {
         val origin = activity
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runSuspendCatching {
                 val activityContent = origin?.v1 ?: run {
                     handleError("Activity value is null")
@@ -297,10 +299,13 @@ class BoostTransactionViewModel @Inject constructor(
         }
 
         _uiState.update { it.copy(boosting = true) }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runSuspendCatching { handleCpfpBoost(currentActivity) }.onFailure {
                 handleError("Unexpected error during boost", it, currentActivity)
             }
+        }.invokeOnCompletion { cause ->
+            // Only a wipe stops it, and a wipe that then fails leaves the sheet usable.
+            if (cause != null) _uiState.update { it.copy(boosting = false) }
         }
     }
 
@@ -358,12 +363,12 @@ class BoostTransactionViewModel @Inject constructor(
 
         _uiState.update { it.copy(feeRate = newFeeRate) }
 
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             val result = lightningRepo.calculateTotalFee(
                 amountSats = origin.v1.value,
                 speed = TransactionSpeed.Custom(newFeeRate.toUInt()),
             )
-            if (activity !== origin || _uiState.value.feeLocked) return@launch
+            if (activity !== origin || _uiState.value.feeLocked) return@launchIn
             result.fold(
                 onSuccess = { newTotalFee ->
                     val currentFee = activity?.v1?.fee ?: 0u

@@ -4,18 +4,23 @@ import android.app.Activity
 import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
@@ -44,6 +49,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -58,6 +64,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeStartYieldedToStopError
+import to.bitkit.repositories.PreviousWalletStillStopping
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.RestoredPubkySwaps
@@ -118,6 +125,7 @@ class WalletViewModelTest : BaseUnitTest() {
 
     private val activity = mock<Activity>()
     private val nodeServiceFgState = NodeServiceFgState()
+    private val walletSessions = WalletSessions()
 
     @After
     fun tearDown() {
@@ -131,6 +139,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(backupRepo.isWiping).thenReturn(isWiping)
         whenever(walletRepo.checkWalletAvailable()).thenReturn(Result.success(Unit))
+        whenever(walletRepo.awaitPreviousWallet()).thenReturn(Result.success(Unit))
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
@@ -164,6 +173,7 @@ class WalletViewModelTest : BaseUnitTest() {
         wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
+        walletSessions = walletSessions,
         sparkRepo = sparkRepo,
     )
 
@@ -182,6 +192,89 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(migrationService).migrateFromReactNative()
+    }
+
+    @Test
+    fun `a wiped wallet that still runs restarts the app instead of opening another wallet`() = test {
+        whenever(walletRepo.awaitPreviousWallet()).thenReturn(Result.failure(PreviousWalletStillStopping()))
+        val viewModel = createViewModel()
+        var relaunches = 0
+        viewModel.relaunchApp = { relaunches++ }
+
+        viewModel.createWallet(null)
+        viewModel.restoreWallet("mnemonic", null)
+
+        assertEquals(2, relaunches)
+        verify(walletRepo, never()).createWallet(anyOrNull())
+        verify(walletRepo, never()).restoreWallet(any(), anyOrNull())
+        verify(backupRepo, never()).setRestorePending(true)
+    }
+
+    @Test
+    fun `a second create tap while the wiped wallet stops opens only one wallet`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
+
+        val taps = List(2) { launch { sut.createWallet(null) } }
+        runCurrent()
+
+        assertTrue(sut.isOpeningWallet.value)
+        verify(walletRepo, never()).createWallet(anyOrNull())
+
+        isOver.complete(Unit)
+        taps.joinAll()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).createWallet(anyOrNull())
+    }
+
+    @Test
+    fun `a wallet still opens when the screen that asked for it goes away meanwhile`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
+        val tap = launch { sut.createWallet(null) }
+        runCurrent()
+
+        tap.cancelAndJoin()
+        assertTrue(sut.isOpeningWallet.value)
+        isOver.complete(Unit)
+        runCurrent()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).createWallet(anyOrNull())
+    }
+
+    @Test
+    fun `a create tap while a restore waits for the wiped wallet starts nothing`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
+
+        val taps = listOf(
+            launch { sut.restoreWallet("mnemonic", null) },
+            launch { sut.restoreWallet("mnemonic", null) },
+            launch { sut.createWallet(null) },
+        )
+        runCurrent()
+        assertTrue(sut.isOpeningWallet.value)
+
+        isOver.complete(Unit)
+        taps.joinAll()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).restoreWallet(any(), anyOrNull())
+        verify(walletRepo, never()).createWallet(anyOrNull())
     }
 
     @Test
@@ -408,6 +501,17 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe stops a running pull to refresh`() = test {
+        whenever { walletRepo.syncNodeAndWallet(SyncSource.MANUAL) }.doSuspendableAnswer { awaitCancellation() }
+        sut.onPullToRefresh()
+        assertTrue(sut.isRefreshing.value)
+
+        walletSessions.end()
+
+        assertFalse(sut.isRefreshing.value)
+    }
+
+    @Test
     fun `disconnectPeer should call lightningRepo disconnectPeer`() = test {
         val testPeer = PeerDetails.of("nodeId", "host", "9735")
         val testError = Exception("Test error")
@@ -447,6 +551,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
         advanceUntilIdle()
@@ -478,6 +583,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -1194,6 +1300,21 @@ class WalletViewModelTest : BaseUnitTest() {
 
     private fun verifyNodeStarts(count: Int) = verifyBlocking(lightningRepo, times(count)) {
         startAny()
+    }
+
+    @Test
+    fun `a start asked for before the view model has seen the new wallet still starts it`() = test {
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = createViewModel()
+        runCurrent()
+
+        walletState.value = WalletState(walletExists = true)
+        assertFalse(viewModel.walletExists)
+        viewModel.start()
+        runCurrent()
+
+        verifyNodeStarts(1)
     }
 
     // Regression #2220: a start still running when the user returns must not swallow that foreground's start
@@ -2014,6 +2135,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2088,6 +2210,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2149,6 +2272,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2192,6 +2316,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2287,6 +2412,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
         advanceUntilIdle()
@@ -2323,6 +2449,7 @@ class WalletViewModelTest : BaseUnitTest() {
         wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
+        walletSessions = walletSessions,
         sparkRepo = sparkRepo,
     )
 

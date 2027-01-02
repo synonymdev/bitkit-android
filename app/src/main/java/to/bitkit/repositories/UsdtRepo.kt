@@ -18,6 +18,7 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
@@ -52,6 +54,7 @@ class UsdtRepo @Inject constructor(
     private val service: UsdtService,
     private val cacheStore: CacheStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val walletSessions: WalletSessions,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -96,7 +99,7 @@ class UsdtRepo @Inject constructor(
         it.copy(pendingReceipts = it.pendingReceipts.filterNot { receipt -> receipt.id == id }.toImmutableList())
     }.pendingReceipts.any { it.id == id }
 
-    suspend fun refresh(history: Boolean, force: Boolean = false) = withContext(ioDispatcher) {
+    suspend fun refresh(history: Boolean, force: Boolean = false) = inSession {
         mutex.withLock {
             val refreshAfter = if (force) rateLimitedUntil else maxOf(nextRefresh, rateLimitedUntil)
             if (clock.now().toEpochMilliseconds() < refreshAfter) {
@@ -188,7 +191,7 @@ class UsdtRepo @Inject constructor(
         }
     }
 
-    suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun waitForTransfer(id: String): Result<Unit> = inSession {
         withTimeoutOrNull(5.seconds) {
             mutex.withLock {
                 if (clock.now().toEpochMilliseconds() < rateLimitedUntil) return@withLock Result.success(Unit)
@@ -246,7 +249,7 @@ class UsdtRepo @Inject constructor(
         }
     }
 
-    suspend fun restoreBackup(snapshot: String) = withContext(ioDispatcher) {
+    suspend fun restoreBackup(snapshot: String) = inSession {
         mutex.withLock {
             runSuspendCatching {
                 val wallet = service.wallet(requiresNetwork = false)
@@ -292,9 +295,12 @@ class UsdtRepo @Inject constructor(
         wallet().history().hasPendingSend(recipient)
     }
 
-    internal suspend fun <T> operation(block: suspend UsdtService.() -> T): Result<T> = withContext(ioDispatcher) {
+    internal suspend fun <T> operation(block: suspend UsdtService.() -> T): Result<T> = inSession {
         mutex.withLock { runSuspendCatching { block(service) } }
     }
+
+    private suspend fun <T> inSession(block: suspend CoroutineScope.() -> Result<T>): Result<T> =
+        walletSessions.boundResult { withContext(ioDispatcher, block) }
 
     private suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
         if (clock.now().toEpochMilliseconds() < rateLimitedUntil) throw UsdtException.RateLimited()

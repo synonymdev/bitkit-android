@@ -53,6 +53,7 @@ private const val PAGE_COUNT = LAST_PAGE_INDEX + 1
 
 @Composable
 fun OnboardingSlidesScreen(
+    isOpeningWallet: Boolean,
     onAdvancedSetupClick: () -> Unit,
     onCreateClick: () -> Unit,
     onRestoreClick: () -> Unit,
@@ -97,6 +98,7 @@ fun OnboardingSlidesScreen(
                 )
 
                 LAST_PAGE_INDEX -> CreateWalletScreen(
+                    isOpeningWallet = isOpeningWallet,
                     onCreateClick = onCreateClick,
                     onRestoreClick = onRestoreClick,
                     modifier = Modifier.testTag("Slide$LAST_PAGE_INDEX")
@@ -151,6 +153,7 @@ fun OnboardingSlidesScreen(
                     text = stringResource(R.string.onboarding__advanced_setup),
                     onClick = onAdvancedSetupClick,
                     size = ButtonSize.Small,
+                    enabled = !isOpeningWallet,
                     fullWidth = false,
                     modifier = Modifier
                         .testTag("Passphrase")
@@ -217,6 +220,7 @@ fun OnboardingTab(
 private fun OnboardingViewPreview() {
     AppThemeSurface {
         OnboardingSlidesScreen(
+            isOpeningWallet = false,
             currentTab = 0,
             onAdvancedSetupClick = {},
             onCreateClick = {},
@@ -230,6 +234,7 @@ private fun OnboardingViewPreview() {
 private fun OnboardingViewPreview2() {
     AppThemeSurface {
         OnboardingSlidesScreen(
+            isOpeningWallet = false,
             currentTab = 1,
             onAdvancedSetupClick = {},
             onCreateClick = {},
@@ -243,6 +248,7 @@ private fun OnboardingViewPreview2() {
 private fun OnboardingViewPreview4() {
     AppThemeSurface {
         OnboardingSlidesScreen(
+            isOpeningWallet = false,
             currentTab = LAST_PAGE_INDEX,
             onAdvancedSetupClick = {},
             onCreateClick = {},

@@ -13,6 +13,8 @@ import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.services.LightningService
 import to.bitkit.services.isRejectedPaykitServerAccount
@@ -54,12 +56,20 @@ class WatchOnlyAccountsWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val lightningService: LightningService,
     private val walletRepo: WalletRepo,
+    private val walletSessions: WalletSessions,
 ) : CoroutineWorker(appContext, workerParams) {
     companion object {
         private const val TAG = "WatchOnlyAccountsWorker"
     }
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = try {
+        walletSessions.bound { loadAccounts() }
+    } catch (_: WalletSessionEnded) {
+        Logger.info("Stopped loading Paykit Server accounts of a wiped wallet", context = TAG)
+        Result.success()
+    }
+
+    private suspend fun loadAccounts(): Result {
         // The next start queues this work again.
         if (lightningService.status?.isRunning != true) {
             Logger.info("Skipped loading Paykit Server accounts: node not running", context = TAG)

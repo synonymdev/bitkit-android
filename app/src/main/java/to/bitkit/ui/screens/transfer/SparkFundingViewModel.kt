@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BITCOIN_SYMBOL
@@ -70,6 +71,7 @@ class SparkFundingViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val hwWalletRepo: HwWalletRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SparkFundingViewModel"
@@ -164,7 +166,7 @@ class SparkFundingViewModel @Inject constructor(
     /** Works out the most Savings can send to Spark after the network fee; shown as available and used by Max. */
     fun refreshMax() {
         maxJob?.cancel()
-        maxJob = viewModelScope.launch {
+        maxJob = walletSessions.launchIn(viewModelScope) {
             var retainedRetrySats: Long? = null
             val max = runSuspendCatching {
                 val address = sparkRepo.depositAddress().getOrThrow()
@@ -226,12 +228,12 @@ class SparkFundingViewModel @Inject constructor(
     fun onAmountContinue() {
         if (_uiState.value.isLoading) return
         _uiState.update { it.copy(isLoading = true) }
-        amountJob = viewModelScope.launch {
+        amountJob = walletSessions.launchIn(viewModelScope) {
             val quote = quote().getOrElse {
                 Logger.error("Failed to price Spark funding", it, context = TAG)
                 toastQuoteError()
                 _uiState.update { state -> state.copy(isLoading = false) }
-                return@launch
+                return@launchIn
             }
             _uiState.update { it.copy(isLoading = false) }
             when {
@@ -247,6 +249,8 @@ class SparkFundingViewModel @Inject constructor(
                     _effects.emit(SideEffect.AmountReady)
                 }
             }
+        }.also { job ->
+            job.invokeOnCompletion { if (it != null) _uiState.update { state -> state.copy(isLoading = false) } }
         }
     }
 
@@ -268,7 +272,7 @@ class SparkFundingViewModel @Inject constructor(
 
     private fun requote() {
         quoteJob?.cancel()
-        quoteJob = viewModelScope.launch {
+        quoteJob = walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isQuoting = true) }
             quote()
                 .onSuccess { showQuote(it) }
@@ -277,6 +281,11 @@ class SparkFundingViewModel @Inject constructor(
                     toastQuoteError()
                 }
             _uiState.update { it.copy(isQuoting = false) }
+        }.also { job ->
+            // A newer quote cancels this one and shows its own loading state.
+            job.invokeOnCompletion {
+                if (it != null && quoteJob === job) _uiState.update { state -> state.copy(isQuoting = false) }
+            }
         }
     }
 
@@ -292,12 +301,12 @@ class SparkFundingViewModel @Inject constructor(
         if (shown.isSending || shown.isQuoting) return
         quoteJob?.cancel()
         _uiState.update { it.copy(isSending = true) }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             val quote = quote().getOrElse {
                 Logger.error("Failed to re-price Spark funding at swipe", it, context = TAG)
                 toastQuoteError()
                 _uiState.update { state -> state.copy(isSending = false) }
-                return@launch
+                return@launchIn
             }
             showQuote(quote)
             if (!quote.isCovered) {
@@ -307,13 +316,13 @@ class SparkFundingViewModel @Inject constructor(
                     description = context.getString(R.string.lightning__spending_amount__error_balance__description),
                 )
                 _uiState.update { it.copy(isSending = false) }
-                return@launch
+                return@launchIn
             }
             if (quote.isBelowClaimFee) {
                 Logger.info("Refused transfer that no longer covers its claim fee", context = TAG)
                 toastBelowClaimFee(quote)
                 _uiState.update { it.copy(isSending = false) }
-                return@launch
+                return@launchIn
             }
             val increase = quote.increaseOver(shownQuote, shown.speed)
             if (increase > 0) {
@@ -326,14 +335,14 @@ class SparkFundingViewModel @Inject constructor(
                     toastFeesChanged(increase)
                 }
                 _uiState.update { it.copy(isSending = false) }
-                return@launch
+                return@launchIn
             }
             val walletId = shown.hwWalletId
             if (walletId == null) {
                 // A max transfer can reach spending with a higher Instant claim fee than the one swiped, so the early
                 // claim approves at most the fee shown, and asks first for more.
                 send(quote.copy(instantFeeSats = minOf(quote.instantFeeSats, shownQuote.instantFeeSats)))
-                return@launch
+                return@launchIn
             }
             _uiState.update { it.copy(isSending = false) }
             _effects.emit(
@@ -342,20 +351,20 @@ class SparkFundingViewModel @Inject constructor(
                         walletId = walletId,
                         address = quote.address,
                         amountSats = quote.amountSats.toULong(),
-                        satsPerVByte = quote.retainedFeeRate ?: quotedFeeRates?.satsPerVByte() ?: return@launch,
+                        satsPerVByte = quote.retainedFeeRate ?: quotedFeeRates?.satsPerVByte() ?: return@launchIn,
                         tags = emptyList(),
                         isTransfer = true,
                     )
                 )
             )
-        }
+        }.invokeOnCompletion { if (it != null) _uiState.update { state -> state.copy(isSending = false) } }
     }
 
     /** Hands the deposit the hardware wallet broadcast in [txid] to Spark, as [send] does for Savings. */
     fun onHwBroadcast(txid: String, amountSats: ULong) {
         val state = _uiState.value
         val quote = state.quote ?: return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             withContext(NonCancellable) {
                 sparkRepo.onDepositBroadcast(txid, amountSats, walletId = state.hwWalletId)
                 sparkRepo.followDepositClaim(txid, state.speed, quote.instantFeeSats.toULong())
@@ -467,7 +476,7 @@ class SparkFundingViewModel @Inject constructor(
             ?.let { lightningRepo.followFundingOnScreen(it, isFollowed = false) }
         ownedFundingAttemptId = retained.attemptId
         lightningRepo.followFundingOnScreen(retained.attemptId, isFollowed = true)
-        retainedFundingJob = viewModelScope.launch {
+        retainedFundingJob = walletSessions.launchIn(viewModelScope) {
             val completed = lightningRepo.onchainSendAttemptUpdates
                 .map { runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull() }
                 .filterNotNull()

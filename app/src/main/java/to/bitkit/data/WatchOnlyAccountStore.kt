@@ -35,7 +35,7 @@ class WatchOnlyAccountStore @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val xpubSerializer: WatchOnlyAccountXpubSerializer,
 ) {
-    private val store = context.watchOnlyAccountDataStore
+    private val store = context.watchOnlyAccountDataStore.boundToWallet()
 
     val data: Flow<WatchOnlyAccountData> = store.data
 

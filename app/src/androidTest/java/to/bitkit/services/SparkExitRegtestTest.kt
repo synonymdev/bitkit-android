@@ -18,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.Network
+import to.bitkit.data.WalletSession
 import to.bitkit.repositories.EsploraSparkExitChain
 import to.bitkit.repositories.SparkExitFundingKey
 import to.bitkit.repositories.SparkExitQuote
@@ -67,7 +68,7 @@ class SparkExitRegtestTest {
             assertEquals(address, again)
 
             val feeRate = maxOf(1uL, sdk.recommendedFees().fastestFee)
-            val prepared = BreezSparkExitRecovering(sdk).prepare(
+            val prepared = BreezSparkExitRecovering(sdk, WalletSession(id = 0)).prepare(
                 PrepareRecoverFundsRequest(
                     feeRateSatPerVbyte = feeRate,
                     fundingKind = CpfpFundingKind.P2wpkh,

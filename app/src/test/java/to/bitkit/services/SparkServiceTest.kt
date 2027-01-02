@@ -28,6 +28,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
@@ -55,9 +56,9 @@ class SparkServiceTest {
     @Test
     fun `connect is refused during a wallet wipe`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), mock()).apply { isWiping = true }
 
-        assertIs<SparkError.WipeInProgress>(runCatching { sut.connect(0) }.exceptionOrNull())
+        assertIs<SparkError.WipeInProgress>(runCatching { WalletSessions().bound { sut.connect(0) } }.exceptionOrNull())
 
         assertFalse(sut.isConnected)
         verifyNoInteractions(keychain)
@@ -66,13 +67,13 @@ class SparkServiceTest {
     @Test
     fun `connect refuses to read wallet secrets while a wipe is pending or unreadable`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting())
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), mock())
         whenever(keychain.loadWipePending())
             .thenReturn("{}")
             .thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
 
-        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
-        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
+        assertFailsWith<SparkError.WipeInProgress> { WalletSessions().bound { sut.connect(0) } }
+        assertFailsWith<SparkError.WipeInProgress> { WalletSessions().bound { sut.connect(0) } }
 
         verify(keychain, never()).loadString(any())
         assertFalse(sut.isConnected)
@@ -84,9 +85,11 @@ class SparkServiceTest {
         val store = ProfileRemovalStore.inMemoryForTesting()
         val attempt = UUID.randomUUID().toString()
         store.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { store.begin(attempt) }
-        val sut = SparkService(keychain, store)
+        val sut = SparkService(keychain, store, mock())
 
-        assertIs<ProfileRemovalPending>(runCatching { sut.connect(0, isExiting = true) }.exceptionOrNull())
+        val result = runCatching { WalletSessions().bound { sut.connect(0, isExiting = true) } }
+
+        assertIs<ProfileRemovalPending>(result.exceptionOrNull())
 
         assertFalse(sut.isConnected)
         verifyNoInteractions(keychain)
@@ -100,7 +103,7 @@ class SparkServiceTest {
         val staged = File(Env.sparkExitRestorePath(0)).apply { parentFile?.mkdirs() }
         staged.writeText("state")
 
-        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).wipeStorage(0)
+        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting(), mock()).wipeStorage(0)
 
         assertFalse(storage.exists())
         assertFalse(staged.exists())

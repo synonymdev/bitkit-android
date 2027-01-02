@@ -48,7 +48,7 @@ fun PaykitUsdtReview(
     onBack: () -> Unit,
     onDone: () -> Unit,
     onSwitchable: (session: Long?) -> Unit,
-    viewModel: UsdtViewModel = hiltViewModel(),
+    viewModel: UsdtViewModel = hiltViewModel(key = "usdt-review-${app.walletKey}"),
     autoPayContent: (@Composable () -> Unit)? = null,
 ) {
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()

@@ -98,6 +98,9 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -157,6 +160,7 @@ import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class LightningRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     companion object {
         private const val NO_USABLE_CHANNELS_FEEDBACK_DELAY_MS = 2_500L
 
@@ -241,6 +245,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
     }
 
@@ -343,6 +348,78 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an event of a wiped wallet never reaches the next one`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val updates = mutableListOf<NodeEventUpdate>()
+        backgroundScope.launch { sut.nodeEventUpdates.collect { updates += it } }
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        val wiped = walletSessions.current
+        val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
+
+        onEvent(received)
+        walletSessions.end()
+        onEvent(received)
+        walletSessions.open()
+        @Suppress("UNCHECKED_CAST")
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>).emit(SparkNodeEvent(received, wiped))
+        runCurrent()
+
+        assertEquals(listOf(wiped), updates.map { it.session })
+        assertEquals(listOf<Event>(received), events)
+    }
+
+    @Test
+    fun `a cancellation of one handler stops neither the others nor later events`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val handled = mutableListOf<Int>()
+        // The handlers have no order, so each one cancels itself and must still leave the others their turn.
+        repeat(3) { handler ->
+            sut.start(
+                eventHandler = {
+                    handled += handler
+                    throw CancellationException("timed out")
+                },
+            ).getOrThrow()
+        }
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
+
+        onEvent(received)
+        onEvent(received)
+        runCurrent()
+
+        assertEquals(listOf(0, 0, 1, 1, 2, 2), handled.sorted())
+        assertEquals(listOf<Event>(received, received), events)
+    }
+
+    @Test
+    fun `a wipe during a handler stops the others and the event`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        var handled = 0
+        repeat(2) {
+            sut.start(
+                eventHandler = {
+                    handled++
+                    walletSessions.end()
+                },
+            ).getOrThrow()
+        }
+        val updates = mutableListOf<NodeEventUpdate>()
+        backgroundScope.launch { sut.nodeEventUpdates.collect { updates += it } }
+        runCurrent()
+
+        onEvent(Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList()))
+        runCurrent()
+
+        assertEquals(1, handled)
+        assertEquals(emptyList(), updates)
+    }
+
+    @Test
     fun `a payment spark received reaches the node event stream`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
@@ -351,7 +428,8 @@ class LightningRepoTest : BaseUnitTest() {
         val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
 
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(received)
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>)
+            .emit(SparkNodeEvent(received, walletSessions.current))
         runCurrent()
 
         assertTrue(received in events)
@@ -427,6 +505,7 @@ class LightningRepoTest : BaseUnitTest() {
             backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
             vssClients = vssClients,
             invoiceParser = { null },
+            walletSessions = walletSessions,
         )
     }
 
@@ -2742,8 +2821,12 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
         assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>)
-            .emit(Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>).emit(
+            SparkNodeEvent(
+                Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR),
+                walletSessions.current,
+            ),
+        )
         runCurrent()
 
         assertTrue(events.none { it is Event.PaymentFailed })
@@ -2769,7 +2852,8 @@ class LightningRepoTest : BaseUnitTest() {
         sut.payInvoice("bolt11", 1_000uL).getOrThrow()
         val succeeded = Event.PaymentSuccessful("hash", "hash", "preimage", 0uL)
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(succeeded)
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>)
+            .emit(SparkNodeEvent(succeeded, walletSessions.current))
         runCurrent()
 
         assertTrue(sut.isSparkSend("hash"))
@@ -4017,6 +4101,7 @@ class LightningRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
         nodeStopWork = nodeStopWork,
+        walletSessions = walletSessions,
     )
 
     @Test
@@ -4123,6 +4208,7 @@ class LightningRepoTest : BaseUnitTest() {
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
+            walletSessions = walletSessions,
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -4143,6 +4229,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -5626,6 +5713,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -6090,6 +6178,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6495,6 +6584,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6569,6 +6659,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6654,6 +6745,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6855,6 +6947,57 @@ class LightningRepoTest : BaseUnitTest() {
             any(),
             paymentDeadlineAt = anyOrNull()
         )
+    }
+
+    @Test
+    fun `an address type change a wipe stops writes nothing to the next wallet's settings`() = test {
+        startNodeForTesting()
+        val changing = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            changing.complete(Unit)
+            awaitCancellation()
+        }
+        val late = mutableListOf<WalletSession?>()
+        whenever(settingsStore.update(any())).doSuspendableAnswer {
+            // The store refuses work bound to a wiped wallet, and cannot tell any other work.
+            WalletSession.requireCallerActive()
+            late += WalletSession.ofCaller
+            Unit
+        }
+        val change = async { sut.updateAddressType("taproot", listOf("taproot")) }
+        changing.await()
+        late.clear()
+
+        walletSessions.end()
+        walletSessions.open()
+
+        assertTrue(change.await().exceptionOrNull() is WalletSessionEnded)
+        assertEquals(emptyList(), late)
+    }
+
+    @Test
+    fun `a server change a wipe stops is not saved for the next wallet`() = test {
+        startNodeForTesting()
+        val setup = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.stop()).thenReturn(Unit)
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            setup.complete(Unit)
+            release.await()
+        }
+        val change = async { sut.restartWithElectrumServer("ssl://new.example.com:50002") }
+        setup.await()
+
+        walletSessions.end()
+        walletSessions.open()
+        release.complete(Unit)
+
+        assertTrue(change.await().exceptionOrNull() is WalletSessionEnded)
+        advanceUntilIdle()
+        verify(settingsStore, never()).update(any())
+        // No recovery of the wiped wallet's node runs beside the next wallet.
+        verify(lightningService, times(1)).setup(any(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -7807,6 +7950,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            walletSessions = walletSessions,
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())

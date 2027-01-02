@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
+import to.bitkit.data.WalletSession
 import to.bitkit.models.NotificationDetails
 import to.bitkit.utils.AppError
 import javax.inject.Inject
@@ -23,7 +24,9 @@ class PendingPaymentRepo @Inject constructor() {
     val resolution = _resolution.asSharedFlow()
     private val lastResolutions = MutableStateFlow<Map<String, PendingPaymentResolution>>(emptyMap())
 
+    /** Follows [paymentHash] until it settles; fails for a payment of a wiped wallet. */
     fun track(paymentHash: String) {
+        WalletSession.requireCallerActive()
         lastResolutions.update { it - paymentHash }
         _state.update { it.copy(pendingPayments = it.pendingPayments + paymentHash) }
     }
@@ -31,6 +34,7 @@ class PendingPaymentRepo @Inject constructor() {
     fun isPending(hash: String): Boolean = _state.value.pendingPayments.contains(hash)
 
     suspend fun resolve(resolution: PendingPaymentResolution) {
+        WalletSession.requireCallerActive()
         _state.update { it.copy(pendingPayments = it.pendingPayments - resolution.paymentHash) }
         lastResolutions.update { it + (resolution.paymentHash to resolution) }
         _resolution.emit(resolution)
@@ -40,6 +44,12 @@ class PendingPaymentRepo @Inject constructor() {
         val taken = lastResolutions.value[paymentHash] ?: return null
         lastResolutions.update { it - paymentHash }
         return taken
+    }
+
+    /** Forgets a wiped wallet's payments, so none of them settles in the wallet opened next. */
+    fun resetForWipe() {
+        _state.update { PendingPaymentsState() }
+        lastResolutions.update { emptyMap() }
     }
 
     fun setActiveHash(hash: String?) = _state.update { it.copy(activeHash = hash) }

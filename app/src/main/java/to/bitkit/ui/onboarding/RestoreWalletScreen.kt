@@ -90,6 +90,7 @@ private val WHITESPACE = Regex("\\s")
 
 @Composable
 fun RestoreWalletScreen(
+    isOpeningWallet: Boolean,
     onBackClick: () -> Unit,
     onRestoreClick: (mnemonic: String, passphrase: String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -131,6 +132,7 @@ fun RestoreWalletScreen(
     } else {
         Content(
             uiState = uiState,
+            isOpeningWallet = isOpeningWallet,
             checksumErrorVisible = uiState.checksumErrorVisible,
             areButtonsEnabled = uiState.areButtonsEnabled,
             onChangeWord = viewModel::onChangeWord,
@@ -155,6 +157,7 @@ private fun Content(
     checksumErrorVisible: Boolean,
     areButtonsEnabled: Boolean,
     modifier: Modifier = Modifier,
+    isOpeningWallet: Boolean = false,
     onChangeWord: (Int, String) -> Unit = { _, _ -> },
     onChangeWordFocus: (Int, Boolean) -> Unit = { _, _ -> },
     onChangePassphrase: (String) -> Unit = {},
@@ -332,7 +335,7 @@ private fun Content(
                         SecondaryButton(
                             text = stringResource(R.string.onboarding__advanced),
                             onClick = { onAdvancedClick() },
-                            enabled = areButtonsEnabled,
+                            enabled = areButtonsEnabled && !isOpeningWallet,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("AdvancedButton")
@@ -344,6 +347,7 @@ private fun Content(
                             onRestore(uiState.bip39Mnemonic, uiState.bip39Passphrase.takeIf { it.isNotEmpty() })
                         },
                         enabled = areButtonsEnabled,
+                        isLoading = isOpeningWallet,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("RestoreButton")

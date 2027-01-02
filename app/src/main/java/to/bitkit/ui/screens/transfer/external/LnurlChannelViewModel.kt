@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.PeerDetails
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.of
 import to.bitkit.ext.uri
 import to.bitkit.models.Toast
@@ -24,6 +25,7 @@ import javax.inject.Inject
 class LnurlChannelViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val lightningRepo: LightningRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LnurlChannelUiState())
@@ -48,13 +50,13 @@ class LnurlChannelViewModel @Inject constructor(
 
     fun onConnect() {
         val peer = requireNotNull(_uiState.value.peer)
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isConnecting = true) }
 
             val nodeId = lightningRepo.getNodeId()
             if (nodeId == null) {
                 errorToast(Exception(context.getString(R.string.other__lnurl_ln_error_msg)))
-                return@launch
+                return@launchIn
             }
 
             // Connect to peer if not connected
@@ -80,9 +82,7 @@ class LnurlChannelViewModel @Inject constructor(
                 }.onFailure { error ->
                     errorToast(error)
                 }
-
-            _uiState.update { it.copy(isConnecting = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isConnecting = false) } }
     }
 
     suspend fun errorToast(error: Throwable) {

@@ -133,6 +133,8 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.UsdtPreference
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.PlatformDetails
 import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
@@ -1205,6 +1207,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    private val walletSessions = WalletSessions()
+
     private fun createViewModel(
         timedSheetManagerProvider: (CoroutineScope) -> TimedSheetManager = { timedSheetManager },
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
@@ -1220,6 +1224,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         keychain = keychain,
         connectionRecovery = connectionRecovery,
+        walletSessions = walletSessions,
         pinVerifier = pinVerifier,
         wipeCoordinator = wipeCoordinator,
         lightningRepo = lightningRepo,
@@ -1283,6 +1288,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     ) {
         nodeEventUpdates.emit(
             NodeEventUpdate(
+                session = WalletSession(1),
                 event = event,
                 settledReceiveInvoice = settledReceiveInvoice,
                 settledReceiveAddress = settledReceiveAddress,
@@ -3692,6 +3698,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = Clock.System,
             backupRepo = { backupRepo },
+            walletSessions = WalletSessions(),
         )
         val activationStarted = CompletableDeferred<Unit>()
         val finishActivation = CompletableDeferred<Unit>()
@@ -27207,6 +27214,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
         verify(lightningRepo, times(1)).waitForUsableChannels()
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+    }
+
+    @Test
+    fun `a wipe stops a running LNURL auth without a notice`() = test {
+        whenever(lightningRepo.requestLnurlAuth(any(), any(), any())).doSuspendableAnswer {
+            walletSessions.boundResult { awaitCancellation() }
+        }
+        sut.requestLnurlAuth(callback = "https://example.com", k1 = "k1", domain = "example.com")
+        clearInvocations(toastManager)
+
+        walletSessions.end()
+        advanceUntilIdle()
+
+        verify(lightningRepo).requestLnurlAuth(any(), any(), any())
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test

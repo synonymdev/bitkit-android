@@ -84,6 +84,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WalletSessions
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
@@ -95,6 +96,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
+import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.FakeWatchGuardState
@@ -126,6 +128,7 @@ import com.synonym.bitkitcore.PaymentType as ActivityPaymentType
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkRepoTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
     private companion object {
         const val ADDRESS = "bcrt1qsavings"
 
@@ -135,7 +138,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     private val sparkService = mock<SparkService>()
     private val activityRepo = mock<ActivityRepo>()
-    private val sparkEvents = MutableSharedFlow<SdkEvent>()
+    private val sparkEvents = MutableSharedFlow<SparkEvent>()
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val contactResolver = mock<PrivatePaykitContactResolver>()
@@ -169,10 +172,13 @@ class SparkRepoTest : BaseUnitTest() {
         payoutChain = payoutChain,
         watchGuards = watchGuards,
         nodeServiceFgState = NodeServiceFgState(),
+        walletSessions = walletSessions,
     )
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    private suspend fun emitSpark(event: SdkEvent) = sparkEvents.emit(SparkEvent(event, walletSessions.current))
 
     @Before
     fun setUp() {
@@ -306,14 +312,14 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         clearInvocations(sparkService)
-        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(3u)))
+        emitSpark(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(3u)))
 
         val settled = async { sut.settleForExit() }
         runCurrent()
         verify(sparkService, never()).syncWallet()
 
         // Cut short: the SDK claims its counter-swap on a sync only after a 300 s grace.
-        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+        emitSpark(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
         advanceTimeBy(5.minutes)
         runCurrent()
         verify(sparkService, never()).syncWallet()
@@ -769,7 +775,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         whenever { sparkService.getInfo() }.thenReturn(info(0uL))
         whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         runCurrent()
 
         assertNull(store.data.first().sparkHistoryUnseededSince)
@@ -864,7 +870,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
 
-        sparkEvents.emit(SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        emitSpark(SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
         whenever(sparkService.isConnected).thenReturn(false)
 
         assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
@@ -1074,7 +1080,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
 
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        emitSpark(SdkEvent.PaymentFailed(failed))
         whenever(sparkService.isConnected).thenReturn(false)
 
         assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
@@ -1171,9 +1177,9 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0)))
+        emitSpark(SdkEvent.PaymentSucceeded(sentPayment(fees = 0)))
         whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
 
         val activities = argumentCaptor<Activity>()
         verify(activityRepo, times(2)).upsertActivity(activities.capture())
@@ -1205,10 +1211,10 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.upsertActivity(any()) }
             .thenReturn(Result.failure(IllegalStateException("write failed")), Result.success(Unit))
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment()))
+        emitSpark(SdkEvent.PaymentSucceeded(receivedPayment()))
         whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
-        sparkEvents.emit(SdkEvent.Synced)
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
 
         verify(activityRepo, times(2)).upsertActivity(any())
     }
@@ -1235,9 +1241,9 @@ class SparkRepoTest : BaseUnitTest() {
                 Result.success(Activity.Lightning(stored)),
             )
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+        emitSpark(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
         whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
 
         val activities = argumentCaptor<Activity>()
         verify(activityRepo, times(1)).upsertActivity(activities.capture())
@@ -1254,9 +1260,9 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.failure(ActivityDeletedError("hash")))
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment()))
+        emitSpark(SdkEvent.PaymentSucceeded(receivedPayment()))
         whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
 
         verify(activityRepo, times(1)).upsertActivity(any())
     }
@@ -1744,7 +1750,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
             isSending = true
             now += 11.minutes
-            backgroundScope.launch { sparkEvents.emit(SdkEvent.Synced) }
+            backgroundScope.launch { emitSpark(SdkEvent.Synced) }
             staleListRead.await()
             isSending = false
             contactWithdrawal()
@@ -1874,7 +1880,7 @@ class SparkRepoTest : BaseUnitTest() {
         cacheData.update { it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null)) }
         whenever { sparkService.getInfo() }.thenReturn(info(50_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         runCurrent()
 
         assertNull(cacheData.value.pendingSparkWithdrawal, "An expired journal must not block later withdrawals")
@@ -1893,7 +1899,7 @@ class SparkRepoTest : BaseUnitTest() {
             )
         )
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         runCurrent()
 
         assertNotNull(
@@ -1909,7 +1915,7 @@ class SparkRepoTest : BaseUnitTest() {
             it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, "pubkycontact"))
         }
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(contactWithdrawal()))
+        emitSpark(SdkEvent.PaymentSucceeded(contactWithdrawal()))
         runCurrent()
 
         verify(activityRepo).upsertActivity(any())
@@ -2899,7 +2905,7 @@ class SparkRepoTest : BaseUnitTest() {
         sut.followDepositClaim("txid", SparkClaimSpeed.Later, ceilingSats = 500uL)
 
         whenever { sparkService.listPayments() }.thenReturn(listOf(depositPayment()))
-        sparkEvents.emit(SdkEvent.ClaimedDeposits(emptyList()))
+        emitSpark(SdkEvent.ClaimedDeposits(emptyList()))
 
         assertEquals(SparkDepositClaim.Claimed, sut.depositClaims.value["txid"])
     }
@@ -2913,7 +2919,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(SparkDepositClaim.Later, sut.depositClaims.value["txid"])
 
         whenever { sparkService.listPayments() }.thenReturn(listOf(depositPayment()))
-        sparkEvents.emit(SdkEvent.ClaimedDeposits(emptyList()))
+        emitSpark(SdkEvent.ClaimedDeposits(emptyList()))
 
         assertEquals(SparkDepositClaim.Claimed, sut.depositClaims.value["txid"])
     }
@@ -2956,11 +2962,11 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         whenever { sparkService.getInfo() }.thenAnswer { throw SdkException.Generic("offline") }
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 1)))
+        emitSpark(SdkEvent.PaymentSucceeded(sentPayment(fees = 1)))
         runCurrent()
 
         assertEquals("hash", assertIs<Event.PaymentSuccessful>(events.single()).paymentHash)
@@ -3050,10 +3056,10 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.importExitState(any()) }.thenReturn(ImportUnilateralExitStateResponse(2u, 0u, 0u, 0u))
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0).getOrThrow()
 
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0)))
+        emitSpark(SdkEvent.PaymentSucceeded(sentPayment(fees = 0)))
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentSuccessful>(events.single()).paymentHash)
@@ -3445,7 +3451,7 @@ class SparkRepoTest : BaseUnitTest() {
         // A restored wallet lists its payments only after its first sync.
         assertEquals(SparkLightningSend.Unavailable, sut.lightningSend("hash"))
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         assertEquals(SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage"), sut.lightningSend("HASH"))
         assertEquals(SparkLightningSend.NotFound, sut.lightningSend("other"))
 
@@ -3706,7 +3712,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
@@ -3922,7 +3928,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertNull(sut.exitBackup().getOrThrow())
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         assertEquals("state", sut.exitBackup().getOrThrow()?.exitState)
     }
 
@@ -3987,7 +3993,7 @@ class SparkRepoTest : BaseUnitTest() {
         )
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -4021,7 +4027,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
 
         // Spark also reports Synced for a partial sync, or one it skipped, while its wallet sync still fails.
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         runCurrent()
 
         assertFalse(sut.canListPayments(), "a list no wallet sync filled was read as complete")
@@ -4035,7 +4041,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
 
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         runCurrent()
 
         assertFalse(sut.canListPayments(), "a list no wallet sync filled was read as complete")
@@ -4233,7 +4239,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         // An earlier attempt of the invoice failed, and from here every wallet sync fails without throwing.
         whenever { sparkService.listPayments() }
@@ -4302,14 +4308,14 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
         clearInvocations(activityRepo)
 
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED, timestamp = 1uL)
         whenever(sparkService.listPayments()).thenReturn(listOf(earlier))
-        sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
+        emitSpark(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
 
         assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
@@ -4333,14 +4339,14 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.payInvoice("lnbc1", 100uL)
         advanceUntilIdle()
         clearInvocations(activityRepo)
 
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED, timestamp = 1uL)
         whenever(sparkService.listPayments()).thenReturn(listOf(retry, earlier))
-        sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
+        emitSpark(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
 
         assertTrue(events.none { it is Event.PaymentFailed }, "an earlier attempt's failure failed the retry")
@@ -4362,7 +4368,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.payInvoice("lnbc1", 100uL)
         advanceUntilIdle()
 
@@ -4374,8 +4380,8 @@ class SparkRepoTest : BaseUnitTest() {
             timestamp = now.epochSeconds.toULong() - 5uL,
         )
         whenever(sparkService.listPayments()).thenReturn(listOf(earlier))
-        sparkEvents.emit(SdkEvent.Synced)
-        sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
+        emitSpark(SdkEvent.Synced)
+        emitSpark(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
 
         assertTrue(events.none { it is Event.PaymentFailed }, "another attempt's failure reached the retry's screen")
@@ -4453,7 +4459,7 @@ class SparkRepoTest : BaseUnitTest() {
         // Spark never lists the send, and syncs after its invoice expired.
         now += 2.hours
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertFalse("hash" in store.data.first().sparkUncertainSends, "a cancelled send stayed held past expiry")
@@ -4472,7 +4478,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
         clearInvocations(activityRepo)
 
-        sparkEvents.emit(SdkEvent.PaymentFailed(older))
+        emitSpark(SdkEvent.PaymentFailed(older))
         advanceUntilIdle()
 
         verify(activityRepo, never()).upsertActivity(argThat { this is Activity.Lightning && v1.fee == 7uL })
@@ -4546,7 +4552,7 @@ class SparkRepoTest : BaseUnitTest() {
                         "hash" !in transform(backing.data.first()).sparkUncertainSends
                     if (isArmed && isClearing) {
                         isArmed = false
-                        sparkEvents.emit(SdkEvent.Synced)
+                        emitSpark(SdkEvent.Synced)
                         delay(1.seconds)
                     }
                     return backing.updateData(transform)
@@ -4557,7 +4563,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         isArmed = true
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -4586,12 +4592,12 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
 
         // Spark's callback for the same payment arrives after the poll settled it.
-        sparkEvents.emit(SdkEvent.PaymentFailed(requireNotNull(own)))
+        emitSpark(SdkEvent.PaymentFailed(requireNotNull(own)))
         advanceUntilIdle()
 
         assertEquals(1, events.count { it is Event.PaymentFailed }, "the failure was reported twice")
@@ -4610,15 +4616,15 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
-        sparkEvents.emit(SdkEvent.PaymentFailed(earlier))
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
+        emitSpark(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
 
         now += 2.hours
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals(2, events.count { it is Event.PaymentFailed }, "the retry's failure was never reported")
@@ -4635,7 +4641,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         val own = sentPayment(fees = 0).copy(
             id = sentKey(),
@@ -4655,7 +4661,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         val paid = retry.copy(status = PaymentStatus.COMPLETED)
         whenever(sparkService.listPayments()).thenReturn(listOf(own, paid))
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(paid))
+        emitSpark(SdkEvent.PaymentSucceeded(paid))
         advanceUntilIdle()
 
         assertTrue(events.any { it is Event.PaymentSuccessful }, "the retry's success was never reported")
@@ -4721,9 +4727,9 @@ class SparkRepoTest : BaseUnitTest() {
             }
             records.clear()
             val events = mutableListOf<Event>()
-            backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+            backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
 
-            sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+            emitSpark(SdkEvent.PaymentFailed(failed))
             advanceUntilIdle()
 
             assertTrue(sut.isSendInFlight("hash"), "the retry never entered Spark's send call")
@@ -4749,7 +4755,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         var isArmed = false
         var isRetrying = false
         whenever { cacheStore.removeSparkUncertainSend(any()) }.doSuspendableAnswer {
@@ -4792,7 +4798,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         val startedAt = now.epochSeconds.toULong()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
@@ -4800,7 +4806,7 @@ class SparkRepoTest : BaseUnitTest() {
         // Spark knows the send by the key it passed, and dates it by its own clock.
         val own = sentPayment(fees = 0).copy(id = sentKey(), status = PaymentStatus.FAILED, timestamp = startedAt - 5uL)
         whenever(sparkService.listPayments()).thenReturn(listOf(own))
-        sparkEvents.emit(SdkEvent.PaymentFailed(own))
+        emitSpark(SdkEvent.PaymentFailed(own))
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
@@ -4825,7 +4831,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         // Spark dates the failure before the send started, so it may be an earlier attempt's.
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED, timestamp = 1uL)
@@ -4834,7 +4840,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         now += 2.hours
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         verify(activityRepo).upsertActivity(
@@ -4850,7 +4856,7 @@ class SparkRepoTest : BaseUnitTest() {
             val (sut, events) = startRetryInMarginOfEarlierFailure()
 
             whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL))
-            sparkEvents.emit(SdkEvent.Synced)
+            emitSpark(SdkEvent.Synced)
             advanceUntilIdle()
 
             assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1", "hash"))
@@ -4877,7 +4883,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         now += 2.hours
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
@@ -4915,7 +4921,7 @@ class SparkRepoTest : BaseUnitTest() {
         now += 5.seconds
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
         clearInvocations(activityRepo)
@@ -4939,7 +4945,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         var isArmed = true
         // The send starts while the sync writes its list, and its invoice expires before the sync settles holds.
         whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
@@ -5163,7 +5169,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }.doSuspendableAnswer {
             if (!isEnded) {
                 isEnded = true
-                sparkEvents.emit(SdkEvent.PaymentSucceeded(completed))
+                emitSpark(SdkEvent.PaymentSucceeded(completed))
                 delay(1.milliseconds)
             }
             listOf(earlier)
@@ -5191,7 +5197,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
@@ -5200,7 +5206,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.getInfo() }.thenReturn(
             info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
         )
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
@@ -5228,7 +5234,7 @@ class SparkRepoTest : BaseUnitTest() {
             timestamp = now.epochSeconds.toULong(),
         )
         whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
-        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        emitSpark(SdkEvent.PaymentFailed(failed))
         advanceUntilIdle()
 
         assertNull(sut.earlierLightningSend("lnbc1", "hash"), "a failed send still held the node's retry")
@@ -5250,7 +5256,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         // Every sync after the failure reaches Spark, yet Spark lists no such send: resuming it may have failed.
         whenever { sparkService.getInfo() }.thenReturn(
@@ -5259,7 +5265,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertTrue(events.none { it is Event.PaymentFailed }, "a send Spark may still finish was reported failed")
@@ -5349,13 +5355,13 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
         runCurrent()
 
         val failed = pending.copy(id = sentKey(), status = PaymentStatus.FAILED)
         whenever(sparkService.listPayments()).thenReturn(listOf(failed))
-        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        emitSpark(SdkEvent.PaymentFailed(failed))
         advanceUntilIdle()
 
         assertTrue(events.any { it is Event.PaymentFailed }, "the send's own failure never reached the send screen")
@@ -5379,7 +5385,7 @@ class SparkRepoTest : BaseUnitTest() {
         // Spark settles the send at once, before the poll's first pass.
         val completed = pending.copy(id = sentKey(), status = PaymentStatus.COMPLETED)
         whenever(sparkService.listPayments()).thenReturn(listOf(completed))
-        sparkEvents.emit(SdkEvent.PaymentSucceeded(completed))
+        emitSpark(SdkEvent.PaymentSucceeded(completed))
         runCurrent()
         assertFalse("hash" in store.data.first().sparkUncertainSends)
         clearInvocations(sparkService)
@@ -5415,14 +5421,14 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(listOf(failed))
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
         // Spark's own callback for the payment can follow the reconnect.
-        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        emitSpark(SdkEvent.PaymentFailed(failed))
         advanceUntilIdle()
 
         assertFalse("hash" in store.data.first().sparkUncertainSends)
@@ -5445,13 +5451,13 @@ class SparkRepoTest : BaseUnitTest() {
         // Spark reports the failure during its send call, then returns the same payment as failed.
         whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
             val own = failed.copy(id = it.getArgument(1))
-            sparkEvents.emit(SdkEvent.PaymentFailed(own))
+            emitSpark(SdkEvent.PaymentFailed(own))
             own
         }
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         val result = sut.payInvoice("lnbc1", 100uL)
@@ -5483,7 +5489,7 @@ class SparkRepoTest : BaseUnitTest() {
         val retryAt = now.epochSeconds.toULong()
         val own = sentPayment(fees = 3).copy(id = sentKey(), status = PaymentStatus.FAILED, timestamp = retryAt)
         whenever(sparkService.listPayments()).thenReturn(listOf(own))
-        sparkEvents.emit(SdkEvent.PaymentFailed(own))
+        emitSpark(SdkEvent.PaymentFailed(own))
         advanceUntilIdle()
 
         verify(activityRepo).upsertActivity(
@@ -5519,13 +5525,13 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(listOf(failed))
         val sut = createSut(store)
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
 
         now += 2.hours
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertFalse("hash" in store.data.first().sparkUncertainSends, "the hold outlived its invoice")
@@ -5542,7 +5548,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val sut = createSut(store)
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
         // Another device may have paid the invoice, which only Spark's list would show.
         whenever(sparkService.listPayments()).thenAnswer { throw SdkException.Generic("storage") }
@@ -5980,7 +5986,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw leafSelectionFailure() }
         val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -5988,7 +5994,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(events.none { it is Event.PaymentFailed }, "a transfer the send committed can still go out")
 
         now += 2.hours
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
@@ -6009,7 +6015,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
@@ -6175,13 +6181,13 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         now += 2.hours
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentFailed>(events.single()).paymentHash)
@@ -6208,7 +6214,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         advanceUntilIdle()
 
@@ -6217,7 +6223,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(listOf(pending.copy(status = PaymentStatus.COMPLETED)))
         now += 1.minutes
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals("hash", assertIs<Event.PaymentSuccessful>(events.single()).paymentHash)
@@ -6252,12 +6258,12 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         val starting = launch { sut.start(0) }
         runCurrent()
         assertEquals(2, writes, "the settled row's write never started")
 
-        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        emitSpark(SdkEvent.PaymentFailed(failed))
         runCurrent()
         rowWrite.complete(Unit)
         starting.join()
@@ -6295,10 +6301,10 @@ class SparkRepoTest : BaseUnitTest() {
             (it.arguments[0] as? Activity.Lightning)?.let { row -> saved += row.v1 }
             Result.success(Unit)
         }
-        sparkEvents.emit(SdkEvent.PaymentFailed(own))
+        emitSpark(SdkEvent.PaymentFailed(own))
         advanceUntilIdle()
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         val row = saved.last { it.id == "hash" }
@@ -6326,7 +6332,7 @@ class SparkRepoTest : BaseUnitTest() {
         val own = sentPayment(fees = 3).copy(id = sentKey(), status = PaymentStatus.FAILED, timestamp = retryAt)
         whenever(sparkService.listPayments()).thenReturn(listOf(own))
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.failure(SdkException.Generic("storage")))
-        sparkEvents.emit(SdkEvent.PaymentFailed(own))
+        emitSpark(SdkEvent.PaymentFailed(own))
         advanceUntilIdle()
 
         // The app restarts before another refresh, so only the stored state knows whose failure it is.
@@ -6356,7 +6362,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         val send = launch { sut.payInvoice("lnbc1", 100uL) }
         runCurrent()
@@ -6372,7 +6378,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(listOf(own))
         now += 1.minutes
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertFalse("hash" in store.data.first().sparkUncertainSends, "a cancelled send stayed held")
@@ -6396,7 +6402,7 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         advanceUntilIdle()
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals(emptySet(), store.data.first().sparkUnsavedOwnFailures)
@@ -6418,7 +6424,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.lightningSendStatus(any()) }.doSuspendableAnswer {
             whenever { sparkService.getInfo() }
                 .thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-            sparkEvents.emit(SdkEvent.Synced)
+            emitSpark(SdkEvent.Synced)
             repeat(100) { if (!sut.canListPayments()) delay(10) }
             assertTrue(sut.canListPayments(), "the first sync never landed")
             null
@@ -6444,7 +6450,7 @@ class SparkRepoTest : BaseUnitTest() {
         // The cache can't keep the failure whose row didn't save either.
         val sut = createSut(ownFailureWriteFailingStore(AppCacheData()))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
 
         val result = sut.payInvoice("lnbc1", 100uL)
@@ -6478,7 +6484,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
 
-        sparkEvents.emit(SdkEvent.Synced)
+        emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
 
         assertEquals(emptyMap(), store.data.first().sparkUncertainSends)
@@ -6498,7 +6504,7 @@ class SparkRepoTest : BaseUnitTest() {
                         if (isSyncPending.compareAndSet(true, false)) {
                             whenever { sparkService.getInfo() }
                                 .thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
-                            sparkEvents.emit(SdkEvent.Synced)
+                            emitSpark(SdkEvent.Synced)
                             repeat(100) { if (!sut.canListPayments()) delay(10) }
                             assertTrue(sut.canListPayments(), "the first sync never landed")
                         }

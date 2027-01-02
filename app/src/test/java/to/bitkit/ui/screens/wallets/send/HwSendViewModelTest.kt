@@ -33,6 +33,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.models.FeeRate
@@ -87,6 +88,7 @@ class HwSendViewModelTest : BaseUnitTest() {
     private val activityRepo = mock<ActivityRepo>()
     private val proofRepo = mock<PaykitPaymentProofRepo>()
     private val keychain = mock<Keychain>()
+    private val walletSessions = WalletSessions()
     private val retainedEntries = mutableMapOf<String, String>()
 
     private lateinit var hwRetainedSendRepo: HwRetainedSendRepo
@@ -157,6 +159,7 @@ class HwSendViewModelTest : BaseUnitTest() {
         activityRepo = activityRepo,
         paykitPaymentProofRepo = proofRepo,
         hwRetainedSendRepo = hwRetainedSendRepo,
+        walletSessions = walletSessions,
         clock = object : Clock {
             override fun now() = now
         },
@@ -335,6 +338,48 @@ class HwSendViewModelTest : BaseUnitTest() {
         assertEquals(listOf(false), authorizationAttempts)
         verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
         assertFalse(sut.uiState.value.isPassphraseRequired)
+    }
+
+    @Test
+    fun `a send still broadcasting when its wallet is wiped records nothing`() = test {
+        val fixture = stubSuccessfulPayment()
+        val broadcast = CompletableDeferred<Unit>()
+        whenever { hwWalletRepo.broadcastFunding(fixture.signedTx) }.doSuspendableAnswer {
+            withContext(NonCancellable) { broadcast.await() }
+            Result.success(fixture.broadcast)
+        }
+        sut.signAndBroadcast(request())
+        runCurrent()
+
+        walletSessions.end()
+        broadcast.complete(Unit)
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+        verifyNoInteractions(activityService)
+        assertFalse(sut.uiState.value.isSigning)
+    }
+
+    @Test
+    fun `a device failure after its wallet is wiped shows nothing`() = test {
+        val toasts = mutableListOf<Toast>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        val connection = CompletableDeferred<Unit>()
+        whenever(context.getString(any())).thenReturn("message")
+        whenever(hwWalletRepo.needsPassphrase(WALLET_ID)).thenReturn(false)
+        whenever { hwWalletRepo.ensureConnected(WALLET_ID) }.doSuspendableAnswer {
+            withContext(NonCancellable) { connection.await() }
+            Result.failure(HwWalletMismatchError())
+        }
+        sut.signAndBroadcast(request())
+        runCurrent()
+
+        walletSessions.end()
+        connection.complete(Unit)
+        advanceUntilIdle()
+        toastJob.cancel()
+
+        assertEquals(emptyList(), toasts)
     }
 
     @Test

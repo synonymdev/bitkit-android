@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.VssStoreIdProvider
@@ -125,7 +126,13 @@ class SendPendingObservationDeviceTest {
             assertEquals(original.attemptId, pending.attemptId)
             assertEquals(original.originalInputs, store.current()?.originalInputs)
             assertEquals(original.candidateTxids, store.current()?.candidateTxids)
-            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, paykitPaymentProofRepo)
+            val vm = SendPendingViewModel(
+                PendingPaymentRepo(),
+                activityRepo,
+                lightningRepo,
+                paykitPaymentProofRepo,
+                WalletSessions(),
+            )
             val settings = SettingsViewModel(
                 context,
                 settingsStore,

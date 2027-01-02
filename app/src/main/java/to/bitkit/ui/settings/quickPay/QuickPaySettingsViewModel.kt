@@ -10,9 +10,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.Toast
 import to.bitkit.repositories.QuickPayAuthorization
 import to.bitkit.repositories.QuickPayChange
@@ -26,6 +26,7 @@ class QuickPaySettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     settingsStore: SettingsStore,
     private val quickPayRepo: QuickPayRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
     companion object {
         private const val TAG = "QuickPaySettingsViewModel"
@@ -54,7 +55,7 @@ class QuickPaySettingsViewModel @Inject constructor(
         requestChange(QuickPayChange.DailyLimitMultiplier(multiplier))
 
     fun onAuthorized(authorization: QuickPayAuthorization) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             quickPayRepo.applyAuthorizedSettingsChange(authorization)
                 .onFailure {
                     Logger.error("Failed to save QuickPay change '${authorization.change}'", it, context = TAG)
@@ -67,7 +68,7 @@ class QuickPaySettingsViewModel @Inject constructor(
 
     private fun requestChange(change: QuickPayChange) {
         val result = quickPayRepo.requestSettingsChange(change)
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             result.await()
                 .onFailure {
                     Logger.error("Failed to request QuickPay change '$change'", it, context = TAG)

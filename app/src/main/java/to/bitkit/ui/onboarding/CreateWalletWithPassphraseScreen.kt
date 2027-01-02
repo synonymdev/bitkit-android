@@ -46,6 +46,7 @@ import to.bitkit.ui.utils.withAccent
 
 @Composable
 fun CreateWalletWithPassphraseScreen(
+    isOpeningWallet: Boolean,
     onBackClick: () -> Unit,
     onCreateClick: (passphrase: String) -> Unit,
 ) {
@@ -115,6 +116,7 @@ fun CreateWalletWithPassphraseScreen(
                 text = stringResource(R.string.onboarding__create_new_wallet),
                 onClick = { onCreateClick(bip39Passphrase) },
                 enabled = bip39Passphrase.isNotBlank(),
+                isLoading = isOpeningWallet,
                 modifier = Modifier.testTag("CreateNewWallet")
             )
             VerticalSpacer(16.dp)
@@ -127,6 +129,7 @@ fun CreateWalletWithPassphraseScreen(
 private fun Preview() {
     AppThemeSurface {
         CreateWalletWithPassphraseScreen(
+            isOpeningWallet = false,
             onBackClick = {},
             onCreateClick = {},
         )

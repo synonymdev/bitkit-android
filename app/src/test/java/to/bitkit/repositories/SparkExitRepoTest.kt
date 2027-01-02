@@ -57,6 +57,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
@@ -123,6 +124,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         },
         sparkExitTip = SparkExitTip(),
         cacheStore = cacheStore,
+        walletSessions = WalletSessions(),
     )
 
     private suspend fun createTransfer() = transferRepo.createTransfer(

@@ -23,6 +23,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
@@ -807,5 +808,6 @@ class SendPendingViewModelTest : BaseUnitTest() {
         activityRepo = activityRepo,
         lightningRepo = lightningRepo,
         paykitPaymentProofRepo = paykitPaymentProofRepo,
+        walletSessions = WalletSessions(),
     )
 }

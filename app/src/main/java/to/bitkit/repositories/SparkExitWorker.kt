@@ -35,6 +35,7 @@ import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.async.appScope
 import to.bitkit.data.AppDb
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.alarmManager
@@ -490,6 +491,7 @@ class SparkExitWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         Logger.debug("Driving the Spark exit in background (${applicationContext.logBatterySettings()})", context = TAG)
         sparkExitRepo.runInBackground().onFailure {
+            if (it is WalletSessionEnded) return Result.success()
             Logger.warn("Failed to drive the Spark exit in background", it, context = TAG)
             return Result.retry()
         }

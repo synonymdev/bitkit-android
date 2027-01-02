@@ -26,6 +26,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.BalanceState
 import to.bitkit.models.ConvertedAmount
@@ -87,6 +88,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             currencyRepo,
             hwWalletRepo,
             hwRetainedSendRepo,
+            walletSessions = WalletSessions(),
         )
 
     @Before

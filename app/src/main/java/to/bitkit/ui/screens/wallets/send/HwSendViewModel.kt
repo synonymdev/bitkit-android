@@ -24,6 +24,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.isBroadcastConnectivityFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.isHardwareBroadcastRefusalForNavigation
@@ -72,6 +74,7 @@ class HwSendViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val walletSessions: WalletSessions,
     private val clock: Clock = Clock.System,
 ) : ViewModel() {
     private companion object {
@@ -120,7 +123,7 @@ class HwSendViewModel @Inject constructor(
         signingWalletId = request.walletId
         _uiState.update { it.copy(isSigning = true) }
         val attempt = ++signingAttempt
-        signingJob = viewModelScope.launch {
+        signingJob = walletSessions.launchIn(viewModelScope) {
             val finishSubmission = beginPaymentSubmission()
             try {
                 runCatching {
@@ -191,6 +194,7 @@ class HwSendViewModel @Inject constructor(
                     completeSend(request, result, attempt)
                 }.onFailure {
                     if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    WalletSession.requireCallerActive()
                     settleFailure(it, request, attempt)
                 }
             } finally {
@@ -442,9 +446,10 @@ class HwSendViewModel @Inject constructor(
         if (passphraseJob?.isActive == true) return
 
         _uiState.update { it.copy(isVerifyingPassphrase = true) }
-        passphraseJob = viewModelScope.launch {
+        passphraseJob = walletSessions.launchIn(viewModelScope) {
             try {
                 hwWalletRepo.reconnectWithPassphrase(walletId, passphrase)
+                    .also { WalletSession.requireCallerActive() }
                     .onSuccess {
                         if (!_uiState.value.isPassphraseRequired) return@onSuccess
                         _uiState.update { it.copy(isPassphraseRequired = false) }

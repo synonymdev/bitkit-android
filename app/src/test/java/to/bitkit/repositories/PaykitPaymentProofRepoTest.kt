@@ -63,6 +63,7 @@ import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.HwConnectedDevice
@@ -3481,7 +3482,16 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 it.getArgument<suspend () -> Unit>(2)()
                 hwWalletRepo.broadcastFunding(it.getArgument(0), it.getArgument(1))
             }
-        val send = HwSendViewModel(context, hwWalletRepo, mock(), mock<CoreService>(), mock(), repo, mock())
+        val send = HwSendViewModel(
+            context,
+            hwWalletRepo,
+            mock(),
+            mock<CoreService>(),
+            mock(),
+            repo,
+            mock(),
+            WalletSessions(),
+        )
         send.signAndBroadcast(
             HwSendRequest(
                 walletId,
@@ -4215,6 +4225,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         hwWalletRepo = hwWalletRepo,
         privatePaykitRepo = dagger.Lazy { privatePaykitRepo },
         allowanceExecutor = dagger.Lazy { allowanceExecutor },
+        walletSessions = WalletSessions(),
     )
 
     private fun unknownShopAttempt(txid: String) = acceptedAttempt(

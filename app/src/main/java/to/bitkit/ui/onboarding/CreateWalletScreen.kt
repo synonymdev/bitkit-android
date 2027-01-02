@@ -34,6 +34,7 @@ import to.bitkit.ui.utils.withAccent
 
 @Composable
 fun CreateWalletScreen(
+    isOpeningWallet: Boolean,
     onCreateClick: () -> Unit,
     onRestoreClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -78,6 +79,7 @@ fun CreateWalletScreen(
             PrimaryButton(
                 text = stringResource(R.string.onboarding__new_wallet),
                 onClick = onCreateClick,
+                isLoading = isOpeningWallet,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("NewWallet")
@@ -85,6 +87,7 @@ fun CreateWalletScreen(
             SecondaryButton(
                 text = stringResource(R.string.onboarding__restore),
                 onClick = onRestoreClick,
+                enabled = !isOpeningWallet,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("RestoreWallet")
@@ -99,6 +102,7 @@ fun CreateWalletScreen(
 private fun CreateWalletScreenPreview() {
     AppThemeSurface {
         CreateWalletScreen(
+            isOpeningWallet = false,
             onCreateClick = {},
             onRestoreClick = {}
         )
@@ -110,6 +114,7 @@ private fun CreateWalletScreenPreview() {
 private fun PreviewSmall() {
     AppThemeSurface {
         CreateWalletScreen(
+            isOpeningWallet = false,
             onCreateClick = {},
             onRestoreClick = {}
         )

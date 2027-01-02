@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
@@ -38,10 +39,12 @@ import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.of
+import to.bitkit.ext.relaunchApp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
@@ -93,6 +96,7 @@ class WalletViewModel @Inject constructor(
     private val wipeCoordinator: WipeCoordinator,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val walletSessions: WalletSessions,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
@@ -104,6 +108,9 @@ class WalletViewModel @Inject constructor(
         private val START_RETRY_BACKOFF_MAX = 1.minutes
         private const val START_RETRY_BACKOFF_MAX_DOUBLINGS = 5
     }
+
+    /** Ends every process-wide job, for work of a wiped wallet that does not stop. */
+    internal var relaunchApp: () -> Unit = { context.relaunchApp() }
 
     val lightningState = lightningRepo.lightningState
     val sparkState = sparkRepo.state
@@ -147,6 +154,10 @@ class WalletViewModel @Inject constructor(
 
     private val _restoreState = MutableStateFlow<RestoreState>(RestoreState.Initial)
     val restoreState: StateFlow<RestoreState> = _restoreState.asStateFlow()
+
+    /** Whether a wallet is being created or restored, from the tap on, the wait for a wiped wallet's work included. */
+    private val _isOpeningWallet = MutableStateFlow(false)
+    val isOpeningWallet = _isOpeningWallet.asStateFlow()
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing = _isRefreshing.asStateFlow()
@@ -652,28 +663,30 @@ class WalletViewModel @Inject constructor(
         if (!pubkySwapsRouteRepo.isEnabled) return
         // One restore watches the contacts at a time; a wipe ends it.
         pubkySwapsRestoreJob?.cancel()
-        pubkySwapsRestoreJob = viewModelScope.launch(bgDispatcher) {
-            pubkySwapsRouteRepo.restoredSwaps().collect { swaps ->
-                Logger.info(
-                    "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
-                    context = TAG,
-                )
-                // A known swap keeps the destination it was committed with, such as the contact, so it is driven
-                // silently.
-                swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
-                swaps.restored.forEach { swapId ->
-                    launch {
-                        pubkySwapsRouteRepo.awaitClaim(swapId).onSuccess {
-                            // The claim also opens the received sheet above the toasts: stay until dismissed, with
-                            // later toasts waiting behind, so the user still sees why the money came back once that
-                            // sheet closes.
-                            ToastEventBus.send(
-                                type = Toast.ToastType.INFO,
-                                title = context.getString(R.string.wallet__swap_route_restored_title),
-                                description = context.getString(R.string.wallet__swap_route_restored_text),
-                                autoHide = false,
-                                interruptible = false,
-                            )
+        pubkySwapsRestoreJob = walletSessions.launchIn(viewModelScope) {
+            withContext(bgDispatcher) {
+                pubkySwapsRouteRepo.restoredSwaps().collect { swaps ->
+                    Logger.info(
+                        "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
+                        context = TAG,
+                    )
+                    // A known swap keeps the destination it was committed with, such as the contact, so it is driven
+                    // silently.
+                    swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
+                    swaps.restored.forEach { swapId ->
+                        launch {
+                            pubkySwapsRouteRepo.awaitClaim(swapId).onSuccess {
+                                // The claim also opens the received sheet above the toasts: stay until dismissed, with
+                                // later toasts waiting behind, so the user still sees why the money came back once that
+                                // sheet closes.
+                                ToastEventBus.send(
+                                    type = Toast.ToastType.INFO,
+                                    title = context.getString(R.string.wallet__swap_route_restored_title),
+                                    description = context.getString(R.string.wallet__swap_route_restored_text),
+                                    autoHide = false,
+                                    interruptible = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -809,7 +822,8 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
-        if (!walletExists) return
+        // The wallet screen asks for the start as soon as the state has the wallet, before [walletExists] follows it.
+        if (!walletState.value.walletExists) return
         synchronized(startLock) {
             if (isStarting) {
                 isStartQueued = true
@@ -1012,13 +1026,13 @@ class WalletViewModel @Inject constructor(
     }
 
     fun stop() {
-        if (!walletExists) return
+        if (!walletState.value.walletExists) return
 
         isStopRequested = true
         lightningRepo.stopDebounced()
     }
 
-    fun refreshState() = viewModelScope.launch {
+    fun refreshState() = walletSessions.launchIn(viewModelScope) {
         walletRepo.syncNodeAndWallet()
             .onFailure {
                 Logger.error("Failed to refresh state: ${it.message}", it)
@@ -1035,7 +1049,7 @@ class WalletViewModel @Inject constructor(
      * Refresh wallet balances and channel state from the running node without a chain sync, so a
      * just-received payment is reflected immediately (e.g. when entering the transfer-to-savings flow).
      */
-    fun refreshBalances() = viewModelScope.launch {
+    fun refreshBalances() = walletSessions.launchIn(viewModelScope) {
         walletRepo.syncBalances()
         lightningRepo.syncState()
     }
@@ -1058,7 +1072,7 @@ class WalletViewModel @Inject constructor(
         walletRepo.cancelSyncByEvent()
         lightningRepo.clearPendingSync()
 
-        syncJob = viewModelScope.launch {
+        syncJob = walletSessions.launchIn(viewModelScope) {
             _isRefreshing.update { true }
             try {
                 walletRepo.syncNodeAndWallet(source = SyncSource.MANUAL)
@@ -1069,7 +1083,7 @@ class WalletViewModel @Inject constructor(
     }
 
     fun disconnectPeer(peer: PeerDetails) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             lightningRepo.disconnectPeer(peer)
                 .onSuccess {
                     ToastEventBus.send(
@@ -1091,7 +1105,7 @@ class WalletViewModel @Inject constructor(
     fun updateBip21Invoice(
         amountSats: ULong? = walletState.value.bip21AmountSats,
         description: String = walletState.value.bip21Description,
-    ) = viewModelScope.launch {
+    ) = walletSessions.launchIn(viewModelScope) {
         walletRepo.updateBip21Invoice(amountSats, description).onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1101,7 +1115,7 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun updateOnchainBip21Amount(amountSats: ULong?) = viewModelScope.launch {
+    fun updateOnchainBip21Amount(amountSats: ULong?) = walletSessions.launchIn(viewModelScope) {
         walletRepo.updateOnchainBip21Amount(amountSats).onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1111,7 +1125,7 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun retryReceiveInvoice() = viewModelScope.launch {
+    fun retryReceiveInvoice() = walletSessions.launchIn(viewModelScope) {
         walletRepo.retryReceiveInvoice().onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1133,7 +1147,7 @@ class WalletViewModel @Inject constructor(
         return true
     }
 
-    fun refreshReceiveState() = viewModelScope.launch {
+    fun refreshReceiveState() = walletSessions.launchIn(viewModelScope) {
         launch { blocktankRepo.refreshInfo() }
         walletRepo.refreshReceiveState().onFailure { error ->
             ToastEventBus.send(
@@ -1168,10 +1182,35 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    suspend fun createWallet(bip39Passphrase: String?) {
+    suspend fun createWallet(bip39Passphrase: String?) = openOneWallet { openNewWallet(bip39Passphrase) }
+
+    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) =
+        openOneWallet { openRestoredWallet(mnemonic, bip39Passphrase) }
+
+    /**
+     * Runs [open] unless a wallet is already being opened, so a second tap cannot replace the first one's phrase. It
+     * runs to its end also when the screen that asked goes away, as on a rotation.
+     */
+    private suspend fun openOneWallet(open: suspend () -> Unit) {
+        if (!_isOpeningWallet.compareAndSet(expect = false, update = true)) return
+        viewModelScope.async {
+            try {
+                open()
+            } finally {
+                _isOpeningWallet.update { false }
+            }
+        }.await()
+    }
+
+    private suspend fun openNewWallet(bip39Passphrase: String?) {
         if (_isCheckingRNMigration.value) return
         walletRepo.checkWalletAvailable().getOrElse {
             ToastEventBus.send(it)
+            return
+        }
+        walletRepo.awaitPreviousWallet().getOrElse {
+            Logger.warn("Restarting the app to end work of the wiped wallet", it, context = TAG)
+            relaunchApp()
             return
         }
         setInitNodeLifecycleState()
@@ -1188,10 +1227,15 @@ class WalletViewModel @Inject constructor(
             }
     }
 
-    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) {
+    private suspend fun openRestoredWallet(mnemonic: String, bip39Passphrase: String?) {
         if (_isCheckingRNMigration.value) return
         walletRepo.checkWalletAvailable().getOrElse {
             ToastEventBus.send(it)
+            return
+        }
+        walletRepo.awaitPreviousWallet().getOrElse {
+            Logger.warn("Restarting the app to end work of the wiped wallet", it, context = TAG)
+            relaunchApp()
             return
         }
         setInitNodeLifecycleState()

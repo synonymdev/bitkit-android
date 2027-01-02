@@ -33,6 +33,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -61,6 +62,9 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchGuardState
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
@@ -114,6 +118,7 @@ class SparkRepo @Inject constructor(
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -276,6 +281,7 @@ class SparkRepo @Inject constructor(
     private val sentDeposits = ConcurrentHashMap<String, SparkSentDeposit>()
 
     private val sentDepositsMutex = Mutex()
+    private val adoptMutex = Mutex()
 
     @Volatile
     private var hasRestoredSentDeposits = false
@@ -296,8 +302,8 @@ class SparkRepo @Inject constructor(
     private val _state = MutableStateFlow(SparkState(isSupported = sparkService.isSupported))
     val state: StateFlow<SparkState> = _state.asStateFlow()
 
-    private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
-    val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
+    private val _nodeEvents = MutableSharedFlow<SparkNodeEvent>(extraBufferCapacity = 64)
+    val nodeEvents: SharedFlow<SparkNodeEvent> = _nodeEvents.asSharedFlow()
 
     private val _exitStateGeneration = MutableStateFlow(0L)
     private val _withdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -321,8 +327,13 @@ class SparkRepo @Inject constructor(
     /** Fires with the wallet index once its Spark wallet, and any emergency exit of it, was wiped. */
     val walletWiped: SharedFlow<Int> = _walletWiped.asSharedFlow()
 
-    suspend fun start(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
-        if (!sparkService.isSupported) return@withContext Result.success(Unit)
+    /** Binds [block] to its caller's wallet, or the current one, so none of it reaches a wallet opened after a wipe. */
+    private suspend fun <T> inSession(block: suspend CoroutineScope.() -> Result<T>): Result<T> =
+        walletSessions.boundResult { withContext(bgDispatcher, block) }
+
+    suspend fun start(walletIndex: Int): Result<Unit> = inSession {
+        if (!sparkService.isSupported) return@inSession Result.success(Unit)
+        adoptSession()
         this@SparkRepo.walletIndex = walletIndex
         // A retry reads as connecting until it fails again.
         _state.update { it.copy(hasStartFailed = false) }
@@ -351,9 +362,28 @@ class SparkRepo @Inject constructor(
                 if (syncActivities(settleJournal = synced)) hasSyncedActivities = true
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             Logger.error("Failed to start Spark wallet", it, context = TAG)
             _state.update { it.copy(hasStartFailed = true) }
         }
+    }
+
+    /** Binds Spark to the wallet of a failed wipe again, which ended its session; nothing when Spark never started. */
+    suspend fun resumeAfterFailedWipe() {
+        if (hasStarted) start(walletIndex)
+    }
+
+    /**
+     * Drops the state that work of a wiped wallet left here after its wipe, before the caller's wallet uses Spark. A
+     * wipe that failed before it got to Spark left the wallet and its state in place, so that state stays.
+     */
+    private suspend fun adoptSession() {
+        // One at a time, so a second start can't drop what the first one restored for the new wallet.
+        adoptMutex.withLock {
+            if (wasWiped) forgetWallet()
+            wasWiped = false
+        }
+        hasStarted = true
     }
 
     /** Holds Spark's start off for the whole wallet wipe. */
@@ -364,6 +394,18 @@ class SparkRepo @Inject constructor(
      * connected for the life of the process otherwise, so a node stopped in background keeps Lightning available.
      */
     suspend fun wipe(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
+        wasWiped = true
+        forgetWallet()
+        val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
+        val exitRecords = runSuspendCatching {
+            exitStore(walletIndex).deleteWithCopies()
+            SparkExitLostLeafStore(File(Env.sparkExitLostLeavesPath(walletIndex))).delete()
+        }
+        _walletWiped.emit(walletIndex)
+        storage.mapCatching { exitRecords.getOrThrow() }
+    }
+
+    private suspend fun forgetWallet() {
         claimJobs.values.forEach { it.cancel() }
         claimJobs.clear()
         earlyClaimVouts.clear()
@@ -388,17 +430,20 @@ class SparkRepo @Inject constructor(
         hasSyncedActivities = false
         hasMergedRemoteExitState = false
         isLostForExit = false
+        reportedSendIds.clear()
+        isOptimizing.update { false }
         _depositClaims.update { emptyMap() }
         _claimChoices.update { emptyMap() }
         _state.update { SparkState(isSupported = sparkService.isSupported) }
-        val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
-        val exitRecords = runSuspendCatching {
-            exitStore(walletIndex).deleteWithCopies()
-            SparkExitLostLeafStore(File(Env.sparkExitLostLeavesPath(walletIndex))).delete()
-        }
-        _walletWiped.emit(walletIndex)
-        storage.mapCatching { exitRecords.getOrThrow() }
     }
+
+    /** Whether Spark started for a wallet in this process. */
+    @Volatile
+    private var hasStarted = false
+
+    /** Set by a [wipe] until the next wallet uses Spark. */
+    @Volatile
+    private var wasWiped = false
 
     /** Set when a reconnect for an exit disconnected Spark and then failed, so [reconnectForExit] connects it again. */
     @Volatile
@@ -408,11 +453,11 @@ class SparkRepo @Inject constructor(
      * Takes Spark off the Lightning rail while an emergency exit runs, so no payment moves leaves the exit is
      * spending, and connects Spark again so its leaf optimization follows: off while exiting, on once it ends.
      */
-    suspend fun setExiting(isExiting: Boolean, reconnect: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun setExiting(isExiting: Boolean, reconnect: Boolean = false): Result<Unit> = inSession {
         val isCurrent = _state.value.isExiting == isExiting && sparkService.isConnected
         // An ended exit forgets the balance kept before it: a cancel already showed it again.
         if (!isExiting) keptBeforeExit = null
-        if (isCurrent && !reconnect) return@withContext Result.success(Unit)
+        if (isCurrent && !reconnect) return@inSession Result.success(Unit)
         _state.update { it.copy(isExiting = isExiting, keptBalanceSats = it.keptBalanceSats.takeUnless { isExiting }) }
         runSuspendCatching {
             onOptimizationCutShort()
@@ -435,12 +480,14 @@ class SparkRepo @Inject constructor(
      * the exit's builds nor its leaf optimization would run, and it reads as not ready, until a background run or a
      * restart.
      */
-    suspend fun reconnectForExit() = withContext(bgDispatcher) {
-        if (!isLostForExit || sparkService.isConnected) return@withContext
-        runSuspendCatching {
-            sparkService.connect(walletIndex, _state.value.isExiting)
-            isLostForExit = false
-            refresh()
+    suspend fun reconnectForExit() {
+        inSession {
+            if (!isLostForExit || sparkService.isConnected) return@inSession Result.success(Unit)
+            runSuspendCatching {
+                sparkService.connect(walletIndex, _state.value.isExiting)
+                isLostForExit = false
+                refresh()
+            }
         }.onFailure { Logger.warn("Failed to connect Spark again for the exit", it, context = TAG) }
     }
 
@@ -473,7 +520,7 @@ class SparkRepo @Inject constructor(
      * grace. So: wait for a running optimization, then until the last one is [COUNTER_SWAP_GRACE] old, then sync,
      * which claims counter-swaps past the grace.
      */
-    suspend fun settleForExit(): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun settleForExit(): Result<Unit> = inSession {
         runSuspendCatching {
             awaitOptimizationIdle()
             cacheStore.data.first().sparkOptimizationActivityAt?.let {
@@ -559,7 +606,7 @@ class SparkRepo @Inject constructor(
      * that cannot be read or remembered is not handed out.
      */
     suspend fun createInvoice(amountSats: ULong?, description: String, expirySecs: UInt): Result<String> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 sparkService.receiveBolt11(amountSats, description, expirySecs).also { rememberOwnInvoice(it) }
             }
@@ -609,7 +656,7 @@ class SparkRepo @Inject constructor(
     }
 
     /** Returns the Lightning routing fee plus Spark's 0.25% service fee for paying [bolt11]. */
-    suspend fun estimateFeeSats(bolt11: String, amountSats: ULong?): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun estimateFeeSats(bolt11: String, amountSats: ULong?): Result<ULong> = inSession {
         runSuspendCatching {
             val method = sparkService.prepareSend(bolt11, amountSats).paymentMethod
             (method as SendPaymentMethod.Bolt11Invoice).feeSats()
@@ -621,7 +668,7 @@ class SparkRepo @Inject constructor(
      * service fee: the SDK prices sending the whole balance with its fees included, so the amount plus its routing
      * and service fees fits the balance.
      */
-    suspend fun maxSendReserveSats(bolt11: String): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun maxSendReserveSats(bolt11: String): Result<ULong> = inSession {
         runSuspendCatching {
             val balanceSats = sparkService.getInfo().balanceSats
             val method = sparkService.prepareSend(bolt11, balanceSats, FeePolicy.FEES_INCLUDED).paymentMethod
@@ -658,7 +705,7 @@ class SparkRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         maxTotalFeeMsat: ULong? = null,
         onBeforeSend: suspend () -> Boolean = { true },
-    ): Result<PaymentId> = withContext(bgDispatcher) {
+    ): Result<PaymentId> = inSession {
         runSuspendCatching {
             ensurePaymentDeadline(paymentDeadlineAt)
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
@@ -781,6 +828,8 @@ class SparkRepo @Inject constructor(
                         sendRetryingLeafSelection(prepared, attemptId, paymentDeadlineAt, onBeforeSend)
                     }
                 }
+                // Whatever the send of a wiped wallet returned, nothing of it is settled in the next one.
+                WalletSession.requireCallerActive()
                 val payment = sent.getOrElse {
                     // The SDK checks the expiry again before anything goes out, so an expired invoice left nothing.
                     // Under a key an earlier attempt used, that attempt may have committed a transfer before the
@@ -818,6 +867,7 @@ class SparkRepo @Inject constructor(
                 }
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             if (it is PaymentAbortedBeforeSend || it is ServiceError.PaymentStoppedAtSubmission) {
                 Logger.debug("Aborted Spark invoice pay before send", context = TAG)
             } else {
@@ -865,7 +915,7 @@ class SparkRepo @Inject constructor(
         }
         if (wasHeld && reportedSendIds.add(payment.id)) {
             recordActivity(payment, isOwnAttempt = true)
-            payment.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            payment.toNodeEvent()?.let { announce(it) }
         }
         // Spark's failure event during its send call was left to this result, so the result reports it.
         if (payment.status == PaymentStatus.FAILED) {
@@ -898,6 +948,7 @@ class SparkRepo @Inject constructor(
             if (result.exceptionOrNull()?.isLeafSelectionFailure() != true || !canRetry()) return result
             Logger.info("Retrying Spark send '$attemptId' as Spark could not select its leaves", context = TAG)
             delay(LEAF_SELECTION_RETRY_DELAY)
+            WalletSession.requireCallerActive()
             // A cancel, block or identity change can land during the delay, so each resend is checked again. The
             // authorization check can suspend, so the deadline and an exit hold are read after it.
             if (!onBeforeSend() || !canRetry()) return result
@@ -944,7 +995,7 @@ class SparkRepo @Inject constructor(
         bestEffort("keep the hold of Spark send '$paymentHash'") {
             cacheStore.addSparkUncertainSend(paymentHash, startedAt, attemptId)
         }
-        scope.launch {
+        walletSessions.launchIn(scope) {
             // The send screen tracks the hash as pending only once the send returns, and resolves tracked ones.
             withTimeoutOrNull(PENDING_TRACK_WAIT) {
                 pendingPaymentRepo.state.first { paymentHash in it.pendingPayments }
@@ -952,10 +1003,10 @@ class SparkRepo @Inject constructor(
             repeat(SETTLE_ATTEMPTS) {
                 // A send its own payment event settled meanwhile needs no sync, and a later hold of it polls on
                 // its own.
-                if (uncertainSends[paymentHash.lowercase()] !== hold) return@launch
+                if (uncertainSends[paymentHash.lowercase()] !== hold) return@launchIn
                 runSuspendCatching { sparkService.syncWallet() }
                     .onFailure { Logger.warn("Failed to sync Spark after send '$paymentHash'", it, context = TAG) }
-                if (trySettleUncertainSend(paymentHash, held = hold)) return@launch
+                if (trySettleUncertainSend(paymentHash, held = hold)) return@launchIn
                 delay(SETTLE_RETRY_INTERVAL)
             }
             // Spark's next sync settles it, as a send it resumes then ends with its own payment event.
@@ -1004,7 +1055,7 @@ class SparkRepo @Inject constructor(
             SparkLightningSend.NotFound -> {
                 // A retry that entered Spark's send call since the hold was taken reports its own outcome.
                 if (!sendsInFlight.containsKey(key)) {
-                    _nodeEvents.emit(
+                    announce(
                         Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.UNEXPECTED_ERROR)
                     )
                 }
@@ -1040,18 +1091,18 @@ class SparkRepo @Inject constructor(
         when {
             // Spark's event for the same payment, which can follow a reconnect, reports nothing either.
             !isReported -> Unit
-            listed == null -> settledSendEvent(paymentHash)?.let { _nodeEvents.emit(it) }
+            listed == null -> settledSendEvent(paymentHash)?.let { announce(it) }
             // A retry started after the hold was taken reads as pending, and its own event reports it.
             listed.status == PaymentStatus.PENDING -> Unit
             // A retry that entered Spark's send call since the hold was taken reports its own outcome.
             listed.status == PaymentStatus.FAILED && isHeldFrom(listed) -> Unit
             // The send's own outcome is claimed, so Spark's event for the same payment reports nothing more.
-            listed === own -> if (reportedSendIds.add(own.id)) own.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            listed === own -> if (reportedSendIds.add(own.id)) own.toNodeEvent()?.let { announce(it) }
             // A paid attempt is claimed, so Spark's event for the same payment reports nothing more.
             listed.status == PaymentStatus.COMPLETED ->
-                if (reportedSendIds.add(listed.id)) listed.toNodeEvent()?.let { _nodeEvents.emit(it) }
+                if (reportedSendIds.add(listed.id)) listed.toNodeEvent()?.let { announce(it) }
             // Another attempt's failure ends the send at its expiry, so it claims no payment.
-            else -> listed.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            else -> listed.toNodeEvent()?.let { announce(it) }
         }
     }
 
@@ -1142,12 +1193,12 @@ class SparkRepo @Inject constructor(
     }
 
     /** The most an Instant claim of a deposit of [amountSats] may cost: the ceiling the user accepts. */
-    suspend fun estimateDepositClaimFeeSats(amountSats: ULong): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun estimateDepositClaimFeeSats(amountSats: ULong): Result<ULong> = inSession {
         runSuspendCatching { SparkService.maxDepositClaimFeeSats(sparkService.fastestFeeRate(), amountSats) }
     }
 
     /** What Spark keeps to claim a deposit at 3 confirmations, at the current half-hour fee rate. */
-    suspend fun estimateMatureClaimFeeSats(): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun estimateMatureClaimFeeSats(): Result<ULong> = inSession {
         runSuspendCatching { SparkService.matureDepositClaimFeeSats(sparkService.halfHourFeeRate()) }
     }
 
@@ -1163,7 +1214,7 @@ class SparkRepo @Inject constructor(
             SparkClaimSpeed.Later -> setDepositClaim(txid, SparkDepositClaim.Later)
             SparkClaimSpeed.Instant -> {
                 setDepositClaim(txid, SparkDepositClaim.Looking)
-                claimJobs[txid] = scope.launch { claimInstantly(txid, ceilingSats) }
+                claimJobs[txid] = walletSessions.launchIn(scope) { claimInstantly(txid, ceilingSats) }
             }
         }
     }
@@ -1192,12 +1243,12 @@ class SparkRepo @Inject constructor(
         // Kept until cleared, so a relaunch while it is tried again clears it then.
         val vout = earlyClaimVouts[txid] ?: return
         // Tried again while another claim of the deposit, such as Spark's own sync, leaves the cap in place.
-        scope.launch {
+        walletSessions.launchIn(scope) {
             repeat(CLAIM_POLL_ATTEMPTS) { attempt ->
                 runSuspendCatching { sparkService.releaseDepositClaimFee(txid, vout) }
                     .onSuccess {
                         if (earlyClaimVouts.remove(txid, vout)) saveSentDeposits()
-                        return@launch
+                        return@launchIn
                     }
                     .onFailure {
                         Logger.warn("Failed to clear the early claim cap of Spark deposit '$txid'", it, context = TAG)
@@ -1272,7 +1323,7 @@ class SparkRepo @Inject constructor(
     }
 
     private fun saveSentDeposits() {
-        scope.launch { writeSentDeposits() }
+        walletSessions.launchIn(scope) { writeSentDeposits() }
     }
 
     // Each write saves the claims as they stand then, so the latest state is written last.
@@ -1323,7 +1374,7 @@ class SparkRepo @Inject constructor(
     }
 
     /** How the deposit in [txid] can be claimed, or null while Spark has not seen it yet. */
-    suspend fun depositClaimOffer(txid: String): Result<SparkClaimOffer?> = withContext(bgDispatcher) {
+    suspend fun depositClaimOffer(txid: String): Result<SparkClaimOffer?> = inSession {
         runSuspendCatching {
             val deposit = sparkService.listUnclaimedDeposits().firstOrNull { it.txid.equals(txid, ignoreCase = true) }
                 ?: return@runSuspendCatching null
@@ -1338,7 +1389,7 @@ class SparkRepo @Inject constructor(
     suspend fun claimEarly(
         offer: SparkClaimOffer.Choice,
         maxFeeSats: ULong = offer.earlyFeeSats,
-    ): Result<SparkEarlyClaim> = withContext(bgDispatcher) {
+    ): Result<SparkEarlyClaim> = inSession {
         earlyClaimVouts[offer.txid] = offer.vout
         // Saved before the claim, so Wait after a relaunch mid-claim still clears the cap it sets.
         if (sentDeposits.containsKey(offer.txid)) writeSentDeposits()
@@ -1353,7 +1404,7 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.error("Failed to claim Spark deposit '${offer.txid}' early", it, context = TAG) }
     }
 
-    suspend fun depositAddress(): Result<String> = withContext(bgDispatcher) {
+    suspend fun depositAddress(): Result<String> = inSession {
         runSuspendCatching { sparkService.depositAddress() }
     }
 
@@ -1362,7 +1413,7 @@ class SparkRepo @Inject constructor(
      * [SparkError.WithdrawalFeeChanged] when its fee is above [confirmedFeeSats], the fee the user confirmed, and with
      * [SparkError.WithdrawalTooSmall] when what reaches [address] would be dust.
      */
-    suspend fun withdrawAll(address: String, confirmedFeeSats: ULong): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun withdrawAll(address: String, confirmedFeeSats: ULong): Result<Unit> = inSession {
         runSuspendCatching {
             ensureNotExiting()
             val prepared = prepareWithdrawAll(address)
@@ -1372,6 +1423,7 @@ class SparkRepo @Inject constructor(
                 ensureNotExiting()
                 sparkService.send(prepared.response)
             }
+            WalletSession.requireCallerActive()
             preparedWithdrawal = null
             (payment.details as? PaymentDetails.Withdraw)?.txId?.let { withdrawalTxids += it }
             Unit
@@ -1381,13 +1433,14 @@ class SparkRepo @Inject constructor(
             runSuspendCatching { refresh() }
                 .onFailure { Logger.warn("Failed to refresh Spark after its withdrawal", it, context = TAG) }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             withdrawalFailedAtSecs = clock.now().epochSeconds.toULong()
             Logger.error("Failed to withdraw from Spark", it, context = TAG)
         }
     }
 
     /** The fee [withdrawAll] pays at its speed, which comes out of the balance it moves. */
-    suspend fun estimateWithdrawAllFeeSats(address: String): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun estimateWithdrawAllFeeSats(address: String): Result<ULong> = inSession {
         runSuspendCatching {
             prepareWithdrawAll(address).feeSats()
         }
@@ -1426,7 +1479,7 @@ class SparkRepo @Inject constructor(
      * Swaps providers.
      */
     suspend fun withdrawalRouteLeg(endpoint: PaykitEndpoint, amountSats: ULong): Result<ServiceRouteLeg?> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 cacheStore.data.first().pendingSparkWithdrawal?.let {
                     throw SparkError.WithdrawalPending(address = it.address, contact = it.contact)
@@ -1523,7 +1576,7 @@ class SparkRepo @Inject constructor(
         recheckBeforeSend: suspend () -> Boolean = { true },
         onBeforeSend: suspend () -> Boolean = { true },
     ): Result<String> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 ensureNotExiting()
                 // Claimed before anything suspends, so a second withdrawal started while this one prepares is refused
@@ -1588,6 +1641,10 @@ class SparkRepo @Inject constructor(
                     if (!sendReturned) endWithdrawalSend()
                     isClaimingWithdrawal.set(false)
                 }
+                if (WalletSession.ofCaller?.isEnded == true) {
+                    endWithdrawalSend()
+                    throw WalletSessionEnded()
+                }
                 val payment = sent.getOrElse {
                     endWithdrawalSend()
                     // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
@@ -1627,6 +1684,7 @@ class SparkRepo @Inject constructor(
                 if (payment.status != PaymentStatus.COMPLETED) throw SparkError.WithdrawalNotCompleted()
                 (payment.details as? PaymentDetails.Withdraw)?.txId ?: payment.id
             }.onFailure {
+                if (it is WalletSessionEnded) throw it
                 Logger.error("Failed to withdraw to a Paykit contact with Spark", it, context = TAG)
             }
         }
@@ -1640,7 +1698,7 @@ class SparkRepo @Inject constructor(
 
     /** Orchestra's route that pays [recipient] on [destination] from Spending, or null when none does. */
     suspend fun usdtRoute(recipient: String, destination: UsdtDestination): Result<CrossChainRoutePair?> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 if (!sparkService.isCrossChainEnabled) return@runSuspendCatching null
                 val details = (sparkService.parse(recipient) as? InputType.CrossChainAddress)?.v1
@@ -1661,7 +1719,7 @@ class SparkRepo @Inject constructor(
         usdtAmount: ULong,
         amountSats: ULong,
         isMaximum: Boolean = false,
-    ): Result<UsdtSpendingQuote> = withContext(bgDispatcher) {
+    ): Result<UsdtSpendingQuote> = inSession {
         runSuspendCatching {
             ensureNotExiting()
             val prepared = runSuspendCatching {
@@ -1682,7 +1740,7 @@ class SparkRepo @Inject constructor(
      * send runs to its end even when the caller leaves, since a cancelled SDK call can stop between the deposit and
      * Orchestra's details.
      */
-    suspend fun sendUsdt(quote: UsdtSpendingQuote): Result<UsdtSpendingPayment> = withContext(bgDispatcher) {
+    suspend fun sendUsdt(quote: UsdtSpendingQuote): Result<UsdtSpendingPayment> = inSession {
         runSuspendCatching {
             ensureNotExiting()
             val nowSecs = clock.now().epochSeconds.toULong()
@@ -1697,6 +1755,7 @@ class SparkRepo @Inject constructor(
                 isSendingUsdt.set(false)
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             Logger.error("Failed to send USDT from Spending", it, context = TAG)
         }
     }
@@ -1717,6 +1776,8 @@ class SparkRepo @Inject constructor(
                 sparkService.send(quote.prepared, idempotencyKey = journal.transferId)
             }
         }
+        // The send ran to its end, but a wiped wallet settles nothing, so the next one isn't held back by its syncs.
+        WalletSession.requireCallerActive()
         val payment = sent.getOrElse { error ->
             if (error.isRefusedBeforeSend()) {
                 clearUsdtSendJournal(journal)
@@ -1756,12 +1817,14 @@ class SparkRepo @Inject constructor(
     suspend fun hasOpenUsdtSend(recipient: String): Boolean = heldUsdtSend(recipient) != null
 
     /** Why a payment to [recipient] waits, as in [hasOpenUsdtSend], or null when it can go. */
-    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = withContext(bgDispatcher) {
-        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
-        try {
-            usdtSendHold(recipient)
-        } finally {
-            isSendingUsdt.set(false)
+    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = walletSessions.bound {
+        withContext(bgDispatcher) {
+            if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
+            try {
+                usdtSendHold(recipient)
+            } finally {
+                isSendingUsdt.set(false)
+            }
         }
     }
 
@@ -1814,7 +1877,7 @@ class SparkRepo @Inject constructor(
     }
 
     /** Spark's payment [id] to a USDT address, read again, as when one of its events was missed. */
-    suspend fun usdtSpendingPayment(id: String): Result<UsdtSpendingPayment> = withContext(bgDispatcher) {
+    suspend fun usdtSpendingPayment(id: String): Result<UsdtSpendingPayment> = inSession {
         runSuspendCatching {
             val payment = sparkService.getPayment(id)
             recordActivity(payment)
@@ -1823,7 +1886,7 @@ class SparkRepo @Inject constructor(
     }
 
     /** The cross-chain record of Spark's payment [id], or null when it paid no USDT address. */
-    suspend fun crossChainTransfer(id: String): Result<CrossChainTransferRecord?> = withContext(bgDispatcher) {
+    suspend fun crossChainTransfer(id: String): Result<CrossChainTransferRecord?> = inSession {
         runSuspendCatching {
             sparkService.getPayment(id).orchestraInfo()?.toCrossChainTransfer(sparkIdentity())
         }
@@ -1958,6 +2021,7 @@ class SparkRepo @Inject constructor(
             if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
             saved
         }
+        WalletSession.requireCallerActive()
         _usdtSpendingPayments.emit(UsdtSpendingPayment(payment.id, payment.status == PaymentStatus.FAILED, transfer))
         return saved
     }
@@ -1975,7 +2039,7 @@ class SparkRepo @Inject constructor(
         }
         saveSentDeposits()
         _state.update { it.withBroadcastDeposits() }
-        scope.launch {
+        walletSessions.launchIn(scope) {
             runSuspendCatching {
                 sparkService.syncWallet()
                 refresh()
@@ -2002,7 +2066,7 @@ class SparkRepo @Inject constructor(
      * first sync can miss what the wallet holds. Also null while an emergency exit runs: the operators stop reporting
      * the leaves it moves, so the backup from before it is kept.
      */
-    suspend fun exitBackup(): Result<SparkExitBackupV1?> = withContext(bgDispatcher) {
+    suspend fun exitBackup(): Result<SparkExitBackupV1?> = inSession {
         runSuspendCatching {
             val network = sparkService.networkName
             if (!sparkService.isConnected || network == null || !_state.value.hasSynced) return@runSuspendCatching null
@@ -2018,7 +2082,7 @@ class SparkRepo @Inject constructor(
      * Merges the exit data backup already stored, [remote], or none, into Spark before the first upload replaces it,
      * so that upload holds everything the stored one did. Spark must be connected.
      */
-    suspend fun mergeRemoteExitBackup(remote: SparkExitBackupV1?): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun mergeRemoteExitBackup(remote: SparkExitBackupV1?): Result<Unit> = inSession {
         runSuspendCatching {
             if (remote != null && remote.network == sparkService.networkName) {
                 val merged = runSuspendCatching { sparkService.importExitState(remote.exitState) }.getOrElse {
@@ -2081,7 +2145,7 @@ class SparkRepo @Inject constructor(
      * data; one that can't connect keeps the data staged for Spark's start.
      */
     suspend fun restoreExitBackup(backup: SparkExitBackupV1, walletIndex: Int): Result<Unit> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 if (backup.network != sparkService.networkName) {
                     Logger.warn("Skipped Spark exit data from network '${backup.network}'", context = TAG)
@@ -2096,14 +2160,19 @@ class SparkRepo @Inject constructor(
     /** Collects Spark's events once and returns once subscribed, so no event of a connect made after it is lost. */
     private suspend fun collectEvents() {
         if (isCollectingEvents.compareAndSet(false, true)) {
+            // Runs for the life of the process, so each event is bound to the wallet it came from instead.
             scope.launch {
-                sparkService.events.onSubscription { eventsSubscribed.complete(Unit) }.collect { onSdkEvent(it) }
+                sparkService.events.onSubscription { eventsSubscribed.complete(Unit) }.collect { (event, session) ->
+                    runSuspendCatching { walletSessions.runWithin(session) { onSdkEvent(event) } }
+                        .onFailure { Logger.error("Failed to handle a Spark event", it, context = TAG) }
+                }
             }
         }
         eventsSubscribed.await()
     }
 
     private suspend fun connectForRestore(walletIndex: Int) {
+        adoptSession()
         // Spark's listener drops events no one collects, and the wallet's start collects them only after the restore.
         // The sends held before the restore are taken back first, so its events settle them.
         restoreUncertainSends()
@@ -2129,8 +2198,8 @@ class SparkRepo @Inject constructor(
             .map {}
     }
 
-    suspend fun refreshState(): Result<Unit> = withContext(bgDispatcher) {
-        if (!sparkService.isConnected) return@withContext Result.success(Unit)
+    suspend fun refreshState(): Result<Unit> = inSession {
+        if (!sparkService.isConnected) return@inSession Result.success(Unit)
         runSuspendCatching { refresh() }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
     }
 
@@ -2206,7 +2275,7 @@ class SparkRepo @Inject constructor(
             }
             .forEach { recordActivity(it) }
         // Off the refresh, so a slow Electrum server never holds a send that waits for it.
-        scope.launch { confirmMinedPayouts(payments) }
+        walletSessions.launchIn(scope) { confirmMinedPayouts(payments) }
         markTransfers(payments)
         // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
         resumeSentDeposits()
@@ -2734,6 +2803,7 @@ class SparkRepo @Inject constructor(
         if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return isSaved
         Logger.warn("Dropped Spark withdrawal to '${journal.address}' that Spark never sent", context = TAG)
         if (clearJournal(journal)) {
+            WalletSession.requireCallerActive()
             _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, null))
         }
         return isSaved
@@ -2854,6 +2924,7 @@ class SparkRepo @Inject constructor(
                 else -> Unit
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             // An event's payment can carry an Orchestra read token, so only its type is logged.
             Logger.error("Failed to handle Spark event '${event::class.simpleName}'", it, context = TAG)
         }
@@ -2899,7 +2970,12 @@ class SparkRepo @Inject constructor(
         if (isRetried) return
         // The poll may have reported this payment's outcome already.
         if (payment.sendHash() != null && !reportedSendIds.add(payment.id)) return
-        payment.toNodeEvent()?.let { _nodeEvents.emit(it) }
+        payment.toNodeEvent()?.let { announce(it) }
+    }
+
+    private suspend fun announce(event: Event) {
+        WalletSession.requireCallerActive()
+        _nodeEvents.emit(SparkNodeEvent(event, WalletSession.ofCaller ?: walletSessions.current))
     }
 
     /**
@@ -3051,6 +3127,7 @@ class SparkRepo @Inject constructor(
             }
             val sentTxid = txid.takeIf { payment.status == PaymentStatus.COMPLETED }
             if (clearJournal(journal, sentTxid)) {
+                WalletSession.requireCallerActive()
                 _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, sentTxid))
             }
         }
@@ -3193,6 +3270,9 @@ private class PreparedWithdrawal(
     val balanceSats: ULong,
     val response: PrepareSendPaymentResponse,
 )
+
+/** A payment [event] of the Spark wallet open in [session]. */
+data class SparkNodeEvent(val event: Event, val session: WalletSession)
 
 data class SparkState(
     val isSupported: Boolean = false,

@@ -17,6 +17,7 @@ import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.di.BgDispatcher
@@ -82,8 +83,9 @@ class TransferRepo @Inject constructor(
         txTotalSats: Long? = null,
         preTransferOnchainSats: Long? = null,
     ): Result<String> = withContext(bgDispatcher) {
-        runCatching {
+        runSuspendCatching {
             val id = UUID.randomUUID().toString()
+            WalletSession.requireCallerActive()
             transferDao.insert(
                 TransferEntity(
                     id = id,
@@ -111,8 +113,9 @@ class TransferRepo @Inject constructor(
     // activities but not these records. Deleting on settle, or wiring up TransferDao.deleteOldSettled,
     // regresses synonymdev/bitkit-android#1130.
     suspend fun markSettled(id: String): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
+        runSuspendCatching {
             val settledAt = clock.now().epochSeconds
+            WalletSession.requireCallerActive()
             transferDao.markSettled(id, settledAt)
             Logger.info("Settled transfer: $id", context = TAG)
         }.onFailure { e ->
@@ -125,7 +128,10 @@ class TransferRepo @Inject constructor(
         id: String,
         claimableAtHeight: UInt?
     ): Result<Unit> = withContext(bgDispatcher) {
-        runSuspendCatching { transferDao.updateClaimableAtHeight(id, claimableAtHeight?.toInt()) }
+        runSuspendCatching {
+            WalletSession.requireCallerActive()
+            transferDao.updateClaimableAtHeight(id, claimableAtHeight?.toInt())
+        }
     }
 
     suspend fun isSettled(id: String): Result<Boolean> = withContext(bgDispatcher) {
@@ -342,6 +348,7 @@ class TransferRepo @Inject constructor(
 
     private suspend fun persistResolvedChannel(transfer: TransferEntity, channelId: String) {
         if (transfer.channelId == null) {
+            WalletSession.requireCallerActive()
             transferDao.update(transfer.copy(channelId = channelId))
             Logger.debug("Persisted channel '$channelId' for transfer '${transfer.id}'", context = TAG)
         }

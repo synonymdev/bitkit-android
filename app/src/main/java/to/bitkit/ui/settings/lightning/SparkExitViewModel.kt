@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.env.Env
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
@@ -54,6 +55,7 @@ class SparkExitViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sparkExitRepo: SparkExitRepo,
     private val sparkRepo: SparkRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
     companion object {
         /** How often the funding screen looks at the funding address while the user pays from another wallet. */
@@ -207,7 +209,7 @@ class SparkExitViewModel @Inject constructor(
 
     fun start() {
         if (_uiState.value.isStarting) return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isStarting = true) }
             sparkExitRepo.start(_uiState.value.fundFromSavings)
                 .onSuccess {
@@ -231,8 +233,7 @@ class SparkExitViewModel @Inject constructor(
                     // The exit started but paying its fee funding failed: progress shows where to fund it.
                     if (sparkExitRepo.state.value.isExiting) _uiState.update { state -> state.copy(isStarted = true) }
                 }
-            _uiState.update { it.copy(isStarting = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isStarting = false) } }
     }
 
     fun onStartShown() {
@@ -273,7 +274,7 @@ class SparkExitViewModel @Inject constructor(
 
     fun payHigherFee() {
         val option = _uiState.value.feeBump.selectedOption ?: return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = true)) }
             sparkExitRepo.payHigherFee(option)
                 .onSuccess { _effects.emit(SparkExitEffect.FeeBumped) }
@@ -289,12 +290,11 @@ class SparkExitViewModel @Inject constructor(
                         )
                         _uiState.update { state -> state.copy(feeBump = state.feeBump.copy(isPaying = false)) }
                         loadFeeBump()
-                        return@launch
+                        return@launchIn
                     }
                     ToastEventBus.send(it)
                 }
-            _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) } }
     }
 
     /** Progress showed the result of an ended exit, so a later Emergency exit can start a new one. */
@@ -304,13 +304,13 @@ class SparkExitViewModel @Inject constructor(
 
     /** Reloads the exit; only a user's pull shows the refresh indicator. */
     fun refresh(showIndicator: Boolean = true) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             if (showIndicator) _uiState.update { it.copy(isRefreshing = true) }
             sparkExitRepo.load()
             sparkExitRepo.tick()
             _uiState.update { it.copy(isRefreshing = false, canCancel = sparkExitRepo.canCancel) }
             loadSavingsRetry()
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isRefreshing = false) } }
     }
 
     /**
@@ -355,7 +355,7 @@ class SparkExitViewModel @Inject constructor(
     fun retrySavingsPayment(shown: SparkExitSavingsRetry?) {
         val state = _uiState.value
         if (state.isRetryingSavingsPayment || !state.offersSavingsRetry) return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isRetryingSavingsPayment = true) }
             // Never a price published after the tap: one below a fee refused since is refused before it goes out.
             val retry = shown
@@ -375,8 +375,7 @@ class SparkExitViewModel @Inject constructor(
                 }
                 loadSavingsRetry()
             }
-            _uiState.update { it.copy(isRetryingSavingsPayment = false) }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isRetryingSavingsPayment = false) } }
     }
 
     fun refreshBackgroundLimits() {
@@ -384,7 +383,7 @@ class SparkExitViewModel @Inject constructor(
     }
 
     fun cancel() {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             sparkExitRepo.cancel()
                 // Funding that reached the address keeps the exit on screen while it is sent back to savings.
                 .onSuccess { if (it == SparkExitCancel.Cancelled) _effects.emit(SparkExitEffect.Cancelled) }

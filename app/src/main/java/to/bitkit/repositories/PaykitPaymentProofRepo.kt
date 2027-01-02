@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,6 +34,7 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
@@ -137,6 +137,7 @@ class PaykitPaymentProofRepo @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val privatePaykitRepo: Lazy<PrivatePaykitRepo>,
     private val allowanceExecutor: Lazy<PaykitAllowanceExecutor>,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "PaykitPaymentProofRepo"
@@ -1760,7 +1761,7 @@ class PaykitPaymentProofRepo @Inject constructor(
             Logger.info("Queued a Paykit payment proof for private delivery", context = TAG)
         }
         // Submission has durably queued the proof; transport does not need the local proof-state lock.
-        deliveryScope.launch {
+        walletSessions.launchIn(deliveryScope) {
             runSuspendCatching {
                 paykitSdkService.processOutboundPrivateMessages(
                     proof.requestId.counterparty,
@@ -1837,7 +1838,7 @@ class PaykitPaymentProofRepo @Inject constructor(
                 )
             }.isSuccess
         if (didPersist && !awaitDelivery) {
-            deliveryScope.launch {
+            walletSessions.launchIn(deliveryScope) {
                 operationMutex.withLock {
                     runSuspendCatching {
                         for (proof in completedProofs) {

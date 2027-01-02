@@ -8,8 +8,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.amountOnClose
 import to.bitkit.models.Toast
 import to.bitkit.models.TransferType
@@ -26,6 +26,7 @@ class CloseConnectionViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val walletRepo: WalletRepo,
     private val transferRepo: TransferRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     companion object {
@@ -43,7 +44,7 @@ class CloseConnectionViewModel @Inject constructor(
                 return
             }
 
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             _uiState.update { it.copy(isLoading = true) }
 
             lightningRepo.closeChannel(channel).fold(
@@ -81,7 +82,7 @@ class CloseConnectionViewModel @Inject constructor(
                     _uiState.update { it.copy(isLoading = false) }
                 }
             )
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isLoading = false) } }
     }
 }
 

@@ -55,9 +55,11 @@ private val Context.appCacheDataStore: DataStore<AppCacheData> by dataStore(
 
 @Singleton
 class CacheStore internal constructor(
-    private val store: DataStore<AppCacheData>,
+    store: DataStore<AppCacheData>,
     private val clock: Clock = Clock.System,
 ) {
+    private val store = store.boundToWallet()
+
     companion object {
         private const val TAG = "CacheStore"
     }

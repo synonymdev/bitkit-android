@@ -37,6 +37,8 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PaykitAllowanceFixtures.ALLOWANCE_ID
@@ -69,9 +71,10 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val backupRepo = mock<BackupRepo>()
-    private val executorEvents = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 8)
+    private val walletSessions = WalletSessions()
+    private val executorEvents = MutableSharedFlow<Pair<PaykitAllowanceEvent, WalletSession>>(extraBufferCapacity = 8)
     private val spendBackups = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
-    private val nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 8)
+    private val nodeEvents = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 8)
     private val lightningState = MutableStateFlow(LightningState())
     private val isSparkSynced = MutableStateFlow(false)
     private val terms = fixtures.terms()
@@ -86,7 +89,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Before
     fun setUp() = test {
-        whenever(executor.events).thenReturn(executorEvents)
+        whenever(executor.sessionEvents).thenReturn(executorEvents)
         whenever(executor.spendBackups).thenReturn(spendBackups)
         whenever(executor.localState(any())).thenAnswer { localState }
         whenever(executor.isLedgerBehind(any())).thenReturn(false)
@@ -108,7 +111,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
         whenever(executor.autoPay(any(), any(), any())).thenReturn(PaykitAllowanceAutoPayResult.STARTED)
         whenever(executor.isHandling(any())).thenReturn(false)
         whenever(executor.classifyAboveLimit(any(), any(), any())).thenReturn(false)
-        whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(nodeEvents)
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.isSparkSynced).thenReturn(isSparkSynced)
         whenever(activityRepo.setContact(any(), any(), any(), any())).thenReturn(Result.success(Unit))
@@ -125,6 +128,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = clock,
             backupRepo = { backupRepo },
+            walletSessions = walletSessions,
             allowanceTerms = { _, monthAnchor, endpoints ->
                 proposedTerms += monthAnchor to endpoints
                 terms
@@ -144,6 +148,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
             activityRepo = activityRepo,
             clock = clock,
             backupRepo = { backupRepo },
+            walletSessions = walletSessions,
         )
         val activation = async(start = CoroutineStart.UNDISPATCHED) { queued.activate(identity) }
 
@@ -1233,7 +1238,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
             activityUpdate.await()
             Result.success(Unit)
         }
-        executorEvents.emit(PaykitAllowanceEvent.PaidAutomatically(fixtures.counterpartyKey, 1_000uL, TXID))
+        emitPaid()
 
         spendBackups.emit(Unit)
 
@@ -1342,7 +1347,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
 
     @Test
     fun `node payment events settle allowance attempts`() = test {
-        nodeEvents.emit(
+        emitNodeEvent(
             Event.PaymentSuccessful(
                 paymentId = "payment-id",
                 paymentHash = PAYMENT_HASH,
@@ -1350,7 +1355,7 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
                 feePaidMsat = 10uL,
             ),
         )
-        nodeEvents.emit(
+        emitNodeEvent(
             Event.PaymentFailed(
                 paymentId = PAYMENT_HASH,
                 paymentHash = null,
@@ -1363,12 +1368,29 @@ class PaykitAllowanceRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an event of a wiped wallet never settles an attempt of the next one`() = test {
+        val wiped = walletSessions.current
+        walletSessions.end()
+        walletSessions.open()
+
+        nodeEvents.emit(NodeEventUpdate(Event.PaymentFailed(PAYMENT_HASH, null, null), wiped))
+
+        verify(executor, never()).lightningPaymentSettled(any(), any())
+    }
+
+    private suspend fun emitPaid() = executorEvents.emit(
+        PaykitAllowanceEvent.PaidAutomatically(fixtures.counterpartyKey, 1_000uL, TXID) to walletSessions.current,
+    )
+
+    private suspend fun emitNodeEvent(event: Event) = nodeEvents.emit(NodeEventUpdate(event, walletSessions.current))
+
+    @Test
     fun `automatic payment is attributed to the contact's activity`() = test {
         records = listOf(fixtures.record())
         sut.activate(identity)
         localState = PaykitAllowanceLocalState(autoPaidSatsByAllowance = mapOf(entryKey to 1_000uL))
 
-        executorEvents.emit(PaykitAllowanceEvent.PaidAutomatically(fixtures.counterpartyKey, 1_000uL, TXID))
+        emitPaid()
 
         verify(activityRepo).setContact(eq(fixtures.counterpartyKey), eq(TXID), any(), any())
         assertEquals(mapOf(entryKey to 1_000uL), sut.autoPaidSats.value)

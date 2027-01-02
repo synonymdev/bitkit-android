@@ -35,7 +35,7 @@ private val Context.widgetsDataStore: DataStore<WidgetsData> by dataStore(
 class WidgetsStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val store = context.widgetsDataStore
+    private val store = context.widgetsDataStore.boundToWallet()
 
     val data: Flow<WidgetsData> = store.data
     val articlesFlow: Flow<List<ArticleDTO>> = data.map { it.articles }

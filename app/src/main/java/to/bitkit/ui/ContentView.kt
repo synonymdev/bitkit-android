@@ -579,7 +579,7 @@ fun ContentView(
         val isUsdtIntro = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val isCreatingPaymentRequest by appViewModel.isCreatingPaymentRequest.collectAsStateWithLifecycle()
-        val hwSendViewModel = hiltViewModel<HwSendViewModel>()
+        val hwSendViewModel = hiltViewModel<HwSendViewModel>(key = "hw-send-${appViewModel.walletKey}")
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }

@@ -11,12 +11,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -36,6 +35,8 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchGuardState
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.di.IoDispatcher
@@ -74,6 +75,7 @@ class QuickPayRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     clock: Clock,
     private val watchGuards: WatchGuardState,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "QuickPayRepo"
@@ -90,12 +92,14 @@ class QuickPayRepo @Inject constructor(
     private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
-    private val settingsCommands = Channel<SettingsCommand>(Channel.UNLIMITED)
+    private val settingsCommands = Channel<Pair<SettingsCommand, WalletSession>>(Channel.UNLIMITED)
 
-    private val _unhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
+    private val _unhandledFailures = MutableSharedFlow<Pair<Throwable, WalletSession>>(extraBufferCapacity = 8)
 
-    /** Failures delivered to a session but never handled by its UI before detach. */
-    val unhandledFailures: SharedFlow<Throwable> = _unhandledFailures.asSharedFlow()
+    /** Failures delivered to a session but never handled by its UI before detach, none of a wiped wallet's. */
+    val unhandledFailures: Flow<Throwable> = _unhandledFailures
+        .filterNot { (_, session) -> session.isEnded }
+        .map { (failure, _) -> failure }
 
     private val _pendingSettingsChange = MutableStateFlow<QuickPayAuthorization?>(null)
 
@@ -108,12 +112,14 @@ class QuickPayRepo @Inject constructor(
                 .map { it.nodeLifecycleState.isRunning() to it.isSyncHealthy }
                 .distinctUntilChanged()
                 .collect { (running, _) ->
-                    if (running) reconcileAgainstLdk()
+                    if (running) walletSessions.runBound { reconcileAgainstLdk() }
                 }
         }
         // The lookup waits for Spark's history, so a first Spark sync after the node's runs the reconcile again.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { reconcileAgainstLdk() } }
-        scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
+        scope.launch {
+            lightningRepo.isSparkSynced.filter { it }.collect { walletSessions.runBound { reconcileAgainstLdk() } }
+        }
+        scope.launch { for ((command, session) in settingsCommands) handleSettingsCommand(command, session) }
     }
 
     fun attach(session: QuickPaySession): Flow<QuickPaySessionEvent> {
@@ -125,20 +131,20 @@ class QuickPayRepo @Inject constructor(
     fun detach(session: QuickPaySession) {
         // Remove synchronously so a racing completion cannot claim delivery to a disposed UI
         sessionFlows.remove(session.id)
-        scope.launch { detachSession(session.id) }
+        walletSessions.launchIn(scope) { detachSession(session.id) }
     }
 
     fun detachAll() {
         val ids = sessionFlows.keys.toList()
         ids.forEach { sessionFlows.remove(it) }
-        scope.launch {
+        walletSessions.launchIn(scope) {
             ids.forEach { detachSession(it) }
         }
     }
 
     /** Ends and forgets every payment and an open settings check, for a wallet that is wiped. */
     suspend fun resetForWipe() {
-        cancelSettingsChange()
+        _pendingSettingsChange.update { null }
         mutex.withLock {
             opsByKey.values.forEach { it.job?.cancel() }
             opsByKey.clear()
@@ -159,7 +165,7 @@ class QuickPayRepo @Inject constructor(
      * to the swipe review. A payment already submitted keeps being tracked.
      */
     fun pay(session: QuickPaySession, request: QuickPayPayRequest, canDispatch: () -> Boolean = { true }) {
-        scope.launch { payNow(session, request, canDispatch) }
+        walletSessions.launchIn(scope) { payNow(session, request, canDispatch) }
     }
 
     suspend fun canApply(amountSats: ULong): Result<Boolean> = withContext(ioDispatcher) {
@@ -199,26 +205,31 @@ class QuickPayRepo @Inject constructor(
 
     /** Closes the open check once every earlier settings call is decided, so none of them opens a check after it. */
     fun cancelSettingsChange() {
-        settingsCommands.trySend(SettingsCommand.Cancel)
+        sendSettingsCommand(SettingsCommand.Cancel)
     }
 
     private fun enqueueSettingsCommand(
         command: (CompletableDeferred<Result<Unit>>) -> SettingsCommand,
     ): Deferred<Result<Unit>> {
         val result = CompletableDeferred<Result<Unit>>()
-        settingsCommands.trySend(command(result))
+        sendSettingsCommand(command(result))
         return result
     }
 
-    private suspend fun handleSettingsCommand(command: SettingsCommand) {
+    private fun sendSettingsCommand(command: SettingsCommand) =
+        settingsCommands.trySend(command to (WalletSession.ofCaller ?: walletSessions.current))
+
+    private suspend fun handleSettingsCommand(command: SettingsCommand, session: WalletSession) {
         when (command) {
             is SettingsCommand.Request -> command.result.complete(
-                runSuspendCatching { decideSettingsChange(command.change) },
+                runSuspendCatching { walletSessions.within(session) { decideSettingsChange(command.change) } },
             )
             is SettingsCommand.Apply -> command.result.complete(
-                runSuspendCatching { saveAuthorizedSettingsChange(command.authorization) },
+                runSuspendCatching {
+                    walletSessions.within(session) { saveAuthorizedSettingsChange(command.authorization) }
+                },
             )
-            SettingsCommand.Cancel -> _pendingSettingsChange.update { null }
+            SettingsCommand.Cancel -> if (!session.isEnded) _pendingSettingsChange.update { null }
         }
     }
 
@@ -238,6 +249,7 @@ class QuickPayRepo @Inject constructor(
                 else -> settings
             }
         }
+        WalletSession.requireCallerActive()
         _pendingSettingsChange.update { next }
     }
 
@@ -808,9 +820,10 @@ class QuickPayRepo @Inject constructor(
     }
 
     private suspend fun detachSession(sessionId: String) {
+        val session = WalletSession.ofCaller ?: walletSessions.current
         mutex.withLock {
             sessionFlows.remove(sessionId)
-            unackedFailures.remove(sessionId)?.let { _unhandledFailures.tryEmit(it) }
+            unackedFailures.remove(sessionId)?.let { _unhandledFailures.tryEmit(it to session) }
             val op = opsByKey.values.firstOrNull { it.sessionId == sessionId } ?: return@withLock
             if (op.sessionId != sessionId) return@withLock
             op.sessionId = null

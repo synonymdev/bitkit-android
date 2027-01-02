@@ -13,9 +13,9 @@ import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.GetAddressResponse
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -72,6 +74,7 @@ class SparkExitRepo @Inject constructor(
     private val clock: Clock,
     private val sparkExitTip: SparkExitTip,
     private val cacheStore: CacheStore,
+    private val walletSessions: WalletSessions,
 ) {
     /** Spark reads the node's chain, so a savings payment, which goes out on it, reaches the exit. */
     internal var sharesNodeChain: () -> Boolean = { Env.sparkSharesNodeChain }
@@ -147,7 +150,12 @@ class SparkExitRepo @Inject constructor(
     @Volatile
     private var isWriteClosed = false
 
+    /** Binds [block] to its caller's wallet, or the current one, so none of it reaches a wallet opened after a wipe. */
+    private suspend fun <T> inSession(block: suspend CoroutineScope.() -> Result<T>): Result<T> =
+        walletSessions.boundResult { withContext(bgDispatcher, block) }
+
     private fun saveRecord(record: SparkExitRecord) {
+        WalletSession.requireCallerActive()
         if (isWriteClosed) throw SparkExitError("The Spark exit's wallet was wiped")
         store.save(record)
     }
@@ -160,6 +168,7 @@ class SparkExitRepo @Inject constructor(
     /** Lists [entry] next to the record, which a later exit may then replace; a failed write only logs. */
     private fun keepEarlierAddress(entry: SparkExitEarlierAddress?) {
         entry ?: return
+        WalletSession.requireCallerActive()
         runCatching { earlierAddressStore.add(entry) }
             .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
             .onFailure { Logger.warn("Failed to keep the Spark exit address '${entry.address}'", it, context = TAG) }
@@ -175,7 +184,7 @@ class SparkExitRepo @Inject constructor(
      * Loads the exit of [walletIndex], Spark's own by default, once, takes Spark off Lightning while it runs, and
      * settles a finished one.
      */
-    suspend fun load(walletIndex: Int? = null): Result<SparkExitRecord?> = withContext(bgDispatcher) {
+    suspend fun load(walletIndex: Int? = null): Result<SparkExitRecord?> = inSession {
         runSuspendCatching {
             val index = walletIndex ?: sparkRepo.walletIndex
             if (isLoaded && this@SparkExitRepo.walletIndex == index) return@runSuspendCatching _state.value.record
@@ -226,7 +235,7 @@ class SparkExitRepo @Inject constructor(
     /** Drives the exit every minute while Bitkit is in the foreground. */
     fun onAppForegrounded() {
         if (foregroundJob?.isActive == true) return
-        foregroundJob = scope.launch {
+        foregroundJob = walletSessions.launchIn(scope) {
             load().onFailure { Logger.error("Failed to load the Spark exit", it, context = TAG) }
             refreshEarlierAddresses()
             while (isActive && _state.value.record?.needsDriving == true) {
@@ -240,8 +249,12 @@ class SparkExitRepo @Inject constructor(
      * Reads what each watched earlier exit address holds: kept change, and a cancelled exit's address for about four
      * weeks after the cancel, so a late payment or change spent by hand shows with its balance.
      */
-    suspend fun refreshEarlierAddresses() = withContext(bgDispatcher) {
-        val chain = chain ?: return@withContext
+    suspend fun refreshEarlierAddresses() = walletSessions.runBound {
+        withContext(bgDispatcher) { readEarlierAddresses() }
+    }
+
+    private suspend fun readEarlierAddresses() {
+        val chain = chain ?: return
         runSuspendCatching { recoverFunding(chain) }
             .onFailure { Logger.warn("Failed to look for earlier exits' funding after a restore", it, context = TAG) }
         val now = clock.nowMs()
@@ -249,6 +262,7 @@ class SparkExitRepo @Inject constructor(
         for (entry in watched) {
             val utxos = runSuspendCatching { chain.utxos(entry.address) }.getOrNull() ?: continue
             val sats = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
+            WalletSession.requireCallerActive()
             runCatching { earlierAddressStore.updateSats(entry.address, sats) }
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
         }
@@ -263,7 +277,7 @@ class SparkExitRepo @Inject constructor(
      * One background run: the steps the stored recovery allows without the SDK first, then, once Spark connects, the
      * SDK check. It never starts the Lightning node. An ended exit only sweeps its leftover, which needs no SDK.
      */
-    suspend fun runInBackground(): Result<SparkExitRecord?> = withContext(bgDispatcher) {
+    suspend fun runInBackground(): Result<SparkExitRecord?> = inSession {
         runSuspendCatching {
             // Spark has not started in a cold background run, so its wallet index is not known yet.
             load(work.activeWalletIndex()).getOrThrow()
@@ -275,7 +289,7 @@ class SparkExitRepo @Inject constructor(
             tick()
             if (_state.value.isExiting && !sparkService.isConnected) {
                 // The connect keeps going past the timeout, so the next run finds Spark connecting or connected.
-                val connect = scope.async { sparkRepo.start(walletIndex) }
+                val connect = walletSessions.asyncIn(scope) { sparkRepo.start(walletIndex) }
                 withTimeoutOrNull(BACKGROUND_CONNECT_TIMEOUT) { connect.await() }
                 if (sparkService.isConnected) tick()
             }
@@ -288,9 +302,9 @@ class SparkExitRepo @Inject constructor(
     // region tick
 
     /** Moves the exit one step forward; a tick already running makes this one a no-op. */
-    suspend fun tick(): Result<SparkExitRecord?> = withContext(bgDispatcher) {
+    suspend fun tick(): Result<SparkExitRecord?> = inSession {
         val isStarting = _state.value.record?.let { it.createdAt == startingCreatedAt } == true
-        if (isStarting || !tickMutex.tryLock()) return@withContext Result.success(_state.value.record)
+        if (isStarting || !tickMutex.tryLock()) return@inSession Result.success(_state.value.record)
         try {
             runSuspendCatching { tickLocked() }
                 .onFailure {
@@ -552,6 +566,7 @@ class SparkExitRepo @Inject constructor(
 
     private fun rememberLostLeaves(record: SparkExitRecord?) {
         val ids = record?.lostLeaves?.map { it.leafId }?.takeIf { it.isNotEmpty() } ?: return
+        WalletSession.requireCallerActive()
         runCatching { lostLeafStore.add(ids) }
             .onFailure { Logger.warn("Failed to keep the lost Spark exit leaves '$ids'", it, context = TAG) }
     }
@@ -564,7 +579,7 @@ class SparkExitRepo @Inject constructor(
     // region quote and start
 
     /** Quotes an exit of every leaf to a fresh savings address at the SDK's fastest fee rate. */
-    suspend fun loadQuote(): Result<SparkExitQuote> = withContext(bgDispatcher) {
+    suspend fun loadQuote(): Result<SparkExitQuote> = inSession {
         runSuspendCatching {
             val recovering = sparkService.exitRecovering() ?: throw SparkError.NotConnected()
             if (sparkRepo.needsSettling()) _state.update { it.copy(isSettling = true) }
@@ -597,7 +612,7 @@ class SparkExitRepo @Inject constructor(
      * The higher rates the running exit can move to, each with what its funding address must still receive and what
      * that costs from savings, found by building the exit at each rate without broadcasting. Needs Spark connected.
      */
-    suspend fun feeBumpOptions(): Result<List<SparkExitFeeBumpOption>> = withContext(bgDispatcher) {
+    suspend fun feeBumpOptions(): Result<List<SparkExitFeeBumpOption>> = inSession {
         runSuspendCatching {
             val record = requireNotNull(_state.value.record?.takeIf { it.isActive }) { "No running Spark exit" }
             val chain = requireNotNull(chain) { "No chain host for this network" }
@@ -626,7 +641,7 @@ class SparkExitRepo @Inject constructor(
     }
 
     /** What savings can spend now, for the fee bump's rows. */
-    suspend fun spendableSavingsSats(): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun spendableSavingsSats(): Result<ULong> = inSession {
         runSuspendCatching { lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats }
     }
 
@@ -634,7 +649,7 @@ class SparkExitRepo @Inject constructor(
      * Moves the running exit to [option]'s rate: pays what its funding address still needs from savings, like the
      * first funding, then rebuilds what has not confirmed at that rate, which replaces it in the mempool.
      */
-    suspend fun payHigherFee(option: SparkExitFeeBumpOption): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun payHigherFee(option: SparkExitFeeBumpOption): Result<Unit> = inSession {
         runSuspendCatching {
             if (!paymentMutex.tryLock()) throw SparkExitError("A Spark exit payment is already being made")
             try {
@@ -718,7 +733,7 @@ class SparkExitRepo @Inject constructor(
             "Raised the Spark exit fee to '${option.rateSatPerVbyte}' sat/vB, paying '${option.extraSats}' sats",
             context = TAG,
         )
-        scope.launch { tick() }
+        walletSessions.launchIn(scope) { tick() }
     }
 
     private fun watchPayment(record: SparkExitRecord, txid: String) {
@@ -747,7 +762,7 @@ class SparkExitRepo @Inject constructor(
      * sends at.
      */
     suspend fun savingsFundingFee(floorSats: ULong? = null): Result<SparkExitSavingsFunding> =
-        withContext(bgDispatcher) {
+        inSession {
             runSuspendCatching {
                 val pending = requireNotNull(_state.value.pending) { "No Spark exit quote" }
                 val address = requireNotNull(_state.value.fundingAddress) { "No Spark exit funding address" }
@@ -784,7 +799,7 @@ class SparkExitRepo @Inject constructor(
     }
 
     /** Reads what reached the funding address, for the funding screen while the user pays from another wallet. */
-    suspend fun refreshFundingAddress(): Result<ULong> = withContext(bgDispatcher) {
+    suspend fun refreshFundingAddress(): Result<ULong> = inSession {
         runSuspendCatching {
             val chain = requireNotNull(chain) { "No chain host for this network" }
             val address = requireNotNull(_state.value.fundingAddress) { "No Spark exit funding address" }
@@ -800,7 +815,7 @@ class SparkExitRepo @Inject constructor(
      * Starts the exit for the current quote: writes its record, moves the Spark balance into transfer to savings and,
      * with [fundFromSavings], pays the fee funding from savings.
      */
-    suspend fun start(fundFromSavings: Boolean): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun start(fundFromSavings: Boolean): Result<Unit> = inSession {
         runSuspendCatching {
             if (!paymentMutex.tryLock()) throw SparkExitError("A Spark exit is already starting")
             try {
@@ -883,6 +898,7 @@ class SparkExitRepo @Inject constructor(
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
             val createdAt = record.createdAt
             // Published for the screens and a cancel, but driven only once the start settled the leaves it exits.
+            WalletSession.requireCallerActive()
             startingCreatedAt = createdAt
             _state.update { it.copy(record = record, pending = null, fundingAddress = key.address) }
             isLoaded = true
@@ -892,6 +908,7 @@ class SparkExitRepo @Inject constructor(
                 // A cancel during the wait ended this exit: nothing more of the start runs, and nothing is paid.
                 tickMutex.withLock {
                     if (!isStarting(createdAt)) return@withLock false
+                    WalletSession.requireCallerActive()
                     // An optimization since the quote swapped leaves: the exit is quoted again over the leaves Spark
                     // holds.
                     requote(pending)?.let { fresh ->
@@ -909,13 +926,14 @@ class SparkExitRepo @Inject constructor(
                 startingCreatedAt = null
             }
             if (!isCurrent) throw SparkExitStartCancelled()
+            WalletSession.requireCallerActive()
             work.schedulePeriodic()
             Logger.info(
                 "Started Spark exit of '${quote.exitSats}' sats over '${quote.leafIds.size}' leaves",
                 context = TAG,
             )
             // Driven before paying, so a failed payment from savings still leaves the exit watching its address.
-            scope.launch { tick() }
+            walletSessions.launchIn(scope) { tick() }
             onAppForegrounded()
             // Savings pays at most what the user confirmed: Progress asks for the rest of a higher fresh amount.
             // Funding another wallet already sent to the address is not paid again.
@@ -1082,7 +1100,7 @@ class SparkExitRepo @Inject constructor(
      * Prices the start's refused savings payment again at the fast rate, at least at the fee it was refused for. Fails
      * when nothing is refused or the rates cannot be read; [paySavingsRefusal] sends at the rates it priced.
      */
-    suspend fun priceSavingsRefusal(): Result<SparkExitSavingsRetry> = withContext(bgDispatcher) {
+    suspend fun priceSavingsRefusal(): Result<SparkExitSavingsRetry> = inSession {
         runSuspendCatching {
             val record = requireNotNull(_state.value.record) { "No running Spark exit" }
             val refusal = requireNotNull(savingsRefusal(_state.value)) { "No refused savings payment to pay again" }
@@ -1110,7 +1128,7 @@ class SparkExitRepo @Inject constructor(
      * Pays the start's refused savings payment at [retry]'s fee, the one progress showed, which it never exceeds: a
      * higher one is refused again and noted for the next price.
      */
-    suspend fun paySavingsRefusal(retry: SparkExitSavingsRetry): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun paySavingsRefusal(retry: SparkExitSavingsRetry): Result<Unit> = inSession {
         runSuspendCatching {
             require(sharesNodeChain()) { "Spark does not read the node's chain" }
             if (!paymentMutex.tryLock()) throw SparkExitError("A Spark exit payment is already running")
@@ -1271,7 +1289,7 @@ class SparkExitRepo @Inject constructor(
      * the rate the user approved over the inputs it already spends. Every version spends those inputs, so at most one
      * ever confirms, and it never needs the refused one to be known gone from the mempool first.
      */
-    suspend fun retrySavingsPayment(): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun retrySavingsPayment(): Result<Unit> = inSession {
         runSuspendCatching {
             if (!paymentMutex.tryLock()) throw SparkExitError("A Spark exit payment is already running")
             try {
@@ -1379,7 +1397,7 @@ class SparkExitRepo @Inject constructor(
         }
 
     /** The user opened the result of an exit that failed or lost leaves: Emergency exit may start a new one now. */
-    suspend fun markResultSeen(): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun markResultSeen(): Result<Unit> = inSession {
         runSuspendCatching {
             tickMutex.withLock {
                 val record = _state.value.record?.takeIf { it.hasUnseenResult }
@@ -1396,7 +1414,7 @@ class SparkExitRepo @Inject constructor(
      * keeps the record, as an ended exit whose leftover sweep sends it to savings; an address that cannot be read
      * refuses the cancel. Under the tick lock, so a tick in flight cannot save the record back.
      */
-    suspend fun cancel(): Result<SparkExitCancel> = withContext(bgDispatcher) {
+    suspend fun cancel(): Result<SparkExitCancel> = inSession {
         runSuspendCatching {
             // Runs to its end once begun, so a cancel that settled the transfer always releases Spark.
             withContext(NonCancellable) {
@@ -1508,6 +1526,7 @@ class SparkExitRepo @Inject constructor(
             val sats = chain.utxos(address).fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
             if (sats == 0uL) continue
             val path = SparkExitFundingKey.path(index.toInt(), Env.network)
+            WalletSession.requireCallerActive()
             // A failed write throws here, so the restore stays pending and the address is looked for again.
             val listedNow = earlierAddressStore.add(
                 SparkExitEarlierAddress(address, path, SparkExitEarlierAddress.Kind.KEPT_CHANGE, sats, clock.nowMs())

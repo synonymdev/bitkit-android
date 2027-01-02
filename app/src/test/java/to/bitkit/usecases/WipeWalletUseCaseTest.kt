@@ -62,6 +62,7 @@ import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.profileRemovalCorruptionHandler
@@ -77,6 +78,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitUsdtPaymentRepo
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
@@ -113,6 +115,8 @@ import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class WipeWalletUseCaseTest : BaseUnitTest() {
+    private val pendingPaymentRepo = PendingPaymentRepo()
+    private val walletSessions = WalletSessions()
     private companion object {
         val PAYKIT_SETUP_DURATION = 20.seconds
         val PAYKIT_WIPE_BOUNDS = 30.seconds
@@ -241,6 +245,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
         quickPayRepo = quickPayRepo,
+        pendingPaymentRepo = pendingPaymentRepo,
+        walletSessions = walletSessions,
+        context = mock(),
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -594,6 +601,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `invoke should reset all app state in correct order`() = runTest {
+        pendingPaymentRepo.track("wiped payment")
         val result = sut.invoke(
             resetWalletState = { onWipeCalled = true },
             onSuccess = { onSetWalletExistsStateCalled = true },
@@ -664,6 +672,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(keychain).deleteWipePending()
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
+        assertFalse(pendingPaymentRepo.isPending("wiped payment"))
+        assertTrue(walletSessions.current.isEnded)
         inOrder.verify(lightningRepo).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
     }
@@ -698,6 +708,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val job = launch { sut.invoke(resetWalletState = {}, onSuccess = {}) }
         runCurrent()
 
+        assertTrue(walletSessions.current.isEnded, "The wallet's work was not stopped before the wipe drained")
         val wipingWhileDraining = runCatching {
             verify(backupRepo).setWiping(true)
             verify(lightningRepo).setWiping(true)
@@ -720,6 +731,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
 
         assertTrue(result.isFailure)
+        assertFalse(walletSessions.current.isEnded)
+        verify(lightningRepo).resumeSpark()
         val inOrder = inOrder(backupRepo)
         inOrder.verify(backupRepo).setWiping(false)
         inOrder.verify(backupRepo).startObservingBackups()

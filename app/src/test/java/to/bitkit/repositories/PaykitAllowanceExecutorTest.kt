@@ -48,6 +48,8 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -112,6 +114,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val nodeStatuses = mutableMapOf<String, PaymentStatus>()
     private var nodeListsPayments = true
     private val events = mutableListOf<PaykitAllowanceEvent>()
+    private val walletSessions = WalletSessions()
     private lateinit var sut: PaykitAllowanceExecutor
 
     @Before
@@ -126,6 +129,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = walletSessions,
             accountingAmount = { _, _ -> amount },
         )
     }
@@ -583,6 +587,28 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(fixtures.counterpartyKey, 1_000uL)),
             events
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a notice still queued when its wallet is wiped is never shown`() = test {
+        val shown = CompletableDeferred<Unit>()
+        backgroundScope.launch {
+            sut.events.collect {
+                events += it
+                shown.await()
+            }
+        }
+        candidates = listOf(candidate(blocked = AllowanceAccountingBlock.SharedRule("amount_outside_range")))
+        val allowances = listOf(fixtures.allowance(perPaymentMaxSats = 500uL))
+        sut.autoPay(fixtures.paymentRequest(), allowances, identity)
+        sut.autoPay(fixtures.paymentRequest(id = "queued"), allowances, identity)
+
+        walletSessions.end()
+        shown.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, events.size)
     }
 
     @Test
@@ -1931,6 +1957,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
 
@@ -1940,6 +1967,84 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             emptyList(),
             recordedOutcomes.filter { it.attemptId == attemptId && it.outcome == PaymentOutcome.FAILED },
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an automatic payment its wipe stopped is never recorded failed`() = test {
+        sut.activate(identity)
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            walletSessions.end()
+            throw WalletSessionEnded()
+        }
+        launch {
+            walletSessions.runBound {
+                sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+            }
+        }
+        runCurrent()
+        assertEquals(emptyList(), recordedOutcomes)
+        verify(sdk, never()).processOutboundPrivateMessages(any())
+
+        recoverInNextSession(AUTOMATIC_ATTEMPT_ID)
+
+        // Another send of its invoice may exist, so it stays open until the node or Spark knows its result.
+        assertEquals(listOf(PaymentOutcomeReport(AUTOMATIC_ATTEMPT_ID, PaymentOutcome.UNKNOWN)), recordedOutcomes)
+    }
+
+    @Test
+    fun `a manual lightning payment its wipe stopped is never recorded failed`() = test {
+        sut.activate(identity)
+        val attemptId = checkNotNull(
+            sut.beginManualPayment(fixtures.paymentRequest(), fixtures.lightningIdentifier, PAYMENT_HASH).getOrThrow(),
+        )
+        sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
+        walletSessions.end()
+
+        // A new executor, as after a restart: this one leaves the payments it has under way alone.
+        val restarted = PaykitAllowanceExecutor(
+            ioDispatcher = testDispatcher,
+            paykitSdkService = sdk,
+            store = PaykitAllowanceStore(keychain),
+            payer = payer,
+            clock = clock,
+            walletSessions = walletSessions,
+            accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
+        )
+        recoverInNextSession(attemptId, restarted)
+
+        assertEquals(listOf(PaymentOutcomeReport(attemptId, PaymentOutcome.UNKNOWN)), recordedOutcomes)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an error arriving after the wipe records nothing and sends no acceptance`() = test {
+        sut.activate(identity)
+        whenever(payer.failLightningPayment(any(), any(), any())).thenReturn(true)
+        whenever(payer.payLightning(any(), any(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            walletSessions.end()
+            Result.failure(TestAllowanceError("late"))
+        }
+
+        launch {
+            walletSessions.runBound {
+                sut.autoPay(fixtures.paymentRequest(), listOf(fixtures.allowance()), identity)
+            }
+        }
+        runCurrent()
+
+        assertEquals(emptyList(), recordedOutcomes)
+        verify(sdk, never()).processOutboundPrivateMessages(any())
+    }
+
+    /** Restores the same wallet after the wipe, with the ledger still holding [attemptId] as submitted. */
+    private suspend fun recoverInNextSession(attemptId: String, executor: PaykitAllowanceExecutor = sut) {
+        walletSessions.open()
+        accountingState = fixtures.accountingState(
+            occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
+        )
+        recordedOutcomes.clear()
+        executor.recover(identity)
     }
 
     @Test
@@ -1962,6 +2067,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
         restarted.recover(identity)
@@ -2025,6 +2131,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
 

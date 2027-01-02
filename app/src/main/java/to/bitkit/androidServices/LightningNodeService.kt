@@ -23,6 +23,8 @@ import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.UiDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
@@ -70,6 +72,9 @@ class LightningNodeService : Service() {
     lateinit var cacheStore: CacheStore
 
     @Inject
+    lateinit var walletSessions: WalletSessions
+
+    @Inject
     lateinit var appWidgetRefreshScheduler: AppWidgetRefreshScheduler
 
     @Inject
@@ -88,13 +93,16 @@ class LightningNodeService : Service() {
         if (hasStartedNode) return
         hasStartedNode = true
 
+        val session = walletSessions.current
         serviceScope.launch {
             lightningRepo.start(
                 eventHandler = nodeEventHandler,
             ).onSuccess {
-                walletRepo.setWalletExistsState()
-                walletRepo.refreshBip21()
-                walletRepo.syncBalances()
+                walletSessions.runWithin(session) {
+                    walletRepo.setWalletExistsState()
+                    walletRepo.refreshBip21()
+                    walletRepo.syncBalances()
+                }
             }.onFailure {
                 // The start gave way to a stop, so the next start command starts the node again.
                 if (it is NodeStartYieldedToStopError) hasStartedNode = false
@@ -123,8 +131,9 @@ class LightningNodeService : Service() {
         sheet: NewTransactionSheetDetails,
         notification: NotificationDetails,
     ) {
+        WalletSession.requireCallerActive()
         Logger.debug("Showing payment notification: ${notification.title}", context = TAG)
-        serviceScope.launch { cacheStore.setBackgroundReceive(sheet) }
+        walletSessions.launchIn(serviceScope) { cacheStore.setBackgroundReceive(sheet) }
         pushNotification(notification.title, notification.body)
     }
 
@@ -137,6 +146,7 @@ class LightningNodeService : Service() {
                 Logger.debug("Skipping pending payment notification: activity is active", context = TAG)
                 return
             }
+            WalletSession.requireCallerActive()
             Logger.debug("Showing pending payment notification for '${command.paymentHash}'", context = TAG)
             pushNotification(it.notification.title, it.notification.body)
         }

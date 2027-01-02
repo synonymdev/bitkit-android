@@ -11,7 +11,6 @@ import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -26,6 +25,8 @@ import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
+import to.bitkit.data.WalletSessionEnded
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
@@ -103,6 +104,7 @@ class PaykitAllowanceRepo @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val clock: Clock,
     private val backupRepo: Provider<BackupRepo>,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "PaykitAllowanceRepo"
@@ -189,7 +191,7 @@ class PaykitAllowanceRepo @Inject constructor(
      */
     val automaticPaymentPause: StateFlow<PaykitAllowancePause?> = _automaticPaymentPause.asStateFlow()
 
-    val events: SharedFlow<PaykitAllowanceEvent> = executor.events
+    val events: Flow<PaykitAllowanceEvent> = executor.events
 
     private val _offersToAnnounce = MutableStateFlow<List<PaykitAllowanceEntry>>(emptyList())
     private val announcedOfferKeys = ConcurrentHashMap.newKeySet<String>()
@@ -208,25 +210,34 @@ class PaykitAllowanceRepo @Inject constructor(
         activityRepo: ActivityRepo,
         clock: Clock,
         backupRepo: Provider<BackupRepo>,
+        walletSessions: WalletSessions,
         allowanceTerms: (PaykitAllowanceLimits, Instant, List<String>) -> AllowanceTerms,
-    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock, backupRepo) {
+    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock, backupRepo, walletSessions) {
         this.allowanceTerms = allowanceTerms
     }
 
     init {
-        scope.launch { executor.events.collect { onAllowanceEvent(it) } }
+        scope.launch {
+            executor.sessionEvents.collect { (event, session) ->
+                walletSessions.runWithin(session) { onAllowanceEvent(event) }
+            }
+        }
         // Apart from the events, so a slow event never delays backing up a spend.
-        scope.launch { executor.spendBackups.collect { backUpSpend() } }
-        scope.launch { lightningRepo.nodeEvents.collect { onNodeEvent(it) } }
+        scope.launch { executor.spendBackups.collect { walletSessions.runBound { backUpSpend() } } }
+        scope.launch {
+            lightningRepo.nodeEventUpdates.collect { walletSessions.runWithin(it.session) { onNodeEvent(it.event) } }
+        }
         scope.launch {
             lightningRepo.lightningState
                 .map { it.nodeLifecycleState.isRunning() }
                 .distinctUntilChanged()
                 .filter { it }
-                .collect { settleAttemptsLeftOpen() }
+                .collect { walletSessions.runBound { settleAttemptsLeftOpen() } }
         }
         // Attempts recovery left open while the node or Spark could not list payments are settled once both can.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { settleAttemptsLeftOpen() } }
+        scope.launch {
+            lightningRepo.isSparkSynced.filter { it }.collect { walletSessions.runBound { settleAttemptsLeftOpen() } }
+        }
     }
 
     private suspend fun settleAttemptsLeftOpen() {
@@ -733,7 +744,13 @@ class PaykitAllowanceRepo @Inject constructor(
         passRequestIds.update { covered.mapTo(mutableSetOf()) { it.id } }
         try {
             for (request in covered) {
-                val result = executor.autoPay(request, _allowances.value, identity)
+                val result = try {
+                    walletSessions.bound { executor.autoPay(request, _allowances.value, identity) }
+                } catch (_: WalletSessionEnded) {
+                    // The wallet these requests belong to was wiped, so the rest of the pass is over too.
+                    passRequestIds.update { emptySet() }
+                    return handledAny
+                }
                 Logger.info("Decided '$result' for an incoming request covered by an allowance", context = TAG)
                 when (result) {
                     PaykitAllowanceAutoPayResult.STARTED -> handledAny = true

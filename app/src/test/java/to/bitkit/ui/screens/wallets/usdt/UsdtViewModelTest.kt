@@ -35,6 +35,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.FxRate
@@ -66,6 +67,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class UsdtViewModelTest : BaseUnitTest() {
+    private val walletSessions = WalletSessions()
+
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `initial subscription prepares before authorization and cancellation requires explicit retry`() = test {
@@ -170,6 +173,49 @@ class UsdtViewModelTest : BaseUnitTest() {
         assertEquals(quote, viewModel.state.value.quote)
         assertFalse(viewModel.state.value.authenticationRequired)
         verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a send still preparing when its wallet is wiped sends nothing and clears the screen`() = test {
+        val viewModel = createViewModel(walletState = UsdtWalletState(address = "sender"))
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val held = CompletableDeferred<Unit>()
+        whenever { sparkRepo.heldUsdtSend(any()) }.doSuspendableAnswer {
+            held.await()
+            null
+        }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.confirm().join()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.busy)
+
+        walletSessions.end()
+        held.complete(Unit)
+        advanceUntilIdle()
+
+        verify(repo, never()).send(any(), anyOrNull(), any())
+        assertEquals(UsdtSendState(), viewModel.state.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quote still loading when its wallet is wiped shows nothing`() = test {
+        val viewModel = createViewModel(walletState = UsdtWalletState(address = "sender"))
+        val loaded = CompletableDeferred<Unit>()
+        whenever { repo.quote(any(), any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            loaded.await()
+            Result.success(quote)
+        }
+        viewModel.quote(quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.busy)
+
+        walletSessions.end()
+        loaded.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(UsdtSendState(), viewModel.state.value)
     }
 
     @Test
@@ -849,7 +895,7 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(sparkRepo.usdtSpendingPayments).thenReturn(spendingPayments)
         sparkRepo.stub { onBlocking { hasOpenUsdtSend(any()) } doReturn false }
         whenever(currencyRepo.currencyState).thenReturn(currencyState)
-        return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+        return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo, walletSessions)
     }
 
     private val sparkRepo: SparkRepo = mock()
