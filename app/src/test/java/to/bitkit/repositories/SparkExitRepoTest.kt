@@ -1812,10 +1812,7 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     /** An ended exit that paid savings in two payments, replaced by a new one once savings held the first. */
-    private suspend fun secondExit(
-        isFirstSettled: Boolean = false,
-        settledRead: Result<Boolean> = Result.success(isFirstSettled),
-    ): SparkExitRepo {
+    private suspend fun secondExit(isFirstSettled: Boolean = false): SparkExitRepo {
         SparkExitStore(File(Env.sparkExitRecordPath(0))).save(
             SparkExitFixtures.record(Phase.Done).copy(
                 transferId = "ended",
@@ -1823,7 +1820,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             ),
         )
         val sut = quotedSut(FakeSparkExitRecovering())
-        whenever(transferRepo.isSettled("ended")).thenReturn(settledRead)
+        whenever(transferRepo.isSettled("ended")).thenReturn(Result.success(isFirstSettled))
         sut.load().getOrThrow()
         if (!isFirstSettled) sut.noteSavings(setOf("coop"))
         sut.loadQuote().getOrThrow()
@@ -1852,10 +1849,21 @@ class SparkExitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a second exit keeps what the first has on its way while its transfer can't be read`() = test {
-        val sut = secondExit(settledRead = Result.failure(IllegalStateException("database locked")))
+    fun `a second exit is refused while the first one's transfer can't be read`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        val ended = SparkExitFixtures.record(Phase.Done)
+            .copy(transferId = "ended", earlierReceivedSats = mapOf("sweep" to 90_000uL))
+        store.save(ended)
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        whenever(transferRepo.isSettled("ended")).thenReturn(Result.failure(IllegalStateException("database locked")))
 
-        assertEquals(90_000uL, sut.state.value.arrivingSats, "the first exit's money shows nowhere")
+        assertTrue(sut.start(fundFromSavings = false).isFailure, "the first exit's money counts twice or not at all")
+
+        assertEquals("ended", assertNotNull(store.load()).transferId)
+        verify(transferRepo).markSettled("transfer-1")
+        verify(sparkRepo).releaseExitHold()
     }
 
     @Test
@@ -2989,6 +2997,33 @@ class SparkExitRepoTest : BaseUnitTest() {
 
         assertIs<SparkExitCancelUnreadable>(sut.cancel().exceptionOrNull())
         assertNotNull(store.load())
+    }
+
+    @Test
+    fun `a cancel that can't list the funding address keeps the exit and its transfer`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord().copy(transferId = "transfer-1"))
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        File(Env.sparkExitEarlierAddressesPath(0)).apply { mkdirs() }.resolve("blocker").writeText("x")
+
+        assertIs<SparkExitCancelUnreadable>(sut.cancel().exceptionOrNull())
+
+        assertNotNull(store.load(), "a late payment goes unwatched")
+        verify(transferRepo, never()).markSettled("transfer-1")
+    }
+
+    @Test
+    fun `a cancel cut off as it gives the funding address back keeps the exit`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(awaitingRecord())
+        val sut = quotedSut(FakeSparkExitRecovering())
+        sut.load().getOrThrow()
+        whenever(cacheStore.update(any())).thenThrow(IllegalStateException("killed"))
+
+        assertTrue(sut.cancel().isFailure)
+
+        assertNotNull(store.load(), "the next exit skips the address")
     }
 
     private fun balances(spendable: ULong) = BalanceDetails(

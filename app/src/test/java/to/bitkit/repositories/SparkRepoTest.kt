@@ -7489,6 +7489,51 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal that waits as its wallet is wiped takes nothing from the next one`() = test {
+        val sut = journaledSpark()
+        val approval = CompletableDeferred<Boolean>()
+        val toContact = async { sut.withdraw("bcrt1qcontact", 20_000uL, null) { approval.await() } }
+        // The balance goes to the wiped wallet's own address, so the next one could never spend it.
+        val quote = CompletableDeferred<PrepareSendPaymentResponse>()
+        doSuspendableAnswer { quote.await() }.whenever(sparkService).prepareSend(eq(ADDRESS), anyOrNull(), anyOrNull())
+        val toSavings = async { sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) }
+        runCurrent()
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            cacheData.value = AppCacheData()
+        }
+
+        approval.complete(true)
+        quote.complete(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL))
+
+        assertIs<SparkError.SendRefused>(toContact.await().exceptionOrNull())
+        assertIs<SparkError.SendRefused>(toSavings.await().exceptionOrNull())
+        assertNull(cacheData.value.pendingSparkWithdrawal)
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an invoice whose wallet is wiped during its last check is paid by no next wallet`() = test {
+        val sut = journaledSpark()
+        stubSendsByHash()
+        val approval = CompletableDeferred<Boolean>()
+        var checks = 0
+        // The second check is the last step before the send.
+        val paying = async { sut.payInvoice("one", 1_000uL) { ++checks < 2 || approval.await() } }
+        runCurrent()
+        assertEquals(2, checks)
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            cacheData.value = AppCacheData()
+        }
+
+        approval.complete(true)
+
+        assertIs<PaymentPendingException>(paying.await().exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
     fun `the next wallet doesn't wait for the balance after a wiped wallet's send`() = test {
         val sut = readySpark(balanceSats = 50_000uL)
         val read = CompletableDeferred<Unit>()

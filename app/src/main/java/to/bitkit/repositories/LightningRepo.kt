@@ -417,6 +417,7 @@ class LightningRepo @Inject constructor(
         waitTimeout: Duration = NODE_RUN_WAIT_TIMEOUT,
         operation: suspend () -> Result<T>,
     ): Result<T> = withContext(bgDispatcher) {
+        val isSameWallet = walletCheck()
         Logger.verbose("Operation called: '$operationName'", context = TAG)
 
         val nodeLifecycleState = _lightningState.value.nodeLifecycleState
@@ -442,8 +443,18 @@ class LightningRepo @Inject constructor(
         } ?: false
 
         if (!nodeRunning) return@withContext Result.failure(NodeRunTimeoutError(operationName))
+        // The node that runs now is the next wallet's, which must not pay what the wiped one was asked to.
+        if (!isSameWallet()) {
+            return@withContext Result.failure(NodeNotRunningError(operationName, nodeLifecycleState))
+        }
 
         return@withContext executeOperation(operationName, operation)
+    }
+
+    /** Tells from now on whether the wallet that is here now still is, and wasn't wiped since. */
+    fun walletCheck(): () -> Boolean {
+        val sends = walletSends.get()
+        return { sends === walletSends.get() }
     }
 
     private fun requireWalletRestoreComplete() {
@@ -2371,6 +2382,8 @@ class LightningRepo @Inject constructor(
         rechecksBeforeSend: Boolean = false,
         isRetryAfterNodeStart: Boolean = false,
         sparkOnly: Boolean = false,
+        // Taken before any wait, as a wipe can come during one, and then the next wallet must not pay this.
+        sends: WalletSends = walletSends.get(),
         onBeforeSend: suspend (LightningRail) -> Boolean,
     ): Result<PaymentId> {
         // The rail is picked again on every attempt, so each one checks the other holds no live send of the invoice.
@@ -2380,7 +2393,6 @@ class LightningRepo @Inject constructor(
             runCatching { requireWalletRestoreComplete() }.onFailure { return Result.failure(it) }
             val key = ldkSendKey(bolt11, paymentHash)
             val wipesBefore = wipeCount.get()
-            var sends = walletSends.get()
             // Read before the checks, so a send of either rail recorded after them refuses this one at submission.
             val ldkRecordsBefore = ldkSendRecords.get()
             val sparkRecordsBefore = sparkRepo.sendRecordMark()
@@ -2399,6 +2411,7 @@ class LightningRepo @Inject constructor(
                         isAuthorizedAtSubmission = isAuthorizedAtSubmission,
                         rechecksBeforeSend = rechecksBeforeSend,
                         isRetryAfterNodeStart = true,
+                        sends = sends,
                         onBeforeSend = onBeforeSend,
                     )
                 }
@@ -2423,14 +2436,12 @@ class LightningRepo @Inject constructor(
                 isChecked = true
                 val isAuthorized = onBeforeSend(LightningRail.Spark).also { if (it) requireWalletRestoreComplete() }
                 if (isAuthorized) {
-                    val admitted = admitSend(key, LightningRail.Spark) {
+                    isAdmitted = admitSend(sends, key, LightningRail.Spark) {
                         (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore ||
                             sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
                     }
-                    isAdmitted = admitted != null
                     isRefused = !isAdmitted
-                    if (admitted == null) throw PaymentPendingException(paymentHash ?: key)
-                    sends = admitted
+                    if (isRefused) throw PaymentPendingException(paymentHash ?: key)
                     // Recorded at admission, so a node failure arriving while Spark sends reads as an older attempt's.
                     railBefore = sends.rails[key]
                     sends.recordRail(key, LightningRail.Spark)
@@ -2471,6 +2482,7 @@ class LightningRepo @Inject constructor(
             paymentHash,
             paymentDeadlineAt,
             maxTotalRoutingFeeMsat,
+            sends,
             isAuthorizedAtSubmission = isAuthorizedAtSubmission,
             rechecksBeforeSend = rechecksBeforeSend,
             onBeforeSend = { onBeforeSend(LightningRail.Ldk) },
@@ -2823,6 +2835,7 @@ class LightningRepo @Inject constructor(
         paymentHash: String?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
+        sends: WalletSends,
         isAuthorizedAtSubmission: (() -> Boolean)? = null,
         rechecksBeforeSend: Boolean = false,
         onBeforeSend: suspend () -> Boolean,
@@ -2836,10 +2849,10 @@ class LightningRepo @Inject constructor(
         if (!onBeforeSend()) return@executeWhenNodeRunning Result.failure(PaymentAbortedBeforeSend())
         requireWalletRestoreComplete()
         val key = ldkSendKey(bolt11, paymentHash)
-        val sends = admitSend(key, LightningRail.Ldk) {
+        val isAdmitted = admitSend(sends, key, LightningRail.Ldk) {
             sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
         }
-        if (sends == null) {
+        if (!isAdmitted) {
             Logger.warn("Refused a node send of '$key', Spark sent it meanwhile", context = TAG)
             return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
         }
@@ -2863,6 +2876,8 @@ class LightningRepo @Inject constructor(
                 isAuthorizedAtSubmission?.let { suspend { it() } }
             }
             val sent = runCatching {
+                // The writes above suspend, and the node is picked only in the call.
+                if (!isSameWallet()) throw ServiceError.PaymentStoppedAtSubmission()
                 if (checkAtSubmission == null) {
                     lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat)
                 } else {
@@ -2918,15 +2933,24 @@ class LightningRepo @Inject constructor(
     /**
      * The last check before a send of [key] leaves on [rail], so of two sends of one invoice only the first admitted
      * goes out: refused while the other rail holds one, or Spark does, as it doesn't refuse a repeat, or
-     * [isSentSinceChecks] says a send was recorded since the checks. The node refuses its own repeats.
+     * [isSentSinceChecks] says a send was recorded since the checks. The node refuses its own repeats. Throws once the
+     * wallet of [sends], which the payment was made for, was wiped: the next wallet must not pay it.
      */
-    private fun admitSend(key: String, rail: LightningRail, isSentSinceChecks: () -> Boolean): WalletSends? {
-        val sends = walletSends.get()
+    private fun admitSend(
+        sends: WalletSends,
+        key: String,
+        rail: LightningRail,
+        isSentSinceChecks: () -> Boolean,
+    ): Boolean {
+        if (sends !== walletSends.get()) {
+            Logger.warn("Refused a send of '$key', its wallet was wiped meanwhile", context = TAG)
+            throw PaymentPendingException(key)
+        }
         return synchronized(sends.admitted) {
             val held = sends.admitted[key]
             val isFree = (held == null || held.first == rail && rail == LightningRail.Ldk) && !isSentSinceChecks()
             if (isFree) sends.admitted[key] = rail to (held?.second ?: 0) + 1
-            sends.takeIf { isFree }
+            isFree
         }
     }
 
@@ -3236,6 +3260,12 @@ class LightningRepo @Inject constructor(
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
 
+        // The sync and the preparation can outlast this wallet, and what it was asked to pay the next one must not.
+        val isSameWallet = walletCheck()
+        val recheck = suspend {
+            check(isSameWallet()) { "The wallet was wiped before its send" }
+            recheckBeforeSubmission()
+        }
         // Recovery must remain reachable when observing the original transaction makes sync fail.
         val retainedAttempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrElse {
             return@executeWhenNodeRunning Result.failure(it)
@@ -3275,6 +3305,7 @@ class LightningRepo @Inject constructor(
 
         val attempt = runSuspendCatching {
             requireWalletRestoreComplete()
+            check(isSameWallet()) { "The wallet was wiped before its send" }
             onchainSendAttemptStore.admit(
                 walletId = WalletScope.default,
                 requestId = requestId,
@@ -3320,7 +3351,7 @@ class LightningRepo @Inject constructor(
                         // Preparing suspends, so a payment request is authorized again before its receipt is kept.
                         var isAuthorized = false
                         try {
-                            recheckBeforeSubmission()
+                            recheck()
                             // Its txid is known before it goes out, so a caller can find it after a crash.
                             onPrepared(prepared.receipt.txid)
                             isAuthorized = true
@@ -3350,7 +3381,7 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex) }
             return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(it))
         }
-        val submitted = submitPreparedSend(attempt, prepared, recheckBeforeSubmission).getOrElse {
+        val submitted = submitPreparedSend(attempt, prepared, recheck).getOrElse {
             return@executeWhenNodeRunning Result.failure(it)
         }
         val winningOutcome = submitted.outcome

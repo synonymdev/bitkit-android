@@ -171,12 +171,17 @@ class SparkExitRepo @Inject constructor(
     private val earlierAddressStore
         get() = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(walletIndex)))
 
-    /** Lists [entry] next to the record, which a later exit may then replace; a failed write only logs. */
-    private fun keepEarlierAddress(entry: SparkExitEarlierAddress?) {
-        entry ?: return
-        runCatching { earlierAddressStore.add(entry) }
+    /**
+     * Lists [entry] next to the record, which a later exit may then replace.
+     *
+     * @return false when the write failed.
+     */
+    private fun keepEarlierAddress(entry: SparkExitEarlierAddress?): Boolean {
+        entry ?: return true
+        return runCatching { earlierAddressStore.add(entry) }
             .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
             .onFailure { Logger.warn("Failed to keep the Spark exit address '${entry.address}'", it, context = TAG) }
+            .isSuccess
     }
 
     private val chain: SparkExitChain?
@@ -1049,10 +1054,13 @@ class SparkExitRepo @Inject constructor(
         }
     }
 
-    /** [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it. */
+    /**
+     * [next] with what the ended exit it replaces paid that savings doesn't hold yet, whose transfer ends with it.
+     * Throws when that transfer can't be read, as its money would otherwise count twice or not at all.
+     */
     private suspend fun withEndedExitSats(next: SparkExitRecord): SparkExitRecord {
         val ended = _state.value.record ?: return next
-        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrDefault(false) } ?: true
+        val isSettled = ended.transferId?.let { transferRepo.isSettled(it).getOrThrow() } ?: true
         if (isSettled) return next
         val arriving = SparkExitMath.paidToSavings(ended) - _state.value.savingsTxids
         return next.copy(
@@ -1549,6 +1557,7 @@ class SparkExitRepo @Inject constructor(
                     val utxos = runSuspendCatching { chain.utxos(address) }
                         .getOrElse { throw SparkExitCancelUnreadable() }
                     checkNotWiped(wipe)
+                    if (utxos.isEmpty()) keepFundingWatched(record)
                     // What an earlier exit still has on its way to savings stays in transfer until savings holds it.
                     val isEarlierArriving = isArriving(record)
                     if (!isEarlierArriving) record.transferId?.let { transferRepo.markSettled(it) }
@@ -1558,10 +1567,7 @@ class SparkExitRepo @Inject constructor(
                         isCancelled = true,
                     )
                     val outcome = if (utxos.isEmpty()) {
-                        // Its address stays listed, and is read for a late payment in the foreground for four weeks.
-                        keepEarlierAddress(SparkExitEarlierAddress.cancelledFunding(record, Env.network, clock.nowMs()))
                         if (isEarlierArriving) saveRecord(cancelled) else store.delete()
-                        giveFundingIndexBack(record.fundingIndex)
                         _state.update { it.copy(record = cancelled.takeIf { isEarlierArriving }) }
                         work.cancelAll()
                         SparkExitCancel.Cancelled
@@ -1581,6 +1587,17 @@ class SparkExitRepo @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Lists the funding address of [record], about to be cancelled, which is read for a late payment in the foreground
+     * for four weeks, and gives its index back. Before the exit goes, so a late payment is seen also when the app is
+     * killed in between; until then the record holds its index. Throws when the address can't be listed.
+     */
+    private suspend fun keepFundingWatched(record: SparkExitRecord) {
+        val entry = SparkExitEarlierAddress.cancelledFunding(record, Env.network, clock.nowMs())
+        if (!keepEarlierAddress(entry)) throw SparkExitCancelUnreadable()
+        giveFundingIndexBack(record.fundingIndex)
     }
 
     // endregion

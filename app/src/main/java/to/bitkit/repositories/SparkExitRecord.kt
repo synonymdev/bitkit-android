@@ -1044,6 +1044,27 @@ object SparkExitJson {
         if (r.isRedoAsk) put("isRedoAsk", true)
     }
 
+    private fun JsonObjectBuilder.putFailedLeaves(r: SparkExitRecord) {
+        if (r.failedLeaves.isNotEmpty()) {
+            put(
+                "failedLeaves",
+                buildJsonArray {
+                    r.failedLeaves.forEach {
+                        add(
+                            buildJsonObject {
+                                put("leafId", it.leafId)
+                                put("valueSats", it.valueSats.toLong())
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        r.failedLeafRetrySince?.let { put("failedLeafRetrySince", it.toLong()) }
+        r.failedLeafRetriedAt?.let { put("failedLeafRetriedAt", it.toLong()) }
+        if (r.isFailedLeavesReleased) put("isFailedLeavesReleased", true)
+    }
+
     /** What the exit keeps to pace and bound its rebuilds and waits, each left out at its default. */
     private fun JsonObjectBuilder.putRebuildState(r: SparkExitRecord) {
         if (r.stallRebuilds > 0) put("stallRebuilds", r.stallRebuilds)
@@ -1076,24 +1097,7 @@ object SparkExitJson {
         putAskState(r)
         putFeeBumpState(r)
         r.fundingStrategy?.let { put("fundingStrategy", it) }
-        if (r.failedLeaves.isNotEmpty()) {
-            put(
-                "failedLeaves",
-                buildJsonArray {
-                    r.failedLeaves.forEach {
-                        add(
-                            buildJsonObject {
-                                put("leafId", it.leafId)
-                                put("valueSats", it.valueSats.toLong())
-                            },
-                        )
-                    }
-                },
-            )
-        }
-        r.failedLeafRetrySince?.let { put("failedLeafRetrySince", it.toLong()) }
-        r.failedLeafRetriedAt?.let { put("failedLeafRetriedAt", it.toLong()) }
-        if (r.isFailedLeavesReleased) put("isFailedLeavesReleased", true)
+        putFailedLeaves(r)
         r.landedSweepTxid?.let { put("landedSweepTxid", it) }
         if (r.acceptedSweeps.isNotEmpty()) {
             put(

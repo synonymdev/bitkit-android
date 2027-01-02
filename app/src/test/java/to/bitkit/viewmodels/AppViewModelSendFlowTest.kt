@@ -12200,6 +12200,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that ends after its wallet was wiped tells the next one nothing`() = test {
+        val bolt11 = "lnbcrt1wiped"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val answer = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .doSuspendableAnswer { answer.await() }
+        val effects = mutableListOf<SendEffect>()
+        backgroundScope.launch { sut.sendEffect.collect { effects += it } }
+        setSendState(
+            SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice, amount = 2_000u)
+        )
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+        effects.clear()
+        clearInvocations(toastManager)
+
+        walletGeneration++
+        answer.complete(Result.failure(PaymentPendingException(invoice.paymentHash.toHex())))
+        advanceUntilIdle()
+
+        verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = 2_000u)
+        assertEquals(emptyList(), effects)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `repaying an amountless invoice held by spark without activity shows the held amount`() = test {
         val bolt11 = "lnbcrt1amountlessheld"
         val invoice = lightningInvoice(bolt11, 0u)
