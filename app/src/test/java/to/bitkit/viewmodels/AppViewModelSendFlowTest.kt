@@ -17931,6 +17931,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(pendingPaymentRepo, never()).resolve(any())
     }
 
+    @Test
+    fun `a failure that QuickPay holds leaves its payment pending for QuickPay to end after a sync`() = test {
+        val pending = usePendingPayments()
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
+        val held = QuickPayCompletionOutcome(requestId = assertNotNull(sut.quickPayData.value).id, isHeld = true)
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(held)
+        whenever { lightningRepo.settledSparkSendEvent(eq("01"), any()) }.thenReturn(failed("01"))
+        sut.hideSheet()
+        for (isPending in listOf(false, true)) {
+            if (isPending) pending.track("01")
+            emitNodeEvent(failed("01"))
+            advanceUntilIdle()
+            clearInvocations(quickPayRepo)
+
+            emitNodeEvent(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 100u))
+            advanceUntilIdle()
+
+            assertEquals(isPending, pending.isPending("01"))
+            assertEquals(emptyList(), told, "Pending: $isPending")
+            verifyBlocking(quickPayRepo) { reconcileAgainstLdk() }
+        }
+    }
+
     /** A Lightning send, of an invoice or of a link with a fixed amount. */
     private data class TestSend(val isLink: Boolean, val isQuickPay: Boolean = false)
 

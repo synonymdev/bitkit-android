@@ -182,8 +182,11 @@ class LightningRepo @Inject constructor(
     /** Whether Spark is connected and can send and receive Lightning payments. */
     val isSparkReady: Flow<Boolean> get() = sparkRepo.state.map { it.isReady }.distinctUntilChanged()
 
-    /** Whether Spark synced its payments since it connected, so its payment list is complete. */
-    val isSparkSynced: Flow<Boolean> get() = sparkRepo.state.map { it.hasSynced }.distinctUntilChanged()
+    /** Counts Spark's syncs, beginning with the first since it connected, which completes its payment list. */
+    val sparkSyncs: Flow<Long>
+        get() = sparkRepo.state.map { it.hasSynced }.distinctUntilChanged()
+            .combine(sparkRepo.syncs) { hasSynced, syncs -> syncs.takeIf { hasSynced } }
+            .filterNotNull()
 
     /** How each journaled Spark contact withdrawal closed. */
     val sparkWithdrawalSettlements: Flow<SparkWithdrawalSettlement> get() = sparkRepo.withdrawalSettlements
@@ -2716,6 +2719,17 @@ class LightningRepo @Inject constructor(
         // Another one can begin, and even return, while the kept ones are read.
         return isKeptOpen || ldkSendsInFlight.containsKey(key) || ldkSendRecordedAt[key] != recordedAt
     }
+
+    /**
+     * Whether the node may have a send of [paymentHash] that can still go through, or did, for when it can't list its
+     * own: one kept as open, or any while the kept ones can lack some, as after a restore, or can't be read.
+     */
+    suspend fun mayHaveNodeSend(paymentHash: String): Boolean = isNodeSendOpen(paymentHash) || runSuspendCatching {
+        cacheStore.data.first().let { !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null }
+    }.getOrDefault(true)
+
+    /** The hashes whose last send by the node may be out without its record, so its row can be the one's before. */
+    suspend fun uncertainNodeSends(): Set<String> = cacheStore.data.first().ldkUncertainSends
 
     /**
      * Keeps that the last send of [paymentHash] the node was given has failed, if the node says so. While another one

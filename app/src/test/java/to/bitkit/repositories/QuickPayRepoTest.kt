@@ -15,6 +15,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -31,6 +32,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
@@ -138,8 +140,11 @@ class QuickPayRepoTest : BaseUnitTest() {
         SettingsData(isQuickPayEnabled = true, quickPayAmount = 5, quickPayDailyLimitMultiplier = 5),
     )
     private val lightningState = MutableStateFlow(LightningState())
-    private val sparkSynced = MutableStateFlow(false)
+    private val sparkSyncs = MutableSharedFlow<Long>()
     private var paymentRows: List<QuickPayReconcileRow>? = null
+
+    /** Whether a rail that can't list its payments keeps a send of every invoice. */
+    private var isSendKept = false
 
     private lateinit var sut: QuickPayRepo
 
@@ -148,7 +153,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         paymentRows = null
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
-        whenever(lightningRepo.isSparkSynced).thenReturn(sparkSynced)
+        whenever(lightningRepo.sparkSyncs).thenReturn(sparkSyncs)
         whenever { lightningRepo.listPaymentsOrNull() }.thenReturn(null)
         whenever(currencyRepo.convertFiatToSats(5.0, USD)).thenAnswer { 1000uL }
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenAnswer { invocation ->
@@ -785,7 +790,15 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(250L, spentCents())
 
         paymentRows = listOf(failedRow("inv"))
-        sparkSynced.value = true
+        isSendKept = true
+        sparkSyncs.emit(1L)
+        runCurrent()
+        // Nothing here tells how one from before the start ended, so its failure isn't held for that.
+        assertEquals(QuickPayCompletionOutcome.None, sut.signalCompletion("pid", "inv", success = false))
+        assertEquals(250L, spentCents(), "Spark can still have paid it")
+
+        isSendKept = false
+        sparkSyncs.emit(2L)
         runCurrent()
 
         assertEquals(0L, spentCents())
@@ -1265,7 +1278,7 @@ class QuickPayRepoTest : BaseUnitTest() {
 
             // a replayed failure event for an older same-hash attempt lands mid-dispatch
             val stale = sut.signalCompletion(paymentId = hash, paymentHash = hash, success = false)
-            assertEquals(QuickPayCompletionOutcome(requestId = session.requestId), stale)
+            assertEquals(QuickPayCompletionOutcome(requestId = session.requestId, isHeld = true), stale)
             assertEquals(250L, spentCents())
             expectNoEvents()
 
@@ -1276,6 +1289,188 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
         assertEquals(250L, spentCents())
         assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `a failure leaves the payment pending until it can be told, and then gives its amount back`() = test {
+        val (bolt11, hash) = testInvoice()
+        for (isListed in listOf(true, false)) {
+            val name = "Listed: $isListed"
+            val pending = PendingPaymentRepo()
+            val sut = repo(pendingPaymentRepo = pending)
+            val told = mutableListOf<Throwable>()
+            val collected = launch { sut.unhandledFailures.collect { told += it } }
+            val dispatched = stubAcceptedSend()
+            isSendKept = true
+            paymentRows = null
+            val session = QuickPaySession()
+
+            sut.attach(session).test {
+                backgroundScope.launch {
+                    sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+                }
+                dispatched.await()
+                val reason = PaymentFailureReason.RETRIES_EXHAUSTED
+                val held = sut.signalCompletion("pid", hash, success = false, failureReason = reason)
+                assertEquals(QuickPayCompletionOutcome(requestId = session.requestId, isHeld = true), held, name)
+                expectNoEvents()
+                advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+                runCurrent()
+                assertIs<QuickPaySessionEvent.Pending>(awaitItem(), name)
+                // Its own screen tells the end while it is open.
+                pending.setActiveHash(hash.takeIf { isListed })
+
+                sut.reconcileAgainstLdk()
+                assertTrue(pending.isPending(hash), name)
+                assertEquals(250L, spentCents(), name)
+
+                isSendKept = false
+                paymentRows = if (isListed) listOf(failedRow(hash)) else emptyList()
+                sut.reconcileAgainstLdk()
+                runCurrent()
+                assertEquals(PendingPaymentResolution.Failure(hash, reason), pending.consumeResolution(hash), name)
+            }
+            assertFalse(pending.isPending(hash), name)
+            assertFalse(sut.hasOpen(hash), name)
+            assertEquals(0L, spentCents(), name)
+            assertEquals(if (isListed) 0 else 1, told.size, name)
+            collected.cancel()
+        }
+    }
+
+    @Test
+    fun `a failure told while the payment is waited for is shown after the wait if it can be told by then`() = test {
+        val (bolt11, hash) = testInvoice()
+        val dispatched = stubAcceptedSend()
+        isSendKept = true
+        val session = QuickPaySession()
+        sut.attach(session).test {
+            backgroundScope.launch {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            }
+            dispatched.await()
+            val reason = PaymentFailureReason.RETRIES_EXHAUSTED
+            assertTrue(sut.signalCompletion("pid", hash, success = false, failureReason = reason).isHeld)
+            isSendKept = false
+            paymentRows = listOf(failedRow(hash))
+            sparkSyncs.emit(1L)
+            runCurrent()
+            expectNoEvents()
+
+            advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+            runCurrent()
+
+            val shown = assertIs<QuickPaySessionEvent.Error>(expectMostRecentItem())
+            assertEquals(reason, assertIs<QuickPayPaymentFailedError>(shown.error).reason)
+        }
+        verify(pendingPaymentRepo, never()).track(hash)
+        assertEquals(0L, spentCents())
+    }
+
+    @Test
+    fun `a payment whose end can't be saved stays pending while the others end`() = test {
+        val pending = PendingPaymentRepo()
+        val sut = repo(pendingPaymentRepo = pending)
+        leavePending(sut, NEXT_BOLT11)
+        leavePending(sut, TEST_BOLT11)
+        paymentRows = listOf(failedRow(NEXT_HASH), failedRow(TEST_HASH))
+
+        dataStore.refundFailuresRemaining = 1
+        sut.reconcileAgainstLdk()
+        assertEquals(PendingPaymentResolution.Failure(NEXT_HASH), pending.consumeResolution(NEXT_HASH))
+        assertTrue(pending.isPending(TEST_HASH))
+        assertEquals(250L, spentCents())
+
+        sut.reconcileAgainstLdk()
+        assertEquals(PendingPaymentResolution.Failure(TEST_HASH), pending.consumeResolution(TEST_HASH))
+        assertEquals(0L, spentCents())
+    }
+
+    @Test
+    fun `the end of a payment leaves the next one of its invoice pending`() = test {
+        val pending = PendingPaymentRepo()
+        val sut = repo(pendingPaymentRepo = pending)
+        leavePending(sut, NEXT_BOLT11)
+        leavePending(sut, TEST_BOLT11)
+        // A screen that is slow to take the first end, so the second one is told later.
+        val isTaken = CompletableDeferred<Unit>()
+        backgroundScope.launch { pending.resolution.collect { isTaken.await() } }
+        runCurrent()
+        pending.resolve(PendingPaymentResolution.Failure("other"))
+        paymentRows = listOf(failedRow(NEXT_HASH), failedRow(TEST_HASH))
+        val look = backgroundScope.launch { sut.reconcileAgainstLdk() }
+        runCurrent()
+        assertEquals(0L, spentCents())
+
+        leavePending(sut, TEST_BOLT11)
+        isTaken.complete(Unit)
+        runCurrent()
+
+        assertTrue(look.isCompleted)
+        assertTrue(pending.isPending(TEST_HASH))
+        assertEquals(250L, spentCents())
+    }
+
+    /** What is listed can be an earlier payment's of the invoice. */
+    @Test
+    fun `payments read while one is still sent don't end it, and those read after it do`() = test {
+        val (bolt11, hash) = testInvoice()
+        val read = CompletableDeferred<Unit>()
+        val sut = repo(
+            paymentLookup = QuickPayPaymentLookup {
+                read.await()
+                listOf(failedRow(hash))
+            },
+        )
+        val dispatched = stubAcceptedSend()
+        val session = QuickPaySession()
+        sut.attach(session).test {
+            backgroundScope.launch {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            }
+            dispatched.await()
+            backgroundScope.launch { sut.reconcileAgainstLdk() }
+            advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+            runCurrent()
+            assertIs<QuickPaySessionEvent.Pending>(expectMostRecentItem())
+
+            read.complete(Unit)
+            runCurrent()
+            expectNoEvents()
+            assertEquals(250L, spentCents())
+
+            sut.reconcileAgainstLdk()
+            assertEquals(0L, spentCents())
+        }
+    }
+
+    @Test
+    fun `a payment opened again before it can be told how it ended ends once it shows as failed`() = test {
+        val (bolt11, hash) = testInvoice()
+        assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        markSubmitted(hash, "pid")
+        isSendKept = true
+        paymentRows = listOf(failedRow(hash))
+        val pending = PendingPaymentRepo()
+        val reloaded = repo(pendingPaymentRepo = pending)
+        val session = QuickPaySession()
+        reloaded.attach(session).test {
+            reloaded.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPaySessionEvent.Pending>(awaitItem())
+        }
+
+        // No failure was told, so one that isn't listed can still go through.
+        isSendKept = false
+        paymentRows = emptyList()
+        reloaded.reconcileAgainstLdk()
+        assertTrue(pending.isPending(hash))
+        assertEquals(250L, spentCents())
+
+        paymentRows = listOf(failedRow(hash))
+        reloaded.reconcileAgainstLdk()
+        assertEquals(PendingPaymentResolution.Failure(hash), pending.consumeResolution(hash))
+        assertFalse(pending.isPending(hash))
+        assertEquals(0L, spentCents())
     }
 
     @Test
@@ -3183,6 +3378,17 @@ class QuickPayRepoTest : BaseUnitTest() {
         return dispatched
     }
 
+    /** Pays [bolt11] on [sut] with a send that ends in an error while nothing tells how the payment ended. */
+    private suspend fun leavePending(sut: QuickPayRepo, bolt11: String) {
+        stubPayInvoiceFailure(NodeException.PersistenceFailed("io"))
+        paymentRows = null
+        val session = QuickPaySession()
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPaySessionEvent.Pending>(expectMostRecentItem())
+        }
+    }
+
     private fun stubToldPaid(hash: String, isLate: Boolean = false) {
         val paid = Event.PaymentSuccessful(hash, hash, null, 3_000uL)
         whenever(lightningRepo.toldSparkSuccess(hash)).run { if (isLate) thenReturn(null, paid) else thenReturn(paid) }
@@ -3306,8 +3512,12 @@ class QuickPayRepoTest : BaseUnitTest() {
 
     private fun repo(
         pendingPaymentRepo: PendingPaymentRepo = this.pendingPaymentRepo,
-        paymentLookup: QuickPayPaymentLookup = QuickPayPaymentLookup {
-            paymentRows ?: lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) }
+        paymentLookup: QuickPayPaymentLookup = object : QuickPayPaymentLookup {
+            override suspend fun rows() =
+                paymentRows ?: lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) }
+
+            override suspend fun listing(paymentHashes: Set<String>) =
+                QuickPayListing(rows().orEmpty(), unread = if (isSendKept) paymentHashes else emptySet())
         },
     ): QuickPayRepo {
         return QuickPayRepo(

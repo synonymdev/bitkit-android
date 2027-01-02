@@ -896,6 +896,9 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(restarted.isKeptSendOpen("HASH"), "Started")
         assertTrue(restarted.isKeptSendOpen("uncertain"), "Uncertain")
         assertFalse(restarted.isKeptSendOpen("other"), "Not kept")
+        assertFalse(restarted.mayHaveSend("other"), "Not kept")
+        cacheData.value = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)
+        assertTrue(restarted.mayHaveSend("other"), "Restored, so the kept ones can lack some")
         whenever(cacheStore.data).thenReturn(flow { throw IOException("locked") })
         assertTrue(restarted.isKeptSendOpen("other"), "Not readable")
         whenever(cacheStore.data).thenReturn(cacheData)
@@ -7002,6 +7005,24 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertFalse(sut.canListPayments(), "a list no wallet sync filled was read as complete")
+    }
+
+    @Test
+    fun `each sync that reached spark is counted`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals(0L, sut.syncs.value, "It never reached Spark")
+
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL))
+        repeat(2) {
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+        }
+        assertEquals(2L, sut.syncs.value)
     }
 
     @Test

@@ -402,6 +402,11 @@ class SparkRepo @Inject constructor(
     private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
     val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
 
+    private val _syncs = MutableStateFlow(0L)
+
+    /** Counts Spark's finished syncs, as each can change what its payment list shows. */
+    val syncs: StateFlow<Long> = _syncs.asStateFlow()
+
     // A completed send is told before the balance it left is read.
     private val isReadingAfterSend = MutableStateFlow(false)
 
@@ -1515,6 +1520,7 @@ class SparkRepo @Inject constructor(
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
             it.copy(hasSynced = true)
         }
+        _syncs.update { it + 1 }
         if (reconciled && connectionRecovery.isCurrentGeneration(walletGeneration)) {
             _exitStateGeneration.update { it + 1 }
         }
@@ -3655,6 +3661,13 @@ class SparkRepo @Inject constructor(
     }
         .onFailure { Logger.warn("Failed to read the kept Spark sends", it, context = TAG) }
         .getOrDefault(true)
+
+    /**
+     * Whether Spark may have a send of [paymentHash] that can still go through, or did, for when it can't list its
+     * own: one kept as open, or any while the kept ones can lack some, as after a restore, or can't be read.
+     */
+    suspend fun mayHaveSend(paymentHash: String): Boolean = isKeptSendOpen(paymentHash) ||
+        runSuspendCatching { cacheStore.data.first().sparkHistoryUnseededSince != null }.getOrDefault(true)
 
     private suspend fun startedSend(paymentHash: String?): String? {
         val hash = paymentHash?.lowercase() ?: return null

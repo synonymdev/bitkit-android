@@ -4427,6 +4427,7 @@ class LightningRepoTest : BaseUnitTest() {
             send().getOrThrow()
             assertTrue(sut.isNodeSendOpen("H"), name)
             assertFalse(sut.isNodeSendOpen("other"), name)
+            assertFalse(sut.mayHaveNodeSend("other"), name)
 
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
             tell(nodeFailure("h"))
@@ -4439,6 +4440,11 @@ class LightningRepoTest : BaseUnitTest() {
             tell(nodeFailure("h"))
             assertTrue(sut.isNodeSendOpen("h"), "$name again, the first failure told late")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "$name again, restarted")
+        }
+        // Never listed, and restored: the kept sends can lack one then.
+        val incomplete = listOf(AppCacheData(), AppCacheData(ldkSendHashesSeeded = true, ldkHistoryUnseededSince = 1L))
+        for (cache in incomplete) {
+            assertTrue(repoWith(CacheStore(InMemoryDataStore(cache))).mayHaveNodeSend("other"), "$cache")
         }
     }
 
@@ -4464,6 +4470,7 @@ class LightningRepoTest : BaseUnitTest() {
         tell(nodeFailure("h"))
         assertFalse(sut.isNodeSendOpen("h"), "Failed itself")
         assertFalse(repoWith(store).isNodeSendOpen("h"), "Failed itself, restarted")
+        assertEquals(emptySet(), sut.uncertainNodeSends())
     }
 
     @Test
@@ -4532,6 +4539,7 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow(), "Listed: $error")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "Listed, restarted: $error")
+            assertEquals(setOf("h"), repoWith(store).uncertainNodeSends(), "$error")
         }
 
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -6168,6 +6176,22 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.getPayments()
         assertTrue(result.isSuccess)
         assertEquals(testPayments, result.getOrNull())
+    }
+
+    @Test
+    fun `spark's syncs are told from the first since it connected and each after it`() = test {
+        val spark = MutableStateFlow(SparkState())
+        val syncs = MutableStateFlow(4L)
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.syncs).thenReturn(syncs)
+
+        sut.sparkSyncs.test {
+            expectNoEvents()
+            spark.value = SparkState(hasSynced = true)
+            assertEquals(4L, awaitItem())
+            syncs.value = 5L
+            assertEquals(5L, awaitItem())
+        }
     }
 
     @Test
