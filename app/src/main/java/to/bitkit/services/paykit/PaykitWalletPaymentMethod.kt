@@ -1173,11 +1173,12 @@ class PaykitWalletPaymentMethod(
         return paidOnchain(attempt.attemptId, sent)
     }
 
-    // Pending when a signed transaction paid for another attempt meanwhile: the next look-up ends this one.
+    // Pending when a signed transaction paid for another attempt meanwhile: the next look-up tells that this one ended.
     private fun paidOnchain(attemptId: String, txid: String): MethodOutcome =
         runCatching { journal.markPaidOnchain(attemptId, txid) }
             .onFailure { Logger.warn("Failed to save Paykit method attempt '$attemptId'", it, context = TAG) }
-            .getOrNull()?.let(::paidOutcome) ?: MethodOutcome.Pending
+            .getOrNull()?.takeIf { it.state == PaykitMethodAttempt.State.PAID }?.let(::paidOutcome)
+            ?: MethodOutcome.Pending
 
     /**
      * A server may have a stored signed transaction whatever became of the attempt, as from an earlier send of the

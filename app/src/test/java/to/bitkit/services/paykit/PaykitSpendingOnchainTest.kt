@@ -39,6 +39,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -131,6 +132,22 @@ class PaykitSpendingOnchainTest {
         beforeSubmit = beforeSubmit,
         onTxid = { onTxid += it },
     )
+
+    @Test
+    fun `a transaction counts as an attempt's only once that is saved`() {
+        val store = mock<PaykitWalletStore> {
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+        }
+        val spending = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends(store))
+        assertFalse(spending.claimSent(ATTEMPT, TXID), "Nothing is kept of it")
+        spending.beginSignedSend(ATTEMPT, ADDRESS, SATS, TXID, { true }) {}
+        whenever(store.writeFile(any())).thenAnswer { throw IOException("disk full") }
+
+        assertFalse(spending.claimSent(ATTEMPT, TXID))
+
+        assertNull(spending.record(ATTEMPT)?.txid)
+    }
 
     private suspend fun sendSwap(
         maxFeeSats: ULong? = null,

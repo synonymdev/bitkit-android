@@ -527,10 +527,10 @@ class PaykitSpendingOnchain(
 
     /**
      * Notes that [txid] paid for [attemptId] unless it paid for another attempt, in one step, as the look-up of one can
-     * find it while the other still broadcasts it. False when it did or that can't be read.
+     * find it while the other still broadcasts it. False when it did, or when that can't be read or saved.
      */
     fun claimSent(attemptId: String, txid: String): Boolean = runCatching { sends.claim(attemptId, txid) }
-        .onFailure { Logger.warn("Failed to read Paykit on-chain sends for '$attemptId'", it, context = TAG) }
+        .onFailure { Logger.warn("Failed to claim a Paykit on-chain send for '$attemptId'", it, context = TAG) }
         .getOrDefault(false)
 
     /** Notes that the rail refused a send before anything went out. */
@@ -655,13 +655,12 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
     fun isPaidForAnother(attemptId: String, txid: String): Boolean =
         txidsOfOthers(attemptId).any { it.equals(txid, ignoreCase = true) }
 
-    /** Saves that [txid] paid for [attemptId]. False, with nothing saved, when it paid for another attempt. */
+    /**
+     * Saves that [txid] paid for [attemptId]. False, with nothing saved, when it paid for another attempt or none is
+     * kept of this one. Throws when it can't be read or saved.
+     */
     fun claim(attemptId: String, txid: String): Boolean = synchronized(lock) {
-        file.withFile {
-            if (isPaidForAnother(attemptId, txid)) return@withFile false
-            update(attemptId) { it.copy(txid = txid) }
-            true
-        }
+        file.withFile { !isPaidForAnother(attemptId, txid) && replace(attemptId) { it.copy(txid = txid) } }
     }
 
     fun mayHaveSent(txid: String, except: String): Boolean = synchronized(lock) {

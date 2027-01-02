@@ -2440,6 +2440,26 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a late look-up of a failed signed payment leaves its transaction to the other attempt`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+        rails.onSignedSend = {
+            // While the chain is asked, the second claims the transaction and another look-up ends the first.
+            rails.onSignedSend = {}
+            rails.onchainStatuses["first"] = PaykitRailOnchainStatus.Failed
+            rails.onchainStatuses["second"] = PaykitRailOnchainStatus.Sent(signed.txid)
+            assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        }
+
+        assertEquals(MethodOutcome.Pending, sut.payment("first"))
+
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        assertIs<MethodOutcome.Paid>(sut.payment("second"))
+    }
+
+    @Test
     fun `a signed payment a server may have had stays pending when this send stops`() = runTest {
         val signed = signedTransaction(SCRIPT to 1_000uL)
         rails.signedError = PaykitRailNotSent("no record")
@@ -3655,6 +3675,7 @@ class PaykitWalletPaymentMethodTest {
         /** Whether the transaction of a signed payment may be out from before, as the rail's record says. */
         var isSignedInDoubt = false
         var onOnchainSend: suspend () -> Unit = {}
+        var onSignedSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
         val receivedOnchain = mutableMapOf<String, Pair<ULong, PaykitOnchainReceived>>()
@@ -3791,7 +3812,8 @@ class PaykitWalletPaymentMethodTest {
             return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.NoRecord
         }
 
-        override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction) = signedStatus
+        override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction) =
+            signedStatus.also { onSignedSend() }
 
         override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
             receivedError?.let { throw it }

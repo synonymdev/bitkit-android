@@ -11,7 +11,7 @@ class HardwarePaymentOwnership @Inject constructor() {
 
     /**
      * Runs [pay] unless another payment from [walletId] still runs, and returns whether it did. A cancelled payment
-     * counts until it finished its cleanup.
+     * counts until [pay] returned. What its caller cleans up after that, as the device's session, isn't covered.
      */
     suspend fun runExclusively(walletId: String, pay: suspend () -> Unit): Boolean {
         if (!walletsInProgress.add(walletId)) return false
