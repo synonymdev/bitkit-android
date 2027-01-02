@@ -11,6 +11,12 @@ private const val NON_WEB_PROFILE_LINK_REASON = "Pubky profile link URL must be 
 /** How bitkit-core ends the reason of a refusal that the homeserver answered with 401 (`pubky/errors.rs`). */
 private const val UNAUTHORIZED_REASON_SUFFIX = "(HTTP 401)"
 
+/** How bitkit-core words the homeserver's answer to a write or delete, right before its status. */
+internal const val PUBKY_SERVER_ANSWER = "responded with an error: "
+
+private const val HTTP_REQUEST_TIMEOUT = 408
+private const val HTTP_INSUFFICIENT_STORAGE = 507
+
 private inline fun Throwable.anyCause(predicate: (Throwable) -> Boolean): Boolean =
     generateSequence(this) { it.cause }.any(predicate)
 
@@ -33,9 +39,15 @@ fun Throwable.isPubkySessionRefused(): Boolean = anyCause {
         it is PubkyException.InvalidCapabilities || it is PubkySessionIdentityError
 }
 
-/** A write that bitkit-core never sent, or that was refused: only [PubkyException.WriteFailed] is a lost answer. */
+/** A write that bitkit-core never sent, or that was refused: only some [PubkyException.WriteFailed] are unclear. */
 fun Throwable.isPubkyWriteNotSent(): Boolean =
-    anyCause { it is PubkyException } && !anyCause { it is PubkyException.WriteFailed }
+    anyCause { it is PubkyException } && !anyCause { it is PubkyException.WriteFailed && !it.isRefusedWrite() }
+
+// A timeout can be answered in front of the homeserver, after the write ran.
+private fun PubkyException.WriteFailed.isRefusedWrite(): Boolean {
+    val status = reason.substringAfter(PUBKY_SERVER_ANSWER, "").takeWhile { it.isDigit() }.toIntOrNull()
+    return status == HTTP_INSUFFICIENT_STORAGE || status in 400..499 && status != HTTP_REQUEST_TIMEOUT
+}
 
 /** The homeserver or the relays that name it could not be reached, or their answer was lost. */
 fun Throwable.isPubkyConnectionFailure(): Boolean = anyCause { it is PubkyException.Transport }

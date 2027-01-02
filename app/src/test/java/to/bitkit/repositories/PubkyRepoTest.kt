@@ -15970,7 +15970,13 @@ class PubkyRepoTest : BaseUnitTest() {
             resetForCase()
             checkRenameAfterUnreadSave(isUnreadAtOpening, hasLostSave = false)
         }
-        for (refusal in listOf(PubkyProfileIdentityChangedError(), PubkyException.Refused("refused"))) {
+        val refusals = listOf(
+            PubkyProfileIdentityChangedError(),
+            PubkyException.Refused("refused"),
+            PubkyException.WriteFailed("Server responded with an error: 429 Too Many Requests - slow down"),
+            PubkyException.WriteFailed("Server responded with an error: 507 Insufficient Storage - full"),
+        )
+        for (refusal in refusals) {
             resetForCase()
             checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, refusal = refusal)
         }
@@ -16000,12 +16006,14 @@ class PubkyRepoTest : BaseUnitTest() {
         var isOffline = isUnreadAtOpening
         var isAnswerLost = false
         var writeRefusal: Throwable? = null
+        // Neither tells whether the write was stored: an answer without a status, and a server's own failure.
+        val lostReason = if (isUnreadAtOpening) "timeout" else "Server responded with an error: 500 Server Error"
         stubCopy(
             read = { if (isOffline) throw TestAppError("offline") else copy },
             write = {
                 writeRefusal?.let { error -> throw AppError(error) }
                 copy = it
-                if (isAnswerLost) throw AppError(PubkyException.WriteFailed("timeout"))
+                if (isAnswerLost) throw AppError(PubkyException.WriteFailed(lostReason))
             },
         )
         sut.loadProfile()
