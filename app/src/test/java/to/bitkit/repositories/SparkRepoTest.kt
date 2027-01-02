@@ -7367,6 +7367,101 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("one", same.await().getOrThrow())
     }
 
+    @Test
+    fun `an exit waits only for the sends of its own wallet`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val calls = listOf("one", "two").associateWith { CompletableDeferred<Payment>() }
+        doSuspendableAnswer { calls.getValue(sentHash(it.getArgument(0))).await() }
+            .whenever(sparkService).send(any(), anyOrNull())
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val wiped = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+
+        val first = async { sut.awaitSpendsIdle() }
+        runCurrent()
+        assertTrue(first.isCompleted, "It waited for the wiped wallet's send")
+
+        // The one that hung ends late, which ends no count of the next wallet's.
+        val next = async { sut.payInvoice("two", 100uL) }
+        runCurrent()
+        calls.getValue("one").complete(sentPayment(fees = 0).withHash("one"))
+        wiped.await()
+        val second = async { sut.awaitSpendsIdle() }
+        runCurrent()
+        assertFalse(second.isCompleted, "It missed its own wallet's send")
+        calls.getValue("two").complete(sentPayment(fees = 0).withHash("two"))
+        next.await().getOrThrow()
+        second.await()
+    }
+
+    @Test
+    fun `a withdrawal that hangs as its wallet is wiped holds up none of the next wallet's`() = test {
+        val sut = journaledSpark()
+        val calls = ArrayDeque(List(2) { CompletableDeferred<Payment>() })
+        val (wiped, next) = calls.toList()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { calls.removeFirst().await() }
+        val first = async { sut.withdraw("bcrt1qcontact", 20_000uL, null) }
+        runCurrent()
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            cacheData.value = AppCacheData()
+        }
+        assertFalse(sut.isWithdrawalSettling("bcrt1qcontact", contact = null))
+
+        val second = async { sut.withdraw("bcrt1qcontact", 20_000uL, null) }
+        runCurrent()
+        assertFalse(second.isCompleted)
+        // The late end of the first leaves the slot with the second.
+        wiped.completeExceptionally(SdkException.Generic("closed"))
+        first.await()
+        val third = sut.withdraw("bcrt1qcontact", 20_000uL, null)
+        assertIs<SparkError.WithdrawalPending>(third.exceptionOrNull())
+
+        next.complete(contactWithdrawal())
+        assertEquals("withdrawal", second.await().getOrThrow())
+    }
+
+    @Test
+    fun `the next wallet doesn't wait for the balance after a wiped wallet's send`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        val read = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            read.await()
+            info(40_000uL)
+        }.whenever(sparkService).getInfo()
+        val told = launch { sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 1))) }
+        runCurrent()
+        assertTrue(sut.isReadingBalanceAfterSend())
+
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+
+        assertFalse(sut.isReadingBalanceAfterSend())
+        read.complete(Unit)
+        told.join()
+    }
+
+    @Test
+    fun `a spark send refused after a wipe that failed before it reached spark keeps no hold`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val call = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { call.await() }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val sending = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+        assertTrue("one" in store.data.first().sparkUncertainSends)
+
+        val wipe = runCatching { connectionRecovery.withIdentityChange { error("The node didn't stop") } }
+        assertTrue(wipe.isFailure)
+        call.completeExceptionally(SdkException.InvalidInput("Invoice has expired"))
+
+        assertIs<SparkError.InvoiceExpired>(sending.await().exceptionOrNull())
+        assertFalse("one" in store.data.first().sparkUncertainSends)
+    }
+
     /** Spark prepares each invoice with itself as its payment hash. */
     private suspend fun stubSendsByHash() {
         whenever(sparkService.isConnected).thenReturn(true)

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -318,6 +319,23 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
         // No screen showed the outcome, so the journal stays and its settle holds the recipient.
         assertEquals(false, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
+    }
+
+    @Test
+    fun `a send that hangs as its wallet is wiped holds up none of the next wallet's`() = test {
+        val release = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { release.await() }
+        val sut = createSut()
+        val hanging = launch { sut.sendUsdt(quote) }
+        runCurrent()
+        assertIs<UsdtSpendingError.Pending>(sut.heldUsdtSend(RECIPIENT))
+
+        sut.wipe(0)
+        cacheData.value = AppCacheData()
+
+        assertNull(sut.heldUsdtSend(RECIPIENT))
+        release.complete(UsdtSpendingFixtures.payment())
+        hanging.join()
     }
 
     @Test
