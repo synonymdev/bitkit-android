@@ -75,14 +75,13 @@ class PaykitLegacyBackupStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what this phone recorded tells once the kept fields are damaged, and nobody knows without it`() {
-        for (kept in listOf("not json", """{"paymentState":{"usdt":{"receipts":[{"wallet":"w"}]}}}""")) {
-            values[Keychain.Key.PAYKIT_LEGACY_BACKUP.name] = kept
-            values -= Keychain.Key.PAYKIT_USDT_PAYMENTS.name
-            assertFailsWith<SerializationException>(kept) { sut.recordedUsdtTransfers() }
+    fun `damaged kept fields aren't replaced by this phone's record, which lacks another phone's payments`() {
+        values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt("42161:0xaa:0")}]}"""
 
-            values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt("42161:0xaa:0")}]}"""
-            assertEquals(setOf("42161:0xaa:0"), sut.recordedUsdtTransfers(), kept)
+        val oneDamaged = """{"receipts":[${receipt("42161:0xbb:1")},{"wallet":"w"}]}"""
+        for (kept in listOf("not json", """{"paymentState":{"usdt":$oneDamaged}}""")) {
+            values[Keychain.Key.PAYKIT_LEGACY_BACKUP.name] = kept
+            assertFailsWith<SerializationException>(kept) { sut.recordedUsdtTransfers() }
         }
     }
 
