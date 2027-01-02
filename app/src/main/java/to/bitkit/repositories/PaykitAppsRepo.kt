@@ -387,7 +387,7 @@ class PaykitAppsRepo @Inject constructor(
     private fun requireShown(publicKey: String, shownPublicKey: String?) {
         if (PubkyPublicKeyFormat.matches(publicKey, shownPublicKey)) return
         Logger.warn("Refused to approve an app for another pubky than shown", context = TAG)
-        throw shownPublicKey?.let { PubkyAuthRequestError.SignerMismatch(it.removePrefix("pubky")) }
+        throw shownPublicKey?.let { PubkyAuthRequestError.SignerMismatch(PubkyPublicKeyFormat.bare(it)) }
             ?: PubkyAuthRequestError.RequesterChanged
     }
 
@@ -652,7 +652,7 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishedDisconnects(wallet: PaykitSigningWallet): Set<String> =
         pubkyStore.data.first().disconnectedApps[wallet.identity()].orEmpty()
 
-    private fun PaykitSigningWallet.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+    private fun PaykitSigningWallet.identity() = PubkyPublicKeyFormat.canonicalizedStored(publicKey) ?: publicKey
 
     // Only in its turn. Each step can be repeated, so a disconnect that was cut short starts over. None is made once
     // the wallet closed.

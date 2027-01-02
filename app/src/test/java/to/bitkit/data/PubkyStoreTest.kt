@@ -90,7 +90,7 @@ class PubkyStoreTest {
             deletedContacts = mapOf("pubkyalice" to setOf("pubkycarol")),
             authorizedAppNames = mapOf("pubkyalice" to mapOf("07" to "shop.example")),
             disconnectedApps = mapOf("pubkyalice" to setOf("08")),
-            contactPhotosInBackup = setOf("contact-photo:1"),
+            contactPhotosFoundInBackup = setOf("contact-photo:1"),
             contactsWithApp = mapOf("pubkyalice" to setOf("pubkybob")),
         )
 

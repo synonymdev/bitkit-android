@@ -25,7 +25,7 @@ internal data class PaykitReceivedPaymentContacts private constructor(
             val addresses = mutableMapOf<String, MutableSet<String>>()
             val hashes = mutableMapOf<String, MutableSet<String>>()
             for (request in requests) {
-                val contact = PubkyPublicKeyFormat.normalized(request.payer) ?: continue
+                val contact = PubkyPublicKeyFormat.normalizedStored(request.payer) ?: continue
                 request.address?.let { addresses.getOrPut(it) { mutableSetOf() }.add(contact) }
                 request.invoice?.let { runCatching { parseInvoice(it).paymentHash().lowercase() }.getOrNull() }
                     ?.let { hashes.getOrPut(it) { mutableSetOf() }.add(contact) }

@@ -158,6 +158,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.VssBackupClient
@@ -167,6 +168,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.di.json
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.toHex
@@ -366,6 +368,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val storeBackups = mock<PaykitStoreBackups>()
     private val storeBackupStore = mock<PaykitStoreBackupStore>()
+    private val legacyBackup = mock<PaykitLegacyBackupStore>()
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
 
     // Dispatched like the services' own work: an unconfined dispatcher can leave its part until the test waits.
@@ -1832,6 +1835,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an updated wallet refuses a usdt transfer that v0 1 recorded, and a new one confirms it`() = test {
+        whenever(requests.journal).thenReturn(mock())
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
+        val records = mutableMapOf<String, String>()
+        val legacyBackup = PaykitLegacyBackupStore(memoryKeychain(records), json)
+        val usdt = mock<PaykitUsdtRail>()
+        whenever(usdt.ownAddress()).thenReturn("0xown")
+        whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
+
+        val method = createSut(testDispatcher, legacyBackup = legacyBackup).paymentMethod(usdt)
+
+        assertEquals(9_000uL, method.verify(usdtProof()))
+
+        fun receipt(logIndex: Int) = """{"paymentId":"42161:0x${"cd".repeat(32)}:$logIndex"}"""
+        records[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt(2)}]}"""
+        assertEquals(9_000uL, method.verify(usdtProof()))
+
+        records[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[${receipt(1)}]}"""
+        assertNull(method.verify(usdtProof()))
+    }
+
     /** The contacts kept after Bob's payment to Alice was checked. [meanwhile] runs before the server answers. */
     private suspend fun contactsOnceChecked(
         enrolled: () -> String? = { ALICE },
@@ -1848,19 +1873,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             meanwhile(service)
             PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L)
         }
-        val proof = MethodProof(
-            BOB_BYTES,
-            ALICE_BYTES,
-            PaykitUsdtProfile.IDENTIFIER,
-            null,
-            PaykitUsdtProfile.amount(1uL),
-            PaidFor.UNREQUESTED,
-            "attempt",
-            PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
-        )
-        assertEquals(9_000uL, service.paymentMethod(usdt).verify(proof))
+        assertEquals(9_000uL, service.paymentMethod(usdt).verify(usdtProof()))
         return contacts.backup()
     }
+
+    private fun usdtProof() = MethodProof(
+        BOB_BYTES,
+        ALICE_BYTES,
+        PaykitUsdtProfile.IDENTIFIER,
+        null,
+        PaykitUsdtProfile.amount(1uL),
+        PaidFor.UNREQUESTED,
+        "attempt",
+        PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
+    )
 
     /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
     private suspend fun stubInvoice(): PaykitMethodJournal {
@@ -2052,6 +2078,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val storeVersion = MutableStateFlow(0L)
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         whenever(requests.storeVersion).thenReturn(storeVersion)
+        whenever(requests.dismissed).thenReturn(MutableStateFlow(emptyList()))
         whenever(requests.changes).thenReturn(changes)
         whenever(requests.paying).thenReturn(MutableStateFlow(emptySet()))
         whenever(requests.onStoreReplaced()).thenAnswer { storeVersion.value++ }
@@ -17441,6 +17468,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
         storeBackups: PaykitStoreBackups = this.storeBackups,
         requests: PaykitWalletRequests = this.requests,
+        legacyBackup: PaykitLegacyBackupStore = this.legacyBackup,
         timeSource: TimeSource = TimeSource.Monotonic,
     ) = PaykitWalletService(
         store = store,
@@ -17471,6 +17499,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         leftRecords = Lazy { leftRecords },
         storeBackups = storeBackups,
         storeBackupStore = storeBackupStore,
+        legacyBackup = legacyBackup,
         settingsStore = settingsStore,
         accountLoss = accountLoss,
         timeSource = timeSource,

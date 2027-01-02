@@ -434,7 +434,7 @@ class PaykitLegacyImport @Inject constructor(
 
     private fun importState(old: LegacyPaykitBackup): LegacyPaykitImportState {
         fun key(publicKey: String) =
-            requireNotNull(PubkyPublicKeyFormat.canonicalized(publicKey)) { "Invalid Pubky public key" }
+            requireNotNull(PubkyPublicKeyFormat.canonicalizedStored(publicKey)) { "Invalid Pubky public key" }
         return LegacyPaykitImportState(
             contacts = old.contacts.associate { contact ->
                 val name = listOf(contact.label, contact.displayName).firstOrNull { !it.isNullOrBlank() }
@@ -573,7 +573,7 @@ class PaykitLegacyImport @Inject constructor(
         val sent = payments.entries<LegacyUsdtAttempt>("attempts").map { Triple(it.identity, it.quoteId, it.contact) }
         return (received + sent).filter { PubkyPublicKeyFormat.matches(it.first, publicKey) }
             .mapNotNull { (_, transfer, contact) ->
-                PubkyPublicKeyFormat.canonicalized(contact)?.let { transfer to it }
+                PubkyPublicKeyFormat.canonicalizedStored(contact)?.let { transfer to it }
             }.toMap()
     }
 
@@ -645,7 +645,7 @@ private class LegacyAllowances(
         automaticSpends.any { isLeft(it.counterparty, it.allowanceId) }
 
     private fun isLeft(counterparty: String, id: String) =
-        "${PubkyPublicKeyFormat.normalized(counterparty) ?: counterparty}/$id" !in endedAllowanceIds
+        "${PubkyPublicKeyFormat.normalizedStored(counterparty) ?: counterparty}/$id" !in endedAllowanceIds
 }
 
 /** A USDT payment an identity sent, named by its quote. */
