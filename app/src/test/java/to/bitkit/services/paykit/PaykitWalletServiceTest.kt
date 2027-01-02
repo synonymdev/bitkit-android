@@ -12502,6 +12502,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting all contacts counts those who may also reply twice, as paykit does`() = feedTest {
+        fun peers(count: Int, mayReply: (Int) -> Boolean) = (1..count).map { n ->
+            AllowedPeer(ByteArray(32) { n.toByte() }, true, if (mayReply(n)) mock<ReplyGrant>() else null)
+        }
+        // A contact's two removals go in one request of eight, so a request can stay one short: 7 + 7 + 7 + 7.
+        val cases = listOf(
+            peers(33) { it == 1 } to listOf(31, 2),
+            peers(33) { true } to listOf(16, 16, 1),
+            peers(33) { it % 8 == 0 } to listOf(28, 5),
+        )
+
+        for ((peers, sizes) in cases) {
+            val begun = mutableListOf<List<String>>()
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = runningWallet(service) {
+                whenever(it.allowList()).thenReturn(allowList(peers))
+                whenever(it.removePeers(any())).thenAnswer { call -> done(call.getArgument(0)) }
+            }
+
+            service.deleteAllContacts({ begun += it }) {}
+
+            assertEquals(sizes, begun.map { it.size })
+            assertEquals(peers.map { PubkyPublicKeyFormat.fromBytes(it.pubky) }, begun.flatten())
+            verify(wallet, times(sizes.size)).removePeers(any())
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `a contact refused for good keeps none of the next group, and the deletion still fails`() = test {
         val peers = (1..33).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
         val groups = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }.chunked(32)
