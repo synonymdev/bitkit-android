@@ -8442,6 +8442,56 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a spark exit backup that fails after an exit counts from its end, also with another overdue during it`() =
+        test {
+            val startedAt = currentTime
+            whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_600_000 + currentTime - startedAt) }
+            whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+            whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+            val spark = MutableStateFlow(SparkState(isSupported = true, isReady = true, hasSynced = true))
+            whenever(sparkRepo.state).thenReturn(spark)
+            whenever { sparkRepo.exitBackup() }.doSuspendableAnswer {
+                val backup = SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "state")
+                Result.success(backup.takeUnless { spark.value.isExiting })
+            }
+            var uploads = 0
+            whenever { vssBackupClient.putObject(eq(BackupCategory.SPARK_EXIT.name), any()) }.doSuspendableAnswer {
+                uploads++
+                Result.failure(VssException.NetworkException("offline"))
+            }
+            whenever { vssBackupClient.putObject(eq(BackupCategory.SETTINGS.name), any()) }
+                .thenReturn(Result.failure(VssException.NetworkException("offline")))
+            // Overdue from the start.
+            val overdue = BackupItemStatus(synced = 1_000, required = 2_000)
+            val statuses = MutableStateFlow(mapOf(BackupCategory.SETTINGS to overdue))
+            stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+            stubBackupObservers()
+
+            try {
+                sut.startObservingBackups()
+                advanceTimeBy(5.minutes.inWholeMilliseconds)
+                assertTrue(uploads > 0, "No backup failed before the exit")
+
+                spark.update { it.copy(isExiting = true) }
+                advanceTimeBy(65.minutes.inWholeMilliseconds)
+                verify(context, atLeastOnce()).getString(R.string.settings__backup__failed_title)
+
+                clearInvocations(context)
+                uploads = 0
+                statuses.update { it + (BackupCategory.SETTINGS to BackupItemStatus(synced = 3_600_000)) }
+                spark.update { it.copy(isExiting = false) }
+                advanceTimeBy(30.minutes.inWholeMilliseconds)
+                assertTrue(uploads > 0, "The end of the exit asked for no backup")
+                verify(context, never()).getString(R.string.settings__backup__failed_title)
+
+                advanceTimeBy(5.minutes.inWholeMilliseconds)
+                verify(context, atLeastOnce()).getString(R.string.settings__backup__failed_title)
+            } finally {
+                sut.stopObservingBackups()
+            }
+        }
+
+    @Test
     fun `metadata cache failure remains optional after public address quarantine succeeds`() = test {
         val publicAddress = "bcrt1qpublic"
         val reservationStore = stubPublicAddressRestore(publicAddress)
