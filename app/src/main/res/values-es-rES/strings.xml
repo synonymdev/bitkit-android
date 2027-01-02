@@ -1164,8 +1164,8 @@
     <string name="subscriptions__proposal_queued_headline">Propuesta\n&lt;accent&gt;en cola&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Propuesta en cola</string>
     <string name="subscriptions__proposal_queued_title">En cola</string>
-    <string name="subscriptions__proposal_sent_description">Has enviado una propuesta de suscripción a</string>
     <string name="subscriptions__proposal_sending_headline">Enviando\n&lt;accent&gt;propuesta&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Has enviado una propuesta de suscripción a</string>
     <string name="subscriptions__proposal_sent_headline">Propuesta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Propuesta enviada</string>
     <string name="subscriptions__proposals">Propuestas</string>

@@ -1166,8 +1166,8 @@
     <string name="subscriptions__proposal_queued_headline">Vorschlag in\n&lt;accent&gt;Warteschlange&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Vorschlag in Warteschlange</string>
     <string name="subscriptions__proposal_queued_title">in Warteschlange</string>
-    <string name="subscriptions__proposal_sent_description">Du hast einen Abonnementvorschlag gesendet an</string>
     <string name="subscriptions__proposal_sending_headline">Vorschlag wird\n&lt;accent&gt;gesendet&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Du hast einen Abonnementvorschlag gesendet an</string>
     <string name="subscriptions__proposal_sent_headline">Vorschlag\n&lt;accent&gt;gesendet&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Vorschlag gesendet</string>
     <string name="subscriptions__proposals">Vorschläge</string>

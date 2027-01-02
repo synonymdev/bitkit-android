@@ -1179,8 +1179,8 @@
     <string name="subscriptions__proposal_queued_headline">Предложение\n&lt;accent&gt;в Очереди&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Предложение в очереди</string>
     <string name="subscriptions__proposal_queued_title">В очереди</string>
-    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sending_headline">Отправка\n&lt;accent&gt;предложения&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
     <string name="subscriptions__proposal_sent_headline">Предложение\n&lt;accent&gt;Отправлено&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Предложение отправлено</string>
     <string name="subscriptions__proposals">Предложения</string>

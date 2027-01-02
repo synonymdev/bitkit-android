@@ -1166,8 +1166,8 @@
     <string name="subscriptions__proposal_queued_headline">Návrh\n&lt;accent&gt;ve frontě&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_queued_status">Návrh ve frontě</string>
     <string name="subscriptions__proposal_queued_title">Ve frontě</string>
-    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sending_headline">Odesílání\n&lt;accent&gt;návrhu&lt;/accent&gt;</string>
+    <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
     <string name="subscriptions__proposal_sent_headline">Návrh\n&lt;accent&gt;odeslán&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Návrh odeslán</string>
     <string name="subscriptions__proposals">Návrhy</string>
