@@ -574,6 +574,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Capacità in uscita/di invio insufficiente per completare la richiesta lnrl-pay.</string>
     <string name="other__lnurl_withdr_error">Prelievo non riuscito (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Parametri di prelievo LNURL errati, minimo/massimo non impostati correttamente.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Capacità di ricezione insufficiente per completare la richiesta di prelievo.</string>
     <string name="other__lnurl_withdr_success_msg">Il tuo prelievo e\' stato richiesto con successo. In attesa del pagamento.</string>
     <string name="other__lnurl_withdr_success_title">Prelievo Richiesto</string>
     <string name="other__logs_export_error">Creazione file zip log non riuscita</string>

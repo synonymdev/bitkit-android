@@ -596,6 +596,7 @@
     <string name="other__lnurl_auth_success_msg_no_domain">Você entrou com sucesso.</string>
     <string name="other__lnurl_withdr_error">O Saque Falhou (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Parâmetros de saque LNURL incorretos, mínimo/máximo não configurados corretamente.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Capacidade de recebimento insuficiente para concluir a solicitação de saque.</string>
     <string name="other__lnurl_withdr_success_title">Saque solicitado</string>
     <string name="other__lnurl_withdr_success_msg">Seu saque foi solicitado com sucesso. Aguardando pagamento.</string>
     <string name="other__camera_init_error">Falha ao inicializar câmera: {message}</string>

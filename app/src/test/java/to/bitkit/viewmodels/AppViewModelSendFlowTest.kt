@@ -16814,7 +16814,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a withdrawal whose least amount can't arrive is refused at the scan`() = test {
-        whenever(context.getString(R.string.other__lnurl_withdr_error)).thenReturn("Withdraw Failed")
+        whenever(context.getString(R.string.other__lnurl_withdr_error_no_capacity)).thenReturn("No capacity")
         whenever { lightningRepo.awaitCanReceive(1_001uL) }.thenReturn(false)
         for ((min, isTaken) in listOf(1_000_000uL to true, 1_000_500uL to false)) {
             whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max = 50_000_000uL))
@@ -16828,7 +16828,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(isTaken, sut.sendUiState.value.lnurl != null, "$min")
             assertEquals(isTaken, sut.currentSheet.value != null, "$min")
-            if (!isTaken) verify(toastManager).enqueue(check { assertEquals("Withdraw Failed", it.title) })
+            if (!isTaken) verify(toastManager).enqueue(check { assertEquals("No capacity", it.description) })
         }
     }
 
@@ -16859,6 +16859,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 advanceUntilIdle()
                 assertEquals(SendEffect.NavigateToWithdrawError, awaitItem())
             }
+            assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
             assertFalse(sut.sendUiState.value.isLoading)
         }
         verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())

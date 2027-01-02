@@ -575,6 +575,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Δεν υπάρχει αρκετή χωρητικότητα εξερχομένων/αποστολής για την ολοκλήρωση του αιτήματος lnurl-pay.</string>
     <string name="other__lnurl_withdr_error">Αποτυχία ανάληψης (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Λανθασμένες παράμετροι ανάληψης LNURL, το min/max δεν έχει οριστεί σωστά.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Δεν υπάρχει αρκετή χωρητικότητα λήψης για την ολοκλήρωση του αιτήματος ανάληψης.</string>
     <string name="other__lnurl_withdr_success_msg">Η ανάληψή σου ζητήθηκε επιτυχώς. Αναμονή πληρωμής.</string>
     <string name="other__lnurl_withdr_success_title">Ζητήθηκε ανάληψη</string>
     <string name="other__logs_export_error">Αποτυχία δημιουργίας αρχείου zip καταγραφής</string>

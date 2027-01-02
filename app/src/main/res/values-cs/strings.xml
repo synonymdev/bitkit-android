@@ -577,6 +577,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Nedostatek odchozí/odesílací kapacity k dokončení požadavku platby lnurl.</string>
     <string name="other__lnurl_withdr_error">Výběr se nezdařil (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Nesprávné parametry pro LNURL výběr, min/max nejsou správně nastaveny.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Nedostatek kapacity pro příjem pro dokončení žádosti o výběr.</string>
     <string name="other__lnurl_withdr_success_msg">Váš výběr byl úspěšně vyžádán. Čekání na platbu.</string>
     <string name="other__lnurl_withdr_success_title">Výběr vyžádán</string>
     <string name="other__logs_export_error">Nepodařilo se vytvořit soubor zip s protokoly</string>

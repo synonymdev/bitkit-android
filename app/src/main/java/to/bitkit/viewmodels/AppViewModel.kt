@@ -7258,7 +7258,7 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
         if (!canReceive) {
             Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
-            rejectLnurlWithdrawScan(R.string.wallet__withdraw_error)
+            rejectLnurlWithdrawScan(R.string.other__lnurl_withdr_error_no_capacity)
             return
         }
 
@@ -8452,16 +8452,17 @@ class AppViewModel @Inject constructor(
         val isCurrentWithdrawal = { ownsSend() && visit == withdrawConfirmVisit }
         // Amount's Continue waits while loading, so the same Send clears it even when the payer has left Confirm
         val endLoading = { if (ownsSend()) _sendUiState.update { it.copy(isLoading = false) } }
-        val onWithdrawFailed = {
+        fun onWithdrawFailed(@StringRes reason: Int = R.string.wallet__withdraw_error) {
             endLoading()
             if (isCurrentWithdrawal()) {
+                _sendUiState.update { it.copy(withdrawErrorText = reason) }
                 setSendEffect(SendEffect.NavigateToWithdrawError)
             } else {
                 // The payer left this Confirm or closed its Send: the failure is told without replacing what they see
                 toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.other__lnurl_withdr_error),
-                    description = context.getString(R.string.wallet__withdraw_error),
+                    description = context.getString(reason),
                 )
             }
         }
@@ -8483,7 +8484,7 @@ class AppViewModel @Inject constructor(
             // service accepts any invoice, so one that can't be paid would read as a withdrawal under way.
             if (!lightningRepo.awaitCanReceive(withdrawAmountSats)) {
                 Logger.warn("Refused an LNURL withdrawal above what can be received", context = TAG)
-                onWithdrawFailed()
+                onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
                 return@launch
             }
 
@@ -10778,6 +10779,7 @@ data class SendUiState(
     val isPreparedFeeReview: Boolean = false,
     val selectedUtxos: ImmutableList<SpendableUtxo>? = null,
     val lnurl: LnurlParams? = null,
+    @StringRes val withdrawErrorText: Int = R.string.wallet__withdraw_error,
     val isLoading: Boolean = false,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val comment: String = "",

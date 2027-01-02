@@ -575,6 +575,7 @@
     <string name="other__lnurl_pay_error_no_capacity">Niet genoeg uitgaande/verzendcapaciteit om lnurl-pay-verzoek te voltooien.</string>
     <string name="other__lnurl_withdr_error">Opname mislukt (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Onjuiste LNURL-opnameparameters, min/max niet correct ingesteld.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Niet genoeg ontvangstcapaciteit om opnameverzoek te voltooien.</string>
     <string name="other__lnurl_withdr_success_msg">Je opname is succesvol aangevraagd. Wachten op betaling.</string>
     <string name="other__lnurl_withdr_success_title">Opname aangevraagd</string>
     <string name="other__logs_export_error">Log-zipbestand aanmaken mislukt</string>

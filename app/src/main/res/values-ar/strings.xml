@@ -575,6 +575,7 @@
     <string name="other__lnurl_pay_error_no_capacity">لا توجد سعة إرسال كافية لإكمال طلب lnurl-pay.</string>
     <string name="other__lnurl_withdr_error">فشل السحب (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">معلمات سحب LNURL غير صحيحة، الحد الأدنى/الأقصى غير محدد بشكل صحيح.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">لا توجد سعة استقبال كافية لإكمال طلب السحب.</string>
     <string name="other__lnurl_withdr_success_msg">تم طلب السحب بنجاح. في انتظار الدفع.</string>
     <string name="other__lnurl_withdr_success_title">تم طلب السحب</string>
     <string name="other__logs_export_error">فشل إنشاء ملف السجلات المضغوط</string>

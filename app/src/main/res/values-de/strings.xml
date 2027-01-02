@@ -606,6 +606,7 @@
     <string name="other__lnurl_auth_success_msg_no_domain">Du hast dich erfolgreich angemeldet.</string>
     <string name="other__lnurl_withdr_error">Abhebung fehlgeschlagen (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Falsche LNURL-Abhebungsparameter, Min/Max nicht korrekt eingestellt.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Nicht genügend Empfangskapazität, um die Abhebungsanforderung abzuschließen.</string>
     <string name="other__lnurl_withdr_success_title">Abhebung angefordert</string>
     <string name="other__lnurl_withdr_success_msg">Ihre Abhebung wurde erfolgreich beantragt. Ich warte auf die Zahlung.</string>
     <string name="other__logs_export_error">Fehler beim Erstellen der Log-Zip-Datei</string>

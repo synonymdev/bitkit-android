@@ -606,6 +606,7 @@
     <string name="other__lnurl_auth_login_title">Logowanie</string>
     <string name="other__lnurl_withdr_error">Wypłata nieudana (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Nieprawidłowe parametry wypłaty LNURL, wartości min/max nie zostały poprawnie ustawione.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">Brak wystarczającej pojemności odbiorczej do wykonania wypłaty.</string>
     <string name="other__lnurl_withdr_success_title">Złożono żądanie wypłaty</string>
     <string name="other__lnurl_withdr_success_msg">Wypłata została pomyślnie zlecona. Oczekiwanie na płatność.</string>
     <string name="other__logs_export_error">Nie udało się utworzyć pliku zip z logami</string>

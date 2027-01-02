@@ -575,6 +575,7 @@
     <string name="other__lnurl_pay_error_no_capacity">No hi ha prou capacitat de sortida/enviament per completar la sol·licitud lnurl-pay.</string>
     <string name="other__lnurl_withdr_error">Retirada fallida (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Paràmetres de retirada LNURL incorrectes, min/max no configurats correctament.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">No hi ha prou capacitat de recepció per completar la sol·licitud de retirada.</string>
     <string name="other__lnurl_withdr_success_msg">La teva retirada s\'ha sol·licitat correctament. Esperant el pagament.</string>
     <string name="other__lnurl_withdr_success_title">Retirada sol·licitada</string>
     <string name="other__logs_export_error">Error en crear el fitxer zip de registres</string>

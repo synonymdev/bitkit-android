@@ -609,6 +609,7 @@
     <string name="other__lnurl_auth_success_msg_no_domain">Vous vous êtes connecté avec succès.</string>
     <string name="other__lnurl_withdr_error">Échec du retrait (LNURL)</string>
     <string name="other__lnurl_withdr_error_minmax">Paramètres de retrait LNURL incorrects, min/max mal définis.</string>
+    <string name="other__lnurl_withdr_error_no_capacity">La capacité de réception n\'est pas suffisante pour répondre à la demande de retrait.</string>
     <string name="other__lnurl_withdr_success_title">Retrait demandé</string>
     <string name="other__lnurl_withdr_success_msg">Votre retrait a été demandé avec succès. En attente de paiement.</string>
     <string name="other__node_error_starting">Erreur au démarrage : %1$s</string>
