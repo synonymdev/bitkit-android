@@ -254,6 +254,12 @@ internal fun TransactionConfetti(details: NewTransactionSheetDetails) {
                 Brush.verticalGradient(listOf(ConfettiShade.copy(alpha = 0.16f), Color.Transparent))
             )
         )
+        Spacer(
+            Modifier
+                .fillMaxWidth()
+                .height(16.dp)
+                .background(Brush.verticalGradient(listOf(Colors.Gray7, Colors.Gray7.copy(alpha = 0f))))
+        )
     }
 }
 
