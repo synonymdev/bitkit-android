@@ -45,8 +45,7 @@ class PaykitLegacyBackupStore @Inject constructor(
      *
      * While the fields hold no USDT payments, what v0.1 kept on this phone tells: it is there before they are captured,
      * and a record that can't be read is left out of them. A wallet with neither has none, unless its restore is
-     * unfinished. Fails then, and while what it goes by can't be read, as nobody knows: one unreadable record is
-     * enough, also when the other place can be read.
+     * unfinished. Fails then, and while the place it goes by can't be read, as nobody knows.
      */
     fun recordedUsdtTransfers(): Set<String> {
         // First, as a restore keeps the fields before it ends.
