@@ -146,8 +146,9 @@ public and appear under the developer's GitHub account.
    and any workaround. Link the public Bitkit commit, or attach a minimal APK if it can be reproduced without Bitkit.
 4. For an improvement, describe the task it blocks or slows and how it is done today.
 5. Show the full text of each draft in the session's final report and ask whether to post it. Once approved, post it
-   with `gh issue create -R aglose/apksim` or `gh issue comment -R aglose/apksim`, and give the link. If it changes the
-   guidance here, update this page with the link.
+   with `gh issue create -R aglose/apksim --title "<title>" --body-file <draft>`, or
+   `gh issue comment <number> -R aglose/apksim --body-file <draft>` for an existing issue, and give the link. If it
+   changes the guidance here, update this page with the link.
 
 The repository is public. Never include recovery phrases, keys, wallet data folders, full app logs, tokens, private
 URLs, addresses or user details, and check screenshots for them. Do not draft an issue for a
