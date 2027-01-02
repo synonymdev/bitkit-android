@@ -3485,6 +3485,30 @@ class SparkRepo @Inject constructor(
     }
 
     /**
+     * The status of the row of [payment], of [paymentHash]. A send that failed is pending while the node may have paid
+     * it since, as it takes one only after Spark's ended: while its send is uncertain or open there, or a contact
+     * payment without an end. Spark takes one only once the node's has failed and is no longer kept, so a kept one
+     * isn't from before Spark's.
+     */
+    private suspend fun activityStatus(payment: Payment, paymentHash: String): PaymentState = when (payment.status) {
+        PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
+        PaymentStatus.PENDING -> PaymentState.PENDING
+        PaymentStatus.FAILED -> {
+            val hash = paymentHash.lowercase()
+            val mayBePaidByNode = payment.paymentType == SparkPaymentType.SEND && (
+                cacheStore.data.first().let { hash in it.ldkUncertainSends || it.isLdkSendOpen(hash) } ||
+                    isOpenAtContact(paymentHash)
+                )
+            if (mayBePaidByNode) PaymentState.PENDING else PaymentState.FAILED
+        }
+    }
+
+    private suspend fun isOpenAtContact(paymentHash: String): Boolean =
+        runSuspendCatching { contactResolver.get().hasOpenNodePayment(paymentHash) }
+            .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
+            .getOrDefault(false)
+
+    /**
      * Whether [failure] leaves its send pending: while it is in Spark's send call, whose result settles it, or in doubt
      * and the failure is not the held attempt's own, as told by its payment id. A hold [held] read earlier counts too.
      */
@@ -4402,7 +4426,8 @@ class SparkRepo @Inject constructor(
      * the wallet of [walletGeneration] is wiped, also while its row is put together, nothing is written. Only
      * Spark's list or its send response [settlesJournal]: a payment event can come before the list holds the
      * withdrawal, which recovery reads, so its journal stays open until the list shows it. A failure of the send's own
-     * attempt [isOwnAttempt] writes its details, which another attempt's failure leaves as they are.
+     * attempt [isOwnAttempt] writes its details, which another attempt's failure leaves as they are. One that the node
+     * may have paid since shows as pending.
      */
     private suspend fun recordActivity(
         payment: Payment,
@@ -4443,22 +4468,19 @@ class SparkRepo @Inject constructor(
             markUnsavedOwnFailure(payment.id, isUnsaved = false)
             return true
         }
+        val status = activityStatus(payment, id)
         // A failure, possibly an earlier attempt's, only fails the send's row, which keeps its own details.
         val failedRow = existing?.takeIf {
             payment.status == PaymentStatus.FAILED && it.txType == PaymentType.SENT && !isOwn
         }
-        if (failedRow?.status == PaymentState.FAILED) return true
-        val activity = failedRow?.copy(status = PaymentState.FAILED) ?: LightningActivity.create(
+        if (failedRow?.status == status) return true
+        val activity = failedRow?.copy(status = status) ?: LightningActivity.create(
             id = id,
             txType = when (payment.paymentType) {
                 SparkPaymentType.SEND -> PaymentType.SENT
                 SparkPaymentType.RECEIVE -> PaymentType.RECEIVED
             },
-            status = when (payment.status) {
-                PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
-                PaymentStatus.PENDING -> PaymentState.PENDING
-                PaymentStatus.FAILED -> PaymentState.FAILED
-            },
+            status = status,
             value = payment.amount.toLong().toULong(),
             invoice = lightning.invoice,
             timestamp = payment.timestamp,

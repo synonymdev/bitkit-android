@@ -4132,6 +4132,11 @@ class PaykitWalletRequests internal constructor(
             .toMap()
     }
 
+    /** Whether a payment of [paymentHash] was given to the node and it isn't known how it ended. */
+    suspend fun hasOpenNodePayment(paymentHash: String): Boolean = withContext(ioDispatcher) {
+        openNodePayments().any { it.paymentHash.equals(paymentHash, ignoreCase = true) }
+    }
+
     private fun openNodePayments(): List<PaykitMethodAttempt> {
         val since = journal.running.events()
         return runCatching { journal.attempts() }.getOrDefault(emptyList())

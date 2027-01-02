@@ -210,6 +210,22 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier failure shows as pending while another send of its invoice may be out`() = coreTest {
+        val failure = payment().copy(status = PaymentStatus.FAILED, latestUpdateTimestamp = 200uL)
+        whenever(contactResolver.paymentsMadeAgain()).thenReturn(emptyMap())
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(ldkUncertainSends = setOf(HASH), ldkFailedBeforeUncertain = mapOf(HASH to 200))),
+        )
+        row = Activity.Lightning(sent(status = PaymentState.FAILED, message = ""))
+
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure) })
+        assertEquals(PaymentState.PENDING, (row as Activity.Lightning).v1.status)
+
+        sut().syncLdkNodePaymentsToActivities({ listOf(failure.copy(latestUpdateTimestamp = 201uL)) })
+        assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status, "the later send's own failure")
+    }
+
+    @Test
     fun `an event reads the open payments only for a payment that failed`() = coreTest {
         val other = payment().copy(id = "other", status = PaymentStatus.FAILED)
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))

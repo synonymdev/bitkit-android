@@ -982,6 +982,50 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment whose node stops during its last check is never given to it`() = test {
+        for (next in listOf(null, mock<Node>())) {
+            sut.node = node
+            var submissions = 0
+
+            val error = runCatching {
+                sut.submitPayment(node, paymentDeadlineAt = null, { true.also { sut.node = next } }) { submissions++ }
+            }.exceptionOrNull()
+
+            assertTrue(generateSequence(error) { it.cause }.any { it is ServiceError.NodeNotSetup }, "$next")
+            assertEquals(0, submissions)
+        }
+        sut.node = node
+        assertEquals(1, sut.submitPayment(node, paymentDeadlineAt = null, { true }) { 1 }.getOrThrow())
+    }
+
+    @Test
+    fun `a failed send is told by when its record changed, and only a missing record counts as none`() = test {
+        whenever(node.payment(PAID_HASH)).thenReturn(null)
+        assertEquals(0L, sut.failedSendAt(PAID_HASH))
+
+        for (status in PaymentStatus.entries) {
+            whenever(node.payment(PAID_HASH)).thenReturn(paidSend().copy(status = status, latestUpdateTimestamp = 7uL))
+            assertEquals(if (status == PaymentStatus.FAILED) 7L else null, sut.failedSendAt(PAID_HASH), "$status")
+        }
+
+        whenever(node.payment(PAID_HASH)).thenAnswer { error("unreadable") }
+        assertNull(sut.failedSendAt(PAID_HASH))
+    }
+
+    @Test
+    fun `only an invoice the node recorded as its own counts as one it refuses to pay`() = test {
+        val received = paidSend().copy(direction = PaymentDirection.INBOUND, status = PaymentStatus.PENDING)
+        val answers = listOf(received to true, paidSend() to false, null to false)
+        for ((payment, isOwn) in answers) {
+            whenever(node.payment(PAID_HASH)).thenReturn(payment)
+            assertEquals(isOwn, sut.isOwnInvoice(PAID_HASH), "$payment")
+        }
+
+        whenever(node.payment(PAID_HASH)).thenAnswer { error("unreadable") }
+        assertFalse(sut.isOwnInvoice(PAID_HASH))
+    }
+
+    @Test
     fun `only the node's own send of the invoice that went through counts as paid`() = test {
         val others = listOf(
             null,

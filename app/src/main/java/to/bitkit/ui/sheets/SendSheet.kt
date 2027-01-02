@@ -61,6 +61,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.EarlierSend
 import to.bitkit.repositories.SparkState
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.ConnectionIssuesView
@@ -1149,14 +1150,8 @@ fun SendSheet(
                     val isRetrying by walletViewModel.isRetryingLightningPayment.collectAsStateWithLifecycle()
                     val scope = rememberCoroutineScope()
                     SendErrorScreen(
-                        title = stringResource(
-                            if (sendUiState.isInitialSubscriptionPayment) {
-                                R.string.subscriptions__first_payment_failed
-                            } else {
-                                route.failureTitle(sendUiState)
-                            }
-                        ),
-                        message = if (sendUiState.isInitialSubscriptionPayment) {
+                        title = stringResource(route.failureTitle(sendUiState)),
+                        message = if (route.isFirstPaymentFailure(sendUiState)) {
                             stringResource(R.string.subscriptions__first_payment_failed_description)
                         } else {
                             route.message
@@ -1209,6 +1204,11 @@ fun SendSheet(
                                     routingCacheResetAttempted = routingCacheResetAttempted,
                                 )
                             )
+                        },
+                        onClose = if (route.isInvoicePending) {
+                            { appViewModel.hideSheet() }
+                        } else {
+                            null
                         },
                     )
                 }
@@ -1383,8 +1383,17 @@ enum class SendRetryRoute(val sendRoute: SendRoute) {
     QuickPay(SendRoute.QuickPay),
 }
 
+/** Whether an earlier payment of the invoice can still go through, which is told as pending and never as not sent. */
+internal val SendRoute.Error.isInvoicePending: Boolean
+    get() = failureType == PaykitPaymentFailure.INVOICE_PENDING.name
+
+internal fun SendRoute.Error.isFirstPaymentFailure(state: SendUiState): Boolean =
+    state.isInitialSubscriptionPayment && !isInvoicePending
+
 // With USDT, the state still has the wallet that was picked for bitcoin before.
 internal fun SendRoute.Error.failureTitle(state: SendUiState): Int {
+    if (isInvoicePending) return R.string.hardware__send_payment_pending_title
+    if (isFirstPaymentFailure(state)) return R.string.subscriptions__first_payment_failed
     if (state.paykitUsesUsdt) return R.string.wallet__send_error_tx_failed
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> R.string.wallet__send_instant_failed

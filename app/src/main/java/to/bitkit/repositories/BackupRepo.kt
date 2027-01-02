@@ -1987,15 +1987,18 @@ class BackupRepo @Inject constructor(
         updateBackupStatus(BackupCategory.METADATA, owner) {
             it.copy(heldRowIds = it.heldRowIds?.plus(storedRows) ?: storedRows)
         }
-        mergeStoredCacheAndNames(dataBytes)
+        mergeStoredCacheAndNames(cache, dataBytes)
     }
 
     /**
      * Applies the fields the client's METADATA rules merge from another device's stored copy: deleted-activity
      * tombstones, the highest used address indexes, Spark exit funding indexes and hardware wallet names this device
-     * lacks. Every other cache field, the send holds among them, stays this device's.
+     * lacks. The node sends the [stored] cache holds as uncertain are held here too, which those rules don't know, as
+     * the next write replaces the stored copy. Every other cache field, Spark's send holds among them, stays this
+     * device's.
      */
-    private suspend fun mergeStoredCacheAndNames(dataBytes: ByteArray) {
+    private suspend fun mergeStoredCacheAndNames(stored: AppCacheData, dataBytes: ByteArray) {
+        cacheStore.holdUncertainSendsOf(stored)
         val local = localForMerge {
             val cache = cacheStore.data.first()
             MetadataMergeFields(
@@ -3106,5 +3109,6 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     ldkSendExpiries = emptyMap(),
     ldkUncertainSends = emptySet(),
     ldkFailedSends = emptySet(),
+    ldkFailedBeforeUncertain = emptyMap(),
     backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldRowIds = null) },
 )

@@ -42,6 +42,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.SparkPayoutChain.Companion.RULED_OUT_CONFIRMATIONS
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -65,15 +66,18 @@ import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
+import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.mayNodeHaveSent
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.paykit.PaykitPaymentFailure.ALREADY_PAID
+import to.bitkit.services.paykit.PaykitPaymentFailure.INVOICE_PENDING
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
@@ -143,8 +147,9 @@ class PaykitLivePaymentRails @Inject constructor(
          * Where the savings [send] in doubt stands, of which [candidateTxid] or a later try may have gone out. While
          * the wallet's on-chain send journal holds it, its evidence decides; once a later send replaced it, only a
          * confirmed try proves it paid. It is unpaid only once the user canceled it and the coins' way back or another
-         * spend of one of them ([isSpentElsewhere]) confirmed, as no try can confirm then. Anything short of that stays
-         * pending: the send went to the wallet, and a false failure would pay twice.
+         * spend of one of them ([isSpentElsewhere]) is deep enough in the chain of [tipHeight] that no try can confirm
+         * any more, see [isFinal]. Anything short of that stays pending: the send went to the wallet, and a false
+         * failure would pay twice.
          */
         fun savingsStatus(
             send: PaykitRailOnchainSend,
@@ -152,6 +157,7 @@ class PaykitLivePaymentRails @Inject constructor(
             current: OnchainSendAttempt?,
             payments: List<PaymentDetails>?,
             isSpentElsewhere: Boolean = false,
+            tipHeight: UInt? = null,
         ): PaykitRailOnchainStatus {
             val heldTxids = current?.let { listOfNotNull(it.txid) + it.candidateTxids }.orEmpty()
             val isHeld = heldTxids.any { it.equals(candidateTxid, ignoreCase = true) }
@@ -160,8 +166,11 @@ class PaykitLivePaymentRails @Inject constructor(
                 return txid?.let { PaykitRailOnchainStatus.Sent(it) } ?: PaykitRailOnchainStatus.Pending
             }
             payments ?: return PaykitRailOnchainStatus.Pending
-            val paid = (listOf(candidateTxid) + send.retriedTxids).firstOrNull { isConfirmed(it, payments) }
-            val isRuledOut = isSpentElsewhere || send.releaseTxid?.let { isConfirmed(it, payments) } == true
+            val paid = (listOf(candidateTxid) + send.retriedTxids).firstOrNull { txid ->
+                payments.onchain(txid).any { it.status is ConfirmationStatus.Confirmed }
+            }
+            val isReturned = send.releaseTxid?.let { payments.onchain(it) }.orEmpty().any { it.isFinal(tipHeight) }
+            val isRuledOut = isSpentElsewhere || isReturned
             return when {
                 paid != null -> PaykitRailOnchainStatus.Sent(paid)
                 send.released && isRuledOut -> PaykitRailOnchainStatus.Failed
@@ -169,9 +178,13 @@ class PaykitLivePaymentRails @Inject constructor(
             }
         }
 
-        private fun isConfirmed(txid: String, payments: List<PaymentDetails>): Boolean = payments.any {
-            val kind = it.kind as? PaymentKind.Onchain
-            kind != null && kind.txid.equals(txid, ignoreCase = true) && kind.status is ConfirmationStatus.Confirmed
+        private fun List<PaymentDetails>.onchain(txid: String): List<PaymentKind.Onchain> =
+            mapNotNull { it.kind as? PaymentKind.Onchain }.filter { it.txid.equals(txid, ignoreCase = true) }
+
+        /** Whether another spend of this transaction's coins is ruled out. Not while the [tipHeight] isn't known. */
+        private fun PaymentKind.Onchain.isFinal(tipHeight: UInt?): Boolean {
+            val height = (status as? ConfirmationStatus.Confirmed)?.height ?: return false
+            return tipHeight != null && tipHeight.toLong() - height.toLong() + 1 >= RULED_OUT_CONFIRMATIONS.toLong()
         }
 
         /**
@@ -184,16 +197,6 @@ class PaykitLivePaymentRails @Inject constructor(
             return both.firstOrNull { it.status == PaykitRailPayment.Status.SUCCEEDED }
                 ?: both.firstOrNull { it.status == PaykitRailPayment.Status.PENDING }
                 ?: both.firstOrNull { rail == null || it.rail == rail }
-        }
-
-        /** Whether the node refused a send before anything went out: it is stopped, or can't start this payment. */
-        private fun isRefusedByNode(error: Throwable): Boolean = when (error.asNodeException()) {
-            is NodeException.NotRunning,
-            is NodeException.InvalidInvoice,
-            is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed,
-            -> true
-            else -> false
         }
     }
 
@@ -498,16 +501,15 @@ class PaykitLivePaymentRails @Inject constructor(
         var checks = 0
         var refusal: Throwable? = null
         var sentOver: LightningRail? = null
-        var isPaidBySpark = false
+        var earlierOnSpark: SparkPaymentStatus? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat, sparkOnly) { rail ->
             checks++
             sentOver = rail
             if (checks < LAST_CHECK) {
                 // A Spark send of the invoice is another payment's. Spark answers with it, so nothing is sent for this
                 // one, and one still in doubt keeps its own retry.
-                val earlier = sparkSendStatus(paymentHash)
-                isPaidBySpark = earlier == SparkPaymentStatus.COMPLETED
-                if (isPaidBySpark || earlier == SparkPaymentStatus.PENDING) {
+                val earlier = sparkSendStatus(paymentHash).also { earlierOnSpark = it }
+                if (earlier == SparkPaymentStatus.COMPLETED || earlier == SparkPaymentStatus.PENDING) {
                     return@payInvoiceRecheckedAtSubmission false
                 }
             }
@@ -531,22 +533,32 @@ class PaykitLivePaymentRails @Inject constructor(
         if (checks < LAST_CHECK) {
             // The answer is that of an earlier send of the invoice, or says why this one never left.
             Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-            val failure = if (error == null || isPaidBySpark) ALREADY_PAID else PaykitPaymentFailure.of(error)
+            val failure = when {
+                error == null || earlierOnSpark == SparkPaymentStatus.COMPLETED -> ALREADY_PAID
+                error is PaymentPendingException || earlierOnSpark == SparkPaymentStatus.PENDING -> INVOICE_PENDING
+                else -> PaykitPaymentFailure.of(error)
+            }
             throw PaykitRailNotSent(reason, failure)
         }
         error ?: return
-        if (isRefusedByNode(error)) {
+        // Only for the one try the node was asked for: Spark may have sent before an error of its next try.
+        if (sentOver == LightningRail.Ldk && checks == LAST_CHECK && !error.mayNodeHaveSent()) {
             Logger.warn("Refused Paykit Lightning send in the node", error, context = TAG)
             throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
         }
         if (error.asNodeException() is NodeException.DuplicatePayment) {
             Logger.warn("Refused Paykit Lightning send of an invoice sent before", error, context = TAG)
-            val isPaid = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrNull()?.status ==
-                PaykitRailPayment.Status.SUCCEEDED
-            throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
+            val earlier = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrNull()?.status
+            val failure = when (earlier) {
+                PaykitRailPayment.Status.SUCCEEDED -> ALREADY_PAID
+                PaykitRailPayment.Status.FAILED -> null
+                // The wallet's own invoice, which the node refuses the same way, has no earlier send.
+                else -> INVOICE_PENDING.takeIf { error is PaymentPendingException }
+            }
+            throw PaykitRailNotSent(reason, failure)
         }
         // The node saves its record only after sending, so when it couldn't, the payment may be out.
-        if (error.asNodeException() is NodeException.PersistenceFailed) throw error
+        if (error is PaymentPendingException && sentOver == LightningRail.Ldk) throw error
         // Only a send its own rail lacks and the other has neither pending nor paid, both having listed their payments,
         // is one that went nowhere.
         val known = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrElse { throw error }
@@ -748,12 +760,12 @@ class PaykitLivePaymentRails @Inject constructor(
             spending.notePrepared(attemptId, transaction.txid)
             isHandedOver = true
         }.onFailure {
-            // A refusal says only that this broadcast failed, not one before it.
-            val isRefused = it.isProvenHardwareRefusal() && !transaction.mayBeOut &&
+            // Nothing about this broadcast tells what became of one before it.
+            val isRefused = it.isProvenHardwareRefusal() &&
                 !spending.mayBeOutForAnother(attemptId, transaction.txid)
             val isUnsent = !isHandedOver || it.isDefiniteHardwarePreBroadcastFailure() ||
                 it.isHardwareBroadcastNotSubmitted() || isRefused
-            if (mayBeOut || !isUnsent) throw PaykitRailInDoubt()
+            if (mayBeOut || transaction.mayBeOut || !isUnsent) throw PaykitRailInDoubt()
             spending.noteSignedNotSent(attemptId)
             throw PaykitRailNotSent("signed transaction not broadcast", PaykitPaymentFailure.of(it))
         }
@@ -771,6 +783,18 @@ class PaykitLivePaymentRails @Inject constructor(
         return if (isOut) PaykitRailOnchainStatus.Sent(txid) else PaykitRailOnchainStatus.Pending
     }
 
+    override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction): PaykitRailOnchainStatus {
+        val sent = signedStatus(address, transaction.txid)
+        if (sent is PaykitRailOnchainStatus.Sent) return sent
+        val spender = transaction.inputs()
+            .firstNotNullOfOrNull { chain.confirmedSpender(it.txid, it.vout, own = transaction.txid) }
+        return when {
+            spender == null -> PaykitRailOnchainStatus.Pending
+            spender.equals(transaction.txid, ignoreCase = true) -> PaykitRailOnchainStatus.Sent(transaction.txid)
+            else -> PaykitRailOnchainStatus.Failed
+        }
+    }
+
     override suspend fun isOnchainSent(txid: String): Boolean =
         spending.isSent(txid) || lightningService.get().walletKnowsTransaction(txid)
 
@@ -781,17 +805,24 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
+            // Read before the payments: blocks added after them may be of a reorganization that dropped one.
+            val tipHeight = if (send.released) lightningService.get().status?.currentBestBlock?.height else null
             val payments = lightningRepo.get().listPaymentsOrNull()
-            savingsStatus(send, candidate, current, payments, isSpentElsewhere(send, payments.orEmpty()))
+            val isSpentElsewhere = isSpentElsewhere(send, payments.orEmpty(), tipHeight)
+            savingsStatus(send, candidate, current, payments, isSpentElsewhere, tipHeight)
         }
 
-    // Whether a confirmed transaction of the wallet spent a coin of the canceled savings [send]. Its own tries do too,
-    // so they are looked for first.
-    private suspend fun isSpentElsewhere(send: PaykitRailOnchainSend, payments: List<PaymentDetails>): Boolean {
+    // Whether a transaction of the wallet that no other can replace any more spent a coin of the canceled savings
+    // [send]. Its own tries do too, so they are looked for first.
+    private suspend fun isSpentElsewhere(
+        send: PaykitRailOnchainSend,
+        payments: List<PaymentDetails>,
+        tipHeight: UInt?,
+    ): Boolean {
         if (send.releasedInputs.isEmpty()) return false
         val service = lightningService.get()
         return payments.mapNotNull { it.kind as? PaymentKind.Onchain }
-            .filter { it.status is ConfirmationStatus.Confirmed }
+            .filter { it.isFinal(tipHeight) }
             .any { spend ->
                 val inputs = service.getTransactionDetails(spend.txid, service.currentWalletIndex)?.inputs.orEmpty()
                 inputs.any { OnchainSendInput(it.txid.lowercase(), it.vout) in send.releasedInputs }
@@ -800,6 +831,7 @@ class PaykitLivePaymentRails @Inject constructor(
 
     // The txid is saved before the transaction goes out, so a send without one stopped before that and sent nothing.
     // The wallet's own guard must agree: while it holds a send to the address, or can't be read, the send stays open.
+    // That says nothing of an earlier broadcast of a signed transaction, which its `mayBeOut` tells.
     private suspend fun unpreparedStatus(send: PaykitRailOnchainSend): PaykitRailOnchainStatus {
         if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.NeverSent
         val held = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {

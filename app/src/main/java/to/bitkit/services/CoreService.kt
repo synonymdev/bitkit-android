@@ -1089,19 +1089,26 @@ class ActivityService(
     }
 
     /**
-     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as that payment: the
-     * node keeps that record until it saves the later one, and says nothing of it before.
+     * The node's [payments], with each failure whose invoice an open Paykit payment pays again as that payment, and as
+     * pending where another send of it may be out: the node keeps that record until it saves the later one, and says
+     * nothing of it before.
      */
     private suspend fun withPaymentsMadeAgain(payments: List<PaymentDetails>): List<PaymentDetails> {
         if (payments.none { it.status == PaymentStatus.FAILED }) return payments
         val open = runSuspendCatching { privatePaykitContactResolver.get().paymentsMadeAgain() }
             .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
             .getOrNull().orEmpty()
+        val cache = cacheStore.data.first()
         return payments.map {
-            val recordedMs = it.latestUpdateTimestamp.toLong().seconds.inWholeMilliseconds
+            if (it.status != PaymentStatus.FAILED) return@map it
+            val recordedSecs = it.latestUpdateTimestamp.toLong()
             val again = open[it.id.lowercase()]?.takeIf { attempt ->
-                it.status == PaymentStatus.FAILED && attempt.earlierNodeRecordMs == recordedMs
-            } ?: return@map it
+                attempt.earlierNodeRecordMs == recordedSecs.seconds.inWholeMilliseconds
+            }
+            if (again == null) {
+                val isEarlier = cache.isLdkSendUncertain(it.id.lowercase(), recordedSecs)
+                return@map if (isEarlier) it.copy(status = PaymentStatus.PENDING) else it
+            }
             it.copy(
                 amountMsat = again.msats ?: it.amountMsat,
                 status = PaymentStatus.PENDING,
