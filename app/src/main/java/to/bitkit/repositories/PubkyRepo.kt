@@ -43,9 +43,12 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -3672,17 +3675,28 @@ class PubkyRepo @Inject constructor(
         resolveContactProfile(publicKey, retry = false).fold(onSuccess = { it == null }, onFailure = { null })
     }
 
+    /** See [PaykitWalletService.timesAppWasLeft]. */
+    val timesAppWasLeft: Int get() = paykitWalletService.timesAppWasLeft
+
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once
      * while Bitkit keeps the contacts itself, see [keepsRingContacts]; false too when the start ends without opening
-     * it, or the identity changes.
+     * it, or the identity changes. A start before the wallet may be open ends at once: with [waitsForUseSince] it first
+     * waits until it may, which the caller bounds, unless the app is left after it read that from [timesAppWasLeft].
      */
-    suspend fun awaitContactsAvailable(): Boolean {
+    suspend fun awaitContactsAvailable(waitsForUseSince: Int? = null): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
         if (isWalletOpen()) return true
         if (keepsRingContacts()) return false
+        if (waitsForUseSince != null) {
+            val isUsed = merge(
+                flow { emit(paykitWalletService.awaitInUseUnlessLeft(waitsForUseSince)) },
+                _signIn.filter { it != owner }.map { false },
+            ).first()
+            if (!isUsed || _signIn.value != owner) return false
+        }
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()

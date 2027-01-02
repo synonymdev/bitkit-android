@@ -3217,6 +3217,227 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(coreService, never()).decode(any())
     }
 
+    private class ContactsWait {
+        val opening = CompletableDeferred<Boolean>()
+        var calls = 0
+        var cancelled = 0
+
+        /** Runs as the wait is cancelled, before what comes after it. */
+        var onCancelled: () -> Unit = {}
+    }
+
+    private suspend fun stubClosedContactsWallet(): ContactsWait {
+        val wait = ContactsWait()
+        enablePaykitUi()
+        pubkyPublicKey.value = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        whenever(pubkyRepo.keepsRingContacts()).thenReturn(false)
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 0)).doSuspendableAnswer {
+            wait.calls++
+            try {
+                wait.opening.await()
+            } finally {
+                if (!wait.opening.isCompleted) {
+                    wait.cancelled++
+                    wait.onCancelled()
+                }
+            }
+        }
+        whenever(pubkyRepo.refreshContacts()).thenReturn(true)
+        return wait
+    }
+
+    @Test
+    fun `a contact link on a cold start opens the saved contact once the wallet may be open`() = test {
+        val wallet = stubClosedContactsWallet()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
+            wallet.opening.complete(true)
+            advanceUntilIdle()
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link stops waiting for the wallet behind the wipe gate`() = test {
+        val wallet = stubClosedContactsWallet()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            wipeState.value = WipeState.Running
+            runCurrent()
+            assertEquals(1, wallet.cancelled)
+            wallet.opening.complete(true)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link stops waiting for the wallet in recovery mode`() = test {
+        val wallet = stubClosedContactsWallet()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            isRecoveryMode.value = true
+            runCurrent()
+            assertEquals(1, wallet.cancelled)
+            wallet.opening.complete(true)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link that stops waiting for the wallet on lock looks again after the unlock`() = test {
+        val wallet = stubClosedContactsWallet()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            sut.setIsAuthenticated(false)
+            runCurrent()
+            assertEquals(1, wallet.cancelled)
+            assertEquals(1, wallet.calls)
+            contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
+            wallet.opening.complete(true)
+            runCurrent()
+            expectNoEvents()
+            sut.setIsAuthenticated(true)
+            advanceUntilIdle()
+            assertEquals(2, wallet.calls)
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link whose wait a lock ended looks again when the unlock is there first`() = test {
+        val wallet = stubClosedContactsWallet()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val link = Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri())
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(link)
+            runCurrent()
+            expectNoEvents()
+            contacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
+            wallet.onCancelled = {
+                wallet.onCancelled = {}
+                wallet.opening.complete(true)
+                sut.setIsAuthenticated(true)
+            }
+            sut.setIsAuthenticated(false)
+            advanceUntilIdle()
+            assertEquals(1, wallet.cancelled)
+            assertEquals(2, wallet.calls)
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a contact link counts leaving the app from when it came in, also before the set-up ends`() = test {
+        stubClosedContactsWallet()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+        runCurrent()
+        timesLeft = 1
+        initialized.complete(Unit)
+        runCurrent()
+
+        verify(pubkyRepo).awaitContactsAvailable(waitsForUseSince = 0)
+    }
+
+    @Test
+    fun `a contact link counts leaving the app from when it came in, also while it waits for the unlock`() = test {
+        stubClosedContactsWallet()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).awaitContactsAvailable(waitsForUseSince = anyOrNull())
+        timesLeft = 1
+        sut.setIsAuthenticated(true)
+        runCurrent()
+
+        verify(pubkyRepo).awaitContactsAvailable(waitsForUseSince = 0)
+    }
+
+    @Test
+    fun `a second tap on a queued contact link waits from its own arrival, and the contact opens once`() = test {
+        stubClosedContactsWallet()
+        var timesLeft = 0
+        whenever(pubkyRepo.timesAppWasLeft).thenAnswer { timesLeft }
+        whenever(pubkyRepo.awaitContactsAvailable(waitsForUseSince = 1)).thenReturn(true)
+        val contacts = MutableStateFlow(listOf(PubkyProfile.placeholder(testPublicKey)))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+        val link = "bitkit://contact?pubky=$testPublicKey".toUri()
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link))
+            advanceUntilIdle()
+            timesLeft = 1
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link))
+            advanceUntilIdle()
+            sut.setIsAuthenticated(true)
+            advanceUntilIdle()
+
+            assertEquals(MainScreenEffect.Navigate(Routes.ContactDetail(testPublicKey)), awaitItem())
+            expectNoEvents()
+        }
+        verify(pubkyRepo).awaitContactsAvailable(waitsForUseSince = 1)
+        verify(pubkyRepo, never()).awaitContactsAvailable(waitsForUseSince = 0)
+    }
+
     @Test
     fun `a payment code read again after a lock and a receipt stays the same scan`() = test {
         val bolt11 = "lnbcrt1readagainafterreceipt"

@@ -538,6 +538,49 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start before the wallet may be open does nothing, and one after waiting for that goes on`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        val service = createSut(testDispatcher)
+        service.isInUse = false
+
+        service.launchStart().join()
+        val inUse = async { service.awaitInUse() }
+        runCurrent()
+        assertFalse(inUse.isCompleted)
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+
+        service.isInUse = true
+        inUse.await()
+        service.launchStart().join()
+        verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(SECRET_KEY), any()) }
+    }
+
+    @Test
+    fun `a wait for use ends once the app is left, and not before it was ever on screen`() = test {
+        val service = createSut(testDispatcher)
+        service.isInUse = false
+
+        val first = async { service.awaitInUseUnlessLeft(service.timesAppWasLeft) }
+        runCurrent()
+        assertFalse(first.isCompleted)
+        service.timesAppWasLeft = 1
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertFalse(first.await())
+
+        // Left before this wait, which the app may now be coming back for.
+        val next = async { service.awaitInUseUnlessLeft(service.timesAppWasLeft) }
+        runCurrent()
+        assertFalse(next.isCompleted)
+        service.isInUse = true
+        assertTrue(next.await())
+        // Left while the node runs, the wallet stays in use.
+        assertTrue(service.awaitInUseUnlessLeft(0))
+    }
+
+    @Test
     fun `without a wallet set up here for the identity, or once no session is awaited, a start needs the session`() =
         test {
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
