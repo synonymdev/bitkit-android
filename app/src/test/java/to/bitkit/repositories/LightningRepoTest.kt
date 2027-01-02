@@ -371,6 +371,55 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancellation of one handler stops neither the others nor later events`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val handled = mutableListOf<Int>()
+        // The handlers have no order, so each one cancels itself and must still leave the others their turn.
+        repeat(3) { handler ->
+            sut.start(
+                eventHandler = {
+                    handled += handler
+                    throw CancellationException("timed out")
+                },
+            ).getOrThrow()
+        }
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
+
+        onEvent(received)
+        onEvent(received)
+        runCurrent()
+
+        assertEquals(listOf(0, 0, 1, 1, 2, 2), handled.sorted())
+        assertEquals(listOf<Event>(received, received), events)
+    }
+
+    @Test
+    fun `a wipe during a handler stops the others and the event`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        var handled = 0
+        repeat(2) {
+            sut.start(
+                eventHandler = {
+                    handled++
+                    walletSessions.end()
+                },
+            ).getOrThrow()
+        }
+        val updates = mutableListOf<NodeEventUpdate>()
+        backgroundScope.launch { sut.nodeEventUpdates.collect { updates += it } }
+        runCurrent()
+
+        onEvent(Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList()))
+        runCurrent()
+
+        assertEquals(1, handled)
+        assertEquals(emptyList(), updates)
+    }
+
+    @Test
     fun `a payment spark received reaches the node event stream`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()

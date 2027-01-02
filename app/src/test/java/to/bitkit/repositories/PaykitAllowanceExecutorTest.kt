@@ -2001,9 +2001,19 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         sut.manualLightningPaymentSent(attemptId, PAYMENT_HASH)
         walletSessions.end()
 
-        recoverInNextSession(attemptId)
+        // A new executor, as after a restart: this one leaves the payments it has under way alone.
+        val restarted = PaykitAllowanceExecutor(
+            ioDispatcher = testDispatcher,
+            paykitSdkService = sdk,
+            store = PaykitAllowanceStore(keychain),
+            payer = payer,
+            clock = clock,
+            walletSessions = walletSessions,
+            accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
+        )
+        recoverInNextSession(attemptId, restarted)
 
-        assertEquals(emptyList(), recordedOutcomes)
+        assertEquals(listOf(PaymentOutcomeReport(attemptId, PaymentOutcome.UNKNOWN)), recordedOutcomes)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2028,13 +2038,13 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     }
 
     /** Restores the same wallet after the wipe, with the ledger still holding [attemptId] as submitted. */
-    private suspend fun recoverInNextSession(attemptId: String) {
+    private suspend fun recoverInNextSession(attemptId: String, executor: PaykitAllowanceExecutor = sut) {
         walletSessions.open()
         accountingState = fixtures.accountingState(
             occurrences = listOf(occurrence(attemptId, PaymentExecutionStatus.SUBMITTED)),
         )
         recordedOutcomes.clear()
-        sut.recover(identity)
+        executor.recover(identity)
     }
 
     @Test

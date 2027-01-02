@@ -933,9 +933,7 @@ class LightningRepo @Inject constructor(
                 settledReceiveAddress = null
             }
         }
-        _eventHandlers.toList().forEach {
-            runSuspendCatching { it.invoke(event) }
-        }
+        notifyEventHandlers(event)
         _nodeEventUpdates.emit(
             NodeEventUpdate(
                 event = event,
@@ -953,9 +951,7 @@ class LightningRepo @Inject constructor(
             return
         }
         val settledReceiveInvoice = (event as? Event.PaymentReceived)?.let { invalidateSettledReceiveInvoice(it) }
-        _eventHandlers.toList().forEach {
-            runSuspendCatching { it.invoke(event) }
-        }
+        notifyEventHandlers(event)
         _nodeEventUpdates.emit(
             NodeEventUpdate(
                 event = event,
@@ -963,6 +959,22 @@ class LightningRepo @Inject constructor(
                 session = WalletSession.ofCaller ?: walletSessions.current,
             ),
         )
+    }
+
+    private suspend fun notifyEventHandlers(event: Event) = _eventHandlers.toList().forEach { handler ->
+        val result = runCatching { handler(event) }
+        // Only the end of the wallet's work stops here. A handler's own cancellation, such as a timeout, skips neither
+        // the other handlers nor later events.
+        currentCoroutineContext().ensureActive()
+        WalletSession.requireCallerActive()
+        result.onFailure {
+            val name = event::class.simpleName
+            if (it is CancellationException) {
+                Logger.warn("Cancelled a handler of node event '$name'", it, context = TAG)
+            } else {
+                Logger.error("Failed to handle node event '$name'", it, context = TAG)
+            }
+        }
     }
 
     private suspend fun invalidateSettledReceiveInvoice(event: Event.PaymentReceived): SettledReceiveInvoice? {
