@@ -15973,6 +15973,9 @@ class PubkyRepoTest : BaseUnitTest() {
             resetForCase()
             checkRenameAfterUnreadSave(isUnreadAtOpening = false, hasLostSave = false, refusal = refusal)
         }
+        resetForCase()
+        val unsent = PubkyException.Transport("check Pubky session (request timeout)")
+        checkRenameAfterUnreadSave(isUnreadAtOpening = true, hasLostSave = false, refusal = unsent)
     }
 
     @Test
@@ -15983,7 +15986,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
     }
 
-    // A save adds "new" but can't read the stored tags, or its write is refused. The form takes it out again and
+    // A save adds "new" but can't read the stored tags, or its write stores nothing. The form takes it out again and
     // another phone adds it.
     private suspend fun TestScope.checkRenameAfterUnreadSave(
         isUnreadAtOpening: Boolean,
@@ -16001,7 +16004,7 @@ class PubkyRepoTest : BaseUnitTest() {
             write = {
                 writeRefusal?.let { error -> throw AppError(error) }
                 copy = it
-                if (isAnswerLost) throw TestAppError("timeout")
+                if (isAnswerLost) throw AppError(PubkyException.WriteFailed("timeout"))
             },
         )
         sut.loadProfile()

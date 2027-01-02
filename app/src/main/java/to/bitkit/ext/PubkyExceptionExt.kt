@@ -33,6 +33,10 @@ fun Throwable.isPubkySessionRefused(): Boolean = anyCause {
         it is PubkyException.InvalidCapabilities || it is PubkySessionIdentityError
 }
 
+/** A write that bitkit-core never sent, or that was refused: only [PubkyException.WriteFailed] is a lost answer. */
+fun Throwable.isPubkyWriteNotSent(): Boolean =
+    anyCause { it is PubkyException } && !anyCause { it is PubkyException.WriteFailed }
+
 /** The homeserver or the relays that name it could not be reached, or their answer was lost. */
 fun Throwable.isPubkyConnectionFailure(): Boolean = anyCause { it is PubkyException.Transport }
 

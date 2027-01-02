@@ -90,6 +90,7 @@ import to.bitkit.ext.isPubkyProfileIdentityChanged
 import to.bitkit.ext.isPubkySessionRefused
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
+import to.bitkit.ext.isPubkyWriteNotSent
 import to.bitkit.ext.isTemporaryPubkyRestoreFailure
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
@@ -3131,9 +3132,10 @@ class PubkyRepo @Inject constructor(
                 profileWrites(publicKey).missingCopy = null
             }
         }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
-        // Refused, nothing is stored.
-        val isRefused = error != null && (error.isPubkyProfileIdentityChanged() || error.isPubkySessionRefused())
-        return CopyWrite(copy.tags, error, isSent && !isRefused)
+        // Refused or never sent, nothing is stored.
+        val isUnstored = error != null &&
+            (error.isPubkyProfileIdentityChanged() || error.isPubkySessionRefused() || error.isPubkyWriteNotSent())
+        return CopyWrite(copy.tags, error, isSent && !isUnstored)
     }
 
     private fun unreadTagsAfterCopy(
