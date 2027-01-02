@@ -16169,6 +16169,50 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(listOf("old", "mine"), sut.profile.value?.tags)
     }
 
+    @Test
+    fun `a refresh that ends while a save publishes leaves the copy write's tags to be shown`() = test {
+        stubStoredPubky()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", image = null, tags = listOf("old", "gone"))
+        stubCopy(read = { copy }, write = { copy = it })
+        sut.loadProfile()
+        val opened = sut.profileEditBase()
+        copy = copy.copy(tags = listOf("old"))
+        val gate = CompletableDeferred<Unit>()
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).doSuspendableAnswer {
+            gate.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again"))
+        }
+        val shown = listOf("old", "gone")
+        val save = async { sut.saveProfile("Again", "", emptyList(), shown, imageUrl = null, editBase = opened) }
+        runCurrent()
+        sut.loadProfile()
+        assertEquals(listOf("old"), sut.profile.value?.tags)
+
+        gate.complete(Unit)
+        save.await().getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("old"), sut.profile.value?.tags)
+    }
+
+    @Test
+    fun `a later save that fails leaves the copy write's tags to be shown`() = test {
+        val gate = stubGatedRename()
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw TestAppError("offline") }
+        val base = sut.profileEditBase()
+        val tags = checkNotNull(base.profile).tags
+        val later = async { sut.saveProfile("Later", "", emptyList(), tags, imageUrl = null, editBase = base) }
+        runCurrent()
+
+        gate.complete(Unit)
+        assertTrue(later.await().isFailure)
+        runCurrent()
+
+        assertEquals(listOf("old"), sut.profile.value?.tags)
+    }
+
     // A rename whose copy write, which drops the tag another phone removed, waits for the returned gate.
     private suspend fun TestScope.stubGatedRename(): CompletableDeferred<Unit> {
         stubStoredPubky()
