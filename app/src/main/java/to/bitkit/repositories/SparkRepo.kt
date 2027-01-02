@@ -973,7 +973,8 @@ class SparkRepo @Inject constructor(
      * [maxTotalFeeMsat]; with [SparkError.InvoiceExpired], a
      * [SparkError.SendRefused], when Spark refuses an expired invoice at prepare or send; and with
      * [ServiceError.PaymentDeadlineExpired] past [paymentDeadlineAt]. [onBeforeSend] runs once after the checks and
-     * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A failure
+     * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A new send
+     * that Spark's balance can't cover with its fee is refused as [SparkError.SendOverBalance]. A failure
      * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
      * it. An invoice this wallet already sends is not sent again: one in flight or
      * pending fails with [PaymentPendingException], and one Spark completed returns its hash, also when Spark tells so
@@ -1120,6 +1121,8 @@ class SparkRepo @Inject constructor(
                         // The checks above and both writes suspend, so the caller's authorization, the deadline and
                         // an exit that started meanwhile are checked last, before the send.
                         runSuspendCatching {
+                            // A held or reused attempt can have committed its transfer, which the balance then lacks.
+                            if (!isReusedKey && !wasHeld) ensureBalanceCovers(sendSats, feeSats)
                             if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
@@ -1754,6 +1757,15 @@ class SparkRepo @Inject constructor(
     private fun ensureKeptAmount(previous: SparkSendAttempt?, sendSats: ULong) {
         val keptSats = previous?.amountSats ?: return
         if (keptSats != sendSats) throw SparkError.SendRefused("An earlier attempt at '$keptSats' sats may still pay")
+    }
+
+    /** Refuses only a balance known to be short. One that can't be read, or that Spark is swapping, refuses nothing. */
+    private suspend fun ensureBalanceCovers(sendSats: ULong, feeSats: ULong) {
+        val balanceSats = runSuspendCatching { sparkService.getInfo().balanceSats }
+            .onFailure { Logger.warn("Failed to read the Spark balance before a send", it, context = TAG) }
+            .getOrNull() ?: return
+        if (isOptimizing.value) return
+        if (sendSats.safe() + feeSats.safe() > balanceSats.safe()) throw SparkError.SendOverBalance()
     }
 
     private fun ensurePaymentDeadline(paymentDeadlineAt: Instant?) {

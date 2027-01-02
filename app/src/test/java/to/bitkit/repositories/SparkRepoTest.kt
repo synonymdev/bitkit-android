@@ -477,6 +477,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a pre-restore invoice that outlasts a week is still refused on both rails on day 8`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val restoredAt = now.epochSeconds - 8 * 24 * 60 * 60L
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkRestoredAt = restoredAt)), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -691,7 +692,7 @@ class SparkRepoTest : BaseUnitTest() {
         createSut(store).start(0).getOrThrow()
         assertEquals(listOf("hash"), store.data.first().sparkSendHashes)
 
-        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
@@ -725,11 +726,13 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an unsynced spark refuses a pre-restore invoice the operators show failed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertUnsyncedRestoredSend(operatorStatus = PaymentStatus.FAILED, isSent = false)
     }
 
     @Test
     fun `an unsynced spark sends a pre-restore invoice the operators show no send of`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertUnsyncedRestoredSend(operatorStatus = null, isSent = true)
     }
 
@@ -758,6 +761,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a synced spark refuses a pre-restore invoice its list lacks while operators can't be asked`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val restoredAt = now.epochSeconds - 60
         val cache = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
         val store = CacheStore(InMemoryDataStore(cache), clock)
@@ -778,6 +782,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a synced spark whose list and operators can't be read refuses a pre-restore invoice`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val restoredAt = now.epochSeconds - 60
         val cache = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
         val store = CacheStore(InMemoryDataStore(cache), clock)
@@ -798,6 +803,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a synced spark sends an invoice created after the restore`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val restoredAt = now.epochSeconds - 60
         val cache = AppCacheData(sparkHistoryUnseededSince = restoredAt, sparkRestoredAt = restoredAt)
         val store = CacheStore(InMemoryDataStore(cache), clock)
@@ -815,16 +821,19 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a pre-restore invoice the operators show completed is refused on both rails`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.COMPLETED)
     }
 
     @Test
     fun `a pre-restore invoice the operators show pending is refused on both rails`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.PENDING)
     }
 
     @Test
     fun `a pre-restore invoice retries on both rails after its spark send failed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val sut = restoredSparkForPreRestoreInvoice(status = null, stubStatus = true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(failed, sentPayment(fees = 0))
@@ -841,6 +850,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a pre-restore invoice the operators show unsent pays on both rails when spark isn't preferred`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.prefersSpark).thenReturn(false)
         whenever(sparkService.carriesSparkAddress(any())).thenReturn(true)
         assertRestoredInvoicePaysOnBothRails()
@@ -849,6 +859,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a pre-restore invoice the operators show unsent pays on both rails when it carries no spark address`() =
         test {
+            whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
             whenever(sparkService.prefersSpark).thenReturn(true)
             whenever(sparkService.carriesSparkAddress(any())).thenReturn(false)
             assertRestoredInvoicePaysOnBothRails()
@@ -856,6 +867,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark-addressed pre-restore invoice the operators show unsent is refused while spark is preferred`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.prefersSpark).thenReturn(true)
         whenever(sparkService.carriesSparkAddress(any())).thenReturn(true)
         assertRestoredInvoiceRefusedOnBothRails(status = null)
@@ -863,6 +875,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a pre-restore invoice is refused on both rails when the operators can't be asked`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         // setUp's status fetch fails, as when the operators are unreachable.
         assertRestoredInvoiceRefusedOnBothRails(status = null, stubStatus = false)
     }
@@ -981,6 +994,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry recorded while an older list is read holds the node off the invoice`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
         whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
@@ -1005,6 +1019,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry paused before its journal writes reads as in flight over an older failed row`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.listPayments() }
             .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
@@ -1081,6 +1096,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send is recorded before it goes out`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -1251,6 +1267,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry that starts and returns while the activity sync runs keeps its hash`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendHashes = listOf("hash"))), clock)
         whenever(sparkService.isConnected).thenReturn(true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
@@ -1279,6 +1296,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry in flight when the activity sync reads spark's list keeps its hash after it ends`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendHashes = listOf("hash"))), clock)
         whenever(sparkService.isConnected).thenReturn(true)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)
@@ -1313,6 +1331,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry in flight when the release reads spark's list again keeps its hash after it ends`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
         whenever { cacheStore.removeSparkSendHash(any()) }.thenAnswer { call ->
             cacheData.update { it.copy(sparkSendHashes = it.sparkSendHashes - call.getArgument<String>(0)) }
@@ -1381,6 +1400,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry spark is still sending keeps its hash held through the activity sync`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         cacheData.value = AppCacheData(sparkSendHashes = listOf("hash"))
         whenever { cacheStore.removeSparkSendHash(any()) }.thenAnswer { call ->
             cacheData.update { it.copy(sparkSendHashes = it.sparkSendHashes - call.getArgument<String>(0)) }
@@ -1416,7 +1436,9 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IllegalStateException("lost") }
         // Spark's resync reaches it after the send failed, so a send it doesn't list never went out.
-        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL))
+        whenever { sparkService.getInfo() }.thenReturn(
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+        )
         val sut = createSut()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull())
@@ -2389,6 +2411,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send that returns after a wipe changes and tells nothing in the next wallet`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -2472,7 +2495,9 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a held send that a wipe overtook as it settled isn't recorded or told in the next wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.getInfo() }.thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever { sparkService.getInfo() }.thenAnswer {
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong())
+        }
         val prepared = unexpiredPrepared()
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
@@ -6682,6 +6707,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send spark refuses before it leaves is a typed refusal`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val sut = createSut()
         assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
@@ -6695,6 +6721,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a cancel landing while spark prepares sends nothing`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         var cancelled = false
         val prepared = prepared(feeSats = 0uL)
@@ -6712,6 +6739,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an exit starting while a send prepares sends nothing`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6737,6 +6765,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an exit start waits for a send already past its exit check`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6762,6 +6791,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an exit start is refused while a send stays active past the wait`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6805,6 +6835,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an expired invoice spark refuses is a typed refusal`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val expired = SdkException.InvalidInput("Invoice has expired")
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenAnswer { throw expired }
@@ -6820,6 +6851,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an invoice that expired inside the spark send no longer holds the node`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6834,6 +6866,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a short balance inside the spark send stays pending, also while the operators show no send of it`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -6851,6 +6884,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark refusal stays a refusal when dropping the unsent send fails`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -6868,6 +6902,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send over the fee limit is refused before it leaves`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 2uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6878,6 +6913,61 @@ class SparkRepoTest : BaseUnitTest() {
 
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL, maxTotalFeeMsat = 2_000uL).getOrThrow())
+    }
+
+    @Test
+    fun `a new spark send over the balance with its fee is refused before it leaves`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 2uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
+        whenever(sparkService.getInfo()).thenReturn(info(101uL))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+
+        assertIs<SparkError.SendOverBalance>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        val kept = store.data.first()
+        assertEquals(emptyList(), kept.sparkSendHashes)
+        assertEquals(emptyMap(), kept.sparkUncertainSends)
+        assertEquals(emptyMap(), kept.sparkSendAttempts)
+
+        whenever(sparkService.getInfo()).thenReturn(info(102uL))
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+    }
+
+    @Test
+    fun `a balance that is swapped or can't be read refuses no spark send`() = test {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 2uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
+        for (isSwapping in listOf(true, false)) {
+            whenever(sparkService.getInfo()).thenReturn(info(0uL))
+            // Its own store, so the second send doesn't reuse the first one's key.
+            val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            sut.start(0).getOrThrow()
+            runCurrent()
+            if (isSwapping) {
+                sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+                runCurrent()
+            } else {
+                whenever(sparkService.getInfo()).thenThrow(IllegalStateException("unreadable"))
+            }
+
+            assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow(), "Swapping: $isSwapping")
+        }
+    }
+
+    @Test
+    fun `a held send under its key goes to spark again whatever the balance is`() = test {
+        val sut = startedForRetry(keyedSendStore())
+        whenever(sparkService.getInfo()).thenReturn(info(0uL))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        verify(sparkService).send(any(), eq("hash-0"))
     }
 
     @Test
@@ -6943,6 +7033,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send past its deadline never leaves`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -6960,7 +7051,9 @@ class SparkRepoTest : BaseUnitTest() {
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
-        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL))
+        whenever { sparkService.getInfo() }.thenReturn(
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+        )
 
         val sut = createSut()
         val events = mutableListOf<Event>()
@@ -6996,6 +7089,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an invoice is not sent again while its send is in flight`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7015,6 +7109,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an invoice the paired watch has an open send of is pending and never sent`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7030,6 +7125,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a watch send whose attempt spark lists failed holds nothing, and the next attempt goes out`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7046,6 +7142,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a watch send spark never listed stops holding the invoice five minutes after its start`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7064,6 +7161,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a watch send of another invoice, or a watch list that cannot be read holds nothing`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7116,6 +7214,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an invoice spark already paid or is paying is not sent again`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7241,7 +7340,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
         // The SDK reports a wallet sync that failed in its info, not by throwing.
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"), lastSyncedAt = 1uL)
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"), lastSyncedAt = 1uL)
         )
         val sut = createSut()
         val events = mutableListOf<Event>()
@@ -7721,6 +7820,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an uncertain spark send keeps holding the node off while spark can't resync`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
@@ -7739,6 +7839,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry of an uncertain spark send is refused, not sent again`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7759,7 +7860,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a retry of an uncertain spark send is refused while spark has never synced`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         // No wallet sync has succeeded yet, so Spark's list can't be read.
-        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
@@ -7781,7 +7882,7 @@ class SparkRepoTest : BaseUnitTest() {
         )
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
         )
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7824,6 +7925,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send whose deadline passes before it goes out is not sent`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7843,6 +7945,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send whose deadline passes while its uncertainty is written never leaves`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -7863,6 +7966,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send whose authorization lapses while its uncertainty is written never leaves`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -7883,6 +7987,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send refused at submission stays refused when its cleanup fails`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -7917,7 +8022,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }
             .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"), lastSyncedAt = 1uL)
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"), lastSyncedAt = 1uL)
         )
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -7931,7 +8036,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a failure spark reports during a send call is no settled send event`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         var listed = emptyList<Payment>()
         whenever(sparkService.listPayments()).thenAnswer { listed }
         val prepared = unexpiredPrepared()
@@ -7954,7 +8059,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a failure listed while a spark send is in doubt is no settled send event`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
@@ -7973,7 +8078,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `an earlier attempt's late failure event leaves a spark send in doubt pending`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -8003,7 +8108,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `an earlier attempt's late failure event leaves a retry spark took pending`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val retry = sentPayment(fees = 0).copy(id = "retry", status = PaymentStatus.PENDING, timestamp = 5uL)
@@ -8032,7 +8137,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a retry spark took stays held while spark lists only an earlier attempt's failure`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val taken = sentPayment(fees = 0).copy(status = PaymentStatus.PENDING, timestamp = now.epochSeconds.toULong())
@@ -8067,7 +8172,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry whose success ends its hold while spark's list is read reads as paid`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val taken = sentPayment(fees = 0).copy(id = "retry", status = PaymentStatus.PENDING, timestamp = 5uL)
@@ -8092,7 +8197,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry whose success ends its hold while spark's list is read settles as paid`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val taken = sentPayment(fees = 0).copy(id = "retry", status = PaymentStatus.PENDING, timestamp = 5uL)
@@ -8115,7 +8220,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry that goes out and is paid while spark's list is read settles as paid`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenReturn(sentPayment(fees = 0).copy(id = "retry"))
@@ -8146,7 +8251,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a send that spark returned as paid settles at once, whatever its list still shows`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val paid = sentPayment(fees = 3).copy(id = "retry", timestamp = 5uL)
@@ -8175,7 +8280,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send whose caller was cancelled inside the send call ends at its invoice's expiry`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { awaitCancellation() }
@@ -8190,7 +8295,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         // Spark never lists the send, and syncs after its invoice expired.
         now += 2.hours
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
 
@@ -8220,7 +8325,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send refused as expired stays in flight until its hold is cleared`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer {
@@ -8259,7 +8364,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a sync while the poll settles a spark send in doubt reports its failure once`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val own = sentPayment(fees = 0).copy(
@@ -8310,7 +8415,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send's own failure the poll settled first is reported once`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         var own: Payment? = null
@@ -8341,7 +8446,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry spark never lists reports its failure at expiry past a reported earlier failure`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -8357,7 +8462,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         now += 2.hours
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
 
@@ -8368,7 +8473,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a retry read as pending while the poll settles a send keeps its own success event`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -8403,6 +8508,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry that enters spark's send call as the poll settles a send keeps its screen off the failure`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val events = settleWithRetryEntering(mutableListOf())
 
         assertTrue(events.none { it is Event.PaymentFailed }, "the earlier send's failure reached the retry's screen")
@@ -8413,6 +8519,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a retry that enters spark's send call as the poll settles a send keeps its saved expiry`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val records = mutableListOf<String>()
 
         settleWithRetryEntering(records)
@@ -8425,7 +8532,7 @@ class SparkRepoTest : BaseUnitTest() {
         test {
             whenever(sparkService.isSupported).thenReturn(true)
             whenever(sparkService.isConnected).thenReturn(true)
-            whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+            whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
             val prepared = unexpiredPrepared()
             whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
             val failed = sentPayment(fees = 0).copy(
@@ -8475,7 +8582,7 @@ class SparkRepoTest : BaseUnitTest() {
     private suspend fun TestScope.settleWithRetryEntering(records: MutableList<String>): List<Event> {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val retrySending = CompletableDeferred<Payment>()
@@ -8525,7 +8632,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send in doubt ends at once on its own failure`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -8558,7 +8665,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send in doubt fails its row once its invoice expires with only an earlier failure listed`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -8573,7 +8680,7 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         now += 2.hours
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
 
@@ -8587,9 +8694,12 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a spark retry started within the clock margin of an earlier failure stays held while only that is listed`() =
         test {
+            whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
             val (sut, events) = startRetryInMarginOfEarlierFailure()
 
-            whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL))
+            whenever(sparkService.getInfo()).thenReturn(
+                info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+            )
             sparkEvents.emit(SdkEvent.Synced)
             advanceUntilIdle()
 
@@ -8603,6 +8713,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry in the clock margin of an earlier failure fails its own row in place at expiry`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val (_, events, store) = startRetryInMarginOfEarlierFailure()
         val retryRow = storedSend(PaymentState.PENDING)
             .copy(value = 200uL, fee = 7uL, timestamp = now.epochSeconds.toULong())
@@ -8616,7 +8727,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
 
         now += 2.hours
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
 
@@ -8637,7 +8748,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         val earlier = sentPayment(fees = 0).copy(
@@ -8667,7 +8778,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         // The sync's list has no send of the invoice; Spark lists the send as pending once it went out.
@@ -8702,7 +8813,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send that failed lets a retry of its invoice send again`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED, timestamp = now.epochSeconds.toULong())
@@ -8738,11 +8849,13 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an uncertain spark retry stays held after a restart while spark lists only its older failure`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertUncertainRetryHeldAfterRestart(syncError = null)
     }
 
     @Test
     fun `an uncertain spark retry stays held after a restart whose first sync fails`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         assertUncertainRetryHeldAfterRestart(syncError = SyncError.Network("operators unreachable"))
     }
 
@@ -8756,7 +8869,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }
             .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
         )
         val before = createSut(store)
         before.start(0).getOrThrow()
@@ -8764,7 +8877,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
 
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = syncError, lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+            info(10_000uL).copy(lastSyncError = syncError, lastSyncedAt = now.epochSeconds.toULong() + 1uL)
         )
         clearInvocations(activityRepo)
         val after = createSut(store)
@@ -8787,7 +8900,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
         )
         val before = createSut(store)
         before.start(0).getOrThrow()
@@ -8796,7 +8909,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue("hash" in store.data.first().sparkUncertainSends)
 
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
         )
         // Spark lists the send's own failure to the restart's sync, and every read after it fails.
         val failed = sentPayment(fees = 0).copy(
@@ -8823,6 +8936,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a spark retry cut off by process death stays held after a restart while spark lists only its older failure`() =
         test {
+            whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
             val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
             whenever(sparkService.isConnected).thenReturn(true)
             val prepared = unexpiredPrepared()
@@ -8837,7 +8951,7 @@ class SparkRepoTest : BaseUnitTest() {
             runCurrent()
 
             whenever { sparkService.getInfo() }.thenReturn(
-                info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+                info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
             )
             val after = createSut(store)
             after.start(0).getOrThrow()
@@ -8852,6 +8966,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a cancelled spark retry stays held while spark lists only its older failure`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
@@ -8887,7 +9002,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
@@ -8962,7 +9077,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
         )
         val sut = createSut()
         sut.start(0).getOrThrow()
@@ -8974,7 +9089,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         // Back online after every poll gave up, Spark syncs and holds no such send.
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
         )
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
@@ -8992,7 +9107,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
+            info(10_000uL).copy(lastSyncError = SyncError.Network("operators unreachable"))
         )
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
@@ -9030,7 +9145,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
         // Every sync after the failure reaches Spark, yet Spark lists no such send: resuming it may have failed.
         whenever { sparkService.getInfo() }.thenReturn(
-            info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
+            info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1uL)
         )
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -9044,6 +9159,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an unlisted spark send ends only once spark synced after its invoice expired`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val (sut, events) = startUncertainSend()
 
         // Spark also reports Synced for a partial or skipped sync, which leaves the time of its last one.
@@ -9062,6 +9178,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an earlier try's failure never ends an expired spark send before spark synced again`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val (sut, events) = startUncertainSend()
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
         for (listed in listOf(listOf(earlier), emptyList())) {
@@ -9111,6 +9228,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `an expired spark send the activity list has as paid stays pending until spark tells it`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
         for (listed in listOf(emptyList(), listOf(earlier))) {
@@ -9142,6 +9260,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send spark told as paid never reads as failed, also when its row can't be saved`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val paid = SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage", 1uL)
         val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
         val (sut, events) = startUncertainSend()
@@ -9196,7 +9315,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     private suspend fun stubSyncedAt(time: Instant) {
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = time.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = time.epochSeconds.toULong()))
     }
 
     private fun info(balanceSats: ULong) = GetInfoResponse(
@@ -9278,7 +9397,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send's own failure ends its hold while the phone clock runs ahead of spark's`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         // The phone clock runs 30 s ahead of Spark's, which dates the send.
@@ -9308,7 +9427,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send settled before its poll starts forces no extra wallet sync`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val pending = sentPayment(fees = 0).copy(status = PaymentStatus.PENDING, timestamp = now.epochSeconds.toULong())
@@ -9379,6 +9498,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send its call returns as failed reports its failure once by its result`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9409,7 +9529,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry's own failure takes its details over an earlier attempt's failed row`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -9478,7 +9598,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendHashes = listOf("hash"))), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val sut = createSut(store)
@@ -9500,7 +9620,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
         // No wallet sync has succeeded yet, and Spark's local list can't be read either.
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val sut = createSut(store)
@@ -9517,7 +9637,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send before spark's first sync skips an invoice its local list shows paid`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.listPayments()).thenReturn(listOf(sentPayment(fees = 0)))
@@ -9535,7 +9655,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isConnected).thenReturn(true)
         // No wallet sync has succeeded yet, as right after a restore, and Spark's local list can't be read either.
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val sent = sentPayment(fees = 0)
@@ -9555,7 +9675,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a spark retry that gets back a failure already reported is refused`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
@@ -9573,6 +9693,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry reuses its attempt's key until spark lists that attempt failed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(1, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9595,6 +9716,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry under the same key at another amount is refused`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9613,6 +9735,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry under the same key is refused when the invoice's amount differs from the kept one`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9636,6 +9759,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry at another amount goes out under the next key once spark lists its attempt failed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9656,6 +9780,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark retry takes the next attempt's key once spark lists its attempt failed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(0, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9678,6 +9803,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a short balance under a reused spark key keeps the send held`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(0, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9698,6 +9824,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send retries under its key while spark can't select its leaves`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9718,6 +9845,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send stops retrying its leaves once its deadline passes`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9739,6 +9867,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send stops retrying its leaves once the payment is no longer allowed`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9758,6 +9887,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark resend checks its deadline after its authorization check returns`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9780,6 +9910,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark send whose leaves spark can't select is held under a new key`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9798,7 +9929,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a spark send held after a leaf failure keeps the node off its invoice after a sync`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = null))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = null))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw leafSelectionFailure() }
@@ -9810,7 +9941,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
 
         // The SDK may have selected leaves again after a committed transfer, which can stay unlisted after a sync.
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1u))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong() + 1u))
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         sut.start(0).getOrThrow()
         advanceUntilIdle()
@@ -9820,7 +9951,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a paid spark send stays paid when its hold can't be removed from storage`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenReturn(sentPayment(fees = 0))
@@ -9835,7 +9966,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a spark send refused before reaching spark is refused again on retry`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer {
@@ -9855,6 +9986,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a refused spark retry keeps the attempt spark listed failed before it`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(0, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9877,6 +10009,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `leaves spark can't select under a reused spark key keep the send held`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(0, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
         whenever(sparkService.isConnected).thenReturn(true)
@@ -9895,6 +10028,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a short balance on a leaf retry keeps a new key's send held`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9918,7 +10052,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send held after a leaf failure reports its failure at its invoice's expiry`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9943,7 +10077,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry of a send held after a leaf failure pays under its key`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9971,7 +10105,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry of a held send at another amount is refused and keeps the send held`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -9993,7 +10127,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry of a held send stopped by its deadline keeps the send held`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10035,7 +10169,7 @@ class SparkRepoTest : BaseUnitTest() {
         )
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10062,7 +10196,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry of a held send spark lists failed never takes a new key before the hold settles`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10082,7 +10216,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `keyed retries of a held spark send keep one poll of spark per interval`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10292,7 +10426,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10337,7 +10471,9 @@ class SparkRepoTest : BaseUnitTest() {
             val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
             whenever(sparkService.isSupported).thenReturn(true)
             whenever(sparkService.isConnected).thenReturn(true)
-            whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+            whenever(sparkService.getInfo()).thenAnswer {
+                info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong())
+            }
             whenever(sparkService.listPayments()).thenReturn(emptyList())
             val prepared = unexpiredPrepared()
             whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10363,7 +10499,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a held spark send listed as paid is told paid before its hold ends`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -10392,7 +10528,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10430,7 +10566,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10452,7 +10588,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10475,7 +10611,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10497,7 +10633,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10519,7 +10655,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10544,7 +10680,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10572,7 +10708,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10663,7 +10799,7 @@ class SparkRepoTest : BaseUnitTest() {
         store.setSparkSendAttempt("hash", 0, 100uL, now.epochSeconds + 3_600, now.epochSeconds)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
@@ -10694,7 +10830,7 @@ class SparkRepoTest : BaseUnitTest() {
     private suspend fun TestScope.startedForRetry(store: CacheStore): SparkRepo {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.getInfo()).thenAnswer { info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         doReturn(emptyList<Payment>()).whenever(sparkService).listPayments()
         whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(PaymentState.FAILED))
         val prepared = unexpiredPrepared()
@@ -10734,6 +10870,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send the first list shows as paid stays paid whatever a later list shows`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         for (case in listOf("A hold with its key", "A hold without its key", "Nothing")) {
             for (later in laterLists()) {
                 val store = when (case) {
@@ -10776,6 +10913,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a held send told as paid settles as paid once spark lists only its failure`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         for (later in laterLists().filterNotNull()) {
             val store = keyedSendStore()
             val sut = toldPaidByList(store, later)
@@ -10815,6 +10953,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a held send past its expiry that any one look shows paid ends as paid`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         for (paidLook in 1..3) {
             val sparkEvents = ownSparkEvents()
             val (sut, events) = startUncertainSend()
@@ -10838,6 +10977,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a late failure of a send that any one look shows paid isn't told`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         for (paidLook in 1..3) {
             val sparkEvents = ownSparkEvents()
             val (sut, events) = startUncertainSend()
@@ -10888,6 +11028,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment that only a lookup saw is saved as paid and stays so for a quickpay`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val looksUpPayment: suspend (SparkRepo) -> Unit = {
             assertEquals(PaymentStatus.COMPLETED, assertIs<SparkLightningSend.Found>(it.lightningSend("hash")).status)
         }
@@ -11051,6 +11192,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send told as paid is paid for the node too`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         for (later in laterLists()) {
             val sut = toldPaidByList(CacheStore(InMemoryDataStore(AppCacheData()), clock), later)
             assertEquals(EarlierSend.Paid("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"), "$later")
@@ -11070,6 +11212,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a send that the node's check or a lookup of its event read as paid stays paid`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val checksForNode: suspend (SparkRepo) -> Unit = {
             assertEquals(EarlierSend.Paid("hash"), it.earlierLightningSend("lnbc1280n1send", "hash"))
         }
@@ -11102,6 +11245,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a held send that settles as paid while the list can't be read is told once`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val sut = toldPaidByList(keyedSendStore(), later = null)
         val events = mutableListOf<Event>()
         backgroundScope.launch { sut.nodeEvents.collect { events += it } }
@@ -11490,6 +11634,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a repeat at another amount tells what its own wallet's earlier payment sent`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
         val sut = toldPaidByList(CacheStore(InMemoryDataStore(AppCacheData()), clock), emptyList())
         assertEquals(128uL, sut.toldPaidSats("hash"))
 
@@ -11661,7 +11806,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry's own failure keeps its details through a failed activity write`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -11698,7 +11843,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark retry's own failure keeps its details through a failed write and a restart`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
@@ -11736,7 +11881,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a cancelled spark send restored by a foreground restart reports its listed failure`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { awaitCancellation() }
@@ -11758,7 +11903,7 @@ class SparkRepoTest : BaseUnitTest() {
         val own = sentPayment(fees = 0).copy(id = sentKey(), status = PaymentStatus.FAILED)
         whenever(sparkService.listPayments()).thenReturn(listOf(own))
         now += 1.minutes
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         sparkEvents.emit(SdkEvent.Synced)
         advanceUntilIdle()
 
@@ -11821,7 +11966,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `a spark send that returns failed is refused when keeping its unsaved failure fails too`() = test {
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer {

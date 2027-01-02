@@ -85,6 +85,15 @@ class PaymentFailureReasonExtTest {
     }
 
     @Test
+    fun `a payment over the spark balance says so`() {
+        val message = "The amount exceeds your available balance."
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Generic payment failed")
+        whenever(context.getString(R.string.wallet__send_amount_exceeded__description)).thenReturn(message)
+
+        assertEquals(message, SparkError.SendOverBalance().toSendFailureMessage(context))
+    }
+
+    @Test
     fun `an LNURL service without an answer shows the existing copy of a failed invoice fetch`() {
         val message = "Error fetching lnurl invoice"
         whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Generic payment failed")
