@@ -7167,9 +7167,11 @@ class SparkRepoTest : BaseUnitTest() {
             }
             assertEquals("one", sut.payInvoice("one", 600uL).getOrThrow())
             runCurrent()
+            // Later, so it isn't the limit of its own wait that lets it go on.
+            advanceTimeBy(10.seconds)
             val second = async { sut.payInvoice("two", 600uL) }
 
-            advanceTimeBy(30.seconds)
+            advanceTimeBy(20.seconds)
             assertFalse(second.isCompleted, "Hanging: $isHanging")
             runCurrent()
 
@@ -7202,6 +7204,61 @@ class SparkRepoTest : BaseUnitTest() {
             if (isWiped) assertIs<PaymentPendingException>(error) else assertIs<SparkError.SendRefused>(error)
             verify(sparkService).send(any(), anyOrNull())
         }
+    }
+
+    @Test
+    fun `a spark send told as pending after its connection ended holds up no later one`() = test {
+        val sut = stubPendingSend(synced = CompletableDeferred())
+        doSuspendableAnswer {
+            val hash = sentHash(it.getArgument(0))
+            if (hash == "one") {
+                // An exit began and ended before the send returned.
+                sut.setExiting(true)
+                sut.setExiting(false)
+            }
+            val status = if (hash == "one") PaymentStatus.PENDING else PaymentStatus.COMPLETED
+            sentPayment(fees = 0).withHash(hash).copy(status = status)
+        }.whenever(sparkService).send(any(), anyOrNull())
+        assertEquals("one", sut.payInvoice("one", 600uL).getOrThrow())
+
+        val second = async { sut.payInvoice("two", 100uL) }
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertEquals("two", second.await().getOrThrow())
+    }
+
+    @Test
+    fun `the next spark send also waits for the sync of a pending one that went on without its turn`() = test {
+        val synced = CompletableDeferred<Unit>()
+        val sut = stubPendingSend(synced)
+        val hanging = CompletableDeferred<Payment>()
+        doSuspendableAnswer {
+            val hash = sentHash(it.getArgument(0))
+            val payment = sentPayment(fees = 0).withHash(hash)
+            when (hash) {
+                "slow" -> hanging.await()
+                "one" -> payment.copy(status = PaymentStatus.PENDING)
+                else -> payment
+            }
+        }.whenever(sparkService).send(any(), anyOrNull())
+        val slow = async { sut.payInvoice("slow", 100uL) }
+        runCurrent()
+        val first = async { sut.payInvoice("one", 600uL) }
+        advanceTimeBy(31.seconds)
+        assertTrue(first.isCompleted)
+        assertEquals("one", first.await().getOrThrow())
+        hanging.complete(sentPayment(fees = 0).withHash("slow"))
+        assertEquals("slow", slow.await().getOrThrow())
+
+        val second = async { sut.payInvoice("two", 600uL) }
+        runCurrent()
+        assertFalse(second.isCompleted)
+        synced.complete(Unit)
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertIs<SparkError.SendOverBalance>(second.await().exceptionOrNull())
     }
 
     /** As Spark does, tells the send of "one" as pending at once and takes its 600 of 1,000 sats only at a sync. */
@@ -7282,10 +7339,73 @@ class SparkRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an invoice the watch paid since the send began is paid, also when the balance lacks it by then`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val paid = sentPayment(fees = 0).withHash("two").copy(id = "watch")
+
+        val sent = sut.payInvoice(
+            "two",
+            600uL,
+            onBeforeSend = {
+                // After this phone's first look at the list.
+                whenever { sparkService.listPayments() }.thenReturn(listOf(paid))
+                whenever(sparkService.getInfo()).thenReturn(info(400uL))
+                true
+            },
+        )
+
+        assertEquals("two", sent.getOrThrow())
+        assertFalse("two" in store.data.first().sparkUncertainSends)
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark send that hangs as its wallet is wiped holds up none of the next wallet's`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val calls = ArrayDeque(List(2) { CompletableDeferred<Payment>() })
+        val (wiped, next) = calls.toList()
+        doSuspendableAnswer {
+            val hash = sentHash(it.getArgument(0))
+            if (hash == "one") calls.removeFirst().await() else sentPayment(fees = 0).withHash(hash)
+        }.whenever(sparkService).send(any(), anyOrNull())
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val first = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            store.reset()
+        }
+        val second = async { sut.payInvoice("two", 100uL) }
+        runCurrent()
+        assertTrue(second.isCompleted)
+        assertEquals("two", second.await().getOrThrow())
+
+        // The next wallet pays the same invoice, and goes on with it once the wiped one's send was refused for good.
+        val same = async { sut.payInvoice("one", 100uL) }
+        runCurrent()
+        val kept = store.data.first()
+        assertTrue("one" in kept.sparkUncertainSends)
+        wiped.completeExceptionally(SdkException.InvalidInput("Invoice has expired"))
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertEquals(kept, store.data.first())
+        assertTrue(sut.isSendInFlight("one"))
+
+        next.complete(sentPayment(fees = 0).withHash("one"))
+        assertEquals("one", same.await().getOrThrow())
+    }
+
     /** Spark prepares each invoice with itself as its payment hash. */
     private suspend fun stubSendsByHash() {
         whenever(sparkService.isConnected).thenReturn(true)
-        val prepared = listOf("one", "two").associateWith { hash ->
+        val prepared = listOf("one", "two", "slow").associateWith { hash ->
             val details = mock<Bolt11InvoiceDetails> {
                 on { paymentHash } doReturn hash
                 on { timestamp } doReturn now.epochSeconds.toULong()
