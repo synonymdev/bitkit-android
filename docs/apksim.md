@@ -128,25 +128,30 @@ Reported as [apksim#1977](https://github.com/aglose/apksim/issues/1977). With th
 
 ## Report problems upstream
 
-At the end of each session that used apksim, open an issue in [aglose/apksim](https://github.com/aglose/apksim/issues)
+At the end of each session that used apksim, draft an issue for [aglose/apksim](https://github.com/aglose/apksim/issues)
 for every apksim failure or useful improvement found. Skip this when the session found nothing worth reporting.
+
+Agents search and draft without being asked, but post nothing until the developer approves: issues and comments are
+public and appear under the developer's GitHub account.
 
 1. Confirm it is apksim: the same APK and steps work on an emulator or device. If Bitkit is at fault, file it in this
    repository instead.
 2. Check the [known limits](https://apksim.dev/latest/limitations/), then search open and closed issues with
-   `gh issue list -R aglose/apksim --state all --search "<error or option>"`. Comment on a match only to add new facts.
-   If a newer release may have fixed it, ask the user before trying that release, and return to the pin afterwards with
-   `apksim use 0.112.0`.
-3. Open one issue per problem with `gh issue create -R aglose/apksim`, following its
+   `gh issue list -R aglose/apksim --state all --search "<error or option>"`. For a match, draft
+   a comment only if there are new facts to add. If a newer release may have fixed it, ask the user before trying that
+   release, and return to the pin afterwards with `apksim use 0.112.0`.
+3. Draft one issue per problem, following its
    [bug or feature template](https://github.com/aglose/apksim/issues/new/choose). Include the apksim, macOS and Mac
    chip versions, the exact command, the steps, expected and actual results, the shortest log extract that shows it,
    and any workaround. Link the public Bitkit commit, or attach a minimal APK if it can be reproduced without Bitkit.
 4. For an improvement, describe the task it blocks or slows and how it is done today.
-5. Link the issue in the session's final report. If it changes the guidance here, update this page with the link.
+5. Show the full text of each draft in the session's final report and ask whether to post it. Once approved, post it
+   with `gh issue create -R aglose/apksim` or `gh issue comment -R aglose/apksim`, and give the link. If it changes the
+   guidance here, update this page with the link.
 
 The repository is public. Never include recovery phrases, keys, wallet data folders, full app logs, tokens, private
-URLs, addresses or user details, and check screenshots for them. If unsure, show the draft to the user first. Do not open
-an issue for a security problem: apksim lists no private contact, so tell the user instead.
+URLs, addresses or user details, and check screenshots for them. Do not draft an issue for a
+security problem: apksim lists no private contact, so tell the user instead.
 
 ## Benchmark
 

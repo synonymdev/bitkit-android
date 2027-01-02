@@ -305,8 +305,9 @@ next. `journeys/README.md` lists what needs a screenshot instead.
   API-level differences or performance.
 - REPRODUCE a failure on an emulator before treating it as a Bitkit bug.
 - Do not install it without asking the user.
-- At the END of each session that used it, open issues in `aglose/apksim` for the failures and useful improvements found,
-  following [Report problems upstream](docs/apksim.md#report-problems-upstream). Skip when there is nothing useful.
+- At the END of each session that used it, draft issues for the apksim failures and useful improvements found, following
+  [Report problems upstream](docs/apksim.md#report-problems-upstream). Skip when there is nothing useful.
+- NEVER post an issue or comment in `aglose/apksim` until the user has seen that draft and approved posting it.
 
 ## Journeys
 
