@@ -3851,7 +3851,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receiveAside(wallet: NativeWallet): WalletReceiveReport = reading(wallet) { wallet.receive() }
 
-    /** As [receiveAside] for a push message. Null, without a read, once it may not any more: [mayRead] is asked last. */
+    /** As [receiveAside] for a push message. Null, without a read, once [mayRead], which is asked last, says no. */
     suspend fun receiveForWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): WalletReceiveReport? =
         reading(wallet) { if (mayRead()) wallet.receive() else null }
 
