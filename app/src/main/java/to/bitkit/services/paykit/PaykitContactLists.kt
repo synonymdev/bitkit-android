@@ -150,8 +150,8 @@ class PaykitContactLists internal constructor(
         const val CONTACTS_AT_ONCE = 8
 
         /**
-         * How many lists are made before they go out and the next are made: few at first, so those go out soon. Those of
-         * contacts just added go out in one call, which a removal or a sign-out cuts short.
+         * How many lists are made before they go out and the next are made: few at first, so those go out soon. Those
+         * of contacts just added go out in one call, which a removal or a sign-out cuts short.
          */
         private const val FIRST_GROUP = 8
         private const val LATER_GROUP = 24
