@@ -2997,7 +2997,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(emptyList(), events.toList())
         assertNull(sut.settledSparkSendEvent("h"))
 
-        val paid = Event.PaymentSuccessful(paymentId = "h", paymentHash = "h", paymentPreimage = null, feePaidMsat = null)
+        val paid = Event.PaymentSuccessful("h", "h", paymentPreimage = null, feePaidMsat = null)
         sparkEvents.emit(paid)
         runCurrent()
         assertEquals(listOf<Event>(paid), events.toList(), "Paid by Spark")
