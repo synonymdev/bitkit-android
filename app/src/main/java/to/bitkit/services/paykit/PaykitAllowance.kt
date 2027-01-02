@@ -240,6 +240,11 @@ data class PaykitAllowanceState(
      * anew, by key, each with the IDs of the Allowances that covered it by then: only these pay it.
      */
     val coveredBefore: Map<String, Set<String>> = emptyMap(),
+    /**
+     * The still-open covered requests whose confirmed insufficient-balance notice was already posted, by key, so
+     * repeated passes, wakes and restarts do not post duplicates.
+     */
+    val insufficientBalanceNotified: Set<String> = emptySet(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new

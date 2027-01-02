@@ -57,6 +57,15 @@ class PaykitOrderPaymentsTest {
     }
 
     @Test
+    fun `a found payment is not looked up again while no payment came in`() = runTest {
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
+
+        assertEquals(setOf("id"), sut.find(listOf(order)).keys)
+        assertEquals(emptySet(), sut.find(listOf(order)).keys)
+        verify(rails, times(1)).receivedOnchain(script, 1_000uL)
+    }
+
+    @Test
     fun `a request whose payment is known is not searched for`() = runTest {
         sut.find(listOf(order.copy(paidWith = PaykitMethodAttempt.Rail.ONCHAIN)))
 

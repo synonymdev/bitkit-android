@@ -50,6 +50,7 @@ class PaykitLocksReadersTest {
     private var canImport = true
     private var isRestorePending = false
     private var nowMs = 2_000L
+    private var paymentsVersion = 0
     private var syncedAtMs: Long? = null
     private val unanswered = mutableSetOf<String>()
     private val sut = createSut()
@@ -60,14 +61,14 @@ class PaykitLocksReadersTest {
         stubAllowList()
     }
 
-    // As the real one: it tells a payment it found only once.
+    // As the real one: it tells a payment it found again only after the wallet took one in.
     private fun orderPayments(): PaykitOrderPayments {
-        val told = mutableSetOf<String>()
+        val told = mutableSetOf<Pair<Int, String>>()
         val payments = mock<PaykitOrderPayments>()
         whenever { payments.search(any()) }.thenAnswer { call ->
             val orders = call.getArgument<List<PaykitSentRequest>>(0)
             lookedFor += orders
-            val found = orders.filter { it.id in paidAtMs && told.add(it.id) }.associate {
+            val found = orders.filter { it.id in paidAtMs && told.add(paymentsVersion to it.id) }.associate {
                 it.id to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs.getValue(it.id))
             }
             PaykitPaymentSearch(found, orders.map { it.id }.toSet() - unanswered)
@@ -103,6 +104,7 @@ class PaykitLocksReadersTest {
 
     private fun pay(hash: Byte = 1, at: Long = 1_000) {
         paidAtMs[byteArrayOf(hash).toHex()] = at
+        paymentsVersion++
     }
 
     /** Opens the wallet, checks [records] and closes it again. */
@@ -129,6 +131,20 @@ class PaykitLocksReadersTest {
         check(purchase(), purchase(hash = 2))
         check(purchase(), purchase(hash = 2), sut = createSut())
         assertEquals(1, imported.size)
+    }
+
+    @Test
+    fun `a payment that looked late and shows as on time after a sync saves the reader`() = runTest {
+        val running = launch(UnconfinedTestDispatcher(testScheduler)) { sut.run(wallet) }
+        pay(at = DEADLINE_MS + 1)
+        sut.check(listOf(purchase()), wallet)
+        assertEquals(emptyList(), imported)
+
+        pay(at = DEADLINE_MS)
+        sut.check(listOf(purchase()), wallet)
+        running.cancel()
+
+        assertEquals(listOf(publicKey(READER)), imported)
     }
 
     @Test

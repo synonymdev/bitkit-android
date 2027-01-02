@@ -1405,6 +1405,8 @@
     <string name="subscriptions__allowance_error_unavailable">This allowance is not available right now.</string>
     <string name="subscriptions__allowance_executed_description">Auto-pay sent {amount} to {name}</string>
     <string name="subscriptions__allowance_executed_title">Payment Executed</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">A payment request is waiting for funds.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Insufficient balance</string>
     <string name="subscriptions__allowance_limit_description">A {amount} request from {name} is above your allowance. Review it to pay.</string>
     <string name="subscriptions__allowance_limit_title">Limit Reached</string>
     <string name="subscriptions__allowance_monthly_allowance">Monthly allowance</string>

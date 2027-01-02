@@ -1073,6 +1073,8 @@
     <string name="subscriptions__allowance_error_unavailable">Esta mesada não está disponível no momento.</string>
     <string name="subscriptions__allowance_executed_description">O pagamento automático enviou {amount} para {name}</string>
     <string name="subscriptions__allowance_executed_title">Pagamento Executado</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Uma solicitação de pagamento está aguardando fundos.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Saldo insuficiente</string>
     <string name="subscriptions__allowance_limit_description">Uma solicitação de {amount} de {name} está acima da sua mesada. Revise-a para pagar.</string>
     <string name="subscriptions__allowance_limit_title">Limite Atingido</string>
     <string name="subscriptions__allowance_monthly_allowance">Mesada mensal</string>

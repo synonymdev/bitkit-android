@@ -489,7 +489,8 @@ class CacheStore internal constructor(
      * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, and ones it
      * didn't show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS]. One whose
      * invoice's expiry isn't known stays, as does one that may be pending ([live], or [isLive] inside the write, as
-     * for one recorded since the listing). Writes nothing unless [isWalletCurrent], as [seedLdkSendHashes] does.
+     * for one recorded since the listing), or a paid one that QuickPay has open. Writes nothing unless
+     * [isWalletCurrent], as [seedLdkSendHashes] does.
      *
      * One that is uncertain is kept as if it weren't shown, as the failure can be the one's before it. The [reopened]
      * ones, shown as pending or paid since they were kept as failed or uncertain, are neither anymore.
@@ -512,7 +513,7 @@ class CacheStore internal constructor(
             val shown = sends?.expiries.orEmpty().mapKeys { (hash, _) -> hash.lowercase() }
             val hashes = (shown.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
             val listedExpiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap()
-            val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
+            val listing = SendListing(paid - data.openQuickPays(), failed, listed, live + hashes.filter(isLive))
             val open = reopened.filterNot(isLive).toSet()
             val uncertain = data.ldkUncertainSends - open
             val (kept, expiries) =
@@ -534,11 +535,15 @@ class CacheStore internal constructor(
     /** Drops Spark's sends as [trimLdkSendHashes] drops the node's. */
     suspend fun trimSparkSendHashes(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         store.updateData {
-            val (hashes, expiries) =
-                withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
+            val listing = SendListing(paid - it.openQuickPays(), failed, listed, live)
+            val (hashes, expiries) = withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, listing)
             it.copy(sparkSendHashes = hashes, sparkSendExpiries = expiries)
         }
     }
+
+    /** The invoices QuickPay has yet to settle. Until then a paid send of one is kept for when it can't be listed. */
+    private fun AppCacheData.openQuickPays(): Set<String> =
+        quickPayLedger?.records.orEmpty().mapTo(mutableSetOf()) { it.invoicePaymentHash.lowercase() }
 
     private class SendListing(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         val paid = paid.lowercased()
@@ -639,6 +644,8 @@ data class AppCacheData(
      * leaves value in flight.
      */
     val sparkOptimizationActivityAt: Long? = null,
+    /** A low balance notice needs a sync begun after this cutoff, in epoch milliseconds, per Spark wallet. */
+    internal val sparkNoticeSyncAfter: Map<String, Long> = emptyMap(),
     /**
      * The funding key index the next Spark emergency exit takes, per `{network}/wallet{n}`, so each exit pays its fees
      * from an address of its own.

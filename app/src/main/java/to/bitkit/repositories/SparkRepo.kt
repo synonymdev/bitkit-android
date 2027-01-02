@@ -39,6 +39,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,7 +47,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -344,6 +348,21 @@ class SparkRepo @Inject constructor(
     /** The SDK is swapping leaves with the operators; their value is in flight until it ends. */
     private val isOptimizing = MutableStateFlow(false)
 
+    /** Only a terminal event of this run can put back its earlier notice cutoff. A restart loses that permission. */
+    private class NoticeRun(val wallet: String, val generation: Long?, val previous: Long?) {
+        var madeProgress = false
+    }
+
+    @Volatile
+    private var noticeRun: NoticeRun? = null
+
+    @Volatile
+    private var noticeWallet: String? = null
+
+    // Retain the last successful refresh. It can finish before a waiting notice starts collecting.
+    private data class NoticeSync(val wallet: String, val generation: Long, val startedAt: ULong)
+    private val noticeSync = MutableStateFlow<NoticeSync?>(null)
+
     private val spendsInFlight = MutableStateFlow(0)
 
     /** Watchers of the claims of deposits this app sent, by txid; they outlive the screens that start them. */
@@ -406,6 +425,11 @@ class SparkRepo @Inject constructor(
     private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
     val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
 
+    private val _syncs = MutableStateFlow(0L)
+
+    /** Counts Spark's finished syncs, as each can change what its payment list shows. */
+    val syncs: StateFlow<Long> = _syncs.asStateFlow()
+
     // A completed send is told before the balance it left is read.
     private val isReadingAfterSend = MutableStateFlow(false)
 
@@ -448,6 +472,7 @@ class SparkRepo @Inject constructor(
         sparkService.runWhileDisconnected { activityRepo.get().dropSettledPaymentContacts() }
         if (!sparkService.isSupported) return@withContext Result.success(Unit)
         this@SparkRepo.walletIndex = walletIndex
+        noticeWallet = SparkExitMath.walletKey(Env.network, walletIndex)
         // A retry reads as connecting until it fails again.
         _state.update { it.copy(hasStartFailed = false) }
         runSuspendCatching {
@@ -591,6 +616,9 @@ class SparkRepo @Inject constructor(
         suppressedImportRead.set(null)
         exitImportBatch.updateAndGet { it.copy(batchUnclean = false, overlappedCredit = null) }
         lastLeafSwapActivityAtSecs.set(0L)
+        noticeRun = null
+        noticeWallet = null
+        noticeSync.value = null
         hasQueuedExitReconcile.set(false)
         isOptimizing.update { false }
         isLostForExit = false
@@ -730,7 +758,7 @@ class SparkRepo @Inject constructor(
         if (_state.value.isExiting) throw SparkError.SendRefused("Spark is in an emergency exit")
     }
 
-    private suspend fun onOptimization(event: AutoOptimizationEvent) {
+    private suspend fun onOptimization(event: AutoOptimizationEvent, generation: Long?) {
         if (event != AutoOptimizationEvent.Skipped) {
             optimizationEvents.incrementAndGet()
             noteLeafSwapActivity()
@@ -739,18 +767,18 @@ class SparkRepo @Inject constructor(
         when (event) {
             is AutoOptimizationEvent.Started, is AutoOptimizationEvent.RoundCompleted -> {
                 isOptimizing.update { true }
-                stampOptimizationActivity()
+                stampOptimizationActivity(generation, event)
             }
             AutoOptimizationEvent.Cancelled, is AutoOptimizationEvent.Failed -> {
                 try {
-                    stampOptimizationActivity()
+                    stampOptimizationActivity(generation)
                 } finally {
                     isOptimizing.update { false }
                 }
             }
             AutoOptimizationEvent.Completed, AutoOptimizationEvent.Skipped -> {
                 try {
-                    cacheStore.update { it.copy(sparkOptimizationActivityAt = null) }
+                    finishOptimization(generation, completed = event == AutoOptimizationEvent.Completed)
                 } finally {
                     isOptimizing.update { false }
                 }
@@ -782,15 +810,53 @@ class SparkRepo @Inject constructor(
         optimizationEvents.incrementAndGet()
         noteLeafSwapActivity()
         try {
-            stampOptimizationActivity()
+            stampOptimizationActivity(connectionRecovery.currentGeneration())
         } finally {
             isOptimizing.update { false }
         }
     }
 
-    private suspend fun stampOptimizationActivity() {
+    private suspend fun stampOptimizationActivity(generation: Long?, event: AutoOptimizationEvent? = null) {
         val now = clock.now().toEpochMilliseconds()
-        cacheStore.update { it.copy(sparkOptimizationActivityAt = now) }
+        val wallet = noticeWallet
+        cacheStore.update { cache ->
+            if (wallet == null || wallet != noticeWallet || !connectionRecovery.isCurrentGeneration(generation)) {
+                return@update cache.copy(sparkOptimizationActivityAt = now)
+            }
+            val saved = cache.sparkNoticeSyncAfter
+            val current = noticeRun?.takeIf { it.wallet == wallet && it.generation == generation }
+            noticeRun = event?.let {
+                val run = current ?: NoticeRun(wallet, generation, saved[wallet])
+                if (event is AutoOptimizationEvent.RoundCompleted) run.madeProgress = true
+                run
+            }
+            val cutoff = now + COUNTER_SWAP_GRACE.inWholeMilliseconds
+            cache.copy(
+                sparkOptimizationActivityAt = now,
+                sparkNoticeSyncAfter = saved + (wallet to maxOf(cutoff, saved[wallet] ?: cutoff)),
+            )
+        }
+    }
+
+    private suspend fun finishOptimization(generation: Long?, completed: Boolean) {
+        val now = clock.now().toEpochMilliseconds()
+        val wallet = noticeWallet
+        cacheStore.update { cache ->
+            if (wallet == null || wallet != noticeWallet || !connectionRecovery.isCurrentGeneration(generation)) {
+                return@update cache.copy(sparkOptimizationActivityAt = null)
+            }
+            val run = noticeRun?.takeIf { it.wallet == wallet && it.generation == generation }
+            noticeRun = null
+            val saved = cache.sparkNoticeSyncAfter
+            // Only this run can release its grace. A mid-swap sync may have read a temporarily low balance.
+            val previous = if (run == null) saved[wallet] else run.previous
+            val restored = when {
+                completed || run?.madeProgress == true -> saved + (wallet to maxOf(now, previous ?: now))
+                previous == null -> saved - wallet
+                else -> saved + (wallet to previous)
+            }
+            cache.copy(sparkOptimizationActivityAt = null, sparkNoticeSyncAfter = restored)
+        }
     }
 
     private fun exitStore(walletIndex: Int) = SparkExitStore(File(Env.sparkExitRecordPath(walletIndex)))
@@ -1620,6 +1686,7 @@ class SparkRepo @Inject constructor(
             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
             it.copy(hasSynced = true)
         }
+        _syncs.update { it + 1 }
         if (reconciled && connectionRecovery.isCurrentGeneration(walletGeneration)) {
             _exitStateGeneration.update { it + 1 }
         }
@@ -2730,6 +2797,7 @@ class SparkRepo @Inject constructor(
     }
 
     private suspend fun connectForRestore(walletIndex: Int) {
+        noticeWallet = SparkExitMath.walletKey(Env.network, walletIndex)
         // Spark's listener drops events no one collects, and the wallet's start collects them only after the restore.
         // The sends held before the restore are taken back first, so its events settle them.
         restoreUncertainSends()
@@ -2854,7 +2922,7 @@ class SparkRepo @Inject constructor(
     private fun noteSuppressedImportRead(
         walletGeneration: Long?,
         batchBefore: ImportBatchState,
-        fromCompletedPayment: Boolean = false,
+        fromCompletedPayment: Boolean,
     ) {
         suppressedImportRead.updateAndGet { prev ->
             val preservePayment = prev != null && prev.fromCompletedPayment && prev.walletGeneration == walletGeneration
@@ -2897,7 +2965,7 @@ class SparkRepo @Inject constructor(
     private suspend fun refreshStateIfCleanImport(
         walletGeneration: Long?,
         uncleanGenerationBefore: Long,
-        fromCompletedPayment: Boolean = false,
+        fromCompletedPayment: Boolean,
     ) {
         if (!isCleanImportRefreshAllowed(walletGeneration, uncleanGenerationBefore)) {
             if (fromCompletedPayment) reconcileImportedExitStateAfterCredit(walletGeneration)
@@ -2916,17 +2984,19 @@ class SparkRepo @Inject constructor(
                         if (fromCompletedPayment) reconcileImportedExitStateAfterCredit(walletGeneration)
                         return@withLock
                     }
-                    runSuspendCatching {
-                        readState(walletGeneration = walletGeneration, batchBefore = batch)
+                    val read = runSuspendCatching {
+                        readState(walletGeneration, fromCompletedPayment, batch)
                     }.onFailure {
                         _state.update { state ->
                             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update state
                             state.copy(isBalanceCurrent = false)
                         }
-                    }.getOrThrow()
+                    }
+                    // Also after a failed read, as only a sync shows a payment that an import got in the way of.
                     if (fromCompletedPayment && (isImportOverlapping(batch) || unreconciledExitImport.get() != null)) {
                         reconcileImportedExitStateAfterCredit(walletGeneration)
                     }
+                    read.getOrThrow()
                 }
             }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
         }
@@ -3001,6 +3071,7 @@ class SparkRepo @Inject constructor(
         batchBefore: ImportBatchState,
         unreconciledBefore: UnreconciledExitImport?,
         isUnreconciled: Boolean,
+        fromCompletedPayment: Boolean,
     ) {
         if (!isUnreconciled) {
             suppressedImportRead.set(null)
@@ -3017,7 +3088,7 @@ class SparkRepo @Inject constructor(
         ) {
             return
         }
-        noteSuppressedImportRead(walletGeneration, batchBefore)
+        noteSuppressedImportRead(walletGeneration, batchBefore, fromCompletedPayment)
     }
 
     private fun canReconcileImportedExitState(walletGeneration: Long?): Boolean =
@@ -3095,14 +3166,17 @@ class SparkRepo @Inject constructor(
         runSuspendCatching { refresh() }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
     }
 
-    private suspend fun refresh() = refreshMutex.withLock {
-        runSuspendCatching { readState() }
+    private suspend fun refresh(completedPaymentWallet: Long? = null) = refreshMutex.withLock {
+        val walletGeneration = connectionRecovery.currentGeneration()
+        if (completedPaymentWallet != null && completedPaymentWallet != walletGeneration) return@withLock
+        runSuspendCatching { readState(walletGeneration, fromCompletedPayment = completedPaymentWallet != null) }
             .onFailure { _state.update { it.copy(isBalanceCurrent = false) } }
             .getOrThrow()
     }
 
     private suspend fun readState(
-        walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        walletGeneration: Long?,
+        fromCompletedPayment: Boolean,
         batchBefore: ImportBatchState = exitImportBatch.get(),
     ) {
         // Looked up first, as a sync that ends during this read may not be in what it reads.
@@ -3175,12 +3249,21 @@ class SparkRepo @Inject constructor(
             ).withBroadcastDeposits()
         }
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        val syncedAt = info.lastSyncedAt
+        val wallet = noticeWallet
+        val current = _state.value
+        if (walletGeneration != null && wallet != null && syncedAt != null && isBalanceCurrent &&
+            current.isBalanceSettled && current.balanceSats == info.balanceSats
+        ) {
+            noticeSync.value = NoticeSync(wallet, walletGeneration, syncedAt)
+        }
         finishImportReadState(
             walletGeneration = walletGeneration,
             suppressedByImport = suppressedByImport,
             batchBefore = batchBefore,
             unreconciledBefore = unreconciledBefore,
             isUnreconciled = isUnreconciled,
+            fromCompletedPayment = fromCompletedPayment,
         )
         unclaimedOutputs = pendingOutputs
         // A sync already waited for can have read the balance before the claim, unless that claim asked for it.
@@ -3448,6 +3531,61 @@ class SparkRepo @Inject constructor(
     fun canListPayments(): Boolean =
         !sparkService.isSupported || (sparkService.isConnected && _state.value.hasSynced)
 
+    private fun hasNoticeSync(
+        wallet: String,
+        generation: Long,
+        cutoff: Instant,
+        syncedAt: ULong?,
+        onSyncHold: ((Flow<Boolean>) -> Unit)?,
+    ): Boolean {
+        val limit = cutoff.epochSeconds.toULong()
+        if (clock.now() > cutoff && syncedAt != null && syncedAt > limit) return true
+        onSyncHold?.invoke(
+            // A wallet change retires the waiter even when the new clock is behind this cutoff.
+            noticeSync.filterNotNull().filter {
+                it.generation > generation ||
+                    it.generation == generation && (it.wallet != wallet || it.startedAt > limit)
+            }.map { it.generation == generation && it.wallet == wallet },
+        )
+        return false
+    }
+
+    /** An unsettled send can still return the funds. Never infer a shortage from a partial payment list. */
+    internal suspend fun hasOnlySettledSends(
+        onSyncHold: ((Flow<Boolean>) -> Unit)? = null,
+    ): Boolean = withContext(bgDispatcher) {
+        val generation = connectionRecovery.currentGeneration() ?: return@withContext false
+        val wallet = noticeWallet ?: return@withContext false
+        val starts = spendStarts.get()
+        val swaps = optimizationEvents.get()
+        if (!canListPayments() || spendsInFlight.value != 0 || sendsInFlight.isNotEmpty()) return@withContext false
+        if (isOptimizing.value) return@withContext false
+        val cache = cacheStore.data.first()
+        if (cache.pendingSparkWithdrawal != null || cache.pendingUsdtSpendingSend != null ||
+            cache.sparkUncertainSends.isNotEmpty() || uncertainSends.isNotEmpty()
+        ) {
+            return@withContext false
+        }
+        val unlisted = unexpiredStartedSends().toMutableSet()
+        val payments = runSuspendCatching { listPayments() }.getOrNull() ?: return@withContext false
+        for (payment in payments) {
+            if (payment.paymentType != SparkPaymentType.SEND) continue
+            if (payment.status == PaymentStatus.PENDING) return@withContext false
+            payment.sendHash()?.let { unlisted.remove(it.lowercase()) }
+        }
+        // A sync that began before the grace ended can still omit the swapped leaves. See lastSyncedAt().
+        val info = runSuspendCatching { sparkService.getInfo() }.getOrNull() ?: return@withContext false
+        if (info.lastSyncError != null || info.balanceSats != _state.value.balanceSats) return@withContext false
+        cache.sparkNoticeSyncAfter[wallet]?.let { timestamp ->
+            val cutoff = Instant.fromEpochMilliseconds(timestamp)
+            if (!hasNoticeSync(wallet, generation, cutoff, info.lastSyncedAt, onSyncHold)) return@withContext false
+        }
+        connectionRecovery.isCurrentGeneration(generation) && wallet == noticeWallet &&
+            !isOptimizing.value && swaps == optimizationEvents.get() &&
+            unlisted.isEmpty() && canListPayments() && spendStarts.get() == starts &&
+            spendsInFlight.value == 0 && sendsInFlight.isEmpty() && !isSendingUsdt.get()
+    }
+
     /**
      * Spark's listed Lightning sends that may have paid, the deciding attempt per invoice; empty where Spark is
      * unsupported and null while it can't list its payments.
@@ -3482,7 +3620,7 @@ class SparkRepo @Inject constructor(
      * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
      * null while it can't list its payments, so a send it may hold is never read as one it never made.
      */
-    suspend fun lightningSendStatuses(): Map<String, PaymentStatus>? = withContext(bgDispatcher) {
+    suspend fun lightningSendStatuses(): Map<String, SparkSendStatus>? = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext emptyMap()
         if (!canListPayments()) return@withContext null
         val unlisted = unexpiredStartedSends()
@@ -3498,13 +3636,15 @@ class SparkRepo @Inject constructor(
             }
             .distinct()
             .associateWith { hash ->
-                val status = requireNotNull(payments.latestSend(hash)).status
+                val send = requireNotNull(payments.latestSend(hash))
                 // A failed row may be an earlier attempt's, while Spark may still finish the uncertain retry.
-                if (status == PaymentStatus.FAILED && hash.lowercase() in uncertain) PaymentStatus.PENDING else status
+                val isOpen = send.status == PaymentStatus.FAILED && hash.lowercase() in uncertain
+                if (isOpen) return@associateWith SparkSendStatus(PaymentStatus.PENDING)
+                SparkSendStatus(send.status, feePaidMsat = send.fees.toLong().toULong() * MSATS_PER_SAT)
             }
         val listedHashes = listed.keys.mapTo(mutableSetOf()) { it.lowercase() }
         listed + (unlisted + uncertain - listedHashes)
-            .associateWith { if (isToldPaid(it)) PaymentStatus.COMPLETED else PaymentStatus.PENDING }
+            .associateWith { SparkSendStatus(if (isToldPaid(it)) PaymentStatus.COMPLETED else PaymentStatus.PENDING) }
     }
 
     /**
@@ -3788,6 +3928,13 @@ class SparkRepo @Inject constructor(
     }
         .onFailure { Logger.warn("Failed to read the kept Spark sends", it, context = TAG) }
         .getOrDefault(true)
+
+    /**
+     * Whether Spark may have a send of [paymentHash] that can still go through, or did, for when it can't list its
+     * own: one kept as open, or any while the kept ones can lack some, as after a restore, or can't be read.
+     */
+    suspend fun mayHaveSend(paymentHash: String): Boolean = isKeptSendOpen(paymentHash) ||
+        runSuspendCatching { cacheStore.data.first().sparkHistoryUnseededSince != null }.getOrDefault(true)
 
     private suspend fun startedSend(paymentHash: String?): String? {
         val hash = paymentHash?.lowercase() ?: return null
@@ -4104,7 +4251,7 @@ class SparkRepo @Inject constructor(
                     syncAfterClaim(event.claimedDeposits.mapTo(mutableSetOf()) { it.txid.lowercase() to it.vout })
                     refresh()
                 }
-                is SdkEvent.AutoOptimization -> onOptimization(event.optimizationEvent)
+                is SdkEvent.AutoOptimization -> onOptimization(event.optimizationEvent, walletGeneration)
                 else -> Unit
             }
         }.onFailure {
@@ -4115,7 +4262,7 @@ class SparkRepo @Inject constructor(
 
     private suspend fun onPayment(payment: Payment, walletGeneration: Long?) {
         if (payment.sendHash(PaymentStatus.COMPLETED) == null) {
-            refreshAfter(payment)
+            refreshAfter(payment, walletGeneration)
             settlePayment(payment, walletGeneration)
             if (payment.status == PaymentStatus.COMPLETED) reconcileImportedExitStateAfterCredit(walletGeneration)
             return
@@ -4124,7 +4271,9 @@ class SparkRepo @Inject constructor(
         // goes by the balance after it waits, see [awaitBalanceAfterSend].
         isReadingAfterSend.value = true
         try {
-            runSuspendCatching { settlePayment(payment, walletGeneration) }.also { refreshAfter(payment) }.getOrThrow()
+            runSuspendCatching { settlePayment(payment, walletGeneration) }
+                .also { refreshAfter(payment, walletGeneration) }
+                .getOrThrow()
         } finally {
             isReadingAfterSend.value = false
         }
@@ -4172,8 +4321,9 @@ class SparkRepo @Inject constructor(
     }
 
     // The event carries its outcome, so a failed balance read never holds back its settlement.
-    private suspend fun refreshAfter(payment: Payment) {
-        runSuspendCatching { refresh() }
+    private suspend fun refreshAfter(payment: Payment, walletGeneration: Long?) {
+        val completedPaymentWallet = walletGeneration.takeIf { payment.status == PaymentStatus.COMPLETED }
+        runSuspendCatching { refresh(completedPaymentWallet) }
             .onFailure { Logger.warn("Failed to refresh Spark after payment '${payment.id}'", it, context = TAG) }
     }
 
@@ -4659,6 +4809,9 @@ sealed interface SparkLightningSend {
         val timestampSeconds: ULong? = null,
     ) : SparkLightningSend
 }
+
+/** How a Lightning send of Spark's stands, and the fee Spark lists for it, if it lists one. */
+data class SparkSendStatus(val status: PaymentStatus, val feePaidMsat: ULong? = null)
 
 /** A Lightning payment Spark sent or is sending, by its invoice's hash and the amount paid to the payee. */
 data class SparkSentLightning(val paymentHash: String, val sats: ULong, val settled: Boolean)

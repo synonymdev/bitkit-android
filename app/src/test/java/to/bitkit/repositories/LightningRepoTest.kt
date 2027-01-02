@@ -127,6 +127,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
+import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
@@ -136,6 +137,9 @@ import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.OpenChannelResult
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityService
@@ -3636,6 +3640,17 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a total that holds the fees is covered by a spark balance of exactly that much`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_010uL)))
+
+        assertTrue(sut.isCoveredBySparkBalance(1_010uL))
+        assertFalse(sut.isCoveredBySparkBalance(1_011uL))
+
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, isExiting = true)))
+        assertFalse(sut.isCoveredBySparkBalance(0uL), "Exiting")
+    }
+
+    @Test
     fun `spark can pay nothing before the node runs while a channel is known`() = test {
         launchWhileNodeStarts(knownNode.copy(knownChannelCount = 1))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
@@ -3787,6 +3802,104 @@ class LightningRepoTest : BaseUnitTest() {
             assertFalse(sut.isShortWithSparkAlone(1_000uL, "bolt11"), name)
         }
     }
+
+    @Test
+    fun `spending balance confirmed short requires live settled rails with no unusable channel or post-send read`() =
+        test {
+            val settled = SparkState(isSupported = true, isReady = true, isBalanceCurrent = true, balanceSats = 900uL)
+            val spark = MutableStateFlow(settled)
+            whenever(sparkRepo.state).thenReturn(spark)
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(false)
+
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(true)
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+
+            // Running node with listed ready/usable channels short and Spark settled short confirms low funds.
+            val shortChannel = createChannelDetails().copy(
+                isChannelReady = true,
+                isUsable = true,
+                nextOutboundHtlcLimitMsat = 500_000uL,
+            )
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            startNodeForTesting()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            // A pending send can restore the missing balance. An unavailable listing proves nothing.
+            val pending = nodeSend("pending", PaymentStatus.PENDING)
+            whenever(lightningService.listPayments()).thenReturn(listOf(pending))
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Node send pending")
+            whenever(lightningService.listPayments()).thenReturn(null)
+            assertFalse(sut.areSpendingRailsSettled(), "Unknown node payments")
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(false)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Spark send pending")
+            whenever(sparkRepo.hasOnlySettledSends()).thenReturn(true)
+
+            // Either rail covering the amount must return false.
+            spark.value = settled.copy(balanceSats = 10_000uL)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Spark covers amount")
+            spark.value = settled
+            whenever(lightningService.channels).thenReturn(
+                listOf(shortChannel.copy(nextOutboundHtlcLimitMsat = 1_000_000uL)),
+            )
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Node already received funds")
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "LDK channel covers amount")
+
+            // Unready or disconnected/unusable channels must fail closed.
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel.copy(isUsable = false)))
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Unusable channel")
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel.copy(isChannelReady = false)))
+            sut.syncState()
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Unready channel")
+
+            // Restore short usable channel and verify every unsettled Spark state fails closed.
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            sut.syncState()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            val unsettled = mapOf(
+                "Spark not ready" to settled.copy(isReady = false),
+                "Spark balance not current" to settled.copy(isBalanceCurrent = false),
+                "Spark keptBalanceSats present" to settled.copy(keptBalanceSats = 5_000uL),
+                "Spark pending deposit" to settled.copy(pendingDepositSats = 5_000uL),
+                "Spark exiting" to settled.copy(isExiting = true),
+            )
+            for ((name, state) in unsettled) {
+                spark.value = state
+                assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), name)
+            }
+
+            // Reading Spark balance right after a send fails closed.
+            spark.value = settled
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(true)
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Post-send read in flight")
+            whenever(sparkRepo.isReadingBalanceAfterSend()).thenReturn(false)
+
+            // Unsupported Spark still confirms short when running LDK channels are all ready, usable, and short.
+            spark.value = SparkState(isSupported = false)
+            assertTrue(sut.areSpendingRailsSettled())
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+
+            // Stopping clears per-run channel listing; unsupported Spark with non-running node fails closed.
+            sut.stop().getOrThrow()
+            assertFalse(sut.areSpendingRailsSettled(), "Stopped node without Spark")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Stopped node without Spark")
+            sut.setInitNodeLifecycleState()
+            assertFalse(sut.areSpendingRailsSettled(), "Starting node without Spark")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Starting node without Spark")
+
+            // Null channel listing on a running node must fail closed instead of treating empty list as 0 channels.
+            spark.value = settled
+            whenever(lightningService.channels).thenReturn(listOf(shortChannel))
+            startNodeForTesting()
+            assertTrue(sut.isSpendingBalanceConfirmedShort(1_000uL))
+            whenever(lightningService.channels).thenReturn(null)
+            sut.syncState()
+            assertFalse(sut.areSpendingRailsSettled(), "Null channel listing must fail closed")
+            assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Null channel listing must fail closed")
+        }
 
     @Test
     fun `spending isn't short without the node while the last listing has a channel the cache doesn't`() = test {
@@ -4409,6 +4522,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment the node made after spark failed stays open in QuickPay past its invoice's expiry`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-01",
+            invoicePaymentHash = "h",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val cache = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkSendExpiries = mapOf("h" to 1L),
+            ldkSendHashesSeeded = true,
+            quickPayLedger = QuickPayLedger(version = 1, dayKey = "2027-01-01", spentCents = 100, listOf(record)),
+        )
+        val store = CacheStore(InMemoryDataStore(cache))
+        sut = repoWith(store)
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.SUCCEEDED)))
+        startNodeForTesting()
+
+        // Restarted, so that only what is kept tells of it while the node can't list its payments.
+        whenever(lightningService.listPayments()).thenReturn(null)
+        whenever(sparkRepo.lightningSendStatuses())
+            .thenReturn(mapOf("h" to SparkSendStatus(SparkPaymentStatus.FAILED)))
+        val listing = RepoModule.provideQuickPayPaymentLookup(repoWith(store), sparkRepo).listing(setOf("h"))
+
+        assertEquals(QuickPayReconcileRow.Status.FAILED, listing.rows.single().status)
+        assertEquals(setOf("h"), listing.unread)
+    }
+
+    @Test
     fun `a node retry in flight keeps its hash while an older listing shows it failed`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
         sut = repoWith(store)
@@ -4552,6 +4695,7 @@ class LightningRepoTest : BaseUnitTest() {
             send().getOrThrow()
             assertTrue(sut.isNodeSendOpen("H"), name)
             assertFalse(sut.isNodeSendOpen("other"), name)
+            assertFalse(sut.mayHaveNodeSend("other"), name)
 
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
             tell(nodeFailure("h"))
@@ -4565,6 +4709,32 @@ class LightningRepoTest : BaseUnitTest() {
             assertTrue(sut.isNodeSendOpen("h"), "$name again, the first failure told late")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "$name again, restarted")
         }
+        // Never listed, and restored: the kept sends can lack one then.
+        val incomplete = listOf(AppCacheData(), AppCacheData(ldkSendHashesSeeded = true, ldkHistoryUnseededSince = 1L))
+        for (cache in incomplete) {
+            assertTrue(repoWith(CacheStore(InMemoryDataStore(cache))).mayHaveNodeSend("other"), "$cache")
+        }
+    }
+
+    @Test
+    fun `a kept node send counts also when the first read of the kept ones fails`() = test {
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesSeeded = true))
+        var isFailing = false
+        val store = object : DataStore<AppCacheData> by kept {
+            override val data = flow {
+                if (isFailing) {
+                    isFailing = false
+                    throw IOException("unreadable")
+                }
+                emitAll(kept.data)
+            }
+        }
+        val sut = repoWith(CacheStore(store))
+
+        isFailing = true
+        assertTrue(sut.mayHaveNodeSend("H"))
+        isFailing = true
+        assertFalse(sut.mayHaveNodeSend("other"))
     }
 
     @Test
@@ -4589,6 +4759,7 @@ class LightningRepoTest : BaseUnitTest() {
         tell(nodeFailure("h"))
         assertFalse(sut.isNodeSendOpen("h"), "Failed itself")
         assertFalse(repoWith(store).isNodeSendOpen("h"), "Failed itself, restarted")
+        assertEquals(emptySet(), sut.uncertainNodeSends())
     }
 
     @Test
@@ -4657,6 +4828,7 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow(), "Listed: $error")
             assertTrue(repoWith(store).isNodeSendOpen("h"), "Listed, restarted: $error")
+            assertEquals(setOf("h"), repoWith(store).uncertainNodeSends(), "$error")
         }
 
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -6298,6 +6470,22 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.getPayments()
         assertTrue(result.isSuccess)
         assertEquals(testPayments, result.getOrNull())
+    }
+
+    @Test
+    fun `spark's syncs are told from the first since it connected and each after it`() = test {
+        val spark = MutableStateFlow(SparkState())
+        val syncs = MutableStateFlow(4L)
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.syncs).thenReturn(syncs)
+
+        sut.sparkSyncs.test {
+            expectNoEvents()
+            spark.value = SparkState(hasSynced = true)
+            assertEquals(4L, awaitItem())
+            syncs.value = 5L
+            assertEquals(5L, awaitItem())
+        }
     }
 
     @Test

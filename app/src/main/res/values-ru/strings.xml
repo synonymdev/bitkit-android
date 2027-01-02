@@ -1085,6 +1085,8 @@
     <string name="subscriptions__allowance_error_unavailable">Этот бюджет сейчас недоступен.</string>
     <string name="subscriptions__allowance_executed_description">Автоплатёж отправил {amount} получателю {name}</string>
     <string name="subscriptions__allowance_executed_title">Платёж Выполнен</string>
+    <string name="subscriptions__allowance_insufficient_balance_description">Запрос на оплату ожидает поступления средств.</string>
+    <string name="subscriptions__allowance_insufficient_balance_title">Недостаточно средств</string>
     <string name="subscriptions__allowance_limit_description">Запрос на {amount} от {name} превышает ваш бюджет. Проверьте его, чтобы оплатить.</string>
     <string name="subscriptions__allowance_limit_title">Лимит Достигнут</string>
     <string name="subscriptions__allowance_monthly_allowance">Ежемесячный бюджет</string>

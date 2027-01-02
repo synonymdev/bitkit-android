@@ -64,6 +64,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentKind
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -88,11 +90,15 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.paykitSats
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.QuickPayLedger
+import to.bitkit.models.QuickPayLedgerRecord
+import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
@@ -142,6 +148,8 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import com.synonym.bitkitcore.PaymentType as ActivityPaymentType
+import org.lightningdevkit.ldknode.PaymentDetails as NodePaymentDetails
+import org.lightningdevkit.ldknode.PaymentStatus as NodePaymentStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkRepoTest : BaseUnitTest() {
@@ -504,6 +512,151 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", invoiceCreatedAt = 1L))
         assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+    }
+
+    @Test
+    fun `a clean optimization skip does not hold a notice or an exit`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertTrue(sut.hasOnlySettledSends())
+        assertFalse(sut.needsSettling())
+    }
+
+    @Test
+    fun `a completed swap or a skip after progress needs a sync after its last event`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        for (end in listOf(AutoOptimizationEvent.Completed, AutoOptimizationEvent.Skipped)) {
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+            sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.RoundCompleted(1u, 1u)))
+            runCurrent()
+            now += 2.seconds
+            val boundary = now.epochSeconds.toULong()
+            sparkEvents.emit(SdkEvent.AutoOptimization(end))
+            runCurrent()
+            assertFalse(sut.needsSettling())
+            now += 1.seconds
+            whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary))
+            var resume: kotlinx.coroutines.flow.Flow<Boolean>? = null
+            assertFalse(sut.hasOnlySettledSends { resume = it })
+            val signal = checkNotNull(resume)
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+            sut.refreshState().getOrThrow()
+            assertNull(withTimeoutOrNull(1L) { signal.first() })
+            whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary + 1uL))
+            sut.refreshState().getOrThrow()
+            assertEquals(true, withTimeoutOrNull(1L) { signal.first() })
+            assertTrue(sut.hasOnlySettledSends())
+        }
+    }
+
+    @Test
+    fun `a skipped retry after a failed optimization keeps the original notice cutoff across restart`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val boundary = (now + 330.seconds).epochSeconds.toULong()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Failed("offline")))
+        runCurrent()
+        now += 20.seconds
+        repeat(2) { sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u))) }
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.needsSettling())
+        assertFalse(sut.hasOnlySettledSends())
+
+        val restarted = createSut()
+        restarted.start(0).getOrThrow()
+        assertFalse(restarted.hasOnlySettledSends())
+        now += 311.seconds
+        val synced = info(0uL).copy(lastSyncedAt = boundary + 1uL)
+        whenever { sparkService.getInfo() }.thenReturn(synced.copy(lastSyncError = SyncError.Network("offline")))
+        assertFalse(restarted.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(synced.copy(lastSyncedAt = boundary))
+        assertFalse(restarted.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(synced)
+        assertTrue(restarted.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a later skip or successful optimization cannot settle a cancelled swap for a notice`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.needsSettling())
+        assertFalse(sut.hasOnlySettledSends())
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Completed))
+        runCurrent()
+        sut.settleForExit().getOrThrow()
+        assertFalse(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `an optimization cut short by a reconnect holds notices only in that wallet until wipe`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Started(1u)))
+        runCurrent()
+        sut.setExiting(true).getOrThrow()
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Skipped))
+        runCurrent()
+        assertFalse(sut.hasOnlySettledSends())
+        val other = createSut(store)
+        other.start(1).getOrThrow()
+        assertTrue(other.hasOnlySettledSends())
+
+        connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            store.reset()
+        }
+        sut.start(0).getOrThrow()
+        assertTrue(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a notice needs a successful sync begun after interrupted optimization grace and a current balance`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val activity = now
+        sparkEvents.emit(SdkEvent.AutoOptimization(AutoOptimizationEvent.Cancelled))
+        runCurrent()
+        now += 331.seconds
+        val boundary = (activity + 330.seconds).epochSeconds.toULong()
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary))
+        assertFalse(sut.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = boundary + 1uL))
+        assertTrue(sut.hasOnlySettledSends())
+        whenever { sparkService.getInfo() }.thenReturn(info(100uL).copy(lastSyncedAt = boundary + 1uL))
+        assertFalse(sut.hasOnlySettledSends())
+    }
+
+    @Test
+    fun `a pending outgoing Spark payment without a lightning hash also prevents confirming a shortage`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val sent = sentPayment(fees = 0).copy(details = null)
+        whenever(sparkService.listPayments()).thenReturn(listOf(sent.copy(status = PaymentStatus.PENDING)))
+        assertFalse(sut.hasOnlySettledSends())
+        whenever(sparkService.listPayments()).thenReturn(listOf(sent))
+        assertTrue(sut.hasOnlySettledSends())
+        whenever(sparkService.isConnected).thenReturn(false)
+        assertFalse(sut.hasOnlySettledSends())
     }
 
     @Test
@@ -898,6 +1051,9 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(restarted.isKeptSendOpen("HASH"), "Started")
         assertTrue(restarted.isKeptSendOpen("uncertain"), "Uncertain")
         assertFalse(restarted.isKeptSendOpen("other"), "Not kept")
+        assertFalse(restarted.mayHaveSend("other"), "Not kept")
+        cacheData.value = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)
+        assertTrue(restarted.mayHaveSend("other"), "Restored, so the kept ones can lack some")
         whenever(cacheStore.data).thenReturn(flow { throw IOException("locked") })
         assertTrue(restarted.isKeptSendOpen("other"), "Not readable")
         whenever(cacheStore.data).thenReturn(cacheData)
@@ -988,7 +1144,7 @@ class SparkRepoTest : BaseUnitTest() {
             sut.earlierLightningSend("lnbc1280n1send", "hash"),
             "The node may pay an invoice whose Spark send a later sync can still resume",
         )
-        assertEquals(PaymentStatus.PENDING, sut.lightningSendStatuses()?.get("hash"))
+        assertEquals(SparkSendStatus(PaymentStatus.PENDING), sut.lightningSendStatuses()?.get("hash"))
         assertEquals(setOf("hash"), sut.attemptedLightningPaymentHashes())
         assertNull(sut.earlierLightningSend("lnbc1280n1expired", "expired"))
     }
@@ -1011,6 +1167,49 @@ class SparkRepoTest : BaseUnitTest() {
         val restarted = createSut(store)
         assertEquals(EarlierSend.Pending("hash"), restarted.earlierLightningSend("lnbc1280n1other", "hash"), message)
     }
+
+    @Test
+    fun `a payment spark made after the node failed stays open in QuickPay past its invoice's expiry`() = test {
+        val record = QuickPayLedgerRecord(
+            id = "record",
+            amountCents = 100,
+            dayKey = "2027-01-01",
+            invoicePaymentHash = "hash",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        val ledger = QuickPayLedger(version = 1, dayKey = "2027-01-01", spentCents = 100, records = listOf(record))
+        val store = CacheStore(InMemoryDataStore(AppCacheData(quickPayLedger = ledger)), clock)
+        store.addSparkSendHash("hash", expiresAt = now.epochSeconds - 1)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        assertEquals(
+            SparkSendStatus(PaymentStatus.COMPLETED, feePaidMsat = 2_000uL),
+            sut.lightningSendStatuses()?.get("hash"),
+        )
+
+        // Restarted, so that only what is kept tells of it while Spark can't list its payments.
+        whenever { sparkService.listPayments() }.thenThrow(IllegalStateException("list failed"))
+        val node = mock<LightningRepo> {
+            on { uncertainNodeSends() } doReturn emptySet()
+            on { listPaymentsOrNull() } doReturn listOf(failedNodeSend("hash"))
+        }
+        val listing = RepoModule.provideQuickPayPaymentLookup(node, createSut(store)).listing(setOf("hash"))
+
+        assertEquals(QuickPayReconcileRow.Status.FAILED, listing.rows.single().status)
+        assertEquals(setOf("hash"), listing.unread)
+    }
+
+    private fun failedNodeSend(hash: String) = NodePaymentDetails(
+        id = hash,
+        kind = PaymentKind.Bolt11(hash = hash, preimage = null, secret = null, description = null, bolt11 = hash),
+        amountMsat = 128_000uL,
+        feePaidMsat = null,
+        direction = PaymentDirection.OUTBOUND,
+        status = NodePaymentStatus.FAILED,
+        latestUpdateTimestamp = 0uL,
+    )
 
     @Test
     fun `an uncertain send is pending while spark can't list`() = test {
@@ -4797,6 +4996,76 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed import during the repeated balance read still reconciles a received payment`() = test {
+        reconcileAfterAFailedImport(isReadFailing = false)
+    }
+
+    @Test
+    fun `a failed import and a failed repeated balance read still reconcile a received payment`() = test {
+        reconcileAfterAFailedImport(isReadFailing = true)
+    }
+
+    /** A payment comes in, and its balance read is repeated while a second import fails after a partial write. */
+    private suspend fun TestScope.reconcileAfterAFailedImport(isReadFailing: Boolean) {
+        whenever(sparkService.isConnected).thenReturn(true)
+        var sdkBalance = 1_544uL
+        whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        clearInvocations(sparkService)
+
+        val firstRead = CompletableDeferred<Unit>()
+        val repeatedRead = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
+            when (++reads) {
+                1 -> firstRead.await()
+                2 -> {
+                    repeatedRead.await()
+                    if (isReadFailing) throw SdkException.Generic("read failed")
+                }
+            }
+            emptyList()
+        }
+        whenever { sparkService.importExitState("duplicate") }
+            .thenReturn(ImportUnilateralExitStateResponse(0u, 0u, 0u, 0u))
+        whenever { sparkService.importExitState("partial") }.doSuspendableAnswer {
+            sdkBalance = 3_507uL
+            throw SdkException.Generic("partial write")
+        }
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever { sparkService.syncWallet() }.doSuspendableAnswer {
+            releaseSync.await()
+            sdkBalance = 1_644uL
+        }
+
+        sdkBalance = 1_644uL
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(receivedPayment().copy(amount = BigInteger.valueOf(100))))
+        runCurrent()
+        assertEquals(1, reads)
+        sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "duplicate"), 0)
+            .getOrThrow()
+        firstRead.complete(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+        verify(sparkService, never()).syncWallet()
+
+        val partial = SparkExitBackupV1(createdAt = 2, network = "regtest", exitState = "partial")
+        assertTrue(sut.mergeRemoteExitBackup(partial).isFailure)
+        repeatedRead.complete(Unit)
+        runCurrent()
+        assertEquals(1_544uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        releaseSync.complete(Unit)
+        advanceUntilIdle()
+        verify(sparkService).syncWallet()
+        assertEquals(1_644uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+    }
+
+    @Test
     fun `a suppressed read finishing after a zero-leaf import refreshes once without updating a wiped wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         var sdkBalance = 1_544uL
@@ -7017,6 +7286,24 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `each sync that reached spark is counted`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals(0L, sut.syncs.value, "It never reached Spark")
+
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL))
+        repeat(2) {
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+        }
+        assertEquals(2L, sut.syncs.value)
+    }
+
+    @Test
     fun `spark's figures count as read since its first sync only once a read after that succeeds`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
@@ -8637,7 +8924,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertEquals(SparkLightningSend.Found(PaymentStatus.PENDING, null), sut.lightningSend("hash"))
         assertEquals(
-            PaymentStatus.PENDING,
+            SparkSendStatus(PaymentStatus.PENDING),
             sut.lightningSendStatuses()?.get("hash"),
             "QuickPay reads an uncertain retry as failed",
         )
@@ -10452,13 +10739,13 @@ class SparkRepoTest : BaseUnitTest() {
             val sut = toldPaidByList(store, later)
             val events = mutableListOf<Event>()
             backgroundScope.launch { sut.nodeEvents.collect { events += it } }
-            assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash"), "$later")
+            assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash")?.status, "$later")
 
             sparkEvents.emit(SdkEvent.Synced)
             runCurrent()
 
             assertEquals(PaymentState.SUCCEEDED, lastSavedState(), "$later")
-            assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash"), "$later")
+            assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash")?.status, "$later")
             assertFalse(sut.holdsSend("hash"), "$later")
             assertIs<Event.PaymentSuccessful>(events.single(), "$later")
             assertTrue("hash" in store.data.first().sparkSendHashes, "$later")
@@ -10570,7 +10857,7 @@ class SparkRepoTest : BaseUnitTest() {
                 val sparkEvents = ownSparkEvents()
                 val sut = toldPaidByList(CacheStore(InMemoryDataStore(AppCacheData()), clock), later, ask)
                 clearInvocations(activityRepo)
-                assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash"), "$later")
+                assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash")?.status, "$later")
                 assertEquals(true, sut.lightningSends()?.single()?.settled, "$later")
 
                 sparkEvents.emit(SdkEvent.Synced)
@@ -10757,7 +11044,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals("hash", assertIs<Event.PaymentSuccessful>(events.single()).paymentHash)
-        assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash"))
+        assertEquals(PaymentStatus.COMPLETED, sut.lightningSendStatuses()?.get("hash")?.status)
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
         verify(sparkService, times(1)).send(any(), anyOrNull())
     }
