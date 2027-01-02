@@ -8660,7 +8660,15 @@ class AppViewModel @Inject constructor(
                 val left = watch(attempt.failureUpdate.filterNotNull())
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
                 val lookUp = async {
-                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)?.let(::outcome)
+                    val settled = lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)
+                    // Once the failure told before proved to be an earlier attempt's, this one's own is still to come.
+                    val isOutdated = includesFailure && attempt.failure == null && settled is Event.PaymentFailed
+                    val event = if (isOutdated) {
+                        lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
+                    } else {
+                        settled
+                    }
+                    event?.let(::outcome)
                 }
                 // The first that says how it ended, so nothing has to look it up any more.
                 listOf(told, left, lookUp).map { flow { emit(it.await()) } }.merge()

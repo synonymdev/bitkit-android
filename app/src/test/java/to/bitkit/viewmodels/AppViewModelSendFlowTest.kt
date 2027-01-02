@@ -15644,6 +15644,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry looked up after an earlier failure is found to be old waits for its own reason`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        whenever(context.getString(R.string.wallet__payment_recipient_rejected)).thenReturn("Rejected")
+        val earlier = Event.PaymentFailed("01", "01", PaymentFailureReason.RETRIES_EXHAUSTED)
+        val isEarlier = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.isOfEarlierAttempt(earlier, isOfSpark = false) }
+            .doSuspendableAnswer { isEarlier.await() }
+        val canStillPay = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.doSuspendableAnswer { canStillPay.await() }
+        val sent = CompletableDeferred<Unit>()
+        val lookUp = CompletableDeferred<Unit>()
+        val lookUps = mutableListOf<Boolean>()
+        payInOpenSend("01", sent) { includesFailure ->
+            lookUps += includesFailure
+            lookUp.await()
+            failed("01").takeIf { includesFailure }
+        }
+        effects.clear()
+
+        // Send begins to wait while the earlier failure is still checked.
+        emitNodeEvent(earlier)
+        runCurrent()
+        sent.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(true), lookUps)
+        isEarlier.complete(true)
+        runCurrent()
+        canStillPay.complete(false)
+        lookUp.complete(Unit)
+        runCurrent()
+        assertEquals(emptyList(), effects)
+
+        emitNodeEvent(Event.PaymentFailed("01", "01", PaymentFailureReason.RECIPIENT_REJECTED))
+        runCurrent()
+        assertEquals("Rejected", assertIs<SendEffect.NavigateToError>(effects.single()).failure.message)
+        collected.cancel()
+    }
+
+    @Test
     fun `a node failure read once Spark pays the retry opens no error, and Spark's own does`() = test {
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
