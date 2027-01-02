@@ -1288,8 +1288,14 @@ class PaykitWalletPaymentMethod(
         throw MethodException.Unknown("received payments unavailable")
     }
 
-    private suspend fun isRecordedBefore(proof: PaykitUsdtProfile.Proof): Boolean =
-        proof.settlementId.decodeToString() in received { usdtRecordedBefore() }
+    private suspend fun isRecordedBefore(proof: PaykitUsdtProfile.Proof): Boolean {
+        val recorded = runSuspendCatching { usdtRecordedBefore() }.getOrElse {
+            // The error isn't logged, because it would quote a receipt.
+            Logger.warn("Failed to read the USDT transfers recorded before", context = TAG)
+            throw MethodException.Unknown("received payments unavailable")
+        }
+        return proof.settlementId.decodeToString() in recorded
+    }
 
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null
