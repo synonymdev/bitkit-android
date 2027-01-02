@@ -880,7 +880,7 @@ class QuickPayRepo @Inject constructor(
         duplicate: Boolean,
     ): Boolean {
         val op = opsByKey[invoiceHash]
-        // Marked dispatched right before the node would have got it, one that another phone's send stopped never left.
+        // Marked dispatched right before it would have left, one that another send of its invoice stopped never did.
         val isUnsent = op?.dispatched == false || error is PaymentPendingException && error.isUnsent
         if (!duplicate && op != null && isUnsent) {
             spend.release(invoiceHash)

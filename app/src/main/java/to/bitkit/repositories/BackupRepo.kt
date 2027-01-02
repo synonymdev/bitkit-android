@@ -1948,7 +1948,7 @@ class BackupRepo @Inject constructor(
      * device's.
      */
     private suspend fun mergeStoredCacheAndNames(stored: AppCacheData, dataBytes: ByteArray) {
-        cacheStore.update { it.withUncertainSendsOf(stored) }
+        cacheStore.holdUncertainSendsOf(stored)
         val local = localForMerge {
             val cache = cacheStore.data.first()
             MetadataMergeFields(

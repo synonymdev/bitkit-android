@@ -3502,15 +3502,19 @@ class SparkRepo @Inject constructor(
 
     /**
      * The status of the row of [payment], of [paymentHash]. A send that failed is pending while the node may have paid
-     * it since, as it takes one only after Spark's ended: while it is uncertain there, or a contact payment without an
-     * end.
+     * it since, as it takes one only after Spark's ended: while its send is uncertain or open there, or a contact
+     * payment without an end. Spark takes one only once the node's has failed and is no longer kept, so a kept one
+     * isn't from before Spark's.
      */
     private suspend fun activityStatus(payment: Payment, paymentHash: String): PaymentState = when (payment.status) {
         PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
         PaymentStatus.PENDING -> PaymentState.PENDING
         PaymentStatus.FAILED -> {
-            val mayBePaidByNode = payment.paymentType == SparkPaymentType.SEND &&
-                (paymentHash.lowercase() in cacheStore.data.first().ldkUncertainSends || isOpenAtContact(paymentHash))
+            val hash = paymentHash.lowercase()
+            val mayBePaidByNode = payment.paymentType == SparkPaymentType.SEND && (
+                cacheStore.data.first().let { hash in it.ldkUncertainSends || it.isLdkSendOpen(hash) } ||
+                    isOpenAtContact(paymentHash)
+                )
             if (mayBePaidByNode) PaymentState.PENDING else PaymentState.FAILED
         }
     }

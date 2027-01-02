@@ -73,6 +73,7 @@ import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.mayNodeHaveSent
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.paykit.PaykitPaymentFailure.ALREADY_PAID
@@ -196,16 +197,6 @@ class PaykitLivePaymentRails @Inject constructor(
             return both.firstOrNull { it.status == PaykitRailPayment.Status.SUCCEEDED }
                 ?: both.firstOrNull { it.status == PaykitRailPayment.Status.PENDING }
                 ?: both.firstOrNull { rail == null || it.rail == rail }
-        }
-
-        /** Whether the node refused a send before anything went out: it is stopped, or can't start this payment. */
-        private fun isRefusedByNode(error: Throwable): Boolean = when (error.asNodeException()) {
-            is NodeException.NotRunning,
-            is NodeException.InvalidInvoice,
-            is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed,
-            -> true
-            else -> false
         }
     }
 
@@ -550,7 +541,8 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, failure)
         }
         error ?: return
-        if (isRefusedByNode(error)) {
+        // Only for the one try the node was asked for: Spark may have sent before an error of its next try.
+        if (sentOver == LightningRail.Ldk && checks == LAST_CHECK && !error.mayNodeHaveSent()) {
             Logger.warn("Refused Paykit Lightning send in the node", error, context = TAG)
             throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
         }
