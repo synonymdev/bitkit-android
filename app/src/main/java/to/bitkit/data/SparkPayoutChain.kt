@@ -65,8 +65,8 @@ class SparkPayoutChain @Inject constructor(
     suspend fun confirmedSpender(txid: String, vout: UInt, own: String): String? {
         val baseUrl = esploraUrl(Env.network) ?: return null
         return runSuspendCatching {
-            // Read before the spend and after: a reorganization between the two can drop it and add blocks, or take some
-            // away. The lower one counts.
+            // Read before the spend and after: a reorganization between the two can drop it and add blocks, or take
+            // some away. The lower one counts.
             val tipBefore = runSuspendCatching { tipHeight(baseUrl) }
             val response = client.get("$baseUrl/tx/$txid/outspend/$vout")
             if (response.status == HttpStatusCode.NotFound) return@runSuspendCatching null
