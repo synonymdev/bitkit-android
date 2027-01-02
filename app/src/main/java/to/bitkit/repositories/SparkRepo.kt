@@ -635,6 +635,8 @@ class SparkRepo @Inject constructor(
         _claimChoices.update { emptyMap() }
         _state.update { SparkState(isSupported = sparkService.isSupported) }
         val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
+        // Again, as in [setExiting]: Spark was connected until here.
+        endSendConnection()
         val exitRecords = runSuspendCatching {
             exitStore(walletIndex).deleteWithCopies()
             SparkExitLostLeafStore(File(Env.sparkExitLostLeavesPath(walletIndex))).delete()
@@ -666,7 +668,12 @@ class SparkRepo @Inject constructor(
         runSuspendCatching {
             onOptimizationCutShort()
             endSendConnection()
-            sparkService.disconnect()
+            try {
+                sparkService.disconnect()
+            } finally {
+                // Again, as a payment made while it disconnected can hold the turn with a quote of the old SDK.
+                endSendConnection()
+            }
             expectSync()
             connect(walletIndex, isExiting)
             isLostForExit = false
@@ -1159,7 +1166,6 @@ class SparkRepo @Inject constructor(
                 ensureSendWallet(paymentHash, walletGeneration)
                 restoredAtStart.remove(paymentHash.lowercase())
             }
-            ensureSameConnection(turn)
             val earlier = sendBeforeRetry(paymentHash)
             // Read after the listing, so a first sync that lands during it counts, as the listing saw it synced.
             val canList = canListPayments()
@@ -1197,6 +1203,8 @@ class SparkRepo @Inject constructor(
                 Logger.info("Skipped Spark send of '$paymentHash', open on the watch", context = TAG)
                 throw PaymentPendingException(paymentHash)
             }
+            // Only here, as the invoice can be paid by now, which then is this send's result too.
+            ensureSameConnection(turn)
             // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
             // once more right before the send.
             if (!onBeforeSend()) return@runSuspendCatching paidOrAborted(paymentHash, walletGeneration)
