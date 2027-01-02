@@ -1112,16 +1112,8 @@ class SparkRepo @Inject constructor(
             ensurePaymentDeadline(paymentDeadlineAt)
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
             ensureNotExiting()
-            val prepared = runSuspendCatching { sparkService.prepareSend(bolt11, amountSats) }.getOrElse {
-                if (it.isInvoiceExpired()) throw SparkError.InvoiceExpired(it)
-                throw SparkError.SendRefused("Spark could not prepare the payment", it)
-            }
-            val method = prepared.paymentMethod as? SendPaymentMethod.Bolt11Invoice
-                ?: throw SparkError.SendRefused("Unexpected Spark payment method '${prepared.paymentMethod}'")
+            val (prepared, method) = prepareInvoice(bolt11, amountSats, maxTotalFeeMsat)
             val feeSats = method.feeSats()
-            if (maxTotalFeeMsat != null && feeSats.safe() * MSATS_PER_SAT.safe() > maxTotalFeeMsat) {
-                throw SparkError.SendRefused("Spark fee '$feeSats' sats is over the limit '$maxTotalFeeMsat' msat")
-            }
             ensurePaymentDeadline(paymentDeadlineAt)
             val paymentHash = method.invoiceDetails.paymentHash
             val invoice = method.invoiceDetails
@@ -1311,6 +1303,25 @@ class SparkRepo @Inject constructor(
                 Logger.error("Failed to pay invoice with Spark", it, context = TAG)
             }
         }
+    }
+
+    /** Spark's quote for [bolt11], refused when its fee is over [maxTotalFeeMsat]. */
+    private suspend fun prepareInvoice(
+        bolt11: String,
+        amountSats: ULong?,
+        maxTotalFeeMsat: ULong?,
+    ): Pair<PrepareSendPaymentResponse, SendPaymentMethod.Bolt11Invoice> {
+        val prepared = runSuspendCatching { sparkService.prepareSend(bolt11, amountSats) }.getOrElse {
+            if (it.isInvoiceExpired()) throw SparkError.InvoiceExpired(it)
+            throw SparkError.SendRefused("Spark could not prepare the payment", it)
+        }
+        val method = prepared.paymentMethod as? SendPaymentMethod.Bolt11Invoice
+            ?: throw SparkError.SendRefused("Unexpected Spark payment method '${prepared.paymentMethod}'")
+        val feeSats = method.feeSats()
+        if (maxTotalFeeMsat != null && feeSats.safe() * MSATS_PER_SAT.safe() > maxTotalFeeMsat) {
+            throw SparkError.SendRefused("Spark fee '$feeSats' sats is over the limit '$maxTotalFeeMsat' msat")
+        }
+        return prepared to method
     }
 
     /**
