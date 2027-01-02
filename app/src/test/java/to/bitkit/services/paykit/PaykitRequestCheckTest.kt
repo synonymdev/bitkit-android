@@ -1050,12 +1050,39 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a failed request save is retried after reading offers without posting again`() = test {
+    fun `a failed request save is made before the offers are read, so a cancelled check repeats no alert`() = test {
         openWallet = mock()
         var writes = 0
         whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
             writes++
             if (writes == 1) error("save failed")
+            stored[it.getArgument(0)] = it.getArgument(1)
+        }
+        val waiting = CompletableDeferred<Unit>()
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
+            waiting.await()
+            foundOffers()
+        }
+        val result = launch { sut(WAKE) }
+        runCurrent()
+        assertEquals(request(1).key, tapped(notifications.allNotifications.single()))
+        notificationManager.cancelAll()
+        result.cancel()
+        result.join()
+
+        waiting.complete(Unit)
+        assertTrue(check()(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a failed request save is retried after reading offers without posting again`() = test {
+        openWallet = mock()
+        var writes = 0
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            writes++
+            if (writes <= 2) error("save failed")
             stored[it.getArgument(0)] = it.getArgument(1)
         }
         whenever(walletService.offersOnWake(any())).doSuspendableAnswer {
@@ -1065,7 +1092,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         }
 
         assertTrue(sut(WAKE).isSuccess)
-        assertEquals(2, writes)
+        assertEquals(3, writes)
         assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
         assertTrue(notifications.allNotifications.isEmpty())
         openWallet = null

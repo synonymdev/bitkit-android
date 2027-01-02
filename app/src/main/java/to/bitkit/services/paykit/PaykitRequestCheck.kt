@@ -185,6 +185,10 @@ class PaykitRequestCheck @Inject constructor(
                 sent = new.map { it.key }.toSet()
                 saved + sent
             } ?: return@read false
+            // A failed save is made again now: a check cancelled while it reads the offers would post the alerts again.
+            if (!saved.containsAll(sent)) {
+                saved = wake.post(checked, opened, saved) { saved + sent } ?: return@read false
+            }
             true
         } ?: return
         val notified = saved + sent
