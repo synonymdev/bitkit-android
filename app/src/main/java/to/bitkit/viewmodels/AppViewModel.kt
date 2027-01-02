@@ -3003,7 +3003,7 @@ class AppViewModel @Inject constructor(
         val scanId = scanLogId(data)
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
-            !(deferrable.opensContact() && scheduled.noLongerOpensContact(receiptAtStart, linkSignIn)) &&
+            !(deferrable.opensContact() && scheduled.noLongerOpensContact(deferrable)) &&
             scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
@@ -3014,6 +3014,7 @@ class AppViewModel @Inject constructor(
         if (scheduled?.job?.isActive == true && scheduled.mustComplete) {
             enqueueDeferredScan(deferrable)
             admission.start()
+            replaceContactScan(scheduled, deferrable)
             return null
         }
 
@@ -3056,6 +3057,7 @@ class AppViewModel @Inject constructor(
             walletGeneration = walletGeneration,
             receiptAtStart = receiptAtStart,
             linkSignIn = linkSignIn,
+            waitsForUseSince = timesAppWasLeft.takeIf { source == ScanSource.DEEPLINK },
         )
 
         scheduledScan = nextScheduledScan
@@ -3079,12 +3081,25 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Whether a contact of this scan no longer opens, so the same one read again is a new scan: a receipt came after
-     * it, the sign-in its link was for has ended, or the link is read again under one this scan doesn't have.
+     * Whether a contact of this scan may no longer open, so the same one read again as [newer] is a new scan: a
+     * receipt came after it, the sign-in its link was for has ended, the link is read again under one this scan
+     * doesn't have, or the app was left since its link came in.
      */
-    private fun ScheduledScan.noLongerOpensContact(receiptNow: Long?, signInNow: PubkySignIn?) =
-        receiptAtStart != receiptNow || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
-            signInNow != null && signInNow != linkSignIn
+    private fun ScheduledScan.noLongerOpensContact(newer: DeferredScan) =
+        receiptAtStart != newer.receiptAtStart || linkSignIn?.let { pubkyRepo.isCurrent(it) } == false ||
+            newer.linkSignIn != null && newer.linkSignIn != linkSignIn ||
+            waitsForUseSince != null && waitsForUseSince != newer.timesAppWasLeft
+
+    /** Ends [active] for the queued [scan] of the same contact, as both could open it. */
+    private fun replaceContactScan(active: ScheduledScan, scan: DeferredScan) {
+        val isSameContact = scan.opensContact() && scan.walletGeneration == active.walletGeneration &&
+            scan.data.removeLightningSchemes() == active.normalizedInput
+        // Under a sheet the queued one can't start yet.
+        if (!isSameContact || _currentSheet.value != null || sheetTransitionJob?.isActive == true) return
+        Logger.info("Replacing scan of the same contact: '${scanLogId(scan.data)}'", context = TAG)
+        active.job.cancel()
+        flushDeferredScan()
+    }
 
     private fun DeferredScan.opensContact(): Boolean {
         if (!routePubkyKeys) return false
@@ -10667,6 +10682,8 @@ private data class ScheduledScan(
     val walletGeneration: Long?,
     val receiptAtStart: Long?,
     var linkSignIn: PubkySignIn?,
+    /** For a link, [DeferredScan.timesAppWasLeft]. */
+    val waitsForUseSince: Int?,
 )
 
 private class ContactScanSource(val visit: Long, val sheet: Sheet?, val receiptVisit: Long?)
