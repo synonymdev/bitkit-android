@@ -66,7 +66,7 @@ object SharedPubkyContract {
         if (!SECRET_KEY_PATTERN.matches(secretKeyHex)) return null
         return runCatching { derivePublicKey(secretKeyHex) }
             .getOrNull()
-            ?.let(PubkyPublicKeyFormat::normalized)
+            ?.let(PubkyPublicKeyFormat::normalizedStored)
             ?.removePrefix(PUBKY_PREFIX)
     }
 }

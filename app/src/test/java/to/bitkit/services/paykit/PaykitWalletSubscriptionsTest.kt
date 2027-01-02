@@ -92,6 +92,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.MethodId
@@ -144,7 +145,8 @@ class PaykitWalletSubscriptionsTest {
     private val wallet = mock<NativeWallet>()
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
-    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+    private val keychainValues = mutableMapOf<String, String>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(keychainValues), Json)
     private val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
     private val reviewed = PaykitDestination(
         appId = "aa",
@@ -1851,6 +1853,24 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `declining a request waits for no reminders`() = runTest {
+        val reads = CompletableDeferred<Unit>()
+        var moved = 0
+        val sut = createSut(scheduleReminders = { reads.await().also { moved++ } })
+
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.decline(RequestId(PAYER_BYTES, HASH)) }
+        runCurrent()
+        val hasDeclined = declining.isCompleted
+        assertEquals(0, moved)
+        // Before the check, as a decline that waits for them can't be cancelled and would hang the test.
+        reads.complete(Unit)
+        declining.join()
+
+        assertTrue(hasDeclined)
+        assertEquals(1, moved)
+    }
+
+    @Test
     fun `dismissed subscription period stays out of queue after refresh`() = runTest {
         withDays {
             nowMs = 3 * DAY + 1
@@ -1863,10 +1883,26 @@ class PaykitWalletSubscriptionsTest {
 
             sut.dismiss(due.first())
 
+            assertEquals(listOf(due.first().key), sut.dismissed.value)
             assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
             assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
             assertEquals(listOf(day(3)), scheduled.last())
             verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `a dismissed period isn't due again though what was dismissed can't be read`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+            sut.dismiss(sut.duePayments().first())
+            keychainValues[Keychain.Key.PAYKIT_WALLET_BACKUP.name] = "unreadable"
+            sut.notifyChanged()
+
+            assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
+            assertEquals(listOf(day(2), day(3)), createSut().duePayments().map { it.period }, "After a restart")
         }
     }
 
@@ -1898,6 +1934,23 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period dismissed before a wipe isn't held back in the wallet restored after it`() = runTest {
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val due = sut.duePayments().single()
+            sut.dismiss(due)
+            assertEquals(listOf(due.key), sut.dismissed.value)
+
+            walletBackup.update { PaykitWalletBackup() }
+            sut.forgetPayments()
+
+            assertEquals(listOf(due.key), sut.duePayments().map { it.key })
+            assertTrue(sut.dismissed.value.isEmpty())
+        }
+    }
+
+    @Test
     fun `a period dismissed as its wallet closes isn't kept for the next wallet`() = runTest {
         withDays {
             nowMs = 1
@@ -1908,6 +1961,7 @@ class PaykitWalletSubscriptionsTest {
 
             assertFailsWith<PaykitWalletClosedError> { switching.dismiss(due) }
 
+            assertTrue(switching.dismissed.value.isEmpty())
             assertEquals(listOf(day(0)), createSut().duePayments().map { it.period })
         }
     }
@@ -1921,6 +1975,7 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet, times(2)).rejectRequest(oneTime.id, null)
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        assertEquals(listOf(oneTime.key, proposal(day(0)).key), sut.dismissed.value)
     }
 
     @Test

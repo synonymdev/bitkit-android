@@ -2,12 +2,16 @@ package to.bitkit.data.backup
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.repositories.OnchainSendAttempt
@@ -34,6 +38,24 @@ class PaykitLegacyBackupStore @Inject constructor(
 
     suspend fun save(backup: PaykitLegacyBackup) =
         keychain.upsertString(Keychain.Key.PAYKIT_LEGACY_BACKUP.name, json.encodeToString(backup))
+
+    /**
+     * The settlement IDs of all USDT transfers v0.1 recorded, also of those that came too late, too early or with too
+     * little to pay their request: v0.1 sent a signed receipt for late and short ones too.
+     *
+     * Both the fields and what v0.1 kept on this phone tell: that is there before the fields are captured, and is
+     * left out of them if it can't be read. A wallet with neither has none, unless its restore is unfinished. Fails
+     * then, and while either can't be read, as nobody knows.
+     */
+    fun recordedUsdtTransfers(): Set<String> {
+        // First, as a restore keeps the fields before it ends.
+        keychain.requireWalletRestoreComplete()
+        val kept = load()?.paymentState?.usdt?.takeIf { it !is JsonNull }
+        val local = keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
+        return listOfNotNull(kept, local)
+            .flatMap { json.decodeFromJsonElement<LegacyUsdtPayments>(it).receipts.orEmpty() }
+            .mapTo(mutableSetOf()) { it.paymentId.lowercase() }
+    }
 
     /**
      * Marks the proof of the v0.1 request [accepted] paid as settled. Until the first upload after an update captures
@@ -67,4 +89,10 @@ class PaykitLegacyBackupStore @Inject constructor(
     private companion object {
         const val TAG = "PaykitLegacyBackupStore"
     }
+}
+
+@Serializable
+private class LegacyUsdtPayments(val receipts: List<Receipt>? = null) {
+    @Serializable
+    class Receipt(val paymentId: String)
 }

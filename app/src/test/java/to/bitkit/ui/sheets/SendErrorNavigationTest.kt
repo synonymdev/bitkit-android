@@ -281,6 +281,24 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `switching the asset of a payment leaves one confirmation, also when that one is shown already`() {
+        setContent(SendRoute.Recipient)
+        val confirmations = listOf(SendRoute.Confirm, SendRoute.UsdtReview)
+        for (shown in confirmations) {
+            for (route in confirmations) {
+                show(listOf(SendRoute.Recipient, shown))
+
+                composeRule.runOnUiThread { navController.replaceSendConfirmation(route) }
+                composeRule.waitForIdle()
+
+                val lower = navController.previousBackStackEntry?.destination
+                assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$shown, $route")
+                assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$shown, $route")
+            }
+        }
+    }
+
+    @Test
     fun `back from a withdrawal leads to its own amount alone`() {
         setContent(SendRoute.Recipient)
         val shown = listOf(

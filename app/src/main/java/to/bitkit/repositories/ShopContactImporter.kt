@@ -95,7 +95,7 @@ internal class ShopContactImporter(
             requireCurrent(isStillCurrent)
             refreshPending = false
         }
-        val buyer = requireNotNull(PubkyPublicKeyFormat.normalized(signIn.publicKey)).removePrefix("pubky")
+        val buyer = requireNotNull(PubkyPublicKeyFormat.normalizedStored(signIn.publicKey)).removePrefix("pubky")
         val root = "pubky://$buyer$MARKER_PATH"
         val page = service.listPublicDirectoryPage(root, cursor, PAGE_SIZE)
         pageFull = page.size >= PAGE_SIZE.toInt()
@@ -165,10 +165,10 @@ internal class ShopContactImporter(
     }
 
     private fun isRawKey(value: String): Boolean =
-        PubkyPublicKeyFormat.normalized(value) == "pubky$value"
+        PubkyPublicKeyFormat.normalizedStored(value) == "pubky$value"
 
     private fun canonicalRawKey(rawKey: String): String? =
-        PubkyPublicKeyFormat.canonicalized(rawKey)?.removePrefix("pubky")
+        PubkyPublicKeyFormat.canonicalizedStored(rawKey)?.removePrefix("pubky")
 }
 
 @Serializable
