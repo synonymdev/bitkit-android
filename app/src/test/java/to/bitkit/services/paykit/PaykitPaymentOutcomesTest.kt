@@ -377,13 +377,14 @@ class PaykitPaymentOutcomesTest {
             backgroundScope.launch { ToastEventBus.events.collect { told += it } }
             val payment = mock<PaymentEntry> {
                 on { payee } doReturn ByteArray(32) { 4 }
-                on { amount } doReturn Amount("btc", "0.00001")
+                // A fraction of a sat short of the 1 000 sats that were reviewed and paid.
+                on { amount } doReturn Amount("btc", "0.00000999001")
             }
             effects.apply(PaymentOutcome.Paid("one", "message"), payment, attempt = null)
             effects.apply(PaymentOutcome.Failed("two", "failure"), payment, attempt = null)
             effects.apply(PaymentOutcome.Uncertain("unsure"), payment, attempt = null)
             // Told by the journal alone, where Paykit's list lacks the payment.
-            effects.tellPaid(attempt("journal").copy(payee = KEY))
+            effects.tellPaid(attempt("journal").copy(amountValue = "0.00000999001", payee = KEY))
             assertEquals(
                 listOf(
                     Toast.ToastType.SUCCESS,
@@ -425,7 +426,8 @@ class PaykitPaymentOutcomesTest {
         )
 
         for ((index, outcome) in outcomes.withIndex()) {
-            effects.apply(outcome("$index"), payment = null, attempt = attempt("$index").copy(payee = KEY))
+            val attempt = attempt("$index").copy(amountValue = "0.00000999001", payee = KEY)
+            effects.apply(outcome("$index"), payment = null, attempt = attempt)
         }
 
         assertEquals(List(outcomes.size) { Toast.EarlierPayment(IDENTITY, 1_000u) }, told.toList())

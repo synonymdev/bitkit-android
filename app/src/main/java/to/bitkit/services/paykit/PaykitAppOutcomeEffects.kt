@@ -310,8 +310,9 @@ class PaykitAppOutcomeEffects internal constructor(
         val payee = payment?.payee ?: journaled?.payee?.let { runCatching { it.fromHex() }.getOrNull() }
         return Toast.EarlierPayment(
             publicKey = payee?.let(PubkyPublicKeyFormat::fromBytes),
-            sats = payment?.amount?.let(PaykitBitcoin::sats)
-                ?: journaled?.takeIf { it.rail != PaykitMethodAttempt.Rail.USDT }?.sats,
+            sats = payment?.amount?.let(PaykitBitcoin::satsRoundedUp)
+                ?: journaled?.takeIf { it.rail != PaykitMethodAttempt.Rail.USDT }?.msats
+                    ?.let(PaykitBitcoin::satsRoundedUp),
         )
     }
 
