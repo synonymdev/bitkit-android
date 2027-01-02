@@ -163,8 +163,11 @@ class PaykitStoreBackups internal constructor(
         if (isTooLarge) onChanged()
     }
 
-    /** Notes where a read of [wallet]'s feed ended. The store is backed up when that is a new place. */
-    suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport) {
+    /**
+     * Notes where a read of [wallet]'s feed ended. The store is backed up when that is a new place. A read that ends
+     * once the wallet [isPaused], as another phone goes on with it, counts for nothing.
+     */
+    suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport, isPaused: () -> Boolean = { false }) {
         val isRotated = report.events.any { (it.data as? WalletEventData.Key)?.event is KeyEvent.Rotated }
         val isWhole = report.recordsUnlisted == null && !report.more && !report.stopped
         val read = if (isWhole) {
@@ -178,6 +181,8 @@ class PaykitStoreBackups internal constructor(
             null
         }
         val isDue = synchronized(readLock) {
+            // Asked under the lock: a pause shows before it has the reads forgotten, so none gets in after that.
+            if (isPaused()) return
             // Two reads of a wallet can run at once, and the older one can come here last.
             if (read != null && !read.isBefore(lastRead)) lastRead = read
             val cursor = lastRead?.cursor

@@ -169,7 +169,8 @@ class PaykitWalletRequests internal constructor(
     /** The wallet answered a read of its feed, with its records listed, and nothing else happened with that yet. */
     private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
-    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
+    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport, isPaused: () -> Boolean) -> Unit =
+        { _, _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
     /** A read of the wallet's feed brought private payment lists of these contacts. */
@@ -4004,7 +4005,7 @@ class PaykitWalletRequests internal constructor(
     internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
         val report = receive(wallet)
         val end = onRead(wallet, report)
-        onStoreRead(wallet, report)
+        onStoreRead(wallet, report, isPaused)
         stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(

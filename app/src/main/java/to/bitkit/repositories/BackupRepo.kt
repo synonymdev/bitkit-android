@@ -130,6 +130,7 @@ import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
@@ -992,38 +993,41 @@ class BackupRepo @Inject constructor(
         // find if there are any backup categories that have been failing for more than 30 minutes
         owner.scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
-            val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
+            val failedBackups = BackupCategory.entries.filter { it.isUploaded }.filter { category ->
                 // It waits for the first read of its feed, which never comes without a Paykit app.
-                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@any false
+                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@filter false
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
                 val isPendingAndOverdue = status.isRequired &&
                     currentTime - pendingSince > FAILED_BACKUP_CHECK_TIME
-                return@any isPendingAndOverdue
+                return@filter isPendingAndOverdue
             }
 
-            if (hasFailedBackups) {
-                showBackupFailureNotification(owner, currentTime)
+            if (failedBackups.isNotEmpty()) {
+                val isPaykitOnly = failedBackups.all { it == BackupCategory.PAYKIT_STORE }
+                showBackupFailureNotification(isPaykitOnly, currentTime)
             }
         }
     }
 
-    private fun showBackupFailureNotification(owner: Observation, currentTime: Long) {
+    private suspend fun showBackupFailureNotification(isPaykitOnly: Boolean, currentTime: Long) {
         // Throttle notifications to avoid spam
         if (currentTime - lastNotificationTime < FAILED_BACKUP_NOTIFICATION_INTERVAL) return
 
+        // Another phone can have taken over since the check.
+        if (isPaykitOnly && !paykitStoreBackups.isReady.value) return
+
         lastNotificationTime = currentTime
 
-        owner.scope.launch {
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.settings__backup__failed_title),
-                description = context.getString(R.string.settings__backup__failed_message).formatPlural(
-                    mapOf("interval" to (BACKUP_CHECK_INTERVAL / MINUTE_IN_MS))
-                ),
-            )
-        }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.settings__backup__failed_title),
+            description = context.getString(R.string.settings__backup__failed_message).formatPlural(
+                mapOf("interval" to (BACKUP_CHECK_INTERVAL / MINUTE_IN_MS))
+            ),
+            testTag = PAYKIT_BACKUP_TOAST.takeIf { isPaykitOnly },
+        )
     }
 
     suspend fun triggerBackup(category: BackupCategory): Result<Unit> = performExplicitBackup(category)

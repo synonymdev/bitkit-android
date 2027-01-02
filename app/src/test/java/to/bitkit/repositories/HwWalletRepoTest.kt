@@ -2836,6 +2836,37 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a payment the coins don't cover fails as one without the funds`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val errors = mapOf(
+            "Insufficient funds: 11500 sat available of 11620 sat needed" to true,
+            "Failed to sync wallet" to false,
+        )
+        for ((error, isInsufficient) in errors) {
+            whenever(
+                trezorRepo.composeTransactionOffline(
+                    extendedKey = any(),
+                    outputs = any(),
+                    feeRates = any(),
+                    network = any(),
+                    accountType = anyOrNull(),
+                    coinSelection = any(),
+                    fingerprint = anyOrNull(),
+                )
+            ).thenReturn(Result.success(listOf(ComposeResult.Error(error))))
+            val sut = createRepo()
+
+            val failures = listOf(
+                sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", sats = 10_000uL, satsPerVByte = 9uL),
+                sut.maxSpendableFunding(HARDWARE_WALLET_ID, "bc1qtest", satsPerVByte = 9uL),
+            ).map { it.exceptionOrNull() }
+
+            assertEquals(List(2) { error }, failures.map { it?.message })
+            assertEquals(List(2) { isInsufficient }, failures.map { it is HwInsufficientFundsError }, error)
+        }
+    }
+
+    @Test
     fun `estimateFundingMiningFee composes the same payment once`() = test {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
         whenever(

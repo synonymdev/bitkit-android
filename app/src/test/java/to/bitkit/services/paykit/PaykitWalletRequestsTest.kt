@@ -318,7 +318,7 @@ class PaykitWalletRequestsTest {
         isDeletingProfile = isDeletingProfile,
         onReading = { _, _ -> looks++ },
         onReadAnswered = { readsAnswered++ },
-        onStoreRead = { wallet, report -> storeReads += wallet to report },
+        onStoreRead = { wallet, report, _ -> storeReads += wallet to report },
         savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },

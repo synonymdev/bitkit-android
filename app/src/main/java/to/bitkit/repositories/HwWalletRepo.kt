@@ -117,6 +117,9 @@ class HwWalletRepo @Inject constructor(
         const val DEVICE_LABEL_MAX_LENGTH = 50
         private const val MAX_FEE_ESTIMATES = 32
 
+        /** How Bitkit Core begins the error of a payment whose amount and fee the wallet's coins don't cover. */
+        private const val INSUFFICIENT_FUNDS = "Insufficient funds"
+
         /** Trezor v1 (2.4.0) tracks native SegWit accounts. */
         private val SUPPORTED_WATCHER_ADDRESS_TYPES = setOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey)
 
@@ -923,11 +926,10 @@ class HwWalletRepo @Inject constructor(
             accountType = account.accountType,
             coinSelection = CoinSelection.BRANCH_AND_BOUND,
         ).getOrThrow()
-        return composed.filterIsInstance<ComposeResult.Success>().firstOrNull()
-            ?: throw AppError(
-                composed.filterIsInstance<ComposeResult.Error>().firstOrNull()?.error
-                    ?: "Failed to compose hardware wallet payment"
-            )
+        composed.filterIsInstance<ComposeResult.Success>().firstOrNull()?.let { return it }
+        val error = composed.filterIsInstance<ComposeResult.Error>().firstOrNull()?.error
+            ?: "Failed to compose hardware wallet payment"
+        throw if (error.startsWith(INSUFFICIENT_FUNDS)) HwInsufficientFundsError(error) else AppError(error)
     }
 
     /** Signs a composed funding payment on the device. */
@@ -1732,6 +1734,9 @@ class HwPassphraseRequiredError : AppError("Passphrase needed to reopen this wal
 
 /** The entered passphrase opened a different wallet than the one being signed from. */
 class HwPassphraseMismatchError : AppError("Passphrase opened a different wallet")
+
+/** The wallet's coins don't cover the payment together with its fee at the asked rate. */
+class HwInsufficientFundsError(message: String) : AppError(message)
 
 class HwReceiveAddressMismatchError(message: String) : AppError(message)
 

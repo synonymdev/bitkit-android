@@ -812,6 +812,8 @@ class PaykitWalletService @Inject constructor(
     // brings nothing of it back as it ends.
     private fun pause() {
         _isPaused.update { true }
+        // Also what a read for a push message found, whose wallet never stands still.
+        storeBackups.forgetReads()
         accountLoss.reset()
     }
 
@@ -1594,7 +1596,7 @@ class PaykitWalletService @Inject constructor(
             val report = requests.get().receiveAside(wallet)
             // Paykit tells of it once, so the next opening registers again.
             pushRegistration.get().onFeedRead(report.generation, isLost = report.hasLostPush())
-            storeBackups.onRead(wallet, report)
+            storeBackups.onRead(wallet, report) { isPaused.value }
             if (report.stopped || report.recordsUnlisted != null || report.scopeKeysAwaited || report.accountGone) {
                 return false
             }
@@ -4872,7 +4874,7 @@ class PaykitWalletService @Inject constructor(
         } else {
             noteFound(State.None, lossVersion)
         }
-        storeBackups.onRead(wallet, report)
+        storeBackups.onRead(wallet, report) { isPaused.value }
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // Payments can't resume before the records are listed.
