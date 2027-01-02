@@ -1442,18 +1442,24 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `the wallet looks for no payment once it closed, also while its payments are read`() = runTest {
+    fun `the wallet that closes while its payments are read looks for a payment once it is open again`() = runTest {
         val repo = mock<LightningRepo>()
+        val sut = rails(repo)
         var isOpen = true
         whenever(repo.listPaymentsOrNull()).thenAnswer {
             isOpen = false
             emptyList<PaymentDetails>()
         }
 
-        rails(repo).lookForOnchain(SCRIPT, ATTEMPT) { isOpen }
+        sut.lookForOnchain(SCRIPT, ATTEMPT) { isOpen }
 
         verifyBlocking(repo) { listPaymentsOrNull() }
         verifyBlocking(repo, never()) { sync() }
+
+        whenever(repo.sync()).thenReturn(Result.success(LightningRepo.SyncRun.Synced))
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        repeat(2) { sut.lookForOnchain(SCRIPT, ATTEMPT) { true } }
+        verifyBlocking(repo) { sync() }
     }
 
     @Test
