@@ -1273,14 +1273,17 @@ class PaykitWalletRequests internal constructor(
         return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
-    // The due periods the user dismissed, by request. While they can't be read those are offered again.
+    // The due periods the user dismissed, by request. While they can't be read only those dismissed since the app
+    // started are known, and earlier ones are offered again.
     private suspend fun dismissedPeriods(wallet: NativeWallet): Map<String, Set<ULong>> =
         runSuspendCatching { walletBackup.load().dismissedPeriods(wallet.identity()) }.getOrElse {
             Logger.warn(
                 "Failed to read the dismissed periods: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-            emptyMap()
+            _dismissed.value.groupBy { key -> PaykitIncomingRequest.requestKey(key) }.mapValues { (_, keys) ->
+                keys.mapNotNull { key -> PaykitIncomingRequest.periodStartsAt(key) }.toSet()
+            }
         }
 
     /**

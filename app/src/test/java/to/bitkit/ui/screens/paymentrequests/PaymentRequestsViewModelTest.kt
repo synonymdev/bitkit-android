@@ -1370,8 +1370,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         var periodReads = 0
         whenever(requests.recurringRequests()).doSuspendableAnswer {
-            awaitRead(++periodReads)
-            listOf(subscription)
+            val read = ++periodReads
+            awaitRead(read)
+            // A dismissed period is never due again.
+            listOf(if (read > 2) subscription.copy(duePeriods = emptyList()) else subscription)
         }
         val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
         fun waiting() = sut.uiState.value.waiting.map { it.key }.toSet()
@@ -1395,7 +1397,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         // Open again, as Paykit says of a dismissal that it kept and that was refused for good.
         later.complete(Unit)
         advanceUntilIdle()
-        assertEquals(setOf(OPEN.key, due.key, kept.key), waiting())
+        assertEquals(setOf(OPEN.key, kept.key), waiting())
     }
 
     @Test

@@ -92,6 +92,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.MethodId
@@ -144,7 +145,8 @@ class PaykitWalletSubscriptionsTest {
     private val wallet = mock<NativeWallet>()
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
-    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+    private val keychainValues = mutableMapOf<String, String>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(keychainValues), Json)
     private val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
     private val reviewed = PaykitDestination(
         appId = "aa",
@@ -1886,6 +1888,21 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
             assertEquals(listOf(day(3)), scheduled.last())
             verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `a dismissed period isn't due again though what was dismissed can't be read`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+            sut.dismiss(sut.duePayments().first())
+            keychainValues[Keychain.Key.PAYKIT_WALLET_BACKUP.name] = "unreadable"
+            sut.notifyChanged()
+
+            assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
+            assertEquals(listOf(day(2), day(3)), createSut().duePayments().map { it.period }, "After a restart")
         }
     }
 

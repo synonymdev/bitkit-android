@@ -175,6 +175,9 @@ data class PaykitIncomingRequest(
             return periodStartsAt(key)?.let { PaykitBillingPeriods.at(request.recurrence, it) }
         }
 
+        /** The key of the request that [key] names, or names a Billing Period of. */
+        fun requestKey(key: String): String = key.substringBefore(PERIOD_SEPARATOR)
+
         /** When the Billing Period that [key] names starts, null for a request's key. */
         fun periodStartsAt(key: String): ULong? = key.substringAfter(PERIOD_SEPARATOR, "").toULongOrNull()
 
