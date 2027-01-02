@@ -6314,17 +6314,55 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `without spark the inbound of the ready channels now, added up, decides what can arrive`() = test {
+    fun `without spark the inbound of the usable channels now, added up, decides what can arrive`() = test {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
         startNodeForTesting()
         readyChannelWithInbound(0uL)
-        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 30_000_000uL)
-        val pending = channel.copy(isChannelReady = false)
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 30_000_000uL)
+        val pending = channel.copy(isChannelReady = false, isUsable = false)
         // A payment brings inbound with no channel event, so nothing syncs the state.
         whenever(lightningService.channels).thenReturn(listOf(channel, channel, pending))
 
-        assertTrue(sut.awaitCanReceive(60_000uL))
-        assertFalse(sut.awaitCanReceive(60_001uL))
+        assertTrue(sut.awaitCanReceive(60_000_000uL))
+        assertFalse(sut.awaitCanReceive(60_000_001uL))
+    }
+
+    @Test
+    fun `a disconnected channel takes a payment only once it is back, which is waited for up to 10 seconds`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        startNodeForTesting()
+        val usable = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 1_000_000uL)
+        val disconnected = usable.copy(isUsable = false, inboundCapacityMsat = 20_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(usable, disconnected))
+
+        val startedAt = currentTime
+        assertFalse(sut.awaitCanReceive(15_000_000uL))
+        assertEquals(10_000L, currentTime - startedAt)
+
+        val answer = async { sut.awaitCanReceive(15_000_000uL) }
+        runCurrent()
+        assertFalse(answer.isCompleted)
+        whenever(lightningService.channels).thenReturn(listOf(usable, disconnected.copy(isUsable = true)))
+        assertTrue(answer.await())
+        assertTrue(currentTime - startedAt < 20_000L)
+    }
+
+    @Test
+    fun `a part of a sat is taken by the channels that have room for it, never by spark`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        startNodeForTesting()
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 5_000_750uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        whenever(lightningService.receiveMsats(5_000_500uL, "withdraw", 86_400u)).thenReturn("node")
+
+        assertTrue(sut.awaitCanReceive(5_000_500uL))
+        assertEquals("node", sut.createInvoiceMsats(5_000_500uL, "withdraw").getOrThrow())
+        assertFalse(sut.awaitCanReceive(5_000_751uL))
+        assertTrue(sut.awaitCanReceive(6_000_000uL))
     }
 
     @Test
@@ -6341,7 +6379,7 @@ class LightningRepoTest : BaseUnitTest() {
             connecting.copy(hasStartFailed = true) to false,
         )) {
             spark.value = connecting
-            val answer = async { sut.awaitCanReceive(1_000uL) }
+            val answer = async { sut.awaitCanReceive(1_000_000uL) }
             runCurrent()
             assertFalse(answer.isCompleted)
             spark.value = end
@@ -6352,18 +6390,19 @@ class LightningRepoTest : BaseUnitTest() {
 
         spark.value = connecting
         val startedAt = currentTime
-        assertFalse(sut.awaitCanReceive(1_000uL))
+        assertFalse(sut.awaitCanReceive(1_000_000uL))
         assertEquals(10_000L, currentTime - startedAt)
     }
 
     @Test
     fun `what can arrive waits for a node that starts`() = test {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState()))
-        val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 60_000_000uL)
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 60_000_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
         sut.setInitNodeLifecycleState()
 
-        val answer = async { sut.awaitCanReceive(1_000uL) }
+        val answer = async { sut.awaitCanReceive(1_000_000uL) }
         runCurrent()
         assertFalse(answer.isCompleted)
 

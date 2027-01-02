@@ -16815,7 +16815,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a withdrawal whose least amount can't arrive is refused at the scan`() = test {
         whenever(context.getString(R.string.other__lnurl_withdr_error_no_capacity)).thenReturn("No capacity")
-        whenever { lightningRepo.awaitCanReceive(1_001uL) }.thenReturn(false)
+        whenever { lightningRepo.awaitCanReceive(1_001_000uL) }.thenReturn(false)
         for ((min, isTaken) in listOf(1_000_000uL to true, 1_000_500uL to false)) {
             whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max = 50_000_000uL))
             setSendState(SendUiState())
@@ -16839,11 +16839,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success("lnbcrt1withdraw"))
         whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
             .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
-        for ((scan, neededSats) in listOf(
-            withdrawal("lnurl1fixed", min = 5_000_500uL, max = 5_000_500uL) to 5_001uL,
-            withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL) to 20_000uL,
+        for ((scan, neededMsats) in listOf(
+            withdrawal("lnurl1fixed", min = 5_000_500uL, max = 5_000_500uL) to 5_000_500uL,
+            withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL) to 20_000_000uL,
         )) {
-            whenever { lightningRepo.awaitCanReceive(neededSats) }.thenReturn(false)
+            whenever { lightningRepo.awaitCanReceive(neededMsats) }.thenReturn(false)
             sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
             runCurrent()
             setSendState(

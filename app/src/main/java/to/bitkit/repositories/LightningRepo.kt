@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onSubscription
@@ -91,6 +92,7 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
+import to.bitkit.ext.filterOpen
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -2072,7 +2074,9 @@ class LightningRepo @Inject constructor(
             return executeWithoutNode("createInvoiceMsats", createOnSpark)
         }
         return executeWhenNodeRunning("createInvoiceMsats") {
-            if (shouldReceiveWithSpark(amountSats)) return@executeWhenNodeRunning createOnSpark()
+            if (sparkRepo.canReceive() && !getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)) {
+                return@executeWhenNodeRunning createOnSpark()
+            }
             requireWalletRestoreComplete()
             runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
         }
@@ -2131,22 +2135,38 @@ class LightningRepo @Inject constructor(
         )
     }
 
+    /** Whether the inbound of these channels, added up, takes [amountMsats], and is there at all. */
+    private fun List<ChannelDetails>.canReceiveMsats(amountMsats: ULong): Boolean =
+        sumOf { it.inboundCapacityMsat } >= amountMsats.coerceAtLeast(1u)
+
     /**
-     * Whether a payment of [amountSats] can arrive: through Spark, or over the ready channels, whose inbound adds up,
-     * as the node's invoices take a payment in several parts. While neither takes it, waits for a node that starts, up
-     * to [NODE_RUN_WAIT_TIMEOUT], and then for a Spark that connects, up to [SPARK_CONNECT_WAIT_TIMEOUT].
+     * Whether a payment of [amountMsats] can arrive now: through Spark, which takes whole sats, or over the usable
+     * channels, whose inbound adds up, as the node's invoices take a payment in several parts. While neither takes it,
+     * waits for a node that starts, up to [NODE_RUN_WAIT_TIMEOUT], and then for a Spark that connects or channels that
+     * reconnect, up to [RECEIVE_CONNECT_WAIT_TIMEOUT].
      */
-    suspend fun awaitCanReceive(amountSats: ULong): Boolean = withContext(bgDispatcher) {
-        val canReceive = { sparkRepo.canReceive() || canChannelsReceive(amountSats, isContactEndpoint = false) }
-        val changes = combine(_lightningState, pendingStartCount, sparkRepo.state) { _, _, _ -> }
+    suspend fun awaitCanReceive(amountMsats: ULong): Boolean = withContext(bgDispatcher) {
+        val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
+        val canReceive = {
+            isWholeSat && sparkRepo.canReceive() ||
+                getChannels().orEmpty().filter { it.isUsable }.canReceiveMsats(amountMsats)
+        }
+        val isConnecting = {
+            isWholeSat && sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting } ||
+                getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)
+        }
+        // A peer that reconnects changes no state
+        val polls = flow {
+            while (true) {
+                emit(Unit)
+                delay(CHANNEL_POLL_DELAY)
+            }
+        }
+        val changes = combine(_lightningState, pendingStartCount, sparkRepo.state, polls) { _, _, _, _ -> }
         withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
             changes.first { canReceive() || !isNodeStartPending(isStopAwaited = true) }
         }
-        withTimeoutOrNull(SPARK_CONNECT_WAIT_TIMEOUT) {
-            changes.first {
-                canReceive() || !sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting }
-            }
-        }
+        withTimeoutOrNull(RECEIVE_CONNECT_WAIT_TIMEOUT) { changes.first { canReceive() || !isConnecting() } }
         canReceive()
     }
 
@@ -4950,7 +4970,8 @@ class LightningRepo @Inject constructor(
 
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
-        private val SPARK_CONNECT_WAIT_TIMEOUT = 10.seconds
+        private val RECEIVE_CONNECT_WAIT_TIMEOUT = 10.seconds
+        private val CHANNEL_POLL_DELAY = 500.milliseconds
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
 
         /**
