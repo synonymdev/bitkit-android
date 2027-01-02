@@ -220,7 +220,9 @@ class PaykitAppOutcomeEffects internal constructor(
                 val isLeftToRequest = payment?.restored == true && payment.requestHash != null
                 // Nor is there a doubt to tell when only Paykit couldn't record yet that it was paid.
                 val isKnownPaid = attempt?.state == PaykitMethodAttempt.State.PAID || isToldPaid(attemptId)
-                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, Ended(attemptId))
+                if (!isShown && !isLeftToRequest && !isKnownPaid) {
+                    notify(Notice.NEEDS_CHECK, Ended(attemptId, earlierPayment = earlierPayment(payment)))
+                }
             }
 
             PaykitOutcomeRank.OPEN -> Unit
@@ -259,7 +261,11 @@ class PaykitAppOutcomeEffects internal constructor(
 
     override suspend fun tellPaid(attempt: PaykitMethodAttempt) {
         if (!isToldByApp(attempt.attemptId, true, false)) {
-            notify(paidNotice(payment = null, attempt), Ended(attempt.attemptId))
+            val earlierPayment = Toast.EarlierPayment(
+                publicKey = attempt.payee?.let { PubkyPublicKeyFormat.fromBytes(it.fromHex()) },
+                sats = attempt.sats,
+            )
+            notify(paidNotice(payment = null, attempt), Ended(attempt.attemptId, earlierPayment = earlierPayment))
         }
     }
 

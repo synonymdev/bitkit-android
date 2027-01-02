@@ -381,7 +381,18 @@ class PaykitPaymentOutcomesTest {
             }
             effects.apply(PaymentOutcome.Paid("one", "message"), payment, attempt = null)
             effects.apply(PaymentOutcome.Failed("two", "failure"), payment, attempt = null)
-            assertEquals(listOf(Toast.ToastType.SUCCESS, Toast.ToastType.ERROR), told.map { it.type })
+            effects.apply(PaymentOutcome.Uncertain("unsure"), payment, attempt = null)
+            // Told by the journal alone, where Paykit's list lacks the payment.
+            effects.tellPaid(attempt("journal").copy(payee = KEY))
+            assertEquals(
+                listOf(
+                    Toast.ToastType.SUCCESS,
+                    Toast.ToastType.ERROR,
+                    Toast.ToastType.WARNING,
+                    Toast.ToastType.SUCCESS,
+                ),
+                told.map { it.type },
+            )
             for (toast in told) {
                 val earlier = requireNotNull(toast.earlierPayment)
                 assertEquals(Toast.EarlierPayment(IDENTITY, 1_000u), earlier)
