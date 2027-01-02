@@ -75,6 +75,7 @@ class HwSendViewModel @Inject constructor(
         val SIGN_TIMEOUT = 120.seconds
         val BROADCAST_TIMEOUT = 120.seconds
         val OBSERVE_TIMEOUT = 30.seconds
+        val DISCONNECT_TIMEOUT = 30.seconds
     }
 
     val wallets: StateFlow<ImmutableList<HwWallet>>
@@ -412,7 +413,19 @@ class HwSendViewModel @Inject constructor(
         _uiState.update { it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = false) }
         val walletId = signingWalletId ?: return
         signingWalletId = null
-        viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
+        disconnectStaleSession(walletId)
+    }
+
+    /**
+     * Keeps the wallet from paying until its old session is closed, which would close the next payment's session too.
+     * One that isn't closed within [DISCONNECT_TIMEOUT] no longer does.
+     */
+    private fun disconnectStaleSession(walletId: String): Job = viewModelScope.launch {
+        val disconnect = viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
+        hardwarePaymentOwnership.holdWhile(walletId) {
+            // The disconnect goes on when the screen is gone, and a timeout around it would wait for its end.
+            withContext(NonCancellable) { withTimeoutOrNull(DISCONNECT_TIMEOUT) { disconnect.join() } }
+        }
     }
 
     fun completeBroadcast() {
@@ -604,7 +617,7 @@ class HwSendViewModel @Inject constructor(
     ): HwFundingSignedTx = try {
         signOnce(walletId, funding)
     } catch (error: TimeoutCancellationException) {
-        hwWalletRepo.disconnectStaleSession(walletId)
+        disconnectStaleSession(walletId).join()
         throw error
     }
 
