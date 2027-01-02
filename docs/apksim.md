@@ -57,6 +57,7 @@ apksim --jvm -Djdk.tls.namedGroups=secp256r1,secp384r1 \
 **The `--jvm` option is required.** Without it every HTTPS call made from Kotlin fails with
 `BCXDHPublicKey cannot be cast to XECPublicKey`, so exchange rates, widgets and the update check stay empty. The Rust
 libraries are not affected, so the node still syncs and the app looks half working.
+Reported as [apksim#1976](https://github.com/aglose/apksim/issues/1976).
 
 | Option | Effect |
 | --- | --- |
@@ -108,7 +109,8 @@ dropped as a repeat. To get a useful run, change that line locally and do not co
 private var lastClickTime = -10_000L
 ```
 
-Then 3 tests fail with four shards and 4 with one:
+Reported as [apksim#1977](https://github.com/aglose/apksim/issues/1977). With the edit, 3 tests fail with four shards and
+4 with one:
 
 - `QrCodeImageTest#displayedPaymentCodesDecodeWithLogoAtCompactAndRegularSizes`
 - `UsdtPaymentContentTest#returningToConfirmedPaymentDoesNotReopenReview`
