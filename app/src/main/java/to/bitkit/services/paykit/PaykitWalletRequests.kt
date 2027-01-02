@@ -2856,7 +2856,7 @@ class PaykitWalletRequests internal constructor(
      * end as well and with the same wallet.
      */
     suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) {
-        end(id, openWallet(), before) { reject(id, it) }
+        end(id, openWallet(), before, waitsForReminders = false) { reject(id, it) }
     }
 
     /**
@@ -2909,6 +2909,7 @@ class PaykitWalletRequests internal constructor(
         id: RequestId,
         wallet: NativeWallet,
         before: suspend (NativeWallet) -> Unit = {},
+        waitsForReminders: Boolean = true,
         answer: suspend (NativeWallet) -> Unit,
     ): Boolean = withContext(ioDispatcher + NonCancellable) {
         before(wallet)
@@ -2927,7 +2928,7 @@ class PaykitWalletRequests internal constructor(
         if (!isKept) underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(key))
         notifyChanged()
         onChangedByUser()
-        rescheduleReminders()
+        if (waitsForReminders) rescheduleReminders() else moveReminders()
         if (hadEnded) throw PaykitRequestsError.Unavailable()
         isKept
     }

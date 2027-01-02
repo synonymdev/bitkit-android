@@ -1345,6 +1345,57 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `what was dismissed leaves the list before any read ends, and no read from before brings it back`() = test {
+        val kept = incoming(3)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(BillingPeriod(0uL, 10uL)))
+        val due = subscription.duePayments().single()
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val earlier = CompletableDeferred<Unit>()
+        val later = CompletableDeferred<Unit>()
+        suspend fun awaitRead(number: Int) = when (number) {
+            1 -> Unit
+            2 -> earlier.await()
+            else -> later.await()
+        }
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            awaitRead(++reads)
+            listOf(OPEN, kept)
+        }
+        var periodReads = 0
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            awaitRead(++periodReads)
+            listOf(subscription)
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun waiting() = sut.uiState.value.waiting.map { it.key }.toSet()
+        advanceUntilIdle()
+        assertEquals(setOf(OPEN.key, due.key, kept.key), waiting())
+        changes.emit(Unit)
+        runCurrent()
+        assertEquals(2 to 2, reads to periodReads)
+
+        val dismissals = listOf(OPEN, due).map { async { sut.dismiss(it) } }
+        runCurrent()
+        assertTrue(dismissals.all { it.isCompleted && it.await() })
+        val declined = OPEN.copy(status = PaykitIncomingRequest.Status.DECLINED)
+        assertEquals(listOf(declined, kept), sut.uiState.value.incoming)
+
+        earlier.complete(Unit)
+        runCurrent()
+        assertEquals(3 to 3, reads to periodReads)
+        assertEquals(listOf(declined, kept), sut.uiState.value.incoming)
+
+        // Open again, as Paykit says of a dismissal that it kept and that was refused for good.
+        later.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(setOf(OPEN.key, due.key, kept.key), waiting())
+    }
+
+    @Test
     fun `a dismissal paykit refuses shows a retry hint`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(requests.changes).thenReturn(MutableSharedFlow())

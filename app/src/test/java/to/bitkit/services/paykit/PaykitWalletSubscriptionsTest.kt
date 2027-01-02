@@ -1851,6 +1851,19 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `declining a request waits for no reminders`() = runTest {
+        val reads = CompletableDeferred<Unit>()
+        var moved = 0
+        val sut = createSut(scheduleReminders = { reads.await().also { moved++ } })
+
+        assertNotNull(withTimeoutOrNull(1.seconds) { sut.decline(RequestId(PAYER_BYTES, HASH)) })
+
+        assertEquals(0, moved)
+        reads.complete(Unit)
+        assertEquals(1, moved)
+    }
+
+    @Test
     fun `dismissed subscription period stays out of queue after refresh`() = runTest {
         withDays {
             nowMs = 3 * DAY + 1

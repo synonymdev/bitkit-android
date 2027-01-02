@@ -84,6 +84,9 @@ class PaymentRequestsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PaymentRequestsUiState())
     val uiState: StateFlow<PaymentRequestsUiState> = _uiState.asStateFlow()
 
+    // The keys of the requests the user dismissed here, in order.
+    private val dismissed = mutableListOf<String>()
+
     // The parts of the list, each read for itself, so that a request paid meanwhile offers no payment while another
     // part is still read. Above init, whose collectors can load before the constructor ends on an immediate dispatcher.
     private val receivedPart = ListPart(
@@ -194,11 +197,12 @@ class PaymentRequestsViewModel @Inject constructor(
 
         suspend fun load() = mutex.withLock {
             val current = requests.storeVersion.value
+            val dismissedBefore = dismissed.size
             runSuspendCatching {
                 val list = readingForList { read(false) }
                 store = current
                 wholeStore = current
-                showRead(list, current)
+                showRead(list, current, dismissedBefore)
             }.onFailure { error ->
                 // The wallet opens after the node, and has its lists once it read its feed; the next change
                 // notification loads them. Until then what it gave last stays, unless none opens any more, as after a
@@ -236,12 +240,17 @@ class PaymentRequestsViewModel @Inject constructor(
         }
 
         private suspend fun showSoFar(store: Long) = runSuspendCatching {
-            showRead(readingForList { read(true) }, store)
+            val dismissedBefore = dismissed.size
+            showRead(readingForList { read(true) }, store, dismissedBefore)
         }.onFailure { Logger.warn("Failed to load the payment requests there are so far", it, context = TAG) }
 
-        private fun showRead(list: T, store: Long) {
+        // What was dismissed since the read began can still be open in it.
+        private fun showRead(list: T, store: Long, dismissedBefore: Int) {
             val readAtMs = clock.nowMs()
-            show(store) { it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = readAtMs) }
+            val dismissedSince = dismissed.drop(dismissedBefore)
+            show(store) {
+                it.change(list).withDismissed(dismissedSince).copy(hasLoaded = hasLists(store), loadedAtMs = readAtMs)
+            }
         }
     }
 
@@ -268,6 +277,17 @@ class PaymentRequestsViewModel @Inject constructor(
         checks = persistentListOf(),
         isHistoryLoading = false,
         hasLoaded = hasLoaded,
+    )
+
+    // As the next read lists them: a request declined, and no longer the due period of a subscription.
+    private fun PaymentRequestsUiState.withDismissed(keys: List<String>) = copy(
+        incoming = incoming.mapNotNull {
+            when {
+                it.key !in keys || !it.isOpen -> it
+                it.isDuePeriod -> null
+                else -> it.copy(status = PaykitIncomingRequest.Status.DECLINED, awaitsAutomaticPayment = false)
+            }
+        }.toImmutableList(),
     )
 
     private fun PaykitIncomingRequest.behind() = copy(mayBeBehind = true)
@@ -320,7 +340,14 @@ class PaymentRequestsViewModel @Inject constructor(
                         ?: context.getString(R.string.common__error_body),
                 )
             }
-            load()
+            if (declined.isSuccess) {
+                // At once, as a read of the whole list can take seconds.
+                dismissed += key
+                _uiState.update { it.withDismissed(listOf(key)) }
+                viewModelScope.launch { load() }
+            } else {
+                load()
+            }
             declined.isSuccess
         } finally {
             _uiState.update { it.copy(busyKeys = (it.busyKeys - key).toImmutableSet()) }
