@@ -13466,10 +13466,7 @@ class PubkyRepoTest : BaseUnitTest() {
             load.await()
 
             assertEquals(listOf("other"), copy?.tags)
-            // With the copy's write over, the load had looked before the other phone saved it.
-            if (running in listOf("the copy's write", "the photo")) {
-                assertEquals(listOf("other"), sut.profile.value?.tags)
-            }
+            assertEquals(listOf("other"), sut.profile.value?.tags)
             sut.loadProfile()
             assertEquals(listOf("other"), sut.profile.value?.tags)
             assertEquals(listOf("other"), copy?.tags)
