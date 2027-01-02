@@ -123,6 +123,7 @@ import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
+import to.bitkit.data.addLdkSendHash
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
@@ -4925,6 +4926,114 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send the app stops in is held by its own record of it, not by the failure before`() = test {
+        // When the failed record the node has after the restart changed, over one from before the send at 5
+        for ((failedAt, isHeld) in listOf(5L to true, 6L to false)) {
+            val (store) = startWithKeptSends()
+            whenever(lightningService.failedSendAt("h")).thenReturn(5L)
+            whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+                .doSuspendableAnswer { awaitCancellation() }
+            backgroundScope.launch { sut.payInvoice("h") }
+            runCurrent()
+
+            startWithKeptSends(store)
+            whenever(lightningService.listPayments())
+                .thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED, updatedAt = failedAt)))
+
+            val earlier = sut.earlierSend("h", "h").getOrThrow()
+            assertEquals(EarlierSend.Pending("h").takeIf { isHeld }, earlier, "Failed at $failedAt")
+            assertEquals(isHeld, sut.isNodeSendOpen("h"), "Failed at $failedAt")
+        }
+    }
+
+    @Test
+    fun `a send that may be out stays held when nothing can be saved after it`() = test {
+        val (store) = startWithKeptSends(CacheStore(FullDataStore(AppCacheData(ldkSendHashesSeeded = true))))
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            isStorageFull = true
+            throw LdkError(NodeException.PersistenceFailed("sent, not saved"))
+        }
+        assertTrue(sut.payInvoice("h").isFailure)
+
+        isStorageFull = false
+        startWithKeptSends(store)
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+
+        assertEquals(EarlierSend.Pending("h"), sut.earlierSend("h", "h").getOrThrow())
+    }
+
+    @Test
+    fun `a send whose end couldn't be saved ends by its own failure`() = test {
+        val (store, tell) = startWithKeptSends(CacheStore(FullDataStore(AppCacheData(ldkSendHashesSeeded = true))))
+        whenever(lightningService.failedSendAt("h")).thenReturn(5L)
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            isStorageFull = true
+            "h"
+        }
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.PENDING))
+        sut.payInvoice("h").getOrThrow()
+        isStorageFull = false
+        assertEquals(setOf("h"), sut.uncertainNodeSends())
+
+        whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED, updatedAt = 6))
+        tell(nodeFailure("h"))
+        runCurrent()
+
+        assertFalse(repoWith(store).isNodeSendOpen("h"))
+    }
+
+    @Test
+    fun `a send whose caller is cancelled before the node gets it isn't held as uncertain`() = test {
+        var payment: Job? = null
+        val kept = InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))
+        val (store) = startWithKeptSends(
+            CacheStore(
+                object : DataStore<AppCacheData> by kept {
+                    override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData) =
+                        kept.updateData(transform).also { payment?.cancel() }
+                },
+            ),
+        )
+        val send = launch(start = CoroutineStart.LAZY) { sut.payInvoice("h") }
+        payment = send
+
+        send.join()
+
+        assertEquals(listOf("h"), store.data.first().ldkSendHashes)
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a repeat the node refuses is uncertain unless the node has the first on record`() = test {
+        val records = mapOf(null to true, PaymentStatus.FAILED to true, PaymentStatus.PENDING to false)
+        for ((status, isUncertain) in records) {
+            val (store) = startWithKeptSends()
+            whenever(lightningService.sentPayment("h")).thenReturn(status?.let { nodeSend("h", it) })
+            whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+                .doSuspendableAnswer { throw LdkError(NodeException.DuplicatePayment("still under way")) }
+
+            assertTrue(sut.payInvoice("h").isFailure)
+
+            assertEquals(if (isUncertain) setOf("h") else emptySet(), store.data.first().ldkUncertainSends, "$status")
+            assertTrue(sut.isNodeSendOpen("h"), "$status")
+        }
+    }
+
+    private var isStorageFull = false
+
+    /** Saves nothing while [isStorageFull]. */
+    private inner class FullDataStore(
+        initial: AppCacheData,
+        private val inner: DataStore<AppCacheData> = InMemoryDataStore(initial),
+    ) : DataStore<AppCacheData> by inner {
+        override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData {
+            if (isStorageFull) throw IOException("disk full")
+            return inner.updateData(transform)
+        }
+    }
+
+    @Test
     fun `a send isn't given to the node while it has another one of the invoice`() = test {
         val (store) = startWithKeptSends()
         whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", PaymentStatus.FAILED))
@@ -5880,7 +5989,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.payInvoice("bolt11", 1_000uL).getOrThrow()
 
-        verifyBlocking(cacheStore) { addLdkSendHash("bolt11") }
+        verifyBlocking(cacheStore) { addLdkUncertainSend("bolt11", expiresAt = null, failedBefore = null) }
     }
 
     @Test

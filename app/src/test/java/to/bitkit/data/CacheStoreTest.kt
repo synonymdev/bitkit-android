@@ -386,8 +386,7 @@ class CacheStoreTest : BaseUnitTest() {
             NOW - UNLISTED_SEND_SETTLE_SECS to emptySet(),
         )) {
             val store = expiringStore()
-            store.addLdkSendHash("h", expiresAt)
-            store.addLdkUncertainSend("H")
+            store.addLdkUncertainSend("H", expiresAt, failedBefore = null)
             store.addLdkFailedSend("h")
             assertEquals(emptySet(), store.data.first().ldkFailedSends, "The failure can be an earlier one's")
 
@@ -399,28 +398,61 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node's uncertain send ends by a failure only if its record changed since the one before`() = test {
+        // When the record of the one before changed, when the failed one did, and whether that is the uncertain one's
+        val cases = listOf(
+            Triple(NOW, NOW, false),
+            Triple(NOW, NOW - 1, false),
+            Triple(NOW, NOW + 1, true),
+            Triple(0L, NOW, true),
+            Triple(null, NOW, false),
+        )
+        for ((before, failedAt, isOwn) in cases) {
+            val name = "Before: $before, failed: $failedAt"
+            val told = expiringStore()
+            told.addLdkUncertainSend("H", expiresAt = null, before)
+            told.addLdkFailedSend("h", failedAt)
+            assertEquals(if (isOwn) setOf("h") else emptySet(), told.data.first().ldkFailedSends, name)
+            assertEquals(if (isOwn) emptySet() else setOf("h"), told.data.first().ldkUncertainSends, name)
+
+            val listed = expiringStore()
+            listed.addLdkUncertainSend("H", expiresAt = null, before)
+            listed.trimFailed(failedAt, isLive = true)
+            assertEquals(setOf("h"), listed.data.first().ldkUncertainSends, "$name, sent since")
+            listed.trimFailed(failedAt)
+            assertEquals(if (isOwn) emptyList() else listOf("h"), listed.data.first().ldkSendHashes, name)
+            assertEquals(if (isOwn) emptySet() else setOf("h"), listed.data.first().ldkUncertainSends, name)
+        }
+    }
+
+    @Test
     fun `a node's send is uncertain until it is listed as open, settled or dropped`() = test {
         val store = expiringStore()
-        store.addLdkUncertainSend("h")
-        assertEquals(emptySet(), store.data.first().ldkUncertainSends, "It isn't kept")
-        store.addLdkSendHash("h")
-        store.addLdkUncertainSend("H")
-        store.addLdkSendHash("h")
-        store.trimOpenAgain(isLive = true)
-        store.removeLdkUncertainSend("h") { false }
-        assertEquals(setOf("h"), store.data.first().ldkUncertainSends)
-
         val ends = mapOf<String, suspend () -> Unit>(
             "listed" to { store.trimOpenAgain() },
             "settled" to { store.removeLdkUncertainSend("H") },
             "dropped" to { store.removeLdkSendHash("h") },
         )
         for ((name, end) in ends) {
-            store.addLdkUncertainSend("h")
+            store.addLdkUncertainSend("H", expiresAt = null, failedBefore = NOW)
+            store.trimOpenAgain(isLive = true)
+            assertEquals(setOf("h"), store.data.first().ldkUncertainSends, "$name, before")
+
             end()
+
             assertEquals(emptySet(), store.data.first().ldkUncertainSends, name)
+            assertEquals(emptyMap(), store.data.first().ldkFailedBeforeUncertain, name)
         }
     }
+
+    /** A listing that shows the node's send "h" as failed, by a record that last changed at [failedAt]. */
+    private suspend fun CacheStore.trimFailed(failedAt: Long, isLive: Boolean = false) = trimLdkSendHashes(
+        paid = emptySet(),
+        failed = setOf("h"),
+        listed = setOf("h"),
+        live = emptySet(),
+        sends = ListedLdkSends(emptyMap(), NOW, isWhole = true, failedAt = mapOf("h" to failedAt)),
+    ) { isLive }
 
     /** A listing that shows the node's send "h" as pending. */
     private suspend fun CacheStore.trimOpenAgain(isLive: Boolean = false) = trimLdkSendHashes(

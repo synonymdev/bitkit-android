@@ -982,6 +982,20 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed send is told by when its record changed, and only a missing record counts as none`() = test {
+        whenever(node.payment(PAID_HASH)).thenReturn(null)
+        assertEquals(0L, sut.failedSendAt(PAID_HASH))
+
+        for (status in PaymentStatus.entries) {
+            whenever(node.payment(PAID_HASH)).thenReturn(paidSend().copy(status = status, latestUpdateTimestamp = 7uL))
+            assertEquals(if (status == PaymentStatus.FAILED) 7L else null, sut.failedSendAt(PAID_HASH), "$status")
+        }
+
+        whenever(node.payment(PAID_HASH)).thenAnswer { error("unreadable") }
+        assertNull(sut.failedSendAt(PAID_HASH))
+    }
+
+    @Test
     fun `only the node's own send of the invoice that went through counts as paid`() = test {
         val others = listOf(
             null,

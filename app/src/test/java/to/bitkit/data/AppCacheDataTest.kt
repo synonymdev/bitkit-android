@@ -67,6 +67,26 @@ class AppCacheDataTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node's send kept as uncertain by an older version or a backup stays held whatever failure is shown`() {
+        val older = """{"ldkSendHashes":["h"],"ldkUncertainSends":["h"]}"""
+        val backedUp = AppCacheData(
+            ldkSendHashes = listOf("h"),
+            ldkUncertainSends = setOf("h"),
+            ldkFailedBeforeUncertain = mapOf("h" to 1L),
+        )
+        assertFalse(json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).isLdkSendUncertain("h", 2L))
+        val kept = json.encodeToString(backedUp.withoutDeviceOnlyFields())
+        assertFalse("ldkFailedBeforeUncertain" in kept)
+
+        for (stored in listOf(older, kept)) {
+            val restored = json.decodeFromString<AppCacheData>(stored)
+            for (failedAt in listOf(null, 0L, Long.MAX_VALUE)) {
+                assertTrue(restored.isLdkSendUncertain("h", failedAt), "$stored, $failedAt")
+            }
+        }
+    }
+
+    @Test
     fun `which of the node's sends failed is kept on this phone`() {
         val stored = json.encodeToString(AppCacheData(ldkFailedSends = setOf("h")))
 

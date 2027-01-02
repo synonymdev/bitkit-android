@@ -1830,6 +1830,25 @@ class LightningService internal constructor(
         }
     }
 
+    /**
+     * When the node's record of its failed Lightning payment of [paymentHash] last changed, in epoch seconds, or 0 when
+     * it has no record of one. Null when the node can't tell, or has the payment as pending or paid.
+     */
+    suspend fun failedSendAt(paymentHash: String): Long? {
+        val node = this.node ?: return null
+        return paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return null
+            withContext(ioDispatcher) {
+                runSuspendCatching {
+                    val payment = node.payment(paymentHash) ?: return@runSuspendCatching 0L
+                    val isFailed = payment.direction == PaymentDirection.OUTBOUND &&
+                        payment.status == PaymentStatus.FAILED
+                    payment.latestUpdateTimestamp.toLong().takeIf { isFailed }
+                }.getOrNull()
+            }
+        }
+    }
+
     /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
     suspend fun listPayments(): List<PaymentDetails>? {
         val node = this.node ?: return null
