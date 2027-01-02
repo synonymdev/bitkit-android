@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +33,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -208,22 +209,29 @@ fun ReceiveQrScreen(
     val receivePages = remember(visibleTabs) {
         (listOf(visibleTabs.last()) + visibleTabs + visibleTabs.first()).toImmutableList()
     }
-    val lazyListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = visibleTabs.pageIndexOf(defaultTab),
-    )
+    // Calculate current tab based on scroll position for smooth indicator and color updates
+    var selectedTab by rememberSaveable { mutableStateOf(defaultTab) }
+    var hasUserSelectedTab by rememberSaveable { mutableStateOf(false) }
+    // The tab the user picked before another screen was opened over this one. Any other starts from the default.
+    val hasKeptTab = remember {
+        (hasUserSelectedTab && selectedTab in visibleTabs).also { isKept ->
+            if (!isKept) {
+                selectedTab = defaultTab
+                hasUserSelectedTab = false
+            }
+        }
+    }
+    var isComingBack by remember { mutableStateOf(hasKeptTab) }
+    // Not saved, as the tabs can change while the user is away, and a page's place with them
+    val lazyListState = remember { LazyListState(visibleTabs.pageIndexOf(selectedTab)) }
 
     val snapBehavior = rememberSnapFlingBehavior(
         lazyListState = lazyListState,
         snapPosition = SnapPosition.Center,
     )
 
-    // Calculate current tab based on scroll position for smooth indicator and color updates
-    var selectedTab by remember {
-        mutableStateOf(defaultTab)
-    }
-    var hasAppliedInitialTab by remember { mutableStateOf(false) }
-    var appliedInitialTab by remember { mutableStateOf<ReceiveTab?>(null) }
-    var hasUserSelectedTab by remember { mutableStateOf(false) }
+    var hasAppliedInitialTab by remember { mutableStateOf(hasKeptTab) }
+    var appliedInitialTab by remember { mutableStateOf(initialTab.takeIf { hasKeptTab }) }
 
     LaunchedEffect(visibleTabs, initialTab) {
         val requestedTab = initialTab?.takeIf { it in visibleTabs }
@@ -245,6 +253,10 @@ fun ReceiveQrScreen(
     }
 
     LaunchedEffect(canCreateLightningInvoice, initialTab) {
+        if (isComingBack) {
+            isComingBack = false
+            return@LaunchedEffect
+        }
         if (initialTab == ReceiveTab.HARDWARE || initialTab == ReceiveTab.USDT || selectedTab == ReceiveTab.USDT) {
             return@LaunchedEffect
         }
