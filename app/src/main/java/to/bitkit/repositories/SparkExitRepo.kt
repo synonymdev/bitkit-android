@@ -925,32 +925,38 @@ class SparkExitRepo @Inject constructor(
             outsideSats = quote.outsideSats,
             transferId = transferId,
         )
-        // Saved with its transfer in one write, so no running exit is ever stored without the transfer counting it. A
-        // failed save settles the transfer again; one a killed start left behind is settled as an orphan on load.
-        runCatching { saveRecord(record) }.onFailure {
-            withContext(NonCancellable) { transferRepo.markSettled(transferId) }
-            sparkRepo.releaseExitHold()
-        }.getOrThrow()
         // Once saved, the start runs to its end even when its screen goes away: an exit left half started would keep
         // Spark on Lightning with its leaf optimization on, and nothing would drive or fund it.
         withContext(NonCancellable) {
-            cacheStore.update {
-                // Never lowers an index a restore's scan moved past this quote's.
-                val past = maxOf(it.sparkExitNextFundingIndexes[fundingIndexKey] ?: 0, pending.fundingIndex.toInt() + 1)
-                val next = it.sparkExitNextFundingIndexes + (fundingIndexKey to past)
-                it.copy(sparkExitNextFundingIndexes = next)
-            }
-            // A cancelled exit's address this exit funds again is this exit's now, not an earlier exit's.
-            runCatching { earlierAddressStore.remove(key.address) }
-                .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
-            // An earlier exit's transfer can still wait for savings, but nothing ends it once its record is replaced.
-            runSuspendCatching { settleOrphanedTransfers(record) }
-                .onFailure { Logger.warn("Failed to settle an earlier Spark exit's transfer", it, context = TAG) }
             val createdAt = record.createdAt
-            // Published for the screens and a cancel, but driven only once the start settled the leaves it exits.
-            startingCreatedAt = createdAt
-            _state.update { it.copy(record = record, pending = null, fundingAddress = key.address) }
-            isLoaded = true
+            // Under the tick lock until it is published: a tick or savings sync that began with the ended exit would
+            // save that one over this one.
+            tickMutex.withLock {
+                // Saved with its transfer in one write, so no running exit is ever stored without the transfer counting
+                // it. A failed save settles the transfer again; one a killed start left behind is settled as an orphan
+                // on load.
+                runCatching { saveRecord(record) }.onFailure {
+                    transferRepo.markSettled(transferId)
+                    sparkRepo.releaseExitHold()
+                }.getOrThrow()
+                cacheStore.update {
+                    // Never lowers an index a restore's scan moved past this quote's.
+                    val indexes = it.sparkExitNextFundingIndexes
+                    val past = maxOf(indexes[fundingIndexKey] ?: 0, pending.fundingIndex.toInt() + 1)
+                    it.copy(sparkExitNextFundingIndexes = indexes + (fundingIndexKey to past))
+                }
+                // A cancelled exit's address this exit funds again is this exit's now, not an earlier exit's.
+                runCatching { earlierAddressStore.remove(key.address) }
+                    .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
+                // An earlier exit's transfer can still wait for savings, but nothing ends it once its record is
+                // replaced.
+                runSuspendCatching { settleOrphanedTransfers(record) }
+                    .onFailure { Logger.warn("Failed to settle an earlier Spark exit's transfer", it, context = TAG) }
+                // Published for the screens and a cancel, but driven only once the start settled the leaves it exits.
+                startingCreatedAt = createdAt
+                _state.update { it.copy(record = record, pending = null, fundingAddress = key.address) }
+                isLoaded = true
+            }
             // Reconnecting for the exit disconnects Spark, which would cut a running leaf optimization short.
             val isCurrent = try {
                 sparkRepo.awaitOptimizationIdle()

@@ -826,6 +826,7 @@ class SparkExitRepoTest : BaseUnitTest() {
     private fun fundingChain(
         utxos: String? = "[]",
         txCount: Int = 0,
+        awaitTip: suspend () -> Unit = {},
         readUtxos: () -> String? = { utxos },
     ) = HttpClient(
         MockEngine.create {
@@ -835,7 +836,10 @@ class SparkExitRepoTest : BaseUnitTest() {
                 when {
                     url.endsWith("/address/$funding/utxo") && readUtxos() != null -> respond(readUtxos().orEmpty())
                     url.endsWith("/address/$funding") -> respond(addressStats(txCount))
-                    url.endsWith("/blocks/tip/height") -> respond("1000")
+                    url.endsWith("/blocks/tip/height") -> {
+                        awaitTip()
+                        respond("1000")
+                    }
                     url.endsWith("/fee-estimates") -> respond("""{"1":9,"3":6,"144":1}""")
                     else -> throw IOException("unreachable '$url'")
                 }
@@ -1579,6 +1583,40 @@ class SparkExitRepoTest : BaseUnitTest() {
             paykitAttemptId = anyOrNull(),
         )
         verify(sparkRepo, never()).setExiting(true, true)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a savings sync or tick that began with an ended exit never writes it over one that starts`() = test {
+        val ended = SparkExitFixtures.record(Phase.Done).copy(
+            earlierReceivedSats = mapOf("sweep" to 90_000uL),
+            funding = listOf(SparkExitRecord.Funding(index = 0u, address = funding, pubkey = "02ab")),
+            leftover = listOf(SparkExitRecord.Leftover("f0", 0u, 5_035uL)),
+        )
+        whenever(lightning.listPaymentsOrNull()).thenReturn(emptyList())
+        listOf("sync", "tick").forEach { name ->
+            val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+            store.save(ended)
+            var tip = CompletableDeferred(Unit)
+            val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitTip = { tip.await() }))
+            sut.load().getOrThrow()
+            sut.loadQuote().getOrThrow()
+            tip = CompletableDeferred()
+
+            val writing = async { if (name == "sync") sut.noteSavingsSync(1_001u) else sut.tick().getOrThrow() }
+            runCurrent()
+            assertFalse(writing.isCompleted, "the $name never read the tip")
+            val start = async { sut.start(fundFromSavings = false) }
+            runCurrent()
+            tip.complete(Unit)
+            writing.await()
+
+            assertTrue(start.await().isSuccess, name)
+            val started = assertNotNull(sut.state.value.record)
+            assertTrue(started.isActive, name)
+            assertEquals(started.createdAt, store.load()?.createdAt, name)
+            sut.onAppBackgrounded()
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
