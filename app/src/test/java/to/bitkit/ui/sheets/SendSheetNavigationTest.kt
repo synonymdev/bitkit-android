@@ -1,9 +1,11 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
@@ -17,12 +19,17 @@ import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
@@ -30,9 +37,14 @@ import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.QuickPayRequest
+import to.bitkit.viewmodels.SendEffect
+import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -44,6 +56,80 @@ import kotlin.time.toJavaDuration
 class SendSheetNavigationTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun `an error tries only the QuickPay again that failed there`() {
+        val data = QuickPayData.Bolt11(sats = 500u, bolt11 = "lnbcrt1quickpay")
+        val other = QuickPayRequest(data, lockGeneration = 0L, id = "other")
+        // Another one is the current one already as the error opens.
+        val request = MutableStateFlow<QuickPayRequest?>(other)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState())
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn MutableSharedFlow()
+            on { quickPayData } doReturn request
+            on { retryQuickPay(anyOrNull()) } doAnswer { call ->
+                val isCurrent = request.value?.id == call.getArgument<String?>(0)
+                // The QuickPay screen that opens then shows none.
+                if (isCurrent) request.value = null
+                isCurrent
+            }
+            on { isRetryingInitialSubscriptionPayment } doReturn MutableStateFlow(false)
+            on { pubkyContacts } doReturn MutableStateFlow(emptyList())
+            on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        val error = SendRoute.Error(retryRoute = SendRetryRoute.QuickPay, quickPayId = "failed")
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = error) }
+        }
+        composeRule.waitForIdle()
+
+        fun tryAgain() {
+            ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+            composeRule.onNodeWithTag("Retry").performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.waitForIdle()
+        }
+
+        for (current in listOf(other, null)) {
+            request.value = current
+            tryAgain()
+            assertEquals(current, request.value)
+            verify(app, never()).setSendEvent(any())
+            composeRule.onNodeWithTag("SendFailure").assertExists()
+        }
+
+        request.value = other.copy(id = "failed")
+        tryAgain()
+        verify(app).setSendEvent(SendEvent.ClearPayConfirmation)
+        composeRule.onNodeWithTag("SendFailure").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the failure of a pending payment names what is tried again`() {
+        val failure = SendFailureDetails("message", failureType = "Unknown", resetRoutingCachesOnRetry = false)
+        val quickPay = SendRoute.Pending(
+            paymentHash = "hash",
+            amount = 500,
+            walletId = "wallet0",
+            retryRoute = SendRetryRoute.QuickPay,
+            quickPayId = "failed",
+        )
+        for (pending in listOf(quickPay, SendRoute.Pending(paymentHash = "hash", amount = 500, walletId = "wallet0"))) {
+            val error = pending.errorFromFailure(failure)
+
+            assertEquals(pending.retryRoute, error.retryRoute)
+            assertEquals(pending.quickPayId, error.quickPayId)
+            assertEquals("message", error.message)
+        }
+    }
 
     @Test
     fun `back from a withdrawal with nothing before it closes the sheet`() {
@@ -71,6 +157,34 @@ class SendSheetNavigationTest {
         composeRule.waitForIdle()
 
         verify(app).hideSheet()
+    }
+
+    @Test
+    fun `a switch of an earlier send's asset changes nothing on the screen of the next one`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState(session = 2L))
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { pubkyContacts } doReturn MutableStateFlow(emptyList())
+            on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.WithdrawConfirm) }
+        }
+        composeRule.waitForIdle()
+
+        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session = 1L))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("NavigationBack").assertExists()
     }
 
     @Test

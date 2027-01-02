@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,12 +40,14 @@ import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendUiState
 import kotlin.time.Duration.Companion.seconds
 
+/** [onSwitchable] gets the session of the send that can still be paid another way here, null once it was approved. */
 @Composable
 fun PaykitUsdtReview(
     uiState: SendUiState,
     app: AppViewModel,
     onBack: () -> Unit,
     onDone: () -> Unit,
+    onSwitchable: (session: Long?) -> Unit,
     viewModel: UsdtViewModel = hiltViewModel(key = "usdt-review-${app.walletKey}"),
     autoPayContent: (@Composable () -> Unit)? = null,
 ) {
@@ -69,6 +72,7 @@ fun PaykitUsdtReview(
             }
         }
     }
+    SideEffect { onSwitchable(send.session.takeUnless { isUnderWay || state.submitted }) }
     DisposableEffect(viewModel, paymentActive, isUnderWay) {
         app.updatePaykitUsdtBusy(viewModel, paymentActive, isUnderWay)
         onDispose { app.updatePaykitUsdtBusy(viewModel, false) }

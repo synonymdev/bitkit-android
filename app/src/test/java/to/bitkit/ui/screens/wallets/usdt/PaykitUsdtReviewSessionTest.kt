@@ -51,6 +51,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SendUiState
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -95,6 +96,7 @@ class PaykitUsdtReviewSessionTest {
     private val sent = CompletableDeferred<Unit>()
     private val busyReviews = mutableMapOf<Any, Boolean>()
     private val isUnderWay get() = busyReviews.containsValue(true)
+    private val switchable = mutableMapOf<Any, Long?>()
     private val presenters = mutableSetOf<Any>()
     private var shown by mutableStateOf(emptyList<UsdtViewModel>())
 
@@ -205,6 +207,26 @@ class PaykitUsdtReviewSessionTest {
     }
 
     @Test
+    fun `a review can be paid another way only until its approval, also once another payment is opened`() {
+        val later = createViewModel()
+        setContent()
+        assertEquals(1L, switchable[viewModel])
+
+        composeRule.runOnUiThread { sendUiState.value = send.copy(session = 2L) }
+        show(viewModel, later)
+        assertEquals(mapOf<Any, Long?>(viewModel to 1L, later to 2L), switchable)
+        composeRule.runOnUiThread { sendUiState.value = send }
+        show(viewModel)
+
+        pay()
+        assertNull(switchable[viewModel])
+        sent.complete(Unit)
+        composeRule.waitForIdle()
+        assertTrue(viewModel.state.value.submitted)
+        assertNull(switchable[viewModel])
+    }
+
+    @Test
     fun `a review that leaves the screen takes back only its own marks`() {
         setContent()
         pay()
@@ -237,6 +259,7 @@ class PaykitUsdtReviewSessionTest {
                             app = app,
                             onBack = {},
                             onDone = {},
+                            onSwitchable = { switchable[review] = it },
                             viewModel = review,
                         )
                     }
