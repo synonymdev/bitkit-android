@@ -26,6 +26,7 @@ class SparkPayoutChain @Inject constructor(
 ) {
     companion object {
         private const val TAG = "SparkPayoutChain"
+        private val TXID = Regex("[0-9a-fA-F]{64}")
         private val json = Json { ignoreUnknownKeys = true }
 
         /** The Esplora to ask on [network]: the one Spark reads there, or null where the app knows none. */
@@ -64,7 +65,9 @@ class SparkPayoutChain @Inject constructor(
             val outspend = json.parseToJsonElement(response.bodyAsText()).jsonObject
             if (!outspend.getValue("spent").jsonPrimitive.boolean) return@runSuspendCatching null
             val isConfirmed = outspend.getValue("status").jsonObject.getValue("confirmed").jsonPrimitive.boolean
-            outspend.getValue("txid").jsonPrimitive.content.takeIf { isConfirmed }
+            if (!isConfirmed) return@runSuspendCatching null
+            // A caller takes another txid as proof that [txid] can't go through, so a broken one is no answer.
+            outspend.getValue("txid").jsonPrimitive.content.also { check(TXID.matches(it)) { "invalid txid '$it'" } }
         }.getOrElse {
             Logger.warn("Failed to look up what spent output '$vout' of '$txid'", it, context = TAG)
             null
