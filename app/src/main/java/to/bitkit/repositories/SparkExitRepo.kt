@@ -272,7 +272,9 @@ class SparkExitRepo @Inject constructor(
             val utxos = runSuspendCatching { chain.utxos(entry.address) }.getOrNull() ?: continue
             val sats = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
             runCatching { earlierAddressStore.updateSats(entry.address, sats) }
-                .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
+                .onSuccess { listed ->
+                    _state.update { if (isWriteClosed || wipeCount != wipe) it else it.copy(earlierAddresses = listed) }
+                }
         }
     }
 
@@ -646,8 +648,18 @@ class SparkExitRepo @Inject constructor(
         runSuspendCatching {
             val wipe = wipeCount
             val recovering = sparkService.exitRecovering() ?: throw SparkError.NotConnected()
-            if (sparkRepo.needsSettling()) _state.update { it.copy(isSettling = true) }
-            sparkRepo.settleForExit().also { _state.update { it.copy(isSettling = false) } }.getOrThrow()
+            val needsSettling = sparkRepo.needsSettling()
+            _state.update {
+                checkNotWiped(wipe)
+                it.copy(isSettling = needsSettling)
+            }
+            val settled = sparkRepo.settleForExit()
+            _state.update {
+                // The next wallet's quote can be settling now.
+                checkNotWiped(wipe)
+                it.copy(isSettling = false)
+            }
+            settled.getOrThrow()
             val feeRate = maxOf(1uL, sparkService.fastestFeeRate())
             val destination = _state.value.pending?.destination
                 ?: addressReservationRepo.nextSavingsAddress().getOrThrow()

@@ -1867,6 +1867,33 @@ class SparkExitRepoTest : BaseUnitTest() {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `a wiped wallet's late quote leaves the next wallet's settling`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        whenever(sparkRepo.needsSettling()).thenReturn(true)
+        val gates = listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>())
+        var settles = 0
+        whenever(sparkRepo.settleForExit()).doSuspendableAnswer {
+            gates[settles++].await()
+            Result.success(Unit)
+        }
+        val wipedQuote = async { sut.loadQuote() }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        val nextQuote = async { sut.loadQuote() }
+        runCurrent()
+        gates[0].complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(wipedQuote.await().exceptionOrNull())
+        assertTrue(sut.state.value.isSettling)
+
+        gates[1].complete(Unit)
+        nextQuote.await().getOrThrow()
+        assertFalse(sut.state.value.isSettling)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `a quote that ends after a wipe never reaches the next wallet`() = test {
         val sut = quotedSut(FakeSparkExitRecovering())
         val gate = CompletableDeferred<Unit>()
