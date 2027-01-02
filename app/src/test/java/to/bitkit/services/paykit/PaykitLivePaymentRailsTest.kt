@@ -1725,7 +1725,7 @@ class PaykitLivePaymentRailsTest {
         }
 
         assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend("unreached"))
-        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend("stopped"))
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend("stopped"), "Not by this send")
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2014,14 +2014,11 @@ class PaykitLivePaymentRailsTest {
             }
         }
 
-        // Nothing is kept of it then, and a server may have a signed transaction from before.
-        val open = "${PaykitRailOnchainSend.Route.SIGNED} ${OnchainStep.BEFORE_RECORD}"
-        val expected = outcomes.mapValues { if (it.key == open) MethodOutcome.Pending else MethodOutcome.Failed }
-        assertEquals<Map<String, MethodOutcome?>>(expected, outcomes)
+        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
     }
 
     @Test
-    fun `an on-chain payment the app dies in before it goes out ends unpaid unless a server may have it`() = runTest {
+    fun `an on-chain payment the app dies in before it goes out ends unpaid at the next start`() = runTest {
         val outcomes = mutableMapOf<String, MethodOutcome?>()
         for (step in OnchainStep.entries) {
             for ((route, plan) in onchainPlans()) {
@@ -2035,11 +2032,7 @@ class PaykitLivePaymentRailsTest {
             }
         }
 
-        val signed = "${PaykitRailOnchainSend.Route.SIGNED} "
-        val expected = outcomes.mapValues {
-            if (it.key.startsWith(signed)) MethodOutcome.Pending else MethodOutcome.Failed
-        }
-        assertEquals<Map<String, MethodOutcome?>>(expected, outcomes)
+        assertEquals<Map<String, MethodOutcome?>>(outcomes.mapValues { MethodOutcome.Failed }, outcomes)
     }
 
     @Test

@@ -1175,7 +1175,7 @@ class PaykitWalletPaymentMethod(
     /**
      * A server may have a stored signed transaction whatever became of the attempt, as from an earlier send of the
      * hardware wallet. So the attempt stays open until the chain shows that transaction or another spend of its coins,
-     * or the rail kept the refusal of its only broadcast.
+     * unless no server had it before and the rail kept that it was never handed over or its only broadcast refused.
      */
     private suspend fun signedStatus(
         attempt: PaykitMethodAttempt,
@@ -1189,8 +1189,9 @@ class PaykitWalletPaymentMethod(
             return if (isPaid) PaykitRailOnchainStatus.Failed else PaykitRailOnchainStatus.Pending
         }
         val kept = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()
-        val isKept = kept is PaykitRailOnchainStatus.Sent ||
-            kept == PaykitRailOnchainStatus.NeverSent && !signed.mayBeOut
+        val isNeverSent = kept == PaykitRailOnchainStatus.NeverSent ||
+            kept == PaykitRailOnchainStatus.NoRecord && attempt.isUnsent
+        val isKept = kept is PaykitRailOnchainStatus.Sent || isNeverSent && !signed.mayBeOut
         if (kept != null && isKept) return kept
         return runSuspendCatching { rails.signedSend(attempt.payload, signed) }
             .getOrDefault(PaykitRailOnchainStatus.Pending)

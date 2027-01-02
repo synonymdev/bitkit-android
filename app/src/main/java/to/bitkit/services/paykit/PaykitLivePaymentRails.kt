@@ -812,9 +812,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
     // The txid is saved before the transaction goes out, so a send without one stopped before that and sent nothing.
     // The wallet's own guard must agree: while it holds a send to the address, or can't be read, the send stays open.
-    // A signed transaction may have gone out before this send, which tells nothing of that.
+    // That says nothing of an earlier broadcast of a signed transaction, which its `mayBeOut` tells.
     private suspend fun unpreparedStatus(send: PaykitRailOnchainSend): PaykitRailOnchainStatus {
-        if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.Pending
+        if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.NeverSent
         val held = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
             return PaykitRailOnchainStatus.Pending
         }

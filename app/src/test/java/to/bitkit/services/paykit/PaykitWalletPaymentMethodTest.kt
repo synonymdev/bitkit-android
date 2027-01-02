@@ -2311,8 +2311,23 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `a signed payment its rail was never asked for is held until the chain shows its end`() = runTest {
+    fun `a signed payment never handed over ends unpaid only if no server had it before`() = runTest {
         val signed = signedTransaction(SCRIPT to 1_000uL)
+        for (kept in listOf(PaykitRailOnchainStatus.NoRecord, PaykitRailOnchainStatus.NeverSent)) {
+            for (mayBeOut in listOf(true, false)) {
+                val id = "attempt $kept $mayBeOut"
+                journal.begin(signedAttempt(signed.copy(mayBeOut = mayBeOut), id)) { true }
+                rails.onchainStatuses[id] = kept
+
+                assertEquals(if (mayBeOut) MethodOutcome.Pending else MethodOutcome.Failed, sut.payment(id), id)
+                journal.update(id) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+            }
+        }
+    }
+
+    @Test
+    fun `a signed payment a server may have is held until the chain shows its end`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
         val ends = listOf(
             PaykitRailOnchainStatus.Pending to PaykitMethodAttempt.State.SUBMITTING,
             PaykitRailOnchainStatus.Sent(signed.txid) to PaykitMethodAttempt.State.PAID,
@@ -2333,7 +2348,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `a signed transaction pays only one of the attempts that hold it`() = runTest {
-        val signed = signedTransaction(SCRIPT to 1_000uL)
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
         journal.begin(signedAttempt(signed, "first")) { true }
         journal.begin(signedAttempt(signed, "second")) { true }
         rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
