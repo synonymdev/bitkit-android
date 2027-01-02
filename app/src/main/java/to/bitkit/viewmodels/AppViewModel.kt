@@ -8643,18 +8643,23 @@ class AppViewModel @Inject constructor(
             val includesFailure = attempt.failure != null
             // Wait until matching payment event is received (with timeout for hold invoices)
             val result = coroutineScope {
-                fun watch(updates: Flow<NodeEventUpdate>) = async(start = CoroutineStart.UNDISPATCHED) {
+                fun watch(
+                    updates: Flow<NodeEventUpdate>,
+                    isCurrent: (NodeEventUpdate) -> Boolean = { true },
+                ) = async(start = CoroutineStart.UNDISPATCHED) {
                     updates.watchUntil(LightningRepo.SEND_LN_TIMEOUT) { update ->
                         // A failure can be an earlier attempt's, after which this one can still go through.
                         outcome(update.event)
                             ?.takeIf { it.isSuccess || !lightningRepo.canStillPay(hash, update.isOfSpark) }
+                            ?.takeIf { isCurrent(update) }
                             ?.let { WatchResult.Complete(it) }
                             ?: WatchResult.Continue()
                     }
                 }
                 val told = watch(lightningRepo.nodeEventUpdates)
                 // A failure told before that is left to the attempt, by now or once it is handled.
-                val left = watch(attempt.failureUpdate.filterNotNull())
+                // It can turn out to be an earlier attempt's while the watch asks, and this one's has its own reason.
+                val left = watch(attempt.failureUpdate.filterNotNull()) { it == attempt.failureUpdate.value }
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
                 val lookUp = async {
                     lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)?.let(::outcome)

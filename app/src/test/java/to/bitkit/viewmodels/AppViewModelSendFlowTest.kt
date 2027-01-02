@@ -15614,6 +15614,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry that fails as an earlier failure is found to be old shows its own reason`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        whenever(context.getString(R.string.wallet__payment_recipient_rejected)).thenReturn("Rejected")
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        val earlier = Event.PaymentFailed("01", "01", PaymentFailureReason.RETRIES_EXHAUSTED)
+        val isEarlier = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.isOfEarlierAttempt(earlier, isOfSpark = false) }
+            .doSuspendableAnswer { isEarlier.await() }
+        val canStillPay = CompletableDeferred<Boolean>()
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.doSuspendableAnswer { canStillPay.await() }
+        payInOpenSend("01") { null }
+        effects.clear()
+
+        emitNodeEvent(earlier)
+        runCurrent()
+        isEarlier.complete(true)
+        runCurrent()
+        canStillPay.complete(false)
+        runCurrent()
+        assertEquals(emptyList(), effects)
+
+        emitNodeEvent(Event.PaymentFailed("01", "01", PaymentFailureReason.RECIPIENT_REJECTED))
+        runCurrent()
+        assertEquals("Rejected", assertIs<SendEffect.NavigateToError>(effects.single()).failure.message)
+        collected.cancel()
+    }
+
+    @Test
     fun `a node failure read once Spark pays the retry opens no error, and Spark's own does`() = test {
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
