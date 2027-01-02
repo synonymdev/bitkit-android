@@ -73,9 +73,15 @@ Reported as [apksim#1976](https://github.com/aglose/apksim/issues/1976).
 With `--adb`, the commands in the Agent CLI section of `AGENTS.md` work unchanged:
 
 ```sh
-apksim --headless --adb 5601 --permissions grant --jvm -Djdk.tls.namedGroups=secp256r1,secp384r1 <apk> &
-adb connect 127.0.0.1:5601
+apk="$(ls app/build/outputs/bitkit/devDebug/bitkit-dev-debug-*-arm64-v8a.apk)"
+apksim --headless --adb 5601 --permissions grant --jvm -Djdk.tls.namedGroups=secp256r1,secp384r1 "$apk" &
 export ANDROID_SERIAL=127.0.0.1:5601
+for _ in $(seq 60); do
+  adb connect "$ANDROID_SERIAL" >/dev/null 2>&1
+  [ "$(adb get-state 2>/dev/null)" = device ] && break
+  sleep 1
+done
+adb get-state    # must print "device"; if not, apksim did not start
 android layout --pretty
 adb shell am start -a android.intent.action.VIEW -d "bitcoin:<address>?amount=0.0001" to.bitkit.dev
 ```
