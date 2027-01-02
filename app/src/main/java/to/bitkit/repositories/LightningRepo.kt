@@ -92,6 +92,7 @@ import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.isSameAddress
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
@@ -230,6 +231,9 @@ class LightningRepo @Inject constructor(
 
     /** The rail holding each invoice's admitted sends and their count, by send key, guarded by itself. */
     private val admittedSends = HashMap<String, Pair<LightningRail, Int>>()
+
+    /** The address of each on-chain send under way that no recorded attempt tells of yet, by a key of that send. */
+    private val unrecordedOnchainSends = ConcurrentHashMap<Any, Address>()
 
     private val lastKnownNodeId = MutableStateFlow<String?>(null)
 
@@ -1517,6 +1521,7 @@ class LightningRepo @Inject constructor(
                 channelsListedInRun = false
                 lightningService.wipeStorage(walletIndex)
                 sparkRepo.wipe(walletIndex).getOrThrow()
+                unrecordedOnchainSends.clear()
                 clearProbeOutcomes()
                 _lightningState.update {
                     LightningState(
@@ -3207,21 +3212,21 @@ class LightningRepo @Inject constructor(
         recheckBeforeSubmission: suspend () -> Unit = {},
         onPrepared: suspend (Txid) -> Unit = {},
         paykitAttemptId: String? = null,
-    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
+    ): Result<OnchainSendOutcome> = executeOnchainSend(address) { onRecorded ->
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
 
         // Recovery must remain reachable when observing the original transaction makes sync fail.
         val retainedAttempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrElse {
-            return@executeWhenNodeRunning Result.failure(it)
+            return@executeOnchainSend Result.failure(it)
         }
         if (retainedAttempt?.blocksNextSend == true) {
-            return@executeWhenNodeRunning Result.failure(OnchainSendBlockedError(retainedAttempt))
+            return@executeOnchainSend Result.failure(OnchainSendBlockedError(retainedAttempt))
         }
 
         // Ensure wallet is synced before sending to have up-to-date state
         ensureSyncedBeforeSend().onFailure {
-            return@executeWhenNodeRunning Result.failure(it)
+            return@executeOnchainSend Result.failure(it)
         }
 
         val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
@@ -3273,8 +3278,9 @@ class LightningRepo @Inject constructor(
             } else {
                 OnchainSendNotDispatchedError(it)
             }
-            return@executeWhenNodeRunning Result.failure(error)
+            return@executeOnchainSend Result.failure(error)
         }
+        onRecorded()
         val preparedResult = try {
             runSuspendCatching {
                 requireWalletRestoreComplete()
@@ -3323,13 +3329,13 @@ class LightningRepo @Inject constructor(
         val prepared = preparedResult.getOrElse {
             // Preparation and receipt persistence never dispatch. A failed save leaves the preguard if cleanup fails.
             runSuspendCatching { onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex) }
-            return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(it))
+            return@executeOnchainSend Result.failure(OnchainSendNotDispatchedError(it))
         }
         val submitted = submitPreparedSend(attempt, prepared, recheckBeforeSubmission).getOrElse {
-            return@executeWhenNodeRunning Result.failure(it)
+            return@executeOnchainSend Result.failure(it)
         }
         val winningOutcome = submitted.outcome
-        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
+        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeOnchainSend Result.success(winningOutcome)
         val recorded = submitted.recorded
         val txId = winningOutcome.txid
         runSuspendCatching { onBroadcast(txId) }
@@ -3347,12 +3353,34 @@ class LightningRepo @Inject constructor(
                     "Accepted on-chain outcome repair is not durable"
                 }
             }.getOrElse {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
+                return@executeOnchainSend Result.failure(OnchainSendPendingError(it, txId))
             }
         }
         runSuspendCatching { syncState() }
             .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
         Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    }
+
+    private suspend fun executeOnchainSend(
+        address: Address,
+        operation: suspend (onRecorded: () -> Unit) -> Result<OnchainSendOutcome>,
+    ): Result<OnchainSendOutcome> = tellingOfOnchainSend(address) { onRecorded ->
+        executeWhenNodeRunning("sendOnChain") { operation(onRecorded) }
+    }
+
+    /**
+     * Runs a send to [address], which [isPreparingOnchainSend] tells of until [send] recorded it or it ended. For a
+     * caller of [sendOnChain] that waits for something else first.
+     */
+    suspend fun <T> tellingOfOnchainSend(address: Address, send: suspend (onRecorded: () -> Unit) -> T): T {
+        val key = Any()
+        val onRecorded: () -> Unit = { unrecordedOnchainSends.remove(key) }
+        unrecordedOnchainSends[key] = address
+        return try {
+            send(onRecorded)
+        } finally {
+            onRecorded()
+        }
     }
 
     /**
@@ -3713,6 +3741,13 @@ class LightningRepo @Inject constructor(
     val onchainSendAttemptUpdates get() = onchainSendAttemptStore.backupStateVersion
 
     suspend fun currentOnchainSendAttempt(): OnchainSendAttempt? = onchainSendAttemptStore.current()
+
+    /**
+     * Whether an on-chain send to [address] is under way that isn't recorded yet, as while it waits for the node. Ask
+     * before [currentOnchainSendAttempt], which tells of it from then on.
+     */
+    fun isPreparingOnchainSend(address: Address): Boolean =
+        unrecordedOnchainSends.values.any { it.isSameAddress(address) }
 
     /** The wallet whose send journal [currentOnchainSendAttempt] reads. */
     val currentWalletIndex: Int get() = lightningService.currentWalletIndex

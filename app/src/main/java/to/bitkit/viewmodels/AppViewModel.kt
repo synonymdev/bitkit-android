@@ -140,6 +140,7 @@ import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
 import to.bitkit.ext.isNodeUnavailable
+import to.bitkit.ext.isSameAddress
 import to.bitkit.ext.limitComment
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
@@ -225,6 +226,7 @@ import to.bitkit.repositories.OnchainSendReviewEndedError
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
+import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentNotification
 import to.bitkit.repositories.PendingPaymentRepo
@@ -4491,10 +4493,16 @@ class AppViewModel @Inject constructor(
                 if (isShown()) contactAttempt = session to attemptId
             }
         }
-        when (val request = payment.request) {
-            null -> paykitRequests.payContact(payment.publicKey, plan, destination, screen)
-            else -> paykitRequests.payRequest(request, plan, destination, screen)
+        val pay = suspend {
+            when (val request = payment.request) {
+                null -> paykitRequests.payContact(payment.publicKey, plan, destination, screen)
+                else -> paykitRequests.payRequest(request, plan, destination, screen)
+            }
         }
+        val isSentBySavings =
+            plan.run { rail == PaykitMethodAttempt.Rail.ONCHAIN && !viaSpending && signedTransaction == null }
+        // Paykit can take a while until Savings sends, and a code with the address isn't paid meanwhile either.
+        if (isSentBySavings) lightningRepo.tellingOfOnchainSend(destination.payload) { pay() } else pay()
     }.recoverCatching { error ->
         PaykitPayment(thrownRefusal(error, payment, plan) ?: throw error, attempt = null)
     }.onSuccess { (result, attempt) ->
@@ -4557,13 +4565,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Shows the earlier savings payment that is still open, as only one is sent at a time. False without one. */
-    private suspend fun showEarlierOnchainSend(session: Long): Boolean {
-        val earlier = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrElse {
-            Logger.warn("Failed to read the earlier on-chain send", it, context = TAG)
-            null
-        }
-        if (earlier?.blocksNextSend != true) return false
+    /**
+     * Shows the earlier savings payment that is still open, as only one is sent at a time. False without one, and for
+     * one that doesn't pay the [address] of a code, which Lightning pays.
+     */
+    private suspend fun showEarlierOnchainSend(session: Long, address: String? = null): Boolean {
+        val earlier = openOnchainSend(address) ?: return false
         if (session == sendSession) {
             handleOnchainPaymentFailure(
                 error = OnchainSendBlockedError(earlier),
@@ -4573,6 +4580,76 @@ class AppViewModel @Inject constructor(
             )
         }
         return true
+    }
+
+    /** The savings payment that is still open, only one that pays [address] if given. Null also if it can't be read. */
+    private suspend fun openOnchainSend(address: String?): OnchainSendAttempt? =
+        runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrElse {
+            Logger.warn("Failed to read the earlier on-chain send", it, context = TAG)
+            null
+        }?.takeIf { it.blocksNextSend && (address == null || it.address.isSameAddress(address)) }
+
+    /** Whether savings began to pay the [address] of a code, which may still go out. */
+    private suspend fun isBeingPaidFromSavings(address: String): Boolean =
+        lightningRepo.isPreparingOnchainSend(address) || openOnchainSend(address) != null
+
+    /**
+     * Shows the on-chain payment to the address of the code on review that may still go out, as its invoice could pay
+     * the code a second time. False without one, also while that can't be told.
+     */
+    private suspend fun showOnchainSendOfCode(session: Long): Boolean {
+        val state = _sendUiState.value
+        if (state.payMethod != SendMethod.LIGHTNING || state.unifiedInvoice() == null) return false
+        val isPreparing = lightningRepo.isPreparingOnchainSend(state.address)
+        if (showEarlierOnchainSend(session, state.address)) return true
+        if (!isPreparing) {
+            withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { hwWalletRepo.walletIds.first { it != null } }
+            // Another send can have taken the place of this one, which then ends.
+            if (session != sendSession) return true
+            if (hasOpenHardwareSend(state.address) != true) return false
+        }
+        if (session == sendSession) {
+            notifySendUnresolved()
+            returnToReview()
+        }
+        return true
+    }
+
+    /** Shows the payment from savings that held the invoice of a code back right before it was sent. */
+    private suspend fun showHeldBackCodePayment(session: Long) {
+        if (isSendReplaced(session)) return notifyBlockedByEarlierSend()
+        if (!showOnchainSendOfCode(session) && !isSendReplaced(session)) returnToReview()
+    }
+
+    /** Whether a payment to [address] that a hardware wallet signed may still go out: null when that can't be told. */
+    private suspend fun hasOpenHardwareSend(address: String): Boolean? {
+        val walletIds = hwWalletRepo.walletIds.value ?: return null
+        val records = walletIds.map { hwRetainedSendRepo.record(it) }
+        val isOpen = records.any { it.getOrNull()?.run { !observed && this.address.isSameAddress(address) } == true }
+        return if (isOpen || records.all { it.isSuccess }) isOpen else null
+    }
+
+    /**
+     * Whether the [address] of a code was paid on-chain or may still be, so QuickPay doesn't pay its invoice without a
+     * review. Also when that can't be told, or not within [EARLIER_SEND_TIMEOUT].
+     */
+    private suspend fun mayBePaidOnchain(address: String): Boolean {
+        // Left behind at the limit, as a read in the core queue can't be stopped.
+        val asked = viewModelScope.async(bgDispatcher) { askPaidOnchain(address) }
+        return try {
+            withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() } ?: true
+        } finally {
+            asked.cancel()
+        }
+    }
+
+    private suspend fun askPaidOnchain(address: String): Boolean = runSuspendCatching {
+        lightningRepo.isPreparingOnchainSend(address) ||
+            lightningRepo.currentOnchainSendAttempt()?.address.isSameAddress(address) ||
+            hasOpenHardwareSend(address) != false || coreService.activity.hasSentOnchainTo(address)
+    }.getOrElse {
+        Logger.warn("Failed to look for an on-chain payment of a code", it, context = TAG)
+        true
     }
 
     /**
@@ -6766,6 +6843,7 @@ class AppViewModel @Inject constructor(
                 fromMainScanner = fromMainScanner,
                 // QuickPay pays without a review, so not while nobody can tell of an earlier send
                 suppressQuickPay = suppressQuickPay || wasSentBefore == null,
+                codeAddress = invoice.address,
                 walletGeneration = walletGeneration,
             )
             if (quickPayHandled) return
@@ -7393,6 +7471,7 @@ class AppViewModel @Inject constructor(
         lnurlPay: LnurlPayData? = null,
         invoice: LightningInvoice? = null,
         hasOpenQuickPay: Boolean = false,
+        codeAddress: String? = null,
         walletGeneration: Long?,
     ): Boolean {
         requireCurrentPaymentPreparation(walletGeneration)
@@ -7404,7 +7483,8 @@ class AppViewModel @Inject constructor(
             )
             return false
         }
-        val canApply = hasOpenQuickPay || canApplyQuickPay(amountSats)
+        val canApply = hasOpenQuickPay ||
+            canApplyQuickPay(amountSats) && (codeAddress == null || !mayBePaidOnchain(codeAddress))
         requireCurrentPaymentPreparation(walletGeneration)
         if (!canApply) return false
         // Checked again: the wallet can lock while the QuickPay checks above suspend.
@@ -7734,6 +7814,8 @@ class AppViewModel @Inject constructor(
             )
             return
         }
+
+        if (showOnchainSendOfCode(session) || session != sendSession) return
 
         val reviewed = _sendUiState.value
         if (reviewed.paysLnurl && reviewed.lnurl is LnurlParams.LnurlPay) {
@@ -8173,6 +8255,7 @@ class AppViewModel @Inject constructor(
         session: Long,
     ) {
         val decodedInvoice = requireNotNull(send.decodedInvoice)
+        val codeAddress = send.address.takeIf { send.unifiedInvoice() != null }
         val paymentAmount = if (decodedInvoice.amountSatoshis > 0uL) null else amount
         val displayAmountSats = decodedInvoice.amountSatoshis.takeIf { it > 0uL } ?: amount
         var createdMetadataPaymentId: String? = null
@@ -8196,7 +8279,10 @@ class AppViewModel @Inject constructor(
         failedByEvent[paymentHash] = false
         val attempt = LightningAttempt().also { lightningAttempts[paymentHash] = it }
         val result = try {
-            sendLightning(decodedInvoice.bolt11, attempt, paymentAmount) { true }
+            // Asked again once the node is ready, as savings can have begun to pay the code since the swipe.
+            sendLightning(decodedInvoice.bolt11, attempt, paymentAmount) {
+                codeAddress == null || !isBeingPaidFromSavings(codeAddress)
+            }
         } finally {
             attempt.isAwaited = false
         }
@@ -8251,7 +8337,9 @@ class AppViewModel @Inject constructor(
                         .copy(message = context.getString(R.string.other__scan__error__expired))
                 else -> error.toSendFailureDetails(context, send.currentLightningPaymentRequest())
             }
-            if (!isSendReplaced(session)) {
+            if (error is PaymentAbortedBeforeSend) {
+                showHeldBackCodePayment(session)
+            } else if (!isSendReplaced(session)) {
                 setSendEffect(SendEffect.NavigateToError(failure))
             } else if (error !is LightningPaymentFailedError || isFailureUntold) {
                 // The event of a payment that failed on its way tells it, unless it was left to this attempt.

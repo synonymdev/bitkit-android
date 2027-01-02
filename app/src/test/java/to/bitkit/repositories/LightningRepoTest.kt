@@ -127,6 +127,7 @@ import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.RepoModule
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
@@ -161,6 +162,7 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitMethodJournal
 import to.bitkit.services.paykit.PaykitPaymentPlanStage
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitSavingsChoice
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
@@ -4364,7 +4366,7 @@ class LightningRepoTest : BaseUnitTest() {
         }
     }
 
-    private fun paykitRails() = PaykitLivePaymentRails(
+    private fun paykitRails(store: PaykitWalletStore = mock()) = PaykitLivePaymentRails(
         lightningRepo = { sut },
         lightningService = { lightningService },
         sparkRepo = { sparkRepo },
@@ -4375,7 +4377,7 @@ class LightningRepoTest : BaseUnitTest() {
         currencyRepo = { mock() },
         chain = mock(),
         settingsStore = settingsStore,
-        store = mock(),
+        store = store,
         stage = PaykitPaymentPlanStage(),
         cacheStore = cacheStore,
         activityRepo = { mock() },
@@ -7828,6 +7830,99 @@ class LightningRepoTest : BaseUnitTest() {
         assertFailsWith<CancellationException> { repo.sendOnChain("address", 1_000uL) }
         verify(onchainSendAttemptStore).releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
         verify(onchainSendAttemptStore, never()).broadcastPreparedCandidate(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `an on-chain send is told of while it syncs, until its attempt is recorded`() = test {
+        val (repo, store) = feeReviewRepo()
+        val synced = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { synced.await() }
+        whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+
+        val send = launch { repo.sendOnChain("bcrt1qpayee", 1_000uL) }
+        runCurrent()
+        assertNull(store.current())
+        assertTrue(repo.isPreparingOnchainSend("BCRT1QPAYEE"))
+        assertFalse(repo.isPreparingOnchainSend("bcrt1qother"))
+
+        synced.complete(Unit)
+        runCurrent()
+        assertEquals("bcrt1qpayee", store.current()?.address)
+        assertFalse(repo.isPreparingOnchainSend("bcrt1qpayee"))
+        assertTrue(send.isActive)
+        send.cancelAndJoin()
+    }
+
+    @Test
+    fun `a paykit savings send is told of while it is saved and the look at its coins waits for the node`() = test {
+        sut.setInitNodeLifecycleState()
+        val sends = exitStorage.newFile("onchain-sends.json").apply { writeText("{}") }
+        val isToldOfAtWrites = mutableListOf<Boolean>()
+        val store = mock<PaykitWalletStore> {
+            on { file(any()) } doReturn sends
+            on { writeFile(any()) } doAnswer {
+                isToldOfAtWrites += sut.isPreparingOnchainSend("address")
+                it.getArgument<() -> Unit>(0)()
+            }
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+        }
+        val everyCoin = PaykitSavingsChoice(coins = listOf(OnchainSendInput("11".repeat(32), 0u)), sendMax = true)
+        val send = launch {
+            paykitRails(store).sendOnchain("address", 1_000uL, 1u, false, null, "attempt", "", everyCoin) {}
+        }
+        runCurrent()
+
+        assertTrue(send.isActive)
+        assertEquals(setOf(true), isToldOfAtWrites.toSet())
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        send.cancelAndJoin()
+        assertFalse(sut.isPreparingOnchainSend("address"))
+    }
+
+    @Test
+    fun `an on-chain send that failed before its attempt was recorded is no longer told of`() = test {
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val synced = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { synced.await() }
+
+        val send = async { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        synced.completeExceptionally(AppError("no sync"))
+        assertIs<SyncUnhealthyError>(send.await().exceptionOrNull())
+        assertFalse(sut.isPreparingOnchainSend("address"))
+    }
+
+    @Test
+    fun `a cancelled on-chain send is no longer told of, another to the same address still is`() = test {
+        sut.setInitNodeLifecycleState()
+        val cancelled = launch { sut.sendOnChain("address", 1_000uL) }
+        val other = launch { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+
+        cancelled.cancelAndJoin()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        other.cancelAndJoin()
+        assertFalse(sut.isPreparingOnchainSend("address"))
+    }
+
+    @Test
+    fun `a wipe leaves no on-chain send of the wallet before to be told of`() = test {
+        sut.setInitNodeLifecycleState()
+        val send = launch { sut.sendOnChain("address", 1_000uL) }
+        runCurrent()
+        assertTrue(sut.isPreparingOnchainSend("address"))
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+
+        assertTrue(send.isActive)
+        assertFalse(sut.isPreparingOnchainSend("address"))
+        send.cancelAndJoin()
     }
 
     @Test
