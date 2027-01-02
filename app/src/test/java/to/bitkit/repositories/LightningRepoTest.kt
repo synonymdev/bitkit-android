@@ -6203,7 +6203,8 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.canReceive()).thenReturn(true)
         readyChannelWithInbound(0uL)
         // A payment brings inbound with no channel event, so nothing syncs the state.
-        val paid = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 60_000_000uL)
+        val paid = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 60_000_000uL)
         whenever(lightningService.channels).thenReturn(listOf(paid))
         whenever(lightningService.receive(20_000uL, "test", 86_400u)).thenReturn("node")
         whenever(lightningService.receiveMsats(1_000_000uL, "withdraw", 86_400u)).thenReturn("node")
@@ -6363,6 +6364,51 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals("node", sut.createInvoiceMsats(5_000_500uL, "withdraw").getOrThrow())
         assertFalse(sut.awaitCanReceive(5_000_751uL))
         assertTrue(sut.awaitCanReceive(6_000_000uL))
+    }
+
+    @Test
+    fun `a withdrawal goes to spark while the channels need a disconnected one for it`() = test {
+        startNodeForTesting()
+        val usable = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 1_000_500uL)
+        val disconnected = usable.copy(isUsable = false, inboundCapacityMsat = 20_000_000uL)
+        whenever(lightningService.receiveMsats(15_000_000uL, "withdraw", 86_400u)).thenReturn("node")
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(15_000uL, "withdraw", 86_400u)).thenReturn(Result.success("spark"))
+
+        for (channels in listOf(
+            listOf(disconnected),
+            listOf(usable, disconnected.copy(inboundCapacityMsat = 13_999_500uL)),
+        )) {
+            whenever(lightningService.channels).thenReturn(channels)
+            assertEquals("spark", sut.createInvoiceMsats(15_000_000uL, "withdraw").getOrThrow())
+        }
+    }
+
+    @Test
+    fun `a withdrawal invoice made where its payment can't arrive any more is refused despite the other one`() = test {
+        startNodeForTesting()
+        val channel = createChannelDetails()
+            .copy(isChannelReady = true, isUsable = true, inboundCapacityMsat = 20_000_000uL)
+        var channels = listOf(channel)
+        var isSparkReady = true
+        whenever(lightningService.channels).thenAnswer { channels }
+        whenever(sparkRepo.canReceive()).thenAnswer { isSparkReady }
+        whenever(lightningService.receiveMsats(1_000_000uL, "withdraw", 86_400u)).thenAnswer {
+            channels = listOf(channel.copy(isUsable = false))
+            "node"
+        }
+        whenever(sparkRepo.createInvoice(1_000uL, "withdraw", 86_400u)).doSuspendableAnswer {
+            isSparkReady = false
+            channels = listOf(channel)
+            Result.success("spark")
+        }
+
+        assertIs<WithdrawalCannotArriveError>(sut.createInvoiceMsats(1_000_000uL, "withdraw").exceptionOrNull())
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+
+        assertIs<WithdrawalCannotArriveError>(sut.createInvoiceMsats(1_000_000uL, "withdraw").exceptionOrNull())
+        verify(sparkRepo).createInvoice(1_000uL, "withdraw", 86_400u)
     }
 
     @Test

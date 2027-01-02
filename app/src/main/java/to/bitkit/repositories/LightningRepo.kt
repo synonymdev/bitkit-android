@@ -2052,6 +2052,11 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /**
+     * Creates the invoice of an LNURL withdrawal, on the node when its usable channels take [amountMsats], else on
+     * Spark. Fails with [WithdrawalCannotArriveError] when that one can't receive it once the invoice is made, as
+     * making it can wait for the node, and another payment can take the room meanwhile.
+     */
     suspend fun createInvoiceMsats(
         amountMsats: ULong,
         description: String,
@@ -2060,7 +2065,9 @@ class LightningRepo @Inject constructor(
         // An LNURL withdrawal is paid at exactly this amount, which a whole-sat Spark invoice can't hold unless it
         // has no sub-sat part; the channels take such an amount when they can, else it is refused before the callback.
         val amountSats = (amountMsats.safe() + (MSATS_PER_SAT - 1uL).safe()) / MSATS_PER_SAT
+        var isOnSpark = false
         val createOnSpark = suspend {
+            isOnSpark = true
             requireWalletRestoreComplete()
             if (amountMsats % MSATS_PER_SAT != 0uL) {
                 Result.failure(SubSatAmountUnsupportedError(amountMsats))
@@ -2070,16 +2077,21 @@ class LightningRepo @Inject constructor(
         }
         // A sub-sat amount waits for the node's channels, which take it exactly
         val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
-        if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
-            return executeWithoutNode("createInvoiceMsats", createOnSpark)
-        }
-        return executeWhenNodeRunning("createInvoiceMsats") {
-            if (sparkRepo.canReceive() && !getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)) {
-                return@executeWhenNodeRunning createOnSpark()
+        val invoice = if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
+            executeWithoutNode("createInvoiceMsats", createOnSpark)
+        } else {
+            executeWhenNodeRunning("createInvoiceMsats") {
+                if (sparkRepo.canReceive() && !canUsableChannelsReceive(amountMsats)) {
+                    return@executeWhenNodeRunning createOnSpark()
+                }
+                requireWalletRestoreComplete()
+                runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
             }
-            requireWalletRestoreComplete()
-            runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
         }
+        if (invoice.isSuccess && !awaitCanArrive(amountMsats, isOnSpark)) {
+            return Result.failure(WithdrawalCannotArriveError(amountMsats))
+        }
+        return invoice
     }
 
     private fun isReceivedOnSparkBeforeNodeRuns(): Boolean =
@@ -2139,21 +2151,27 @@ class LightningRepo @Inject constructor(
     private fun List<ChannelDetails>.canReceiveMsats(amountMsats: ULong): Boolean =
         sumOf { it.inboundCapacityMsat } >= amountMsats.coerceAtLeast(1u)
 
+    private fun canUsableChannelsReceive(amountMsats: ULong): Boolean =
+        getChannels().orEmpty().filter { it.isUsable }.canReceiveMsats(amountMsats)
+
     /**
      * Whether a payment of [amountMsats] can arrive now: through Spark, which takes whole sats, or over the usable
      * channels, whose inbound adds up, as the node's invoices take a payment in several parts. While neither takes it,
      * waits for a node that starts, up to [NODE_RUN_WAIT_TIMEOUT], and then for a Spark that connects or channels that
      * reconnect, up to [RECEIVE_CONNECT_WAIT_TIMEOUT].
      */
-    suspend fun awaitCanReceive(amountMsats: ULong): Boolean = withContext(bgDispatcher) {
-        val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
+    suspend fun awaitCanReceive(amountMsats: ULong): Boolean = awaitCanArrive(amountMsats, isOnSpark = null)
+
+    /** As [awaitCanReceive], but for an invoice already made only where it was made: on Spark or, if not, the node. */
+    private suspend fun awaitCanArrive(amountMsats: ULong, isOnSpark: Boolean?): Boolean = withContext(bgDispatcher) {
+        val goesBySpark = isOnSpark != false && amountMsats % MSATS_PER_SAT == 0uL
+        val goesByChannels = isOnSpark != true
         val canReceive = {
-            isWholeSat && sparkRepo.canReceive() ||
-                getChannels().orEmpty().filter { it.isUsable }.canReceiveMsats(amountMsats)
+            goesBySpark && sparkRepo.canReceive() || goesByChannels && canUsableChannelsReceive(amountMsats)
         }
         val isConnecting = {
-            isWholeSat && sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting } ||
-                getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)
+            goesBySpark && sparkRepo.state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting } ||
+                goesByChannels && getChannels().orEmpty().filterOpen().canReceiveMsats(amountMsats)
         }
         // A peer that reconnects changes no state
         val polls = flow {
@@ -5222,6 +5240,10 @@ sealed interface EarlierSend {
 /** Spark invoices hold whole sats, so an exact msat amount the channels can't receive has nowhere to go. */
 class SubSatAmountUnsupportedError(amountMsats: ULong) :
     AppError("Spark can only receive whole sats, not '$amountMsats' msat, and the channels can't receive it")
+
+/** The invoice of a withdrawal was made where its payment can't arrive any more. */
+class WithdrawalCannotArriveError(amountMsats: ULong) :
+    AppError("A withdrawal of '$amountMsats' msat can't arrive any more")
 
 private enum class LegacyRoutingDataVssResult { Deleted, UnsupportedSchema, Failed }
 

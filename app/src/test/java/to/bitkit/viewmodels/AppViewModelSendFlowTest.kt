@@ -243,6 +243,7 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.WithdrawalCannotArriveError
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.security.PinResult
 import to.bitkit.security.PinVerifier
@@ -16835,8 +16836,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a withdrawal that can't arrive any more at confirm is never requested`() = test {
         whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
-            .thenReturn(Result.success("lnbcrt1withdraw"))
         whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
             .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
         for ((scan, neededMsats) in listOf(
@@ -16866,18 +16865,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             runCurrent()
         }
         verify(lightningRepo, never()).createInvoiceMsats(any(), any(), any())
-        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
         verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
     }
 
     @Test
     fun `a withdrawal whose room is taken while its invoice is made is never requested`() = test {
-        var hasRoom = true
-        whenever { lightningRepo.awaitCanReceive(20_000_000uL) }.doSuspendableAnswer { hasRoom }
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
-            hasRoom = false
-            Result.success("lnbcrt1withdraw")
-        }
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any()))
+            .thenReturn(Result.failure(WithdrawalCannotArriveError(20_000_000uL)))
         val withdraw = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL).data
         sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
         runCurrent()
@@ -16896,7 +16890,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         assertEquals(R.string.other__lnurl_withdr_error_no_capacity, sut.sendUiState.value.withdrawErrorText)
-        verify(lightningRepo).createInvoice(eq(20_000uL), any(), any(), any())
+        verify(lightningRepo).createInvoiceMsats(eq(20_000_000uL), any(), any())
         verify(lightningRepo, never()).requestLnurlWithdraw(any(), any(), any())
     }
 
@@ -16904,8 +16898,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a withdrawal confirmed before its send closed leaves the next send's amount alone`() = test {
         val canReceive = CompletableDeferred<Boolean>()
         whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
-            .thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
         whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
             .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
         val withdraw = withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL).data
@@ -16925,7 +16918,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         canReceive.complete(true)
         advanceUntilIdle()
 
-        verify(lightningRepo).createInvoice(eq(20_000uL), any(), any(), any())
+        verify(lightningRepo).createInvoiceMsats(eq(20_000_000uL), any(), any())
         assertEquals(10_000uL, sut.sendUiState.value.amount)
     }
 
@@ -16949,6 +16942,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             runCurrent()
         }
+    }
+
+    @Test
+    fun `a withdrawal refused while a hardware wallet's send loads its rates leaves that send open`() = test {
+        val canReceive = CompletableDeferred<Boolean>()
+        whenever(coreService.decode("lnurl1range"))
+            .thenReturn(withdrawal("lnurl1range", min = 1_000_000uL, max = 50_000_000uL))
+        whenever { lightningRepo.awaitCanReceive(any()) }.doSuspendableAnswer { canReceive.await() }
+        val rates = CompletableDeferred<Result<Unit>>()
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer { rates.await() }
+        sut.onScanResult("lnurl1range")
+        runCurrent()
+
+        val sheet = Sheet.Send(SendRoute.Recipient, hardwareWalletId = HARDWARE_WALLET_ID)
+        sut.showSheet(sheet)
+        runCurrent()
+        val begun = async { sut.beginSend(HARDWARE_WALLET_ID) }
+        runCurrent()
+        assertFalse(begun.isCompleted)
+        canReceive.complete(false)
+        advanceUntilIdle()
+        assertEquals(sheet, sut.currentSheet.value)
+
+        rates.complete(Result.success(Unit))
+        assertTrue(begun.await())
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+    }
+
+    @Test
+    fun `a withdrawal is never asked for below a minimum with a part of a sat`() = test {
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+            .thenReturn(Result.success(LnurlWithdrawResponse(status = "OK")))
+        val withdraw = withdrawal("lnurl1range", min = 1_000_500uL, max = 50_000_000uL).data
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                amount = 1_000uL,
+                lnurl = LnurlParams.LnurlWithdraw(withdraw),
+            )
+        )
+
+        sut.onConfirmWithdraw()
+        advanceUntilIdle()
+
+        verify(lightningRepo).createInvoiceMsats(eq(1_001_000uL), any(), any())
     }
 
     @Test

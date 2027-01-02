@@ -243,6 +243,7 @@ import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.WithdrawalCannotArriveError
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
 import to.bitkit.security.PinResult
@@ -8484,8 +8485,7 @@ class AppViewModel @Inject constructor(
             }
 
             val isFixed = lnurl.data.isFixedAmount()
-            val withdrawAmountSats =
-                _sendUiState.value.amount.coerceAtLeast(msatFloorOf(lnurl.data.minWithdrawable ?: 0u))
+            val withdrawAmountSats = _sendUiState.value.amount.coerceAtLeast(lnurl.data.minWithdrawableSat())
             val withdrawAmountMsats = if (isFixed) lnurl.data.maxWithdrawable else satsToMsat(withdrawAmountSats)
             // Before the wait, as the state can be another Send's after it
             if (!isFixed) _sendUiState.update { it.copy(amount = withdrawAmountSats) }
@@ -8497,29 +8497,17 @@ class AppViewModel @Inject constructor(
                 return@launch
             }
 
-            val invoice = if (isFixed) {
-                lightningRepo.createInvoiceMsats(
-                    amountMsats = lnurl.data.maxWithdrawable,
-                    description = lnurl.data.defaultDescription,
-                    expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
-                )
-            } else {
-                lightningRepo.createInvoice(
-                    amountSats = withdrawAmountSats,
-                    description = lnurl.data.defaultDescription,
-                    expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
-                )
-            }.getOrNull()
-
-            if (invoice == null) {
-                onWithdrawFailed()
-                return@launch
-            }
-
-            // Making the invoice can wait for the node, and another payment can have taken the room meanwhile
-            if (!lightningRepo.awaitCanReceive(withdrawAmountMsats)) {
-                Logger.warn("Dropped an LNURL withdrawal that can't be received any more", context = TAG)
-                onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
+            val invoice = lightningRepo.createInvoiceMsats(
+                amountMsats = withdrawAmountMsats,
+                description = lnurl.data.defaultDescription,
+                expirySeconds = LNURL_WITHDRAW_EXPIRY_SEC,
+            ).getOrElse {
+                if (it is WithdrawalCannotArriveError) {
+                    Logger.warn("Dropped an LNURL withdrawal that can't be received any more", context = TAG)
+                    onWithdrawFailed(R.string.other__lnurl_withdr_error_no_capacity)
+                } else {
+                    onWithdrawFailed()
+                }
                 return@launch
             }
 
@@ -8730,6 +8718,8 @@ class AppViewModel @Inject constructor(
     suspend fun beginSend(hardwareWalletId: String?): Boolean {
         val sheet = currentSheet.value
         if (sheet != null && sheet === begunSendSheet) return true
+        // The reset can wait for the rates, and what is still under way for the send before must leave this one alone.
+        endSendSession()
         if (!resetSendState(hardwareWalletId = hardwareWalletId)) return false
         begunSendSheet = sheet
         return true
