@@ -28071,6 +28071,66 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a usdt amount changed while the reason of a failed look-up is read is told no failure`() = test {
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openContact(private = { listOf(usdtDestination(1u)) })
+        sut.onUsdtAmountChange("5")
+        stubContactDestinations(private = { refuse("waiting_for_list") })
+        val isReadable = CompletableDeferred<Boolean>()
+        var reads = 0
+        whenever { paykitRequests.isFeedReadable() }.doSuspendableAnswer {
+            reads++
+            isReadable.await()
+        }
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        runCurrent()
+        assertEquals(1, reads)
+        sut.onUsdtAmountChange("6")
+        isReadable.complete(true)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a usdt amount changed while the contact's new ways are read opens no review of the earlier one`() = test {
+        val bolt11 = "lnbcrt1contactamountless"
+        stubLightningScan(bolt11, amountSats = 0u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openContact(private = { listOf(lightningDestination(bolt11, 1u), usdtDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+        advanceUntilIdle()
+        sut.onUsdtAmountChange("5")
+        val changed = usdtDestination(1u).copy(payload = OTHER_USDT_ADDRESS, payloadHash = "cc")
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11, 1u), changed) })
+        val decoded = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever { coreService.decode(bolt11) }.doSuspendableAnswer {
+            reads++
+            decoded.await()
+            Scanner.Lightning(lightningInvoice(bolt11, 0u))
+        }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            runCurrent()
+            assertEquals(1, reads)
+            sut.onUsdtAmountChange("6")
+            decoded.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            assertEquals(USDT_ADDRESS, sut.sendUiState.value.usdtRecipient)
+
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToUsdtReview, awaitItem())
+        }
+        assertEquals(OTHER_USDT_ADDRESS, sut.sendUiState.value.usdtRecipient)
+    }
+
+    @Test
     fun `a contact's usdt payment that would go elsewhere is quoted and approved again`() = test {
         val changed = usdtDestination(1u).copy(payload = OTHER_USDT_ADDRESS, payloadHash = "cc")
         usdtState.value = UsdtWalletState(balance = 50_000_000u)

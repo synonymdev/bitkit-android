@@ -3628,18 +3628,22 @@ class AppViewModel @Inject constructor(
         }
         if (session != sendSession) return null
         _sendUiState.update { it.copy(isLoading = false) }
-        if (activeContactPayment !== payment) return null
+
         // An amount left or changed meanwhile is told nothing, neither where it goes nor that this isn't known.
-        if (resets != amountResets || _sendUiState.value.enteredAmount != amount) return null
+        fun isLeft() = session != sendSession || activeContactPayment !== payment ||
+            resets != amountResets || _sendUiState.value.enteredAmount != amount
+
+        if (isLeft()) return null
         val ways = asked.getOrElse {
             Logger.warn("Failed to read where a contact is paid now", it, context = TAG)
-            toastContactFailure(paykitRequests.failureMessage(payment.publicKey, it))
+            val message = paykitRequests.failureMessage(payment.publicKey, it)
+            if (!isLeft()) toastContactFailure(message)
             return null
         }
         val previewed = payment.previewed(ways, state)
         if (!previewed.hasSameEndpoints(payment)) {
             val route = readPaykitRoute(previewed)
-            if (session != sendSession || activeContactPayment !== payment) return null
+            if (isLeft()) return null
             if (route.isUnanswered) {
                 toastContactFailure(R.string.wallet__payment_request_identity_unconfirmed)
                 return null
