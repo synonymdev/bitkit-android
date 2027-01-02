@@ -38,6 +38,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
+import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
@@ -520,12 +521,16 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a canceled savings send is unpaid only once its coins' way back confirmed`() {
+    fun `a canceled savings send is unpaid only once its coins' way back can't be replaced`() {
         val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL)
         val canceled = savings.copy(released = true, releaseTxid = REPLACEMENT)
         val held = attempt(txid = TXID, candidates = listOf(TXID))
-        fun status(send: PaykitRailOnchainSend, current: OnchainSendAttempt?, vararg payments: PaymentDetails) =
-            PaykitLivePaymentRails.savingsStatus(send, TXID, current, payments.toList())
+        fun status(
+            send: PaykitRailOnchainSend,
+            current: OnchainSendAttempt?,
+            vararg payments: PaymentDetails,
+            tip: UInt? = 6u,
+        ) = PaykitLivePaymentRails.savingsStatus(send, TXID, current, payments.toList(), tipHeight = tip)
 
         assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, null))
         assertEquals(
@@ -535,6 +540,11 @@ class PaykitLivePaymentRailsTest {
         // The wallet still holds it, so the cancellation didn't finish.
         assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, held, payment(confirmed, txid = REPLACEMENT)))
         assertEquals(PaykitRailOnchainStatus.Failed, status(canceled, null, payment(confirmed, txid = REPLACEMENT)))
+        // Its block can still be replaced, and then a try can confirm after all.
+        for (tip in listOf(null, 0u, 5u)) {
+            val early = status(canceled, null, payment(confirmed, txid = REPLACEMENT), tip = tip)
+            assertEquals(PaykitRailOnchainStatus.Pending, early, "$tip")
+        }
         // A try that confirmed after all paid it, whatever was canceled.
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(canceled, null, payment(confirmed, txid = TXID)))
         val retried = canceled.copy(retriedTxids = listOf(TXID, OTHER))
@@ -550,7 +560,7 @@ class PaykitLivePaymentRailsTest {
                 it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
                 Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID))
             }
-            val sut = rails(repo, store = sendsStore())
+            val sut = rails(repo, service = serviceAt(6u), store = sendsStore())
             val request = openRequest()
             val journal = journalOf(request)
             val requests = mock<PaykitWalletRequests>()
@@ -615,7 +625,7 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a savings payment canceled after a coin of it was spent stays pending until that spend confirmed`() = runTest {
+    fun `a savings payment canceled after a coin of it was spent stays pending until that is final`() = runTest {
         val repo = mock<LightningRepo>()
         val spend = TransactionDetails(
             amountSats = 0L,
@@ -627,10 +637,9 @@ class PaykitLivePaymentRailsTest {
             inputs = listOf(TxInput(HASH, 2u, "", emptyList(), 0u)),
             outputs = emptyList(),
         )
-        val service = mock<LightningService> {
-            onBlocking { getTransactionDetails(eq(REPLACEMENT), any()) } doReturn spend
-            onBlocking { getTransactionDetails(eq(OTHER), any()) } doReturn other
-        }
+        val service = serviceAt(6u)
+        whenever(service.getTransactionDetails(eq(REPLACEMENT), any())).thenReturn(spend)
+        whenever(service.getTransactionDetails(eq(OTHER), any())).thenReturn(other)
         val sut = rails(repo, service = service, store = sendsStore(savings.copy(candidateTxid = TXID)))
         val confirmed = confirmed(height = 1u, timestamp = 1uL)
         suspend fun status(vararg payments: PaymentDetails): PaykitRailOnchainStatus {
@@ -646,6 +655,8 @@ class PaykitLivePaymentRailsTest {
             PaykitRailOnchainStatus.Pending,
             status(payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT), payment(confirmed, txid = OTHER)),
         )
+        val early = confirmed(height = 2u, timestamp = 1uL)
+        assertEquals(PaykitRailOnchainStatus.Pending, status(payment(early, txid = REPLACEMENT)))
         assertEquals(PaykitRailOnchainStatus.Failed, status(payment(confirmed, txid = REPLACEMENT)))
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(payment(confirmed)))
     }
@@ -1696,10 +1707,10 @@ class PaykitLivePaymentRailsTest {
         // No server knows it, or none answers.
         assertEquals(PaykitRailOnchainStatus.Pending, sut.signedSend(ADDRESS, SIGNED))
 
-        whenever(chain.confirmedSpender(coin.txid, coin.vout)).thenReturn(SIGNED.txid)
+        whenever(chain.confirmedSpender(coin.txid, coin.vout, SIGNED.txid)).thenReturn(SIGNED.txid)
         assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.signedSend(ADDRESS, SIGNED))
 
-        whenever(chain.confirmedSpender(coin.txid, coin.vout)).thenReturn(TXID)
+        whenever(chain.confirmedSpender(coin.txid, coin.vout, SIGNED.txid)).thenReturn(TXID)
         assertEquals(PaykitRailOnchainStatus.Failed, sut.signedSend(ADDRESS, SIGNED))
 
         whenever(chain.isMined(SIGNED.txid)).thenReturn(true)
@@ -2410,6 +2421,11 @@ class PaykitLivePaymentRailsTest {
     }
 
     private fun output(script: String, sats: Long) = TxOutput(script, null, null, sats, 0u)
+
+    private fun serviceAt(tipHeight: UInt): LightningService {
+        val node = mock<NodeStatus> { on { currentBestBlock } doReturn BestBlock(blockHash = "", height = tipHeight) }
+        return mock { on { status } doReturn node }
+    }
 
     private fun confirmed(height: UInt, timestamp: ULong) =
         ConfirmationStatus.Confirmed("00".repeat(32), height, timestamp)

@@ -42,6 +42,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.SparkPayoutChain.Companion.RULED_OUT_CONFIRMATIONS
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -144,8 +145,9 @@ class PaykitLivePaymentRails @Inject constructor(
          * Where the savings [send] in doubt stands, of which [candidateTxid] or a later try may have gone out. While
          * the wallet's on-chain send journal holds it, its evidence decides; once a later send replaced it, only a
          * confirmed try proves it paid. It is unpaid only once the user canceled it and the coins' way back or another
-         * spend of one of them ([isSpentElsewhere]) confirmed, as no try can confirm then. Anything short of that stays
-         * pending: the send went to the wallet, and a false failure would pay twice.
+         * spend of one of them ([isSpentElsewhere]) is deep enough in the chain of [tipHeight] that no try can confirm
+         * any more, see [isFinal]. Anything short of that stays pending: the send went to the wallet, and a false
+         * failure would pay twice.
          */
         fun savingsStatus(
             send: PaykitRailOnchainSend,
@@ -153,6 +155,7 @@ class PaykitLivePaymentRails @Inject constructor(
             current: OnchainSendAttempt?,
             payments: List<PaymentDetails>?,
             isSpentElsewhere: Boolean = false,
+            tipHeight: UInt? = null,
         ): PaykitRailOnchainStatus {
             val heldTxids = current?.let { listOfNotNull(it.txid) + it.candidateTxids }.orEmpty()
             val isHeld = heldTxids.any { it.equals(candidateTxid, ignoreCase = true) }
@@ -161,8 +164,11 @@ class PaykitLivePaymentRails @Inject constructor(
                 return txid?.let { PaykitRailOnchainStatus.Sent(it) } ?: PaykitRailOnchainStatus.Pending
             }
             payments ?: return PaykitRailOnchainStatus.Pending
-            val paid = (listOf(candidateTxid) + send.retriedTxids).firstOrNull { isConfirmed(it, payments) }
-            val isRuledOut = isSpentElsewhere || send.releaseTxid?.let { isConfirmed(it, payments) } == true
+            val paid = (listOf(candidateTxid) + send.retriedTxids).firstOrNull { txid ->
+                payments.onchain(txid).any { it.status is ConfirmationStatus.Confirmed }
+            }
+            val isReturned = send.releaseTxid?.let { payments.onchain(it) }.orEmpty().any { it.isFinal(tipHeight) }
+            val isRuledOut = isSpentElsewhere || isReturned
             return when {
                 paid != null -> PaykitRailOnchainStatus.Sent(paid)
                 send.released && isRuledOut -> PaykitRailOnchainStatus.Failed
@@ -170,9 +176,13 @@ class PaykitLivePaymentRails @Inject constructor(
             }
         }
 
-        private fun isConfirmed(txid: String, payments: List<PaymentDetails>): Boolean = payments.any {
-            val kind = it.kind as? PaymentKind.Onchain
-            kind != null && kind.txid.equals(txid, ignoreCase = true) && kind.status is ConfirmationStatus.Confirmed
+        private fun List<PaymentDetails>.onchain(txid: String): List<PaymentKind.Onchain> =
+            mapNotNull { it.kind as? PaymentKind.Onchain }.filter { it.txid.equals(txid, ignoreCase = true) }
+
+        /** Whether another spend of this transaction's coins is ruled out. Not while the [tipHeight] isn't known. */
+        private fun PaymentKind.Onchain.isFinal(tipHeight: UInt?): Boolean {
+            val height = (status as? ConfirmationStatus.Confirmed)?.height ?: return false
+            return tipHeight != null && tipHeight.toLong() - height.toLong() + 1 >= RULED_OUT_CONFIRMATIONS.toLong()
         }
 
         /**
@@ -775,7 +785,8 @@ class PaykitLivePaymentRails @Inject constructor(
     override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction): PaykitRailOnchainStatus {
         val sent = signedStatus(address, transaction.txid)
         if (sent is PaykitRailOnchainStatus.Sent) return sent
-        val spender = transaction.inputs().firstNotNullOfOrNull { chain.confirmedSpender(it.txid, it.vout) }
+        val spender = transaction.inputs()
+            .firstNotNullOfOrNull { chain.confirmedSpender(it.txid, it.vout, own = transaction.txid) }
         return when {
             spender == null -> PaykitRailOnchainStatus.Pending
             spender.equals(transaction.txid, ignoreCase = true) -> PaykitRailOnchainStatus.Sent(transaction.txid)
@@ -794,16 +805,22 @@ class PaykitLivePaymentRails @Inject constructor(
                 return@status PaykitRailOnchainStatus.Pending
             }
             val payments = lightningRepo.get().listPaymentsOrNull()
-            savingsStatus(send, candidate, current, payments, isSpentElsewhere(send, payments.orEmpty()))
+            val tipHeight = if (send.released) lightningService.get().status?.currentBestBlock?.height else null
+            val isSpentElsewhere = isSpentElsewhere(send, payments.orEmpty(), tipHeight)
+            savingsStatus(send, candidate, current, payments, isSpentElsewhere, tipHeight)
         }
 
-    // Whether a confirmed transaction of the wallet spent a coin of the canceled savings [send]. Its own tries do too,
-    // so they are looked for first.
-    private suspend fun isSpentElsewhere(send: PaykitRailOnchainSend, payments: List<PaymentDetails>): Boolean {
+    // Whether a transaction of the wallet that no other can replace any more spent a coin of the canceled savings
+    // [send]. Its own tries do too, so they are looked for first.
+    private suspend fun isSpentElsewhere(
+        send: PaykitRailOnchainSend,
+        payments: List<PaymentDetails>,
+        tipHeight: UInt?,
+    ): Boolean {
         if (send.releasedInputs.isEmpty()) return false
         val service = lightningService.get()
         return payments.mapNotNull { it.kind as? PaymentKind.Onchain }
-            .filter { it.status is ConfirmationStatus.Confirmed }
+            .filter { it.isFinal(tipHeight) }
             .any { spend ->
                 val inputs = service.getTransactionDetails(spend.txid, service.currentWalletIndex)?.inputs.orEmpty()
                 inputs.any { OnchainSendInput(it.txid.lowercase(), it.vout) in send.releasedInputs }

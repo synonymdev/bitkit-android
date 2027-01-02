@@ -187,7 +187,8 @@ interface PaykitPaymentRails {
 
     /**
      * What the chain shows of [transaction], which pays [address], whoever broadcast it: failed only once another
-     * confirmed transaction spent one of its coins, and pending while the chain shows neither or can't be read.
+     * transaction that spent one of its coins is too deep in the chain to be replaced, and pending while the chain
+     * shows neither or can't be read.
      */
     suspend fun signedSend(address: String, transaction: PaykitSignedTransaction): PaykitRailOnchainStatus
 
