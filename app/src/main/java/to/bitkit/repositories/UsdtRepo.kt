@@ -296,10 +296,18 @@ class UsdtRepo @Inject constructor(
         return receivedIds
     }
 
+    /**
+     * Asks for the payment [id] until it isn't pending anymore, for five seconds, and once in any case: a refresh that
+     * held the wallet for all of them can have asked before the payment was confirmed.
+     */
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
-        withTimeoutOrNull(5.seconds) {
+        var isAsked = false
+        val waited = withTimeoutOrNull(5.seconds) {
             var seen: Int? = null
-            var isPending = operation { checkPending(id).also { seen = checks[id] } }
+            var isPending = operation {
+                isAsked = true
+                checkPending(id).also { seen = checks[id] }
+            }
             while (isPending.getOrDefault(false)) {
                 // Without the lock, so the payment's proof and other wallet work can go on in between.
                 val settled = withTimeoutOrNull(1.seconds) { state.first { !it.transfers.isSendPending(id) } }
@@ -312,7 +320,10 @@ class UsdtRepo @Inject constructor(
                 }
             }
             isPending.map {}
-        } ?: Result.success(Unit)
+        }
+        if (waited != null || isAsked) return@withContext waited ?: Result.success(Unit)
+        // Not of a wallet that was wiped meanwhile.
+        operation { state.value.transfers.isSendPending(id) && checkPending(id) }.map {}
     }
 
     private suspend fun UsdtService.checkPending(id: String): Boolean {
