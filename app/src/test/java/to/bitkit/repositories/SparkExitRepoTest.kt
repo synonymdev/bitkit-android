@@ -45,6 +45,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.atMost
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -1618,6 +1619,71 @@ class SparkExitRepoTest : BaseUnitTest() {
             assertEquals(started.createdAt, store.load()?.createdAt, name)
             sut.onAppBackgrounded()
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a start that waits while a wipe runs leaves nothing in the next wallet`() = test {
+        val store = SparkExitStore(File(Env.sparkExitRecordPath(0)))
+        store.save(
+            SparkExitFixtures.record(Phase.Done).copy(
+                funding = listOf(SparkExitRecord.Funding(index = 0u, address = funding, pubkey = "02ab")),
+                leftover = listOf(SparkExitRecord.Leftover("f0", 0u, 5_035uL)),
+                transferId = "ended",
+            ),
+        )
+        var tip = CompletableDeferred(Unit)
+        val sut = quotedSut(FakeSparkExitRecovering(), fundingChain(awaitTip = { tip.await() }))
+        sut.load().getOrThrow()
+        sut.loadQuote().getOrThrow()
+        tip = CompletableDeferred()
+        val tick = async { sut.tick() }
+        runCurrent()
+        assertFalse(tick.isCompleted, "the tick never read the tip")
+        val spends = CompletableDeferred<Unit>()
+        whenever(sparkRepo.awaitSpendsIdle()).doSuspendableAnswer { spends.await() }
+
+        // The wipe is in line for the lock before the start, which gets it once the wipe is over.
+        val start = async { sut.start(fundFromSavings = true) }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        spends.complete(Unit)
+        runCurrent()
+        assertFalse(start.isCompleted, "the start never waited")
+        clearInvocations(cacheStore)
+        tip.complete(Unit)
+        tick.await()
+
+        assertIs<SparkExitStartCancelled>(start.await().exceptionOrNull())
+        runCurrent()
+        assertNull(store.load(), "the wiped wallet's exit was saved into the next one")
+        assertEquals(SparkExitState(), sut.state.value)
+        assertFalse(File(Env.sparkExitEarlierAddressesPath(0)).exists())
+        verify(cacheStore, never()).update(any())
+        verify(transferRepo).markSettled("transfer-1")
+        verify(sparkRepo).releaseExitHold()
+        verify(sparkRepo, never()).setExiting(any(), any())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quote that ends after a wipe never reaches the next wallet`() = test {
+        val sut = quotedSut(FakeSparkExitRecovering())
+        val gate = CompletableDeferred<Unit>()
+        whenever(sparkRepo.settleForExit()).doSuspendableAnswer {
+            gate.await()
+            Result.success(Unit)
+        }
+        val quote = async { sut.loadQuote() }
+        runCurrent()
+        wiped.emit(0)
+        runCurrent()
+        gate.complete(Unit)
+
+        assertIs<SparkExitStartCancelled>(quote.await().exceptionOrNull())
+        assertNull(sut.state.value.pending)
+        assertNull(sut.state.value.fundingAddress)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

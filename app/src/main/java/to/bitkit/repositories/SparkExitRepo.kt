@@ -137,6 +137,8 @@ class SparkExitRepo @Inject constructor(
                     _state.update { SparkExitState() }
                     lastFundingRead = null
                     isLoaded = false
+                    // After the quote is gone, so a start that read it never counts as the next wallet's.
+                    wipeCount++
                     // A later exit, of a new or restored wallet, writes again.
                     isWriteClosed = false
                 }
@@ -149,6 +151,15 @@ class SparkExitRepo @Inject constructor(
     /** Closed while a wipe of the wallet runs: a save then throws and writes nothing. */
     @Volatile
     private var isWriteClosed = false
+
+    /** How many wipes ended. A start or quote that began before one is of the wiped wallet. */
+    @Volatile
+    private var wipeCount = 0
+
+    /** Ends a start or quote that began at [wipe] wipes once its wallet is wiped, or is being wiped. */
+    private fun checkNotWiped(wipe: Int) {
+        if (isWriteClosed || wipeCount != wipe) throw SparkExitStartCancelled()
+    }
 
     private fun saveRecord(record: SparkExitRecord) {
         if (isWriteClosed) throw SparkExitError("The Spark exit's wallet was wiped")
@@ -632,6 +643,7 @@ class SparkExitRepo @Inject constructor(
     /** Quotes an exit of every leaf to a fresh savings address at the SDK's fastest fee rate. */
     suspend fun loadQuote(): Result<SparkExitQuote> = withContext(bgDispatcher) {
         runSuspendCatching {
+            val wipe = wipeCount
             val recovering = sparkService.exitRecovering() ?: throw SparkError.NotConnected()
             if (sparkRepo.needsSettling()) _state.update { it.copy(isSettling = true) }
             sparkRepo.settleForExit().also { _state.update { it.copy(isSettling = false) } }.getOrThrow()
@@ -646,6 +658,8 @@ class SparkExitRepo @Inject constructor(
             val fundingIndex = nextFundingIndex()
             val fundingAddress = fundingKey(fundingIndex).address
             _state.update {
+                // The next wallet's exit never pays to the wiped one's addresses.
+                checkNotWiped(wipe)
                 it.copy(
                     pending = SparkExitPending(quote, destination, feeRate, fundingIndex),
                     fundingAddress = fundingAddress,
@@ -756,7 +770,8 @@ class SparkExitRepo @Inject constructor(
             null
         }
         tickMutex.withLock {
-            val current = _state.value.record ?: return@withLock
+            // A wipe meanwhile leaves none, or the next wallet's.
+            val current = _state.value.record?.takeIf { it.createdAt == record.createdAt } ?: return@withLock
             if (current.isRebuilding && current.isActive) {
                 // It started rebuilding meanwhile: the rebuild adopts the payment, and an exit that ends before it
                 // does keeps watching it until its outputs join the leftover.
@@ -882,6 +897,7 @@ class SparkExitRepo @Inject constructor(
 
     private suspend fun startLocked(fundFromSavings: Boolean) {
         if (_state.value.isExiting) throw SparkExitError("A Spark exit is already running")
+        val wipe = wipeCount
         val pending = requireNotNull(_state.value.pending) { "No Spark exit quote" }
         val network = requireNotNull(sparkService.networkName) { "Spark is not available on this network" }
         val key = fundingKey(pending.fundingIndex)
@@ -897,10 +913,14 @@ class SparkExitRepo @Inject constructor(
                 Env.network,
                 clock.nowMs(),
             )?.let { entry ->
-                val listed = earlierAddressStore.add(entry)
-                _state.update { it.copy(earlierAddresses = listed) }
+                tickMutex.withLock {
+                    checkNotWiped(wipe)
+                    val listed = earlierAddressStore.add(entry)
+                    _state.update { it.copy(earlierAddresses = listed) }
+                }
             }
         }
+        checkNotWiped(wipe)
         // Spark stops paying and receiving in the same step the transfer counts its balance, before any wait.
         sparkRepo.holdForExit()
         // Released also when this start is cancelled, as nothing else ends the hold.
@@ -936,12 +956,16 @@ class SparkExitRepo @Inject constructor(
         withContext(NonCancellable) {
             val createdAt = record.createdAt
             // Under the tick lock until it is published: a tick or savings sync that began with the ended exit would
-            // save that one over this one.
+            // save that one over this one. The wait can also be for a wipe, after which this exit is no longer the
+            // wallet's.
             tickMutex.withLock {
                 // Saved with its transfer in one write, so no running exit is ever stored without the transfer counting
                 // it. A failed save settles the transfer again; one a killed start left behind is settled as an orphan
                 // on load.
-                runCatching { saveRecord(record) }.onFailure {
+                runCatching {
+                    checkNotWiped(wipe)
+                    saveRecord(record)
+                }.onFailure {
                     transferRepo.markSettled(transferId)
                     sparkRepo.releaseExitHold()
                 }.getOrThrow()
@@ -1039,7 +1063,7 @@ class SparkExitRepo @Inject constructor(
 
     /** The exit created at [createdAt] is still the one on record and running: no cancel or wipe ended it. */
     private fun isStarting(createdAt: Long): Boolean =
-        _state.value.record?.let { it.createdAt == createdAt && it.isActive } == true
+        !isWriteClosed && _state.value.record?.let { it.createdAt == createdAt && it.isActive } == true
 
     private suspend fun requote(pending: SparkExitPending): SparkExitQuote? {
         val recovering = sparkService.exitRecovering() ?: return null
@@ -1482,7 +1506,9 @@ class SparkExitRepo @Inject constructor(
                     val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }
                         .getOrElse { throw SparkExitCancelUnreadable() }
                     // A refused start's accepted savings payment the record lost is kept first, so it stops the cancel.
-                    val record = _state.value.record?.let { keepAcceptedSavingsSend(it, attempt) }
+                    // A wipe waiting for this lock deletes the exit, and Spark never reconnects for it.
+                    val record = _state.value.record?.takeUnless { isWriteClosed }
+                        ?.let { keepAcceptedSavingsSend(it, attempt) }
                         ?: throw SparkExitError("No Spark exit to cancel")
                     val address = requireNotNull(record.funding.firstOrNull()?.address) {
                         "No Spark exit funding address"
@@ -1628,7 +1654,7 @@ class SparkExitError(message: String) : AppError(message)
 /** The funding address could not be read, so a cancel could not tell whether money reached it. */
 class SparkExitCancelUnreadable : AppError("Could not read the Spark exit funding address")
 
-/** The exit was cancelled while it started, before anything was paid: nothing more of the start ran. */
+/** The exit was cancelled, or its wallet wiped, while it started, before anything was paid: no more of it ran. */
 class SparkExitStartCancelled : AppError("The Spark exit was cancelled while it started")
 
 /** A higher fee rate would leave [sats] of the exit's leaves on Spark, so it is not offered. */
