@@ -5041,6 +5041,19 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `this wallet's own invoice the node refuses ends as an error and leaves nothing held`() = test {
+        val (store) = startWithKeptSends()
+        whenever(lightningService.isOwnInvoice("h")).thenReturn(true)
+        stubNodeSend { throw LdkError(NodeException.DuplicatePayment("its own")) }
+
+        val error = sut.payInvoice("h").exceptionOrNull()
+
+        assertIs<NodeException.DuplicatePayment>(error?.asNodeException())
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+        assertFalse(sut.isNodeSendOpen("h"))
+    }
+
+    @Test
     fun `a repeat the node refuses is uncertain unless the node has the first on record`() = test {
         val records = mapOf(null to true, PaymentStatus.FAILED to true, PaymentStatus.PENDING to false)
         for ((status, isUncertain) in records) {

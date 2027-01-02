@@ -1824,6 +1824,20 @@ class LightningService internal constructor(
     }
 
     /**
+     * Whether the node's record of [paymentHash] is of a payment to this wallet, whose own invoice it refuses to pay.
+     * It records that as it makes the invoice, so it never sent a payment of one.
+     */
+    suspend fun isOwnInvoice(paymentHash: String): Boolean {
+        val node = this.node ?: return false
+        return paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return false
+            withContext(ioDispatcher) {
+                runSuspendCatching { node.payment(paymentHash)?.direction }.getOrNull() == PaymentDirection.INBOUND
+            }
+        }
+    }
+
+    /**
      * When the node's record of its failed Lightning payment of [paymentHash] last changed, in epoch seconds, or 0 when
      * it has no record of one. Null when the node can't tell, or has the payment as pending or paid.
      */

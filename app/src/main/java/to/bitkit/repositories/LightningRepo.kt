@@ -2937,8 +2937,10 @@ class LightningRepo @Inject constructor(
             }
             val error = sent.exceptionOrNull()
             // Ended while it still counts as in flight, so nothing takes the failure before it for its own.
-            val isUncertain = isHeld && error != null && error.mayBeOut() && !isRecordedRepeat(key, error)
+            val isOwn = error?.asNodeException() is NodeException.DuplicatePayment && lightningService.isOwnInvoice(key)
+            val isUncertain = isHeld && error != null && error.mayBeOut() && !isOwn && !isRecordedRepeat(key, error)
             if (isHeld && !isUncertain) endUncertainNodeSend(key)
+            if (isOwn) cacheStore.removeLdkSendHash(key)
             if (error?.isStoppedAtSubmission() == true) {
                 // Nothing was sent or held, so an earlier send's record counts again.
                 ldkSendRecordedAt.computeIfPresent(key) { _, at ->
