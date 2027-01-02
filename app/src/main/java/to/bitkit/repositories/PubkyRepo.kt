@@ -203,6 +203,7 @@ data object PubkySignInEndedError : AppError("Pubky Ring has to approve Bitkit a
  * set when Bitkit's profile copy could not be read, so the profile's tags are not the stored ones and a save keeps
  * those. [signIn] is the sign-in it was read under, which its save belongs to; none when nobody was signed in.
  * [keepsDeletion] is set for a save that never creates a profile again whose deletion is still open, as for a tag.
+ * [triedTags] are those the edit's failed saves added or removed, which can be stored all the same.
  */
 data class ProfileEditBase(
     val profile: PubkyProfile?,
@@ -210,6 +211,7 @@ data class ProfileEditBase(
     val tagsUnread: Boolean = false,
     val signIn: PubkySignIn? = null,
     val keepsDeletion: Boolean = false,
+    val triedTags: Set<String> = emptySet(),
 )
 
 /** The pubky.app profile changed since Bitkit loaded it, so the save was not applied. */
@@ -2442,6 +2444,8 @@ class PubkyRepo @Inject constructor(
                         tagsUnread = editBase.tagsUnread,
                         signIn = signIn,
                         keepsDeletion = editBase.keepsDeletion && editBase.revision == null,
+                        openedTags = editBase.profile?.tags.orEmpty(),
+                        triedTags = editBase.triedTags,
                     )
                 }.getOrElse {
                     if (!it.isPubkyConcurrentUpdate()) throw it
@@ -2914,6 +2918,8 @@ class PubkyRepo @Inject constructor(
         tagsUnread: Boolean = false,
         signIn: PubkySignIn? = null,
         keepsDeletion: Boolean = false,
+        openedTags: List<String> = base?.tags.orEmpty(),
+        triedTags: Set<String> = emptySet(),
     ): SavedProfile {
         profileSaveEpoch.incrementAndGet()
         profileSavesRunning.incrementAndGet()
@@ -2932,6 +2938,8 @@ class PubkyRepo @Inject constructor(
                 signIn,
                 deletionAtStart,
                 keepsDeletion,
+                openedTags,
+                triedTags,
             )
             // Signing up has no sign-in yet: its identity creation clears the record as it finishes.
             signIn?.let { markDeletion(DeletionMark.Live(it, deletionAtStart)) }
@@ -2955,6 +2963,8 @@ class PubkyRepo @Inject constructor(
         signIn: PubkySignIn?,
         generation: Long,
         keepsDeletion: Boolean,
+        openedTags: List<String>,
+        triedTags: Set<String>,
     ): SavedProfile {
         val readEpoch = tagsReadEpoch.get()
         // Unread when the edit began or now: either way the form's tags are not the stored ones.
@@ -2993,8 +3003,9 @@ class PubkyRepo @Inject constructor(
         synchronized(profileStateLock) {
             if (signIn != null && isCurrent(signIn)) ownProfileRevision = snapshot.revision
         }
-        val baseTags = base?.tags.orEmpty()
-        val stored = storedCopy(publicKey, copyUnread)
+        // After a save whose tags failed, the next one counts as changing them, as they can be stored all the same.
+        val unchangedTags = openedTags.takeIf { triedTags.isEmpty() }
+        val stored = storedCopy(publicKey, copyUnread, openedTags)
         val wasPending = publicKey in pubkyStore.data.first().pubkyAppAvatarPending
         // Where the form could not show an avatar still to move, as the copy was unread, it stays pending.
         val hadShownAvatar = base?.imageUrl?.isPaykitStorage() == true
@@ -3007,31 +3018,33 @@ class PubkyRepo @Inject constructor(
             val pending = if (avatarPending) keys + publicKey else keys - publicKey
             it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + publicKey, pubkyAppAvatarPending = pending)
         }
-        val keptTags = stored?.let { copy -> copy.tags?.let { it + tags.filterNot { tag -> tag in it } } ?: tags }
+        val keptTags = stored?.let { copy -> copy.tags?.let { mergedTags(it, openedTags, triedTags, tags) } ?: tags }
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
-            it.copy(tags = keptTags ?: baseTags, imageUrl = pendingAvatar ?: it.imageUrl)
+            it.copy(tags = keptTags ?: openedTags, imageUrl = pendingAvatar ?: it.imageUrl)
         }
         // Tags live only in Bitkit's profile copy, so a changed tag that it does not take is reported.
         val copyData = profile.toProfileData()
         // Signing up has no sign-in yet to check a copy against that isn't waited for, so that one follows once it has.
-        val isCopyOwed = signIn == null && keptTags == baseTags
+        val isCopyOwed = signIn == null && keptTags == openedTags
         val copyError = if (isCopyOwed) {
             null
         } else {
-            writeProfileCopy(keptTags, baseTags, publicKey) {
-                publishProfileCopy(copyData, publicKey, generation, signIn)
+            writeProfileCopy(keptTags, unchangedTags, publicKey) {
+                val comparedTags = base?.tags.takeUnless { copyUnread }
+                updateProfileCopy(copyData, comparedTags, triedTags, publicKey, generation, signIn)
             }
         }
         val copySaved = keptTags != null && copyError == null
-        val saved = if (copySaved) profile else profile.copy(tags = baseTags)
-        val wroteTags = copySaved && keptTags != baseTags
+        val saved = if (copySaved) profile else profile.copy(tags = openedTags)
+        val wroteTags = copySaved && keptTags != unchangedTags
         val isCopyMissing = signIn != null && profileWrites(publicKey).missingCopy != null
         val tagsUnreadAfterSave =
             unreadTagsAfterCopy(copyUnread, isCopyMissing, copySaved, stored?.tags != null, wroteTags)
+        val triedNow = triedTags + changedTags(openedTags, tags)
         val tagError = PubkyProfileTagsNotSavedError(
-            ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn),
+            ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn, triedTags = triedNow),
             copyError
-        ).takeIf { !copySaved && tags != baseTags }
+        ).takeIf { !copySaved && tags != unchangedTags }
         return SavedProfile(
             profile = saved,
             revision = snapshot.revision,
@@ -3065,6 +3078,41 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    // Stores [copy] with the tags stored by now, changed only as its form changed [openedTags]: another phone can have
+    // changed others since. Nothing is written while they can't be read. Without [openedTags] it is stored as it is.
+    private suspend fun updateProfileCopy(
+        copy: PubkyProfileData,
+        openedTags: List<String>?,
+        triedTags: Set<String>,
+        publicKey: String,
+        generation: Long,
+        signIn: PubkySignIn?,
+    ): Throwable? {
+        if (openedTags == null) return publishProfileCopy(copy, publicKey, generation, signIn)
+        val stored = runSuspendCatching { readStoredCopy(publicKey) }.getOrElse {
+            Logger.warn("Failed to read Bitkit profile copy", it, context = TAG)
+            return it
+        }
+        val tags = stored?.takeIf { it.tags != openedTags }
+            ?.let { mergedTags(it.tags, openedTags, triedTags, copy.tags) }
+            ?: copy.tags
+        return publishProfileCopy(copy.copy(tags = tags), publicKey, generation, signIn)
+    }
+
+    // [stored], where the tags a form changed since it [opened], also with a save that failed, are as it has them now.
+    private fun mergedTags(
+        stored: List<String>,
+        opened: List<String>,
+        tried: Set<String>,
+        form: List<String>,
+    ): List<String> {
+        val changed = tried + changedTags(opened, form)
+        return stored.filter { it in form || it !in changed } + form.filter { it in changed && it !in stored }
+    }
+
+    private fun changedTags(opened: List<String>, form: List<String>): Set<String> =
+        (opened union form) - (opened intersect form.toSet())
+
     private suspend fun publishProfileCopy(
         copy: PubkyProfileData,
         publicKey: String,
@@ -3093,7 +3141,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun writeProfileCopy(
         tags: List<String>?,
-        baseTags: List<String>,
+        baseTags: List<String>?,
         publicKey: String,
         writeCopy: suspend () -> Throwable?,
     ): Throwable? {
@@ -3115,12 +3163,13 @@ class PubkyRepo @Inject constructor(
 
     /**
      * What a save keeps from the Paykit copy after the last load could not read it, as the form then lacked its tags
-     * and the avatar still to move: empty when that load read it, null while it still cannot be read.
+     * and the avatar still to move: empty when that load read it, null while it still cannot be read. Without a copy
+     * it has the [openedTags].
      */
-    private suspend fun storedCopy(publicKey: String, copyUnread: Boolean): StoredCopy? {
+    private suspend fun storedCopy(publicKey: String, copyUnread: Boolean, openedTags: List<String>): StoredCopy? {
         if (!copyUnread) return StoredCopy(tags = null, image = null)
         val data = runSuspendCatching { readProfileCopy(publicKey) }.getOrElse { return null }
-        return StoredCopy(tags = data?.tags.orEmpty(), image = data?.image)
+        return StoredCopy(tags = data?.tags ?: openedTags, image = data?.image)
     }
 
     /** [name], [bio] and [links] fitted to pubky.app's limits: one line, cut to length, at most five web links. */
