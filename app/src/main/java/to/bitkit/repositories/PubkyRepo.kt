@@ -3220,7 +3220,8 @@ class PubkyRepo @Inject constructor(
             paykitData
         }
         // Shown without a stored copy, the profile lacks the tags of one that another phone saves, unless it was found.
-        val tagsUnread = paykitRead.isFailure || missing != null && copy === paykitData
+        val isCopyUnread = if (missing != null) copy === paykitData else copy == null && paykitData != null
+        val tagsUnread = paykitRead.isFailure || isCopyUnread
         return LoadedProfile(profile.copy(tags = copy?.tags.orEmpty()), snapshot.revision, tagsUnread)
     }
 
@@ -3295,7 +3296,10 @@ class PubkyRepo @Inject constructor(
         ("/pub/pubky.app/files/" in this || "/pub/social/v1/files/" in this) &&
             codePointCount(0, length) <= PUBKY_APP_LINK_URL_MAX_LENGTH
 
-    /** Writes nothing once the stored copy is no longer the one [read], and returns the one there is then. */
+    /**
+     * Writes nothing once the stored copy is no longer the one [read], and returns the one there is then. Null when it
+     * can't be read again, as its tags can have changed.
+     */
     private suspend fun publishPaykitProfileCopy(
         signIn: PubkySignIn,
         profile: PubkyProfile,
@@ -3311,7 +3315,7 @@ class PubkyRepo @Inject constructor(
             // Another phone can have saved the copy since.
             val stored = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(signIn.publicKey) }
                 .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
-                .getOrElse { return@withLock read }
+                .getOrElse { return@withLock read.takeIf { missing != null } }
             if (missing == null) {
                 if (stored != read) return@withLock stored
             } else {

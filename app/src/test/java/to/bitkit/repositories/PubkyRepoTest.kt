@@ -15874,8 +15874,38 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(2, reads)
         verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
-        assertEquals(listOf("old"), sut.profile.value?.tags)
-        assertFalse(sut.profileEditBase().tagsUnread)
+        assertEquals(emptyList(), sut.profile.value?.tags)
+        assertTrue(sut.profileEditBase().tagsUnread)
+    }
+
+    @Test
+    fun `a rename after a load that could not read the copy again keeps the tags another phone saved`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old", "kept"))
+        var isOffline = false
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer {
+            if (isOffline) throw TestAppError("offline")
+            copy
+        }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenAnswer {
+            // Another phone removes a tag and adds one, and this one can't read that.
+            copy = PubkyProfileData(name = "Renamed", bio = "", tags = listOf("kept", "new"))
+            isOffline = true
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Renamed"))
+        }
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Again")))
+
+        sut.loadProfile()
+        isOffline = false
+        val tags = checkNotNull(sut.profile.value).tags
+        sut.saveProfile(name = "Again", bio = "", links = emptyList(), tags = tags, imageUrl = null).getOrThrow()
+
+        assertEquals("Again" to listOf("kept", "new"), copy.name to copy.tags)
     }
 
     @Test
