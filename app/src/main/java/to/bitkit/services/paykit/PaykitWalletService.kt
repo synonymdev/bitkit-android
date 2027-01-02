@@ -1659,17 +1659,21 @@ class PaykitWalletService @Inject constructor(
                     isRead = receiveForWake(wallet, mayRead)
                     // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
                     if (checkPause(wallet)) isRead = false
-                    if (isRead) requestsOnWake(wallet) else null
+                    // Asked before each step, as each takes time. What isn't read now is left to the next read.
+                    if (isRead && !mayRead()) isRead = false
+                    if (isRead) requestsOnWake(wallet).takeIf { mayRead() } else null
                 },
                 unpaid = { unpaidOnWake(wallet, it) },
-                offers = { offersOnWake(wallet) },
+                offers = { if (mayRead()) offersOnWake(wallet) else null },
             )
         }.onFailure {
             if (isFromPause(it)) pause()
             Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
         }.getOrNull()
         // The reminders of what ended go without the requests as well.
-        if (read == null && isRead && !isPaused.value) runSuspendCatching { subscriptionsOnWake(wallet) }
+        if (read == null && isRead && !isPaused.value) {
+            runSuspendCatching { if (mayRead()) subscriptionsOnWake(wallet) }
+        }
         return read
     }
 

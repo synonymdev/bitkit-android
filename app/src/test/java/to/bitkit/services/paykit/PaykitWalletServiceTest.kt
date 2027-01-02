@@ -16734,6 +16734,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that may not read any more after the whole feed reads nothing else and removes no reminder`() = test {
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+        stubWakeEnrollment()
+        whenever(leftRecords.paymentChecks(any())).thenReturn(emptyList())
+        val steps = listOf("receive", "requests", "Allowances")
+        for (endsAfter in steps) {
+            val open = openWallet()
+            sut.runIfCurrent(open, isCurrent = true)
+            sut.isInUse = false
+            sut.shutdown()
+            val reads = mutableListOf<String>()
+            val whole = report()
+            val listed = requestList(request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+            val wake = mock<NativeWallet>()
+            whenever(wake.receive()).thenAnswer { whole.also { reads += "receive" } }
+            whenever(wake.identity()).thenReturn(ALICE_BYTES)
+            whenever(wake.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wake.requests()).thenAnswer { listed.also { reads += "requests" } }
+            whenever(automaticPayments.coveredOnWake(any(), any(), any())).thenAnswer {
+                PaykitCoveredOnWake().also { reads += "Allowances" }
+            }
+            sut.loadInstalled = { wake }
+
+            assertNull(sut.readAfterShutdown(open, assertNotNull(sut.currentSignIn)) { endsAfter !in reads })
+
+            assertEquals(steps.take(steps.indexOf(endsAfter) + 1), reads)
+            verifyBlocking(wake, never()) { recurringRequests() }
+            verifyBlocking(reminders, never()) { removeEnded(any(), any()) }
+            verifyBlocking(wake) { shutdown() }
+        }
+    }
+
+    @Test
     fun `a wake cancelled while it asks whether it may read closes the wallet`() = test {
         val sut = createSut(StandardTestDispatcher(testScheduler))
         stubWakeEnrollment()
