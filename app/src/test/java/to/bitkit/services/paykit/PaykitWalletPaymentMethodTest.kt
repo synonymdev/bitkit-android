@@ -936,6 +936,7 @@ class PaykitWalletPaymentMethodTest {
             sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second")),
         )
         assertEquals(1, rails.lightningSends)
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, journal().attempt("second")?.failure)
 
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
