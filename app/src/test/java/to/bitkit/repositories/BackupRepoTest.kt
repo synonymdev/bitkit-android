@@ -8858,6 +8858,39 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(setOf("42161:0xaa:0"), legacyBackupStore.recordedUsdtTransfers())
     }
 
+    @Test
+    fun `the first merge after an update keeps the usdt transfers another phone on 3 2 recorded`() = test {
+        val theirs = PaykitPaymentStateBackup(usdt = usdtState(receipt("42161:0xaa:0")))
+        val readable = WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitPaymentState = theirs)
+        val unreadable = JsonObject(
+            json.encodeToJsonElement(readable).jsonObject + ("createdAt" to JsonPrimitive("unknown")),
+        )
+        val copies = listOf(json.encodeToString(readable), unreadable.toString())
+        for ((copy, isWiped) in listOf(copies[0] to false, copies[1] to false, copies[0] to true)) {
+            whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+                Result.success(VssItem(BackupCategory.WALLET.name, copy.toByteArray(), 3)),
+            )
+            val phoneKeychain = memoryKeychain()
+            phoneKeychain.upsertString(
+                Keychain.Key.PAYKIT_USDT_PAYMENTS.name,
+                """{"receipts":[${localReceipt("42161:0xbb:1")}]}""",
+            )
+            val legacyBackupStore = PaykitLegacyBackupStore(phoneKeychain, json)
+            val sut = createSut(legacyBackupStore = legacyBackupStore, phoneKeychain = phoneKeychain)
+            whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenAnswer {
+                if (isWiped) sut.setWiping(true)
+                it.getArgument<ByteArray>(1)
+            }
+
+            sut.mergeOtherPhonesWallet().getOrThrow()
+
+            val isKept = copy == copies[0] && !isWiped
+            val own = setOf("42161:0xbb:1")
+            assertEquals(if (isKept) own + "42161:0xaa:0" else own, legacyBackupStore.recordedUsdtTransfers())
+            assertEquals(isKept, legacyBackupStore.load() != null)
+        }
+    }
+
     private fun usdtAttempts(vararg attempts: Pair<String, Boolean>): JsonObject {
         val entries = attempts.joinToString(",") { (id, isStarted) ->
             """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""

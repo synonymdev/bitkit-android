@@ -168,6 +168,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.di.json
 import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.toHex
@@ -1839,7 +1840,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.journal).thenReturn(mock())
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
         val records = mutableMapOf<String, String>()
-        val legacyBackup = PaykitLegacyBackupStore(memoryKeychain(records), Json)
+        val legacyBackup = PaykitLegacyBackupStore(memoryKeychain(records), json)
         val usdt = mock<PaykitUsdtRail>()
         whenever(usdt.ownAddress()).thenReturn("0xown")
         whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
