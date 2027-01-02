@@ -235,6 +235,12 @@ class PaykitWalletService @Inject constructor(
         private val DELETION_LIMIT = 30.seconds
 
         /**
+         * How many contacts [deleteAllContacts] removes in one call: as many as Paykit sends at the same time, in four
+         * requests of eight. More would only leave open of more of them whether they went, once a call is cut off.
+         */
+        private const val REMOVALS_AT_ONCE = 32
+
+        /**
          * How long a profile deletion waits in all for the withdrawals of the payment lists to reach the contacts, the
          * sign-out that ends it included. What hasn't arrived by then can stay undelivered, as the wallet's store is
          * deleted next.
@@ -2655,7 +2661,7 @@ class PaykitWalletService @Inject constructor(
                     // One refused for good keeps no others from being removed. After any other failure the next call
                     // would most likely fail too, each after a long wait without a connection.
                     val failures = mutableMapOf<String, Throwable>()
-                    for (group in contacts.chunked(PaykitContactLists.CONTACTS_AT_ONCE)) {
+                    for (group in contacts.chunked(REMOVALS_AT_ONCE)) {
                         val (failed, isAllRefused) = deleting { removeTogether(wallet, group, onRemoving) }
                         failures += failed
                         val kept = failed.filterValues { !it.mayHaveApplied() }
