@@ -39,7 +39,8 @@ fun LnurlPayData.callbackAmountMsats(userSats: ULong? = null): ULong =
 
 fun LnurlPayData.supportPaymentRequest(): String = "LNURL: $uri"
 
-fun LnurlWithdrawData.minWithdrawableSat(): ULong = msatCeilOf(minWithdrawable ?: 0u)
+/** At least a sat, as an invoice over nothing would leave the amount open. */
+fun LnurlWithdrawData.minWithdrawableSat(): ULong = msatCeilOf(minWithdrawable ?: 0u).coerceAtLeast(1u)
 fun LnurlWithdrawData.maxWithdrawableSat(): ULong = msatFloorOf(maxWithdrawable)
 
 /** True when only one amount in whole sats can be received: a fixed one, or a range that rounds to it. */
@@ -51,5 +52,5 @@ fun LnurlWithdrawData.hasOneAmount(): Boolean = minWithdrawableSat() >= maxWithd
  */
 fun LnurlWithdrawData.isFixedAmount(): Boolean {
     val min = minWithdrawable ?: 0u
-    return min == maxWithdrawable || (min > 0u && minWithdrawableSat() > maxWithdrawableSat())
+    return min > 0u && (min == maxWithdrawable || minWithdrawableSat() > maxWithdrawableSat())
 }

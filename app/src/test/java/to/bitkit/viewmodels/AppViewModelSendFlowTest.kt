@@ -16834,6 +16834,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal without a whole sat to receive is refused at the scan`() = test {
+        for ((min, max) in listOf(null to 500uL, 0uL to 0uL)) {
+            whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", min, max))
+            scanFromHome("lnurl1range")
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value, "$min $max")
+            assertNull(sut.sendUiState.value.lnurl, "$min $max")
+        }
+        verify(lightningRepo, never()).awaitCanReceive(any())
+    }
+
+    @Test
+    fun `a withdrawal without a minimum is checked for a sat`() = test {
+        whenever(coreService.decode("lnurl1range")).thenReturn(withdrawal("lnurl1range", null, max = 50_000_000uL))
+        scanFromHome("lnurl1range")
+        advanceUntilIdle()
+
+        verify(lightningRepo).awaitCanReceive(1_000uL)
+        assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value)
+    }
+
+    @Test
     fun `a withdrawal that can't arrive any more at confirm is never requested`() = test {
         whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
         whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
@@ -17116,7 +17139,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         setSendState(SendUiState(amount = 10_000uL))
     }
 
-    private fun withdrawal(uri: String, min: ULong, max: ULong) = Scanner.LnurlWithdraw(
+    private fun withdrawal(uri: String, min: ULong?, max: ULong) = Scanner.LnurlWithdraw(
         LnurlWithdrawData(
             uri = uri,
             callback = "https://lnurl.test/withdraw",

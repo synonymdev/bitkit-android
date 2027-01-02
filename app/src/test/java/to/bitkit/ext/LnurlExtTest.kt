@@ -59,7 +59,7 @@ class LnurlExtTest : BaseUnitTest() {
     }
 
     @Test
-    fun `minWithdrawableSat rounds up and treats null as zero`() {
+    fun `minWithdrawableSat rounds up and is a sat at least`() {
         val nullMin = LnurlWithdrawData(
             uri = "lnurl",
             callback = "callback",
@@ -69,7 +69,8 @@ class LnurlExtTest : BaseUnitTest() {
             maxWithdrawable = 1_000u,
             tag = "withdraw",
         )
-        assertEquals(0u, nullMin.minWithdrawableSat())
+        assertEquals(1u, nullMin.minWithdrawableSat())
+        assertEquals(1u, nullMin.copy(minWithdrawable = 0u).minWithdrawableSat())
 
         val nonRoundMin = nullMin.copy(minWithdrawable = 1_500u)
         assertEquals(2u, nonRoundMin.minWithdrawableSat())
@@ -117,6 +118,12 @@ class LnurlExtTest : BaseUnitTest() {
     fun `withdraw isFixedAmount returns false for variable range`() {
         val data = withdrawData(minWithdrawable = 1_000u, maxWithdrawable = 100_000u)
         assertEquals(false, data.isFixedAmount())
+    }
+
+    @Test
+    fun `withdraw isFixedAmount returns false without an amount`() {
+        assertEquals(false, withdrawData(minWithdrawable = 0u, maxWithdrawable = 0u).isFixedAmount())
+        assertEquals(false, withdrawData(minWithdrawable = null, maxWithdrawable = 500u).isFixedAmount())
     }
 
     private fun lnurlPayData(
