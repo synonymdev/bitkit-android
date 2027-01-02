@@ -2851,10 +2851,12 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         val deletions = List(2) { async { sut.deleteProfile() } }
         advanceUntilIdle()
-        // The other one looks for an earlier record only once this one made its own.
-        assertEquals(1, reads)
+        val readsWhileHeld = reads
+        // Before any check, as nothing cancels a deletion that makes its record.
         releaseRead.complete(Unit)
         advanceUntilIdle()
+        // The other one looks for an earlier record only once this one made its own.
+        assertEquals(1, readsWhileHeld)
         assertEquals(2, withdrawals)
 
         isWalletPaused.value = true
