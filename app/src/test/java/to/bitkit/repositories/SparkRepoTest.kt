@@ -107,6 +107,7 @@ import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
+import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitHoldPayer
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPaymentFailure
@@ -6878,6 +6879,24 @@ class SparkRepoTest : BaseUnitTest() {
 
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 2))
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL, maxTotalFeeMsat = 2_000uL).getOrThrow())
+    }
+
+    @Test
+    fun `an automatic payment of 20 sats goes out for a fee of 5 sats and not of 6`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val dear = prepared(feeSats = 6uL).copy(amount = BigInteger.valueOf(20))
+        val affordable = prepared(feeSats = 5uL).copy(amount = BigInteger.valueOf(20))
+        whenever { sparkService.prepareSend(eq("lnbc1"), eq(20uL), anyOrNull()) }.thenReturn(dear, affordable)
+        whenever { sparkService.send(any(), anyOrNull()) }
+            .thenReturn(sentPayment(fees = 5).copy(amount = BigInteger.valueOf(20)))
+        val cap = PaykitBitcoin.automaticFeeCapMsats(20uL)
+        val sut = createSut()
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 20uL, maxTotalFeeMsat = cap).exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 20uL, maxTotalFeeMsat = cap).getOrThrow())
+        verify(sparkService).send(eq(affordable), anyOrNull())
     }
 
     @Test
