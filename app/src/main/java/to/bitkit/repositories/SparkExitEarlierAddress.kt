@@ -111,7 +111,8 @@ class SparkExitEarlierAddressStore(private val file: File) {
 
     /**
      * Adds [entry], once per address: a known address keeps its entry, with [entry]'s amount when it has one. Kept
-     * change at a cancelled exit's address, which a later exit reused, replaces that entry, so it is read for good.
+     * change at a cancelled exit's address, which a later exit reused, replaces that entry, so it is read for good. A
+     * later cancel renews the time, as its address is watched from then on.
      */
     fun add(entry: SparkExitEarlierAddress): List<SparkExitEarlierAddress> {
         synchronized(lock) {
@@ -119,7 +120,8 @@ class SparkExitEarlierAddressStore(private val file: File) {
             val existing = known.firstOrNull { it.address == entry.address }
             val updated = when {
                 existing == null -> known + entry
-                entry.kind == SparkExitEarlierAddress.Kind.KEPT_CHANGE && existing.kind != entry.kind ->
+                existing.kind == SparkExitEarlierAddress.Kind.CANCELLED_FUNDING &&
+                    (entry.kind != existing.kind || entry.atMillis > existing.atMillis) ->
                     known.map { if (it.address == entry.address) entry.copy(sats = entry.sats ?: it.sats) else it }
                 entry.sats == null || entry.sats == existing.sats -> return known
                 else -> known.map { if (it.address == entry.address) it.copy(sats = entry.sats) else it }
