@@ -12465,9 +12465,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `deleting all contacts gives each group of at most eight its own thirty seconds`() = feedTest {
-        val peers = (1..9).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
-        val groups = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }.chunked(8)
+    fun `deleting all contacts gives each group of at most thirty two its own thirty seconds`() = feedTest {
+        val peers = (1..33).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        val groups = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }.chunked(32)
         val list = allowList(peers)
         val service = createSut(StandardTestDispatcher(testScheduler))
         val begun = mutableListOf<List<String>>()
@@ -12502,12 +12502,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting all contacts counts those who may also reply twice, as paykit does`() = feedTest {
+        fun peers(count: Int, mayReply: (Int) -> Boolean) = (1..count).map { n ->
+            AllowedPeer(ByteArray(32) { n.toByte() }, true, if (mayReply(n)) mock<ReplyGrant>() else null)
+        }
+        // A contact's two removals go in one request of eight, so a request can stay one short: 7 + 7 + 7 + 7.
+        val cases = listOf(
+            peers(33) { it == 1 } to listOf(31, 2),
+            peers(33) { true } to listOf(16, 16, 1),
+            peers(33) { it % 8 == 0 } to listOf(28, 5),
+        )
+
+        for ((peers, sizes) in cases) {
+            val begun = mutableListOf<List<String>>()
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = runningWallet(service) {
+                whenever(it.allowList()).thenReturn(allowList(peers))
+                whenever(it.removePeers(any())).thenAnswer { call -> done(call.getArgument(0)) }
+            }
+
+            service.deleteAllContacts({ begun += it }) {}
+
+            assertEquals(sizes, begun.map { it.size })
+            assertEquals(peers.map { PubkyPublicKeyFormat.fromBytes(it.pubky) }, begun.flatten())
+            verify(wallet, times(sizes.size)).removePeers(any())
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `a contact refused for good keeps none of the next group, and the deletion still fails`() = test {
-        val peers = (1..9).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
-        val groups = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }.chunked(8)
+        val peers = (1..33).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        val groups = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }.chunked(32)
         val list = allowList(peers)
         val refused = WalletException.Permanent(failure("refused"))
-        val answers = peers.take(8).mapIndexed { index, peer ->
+        val answers = peers.take(32).mapIndexed { index, peer ->
             PeerAnswer(peer.pubky, if (index == 0) refused else null)
         }
         val wallet = runningWallet {
@@ -12526,7 +12555,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a removal that fails for another reason than the contact ends the deletion after its group`() = test {
-        val peers = (1..9).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        val peers = (1..33).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
         val list = allowList(peers)
         val refused = WalletException.Permanent(failure("refused"))
         val ends = listOf(
@@ -12588,8 +12617,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a removal refused as a whole ends the deletion of all contacts at once`() = test {
-        val peers = (1..9).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
-        val first = peers.take(8).map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
+        val peers = (1..33).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        val first = peers.take(32).map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
         val list = allowList(peers)
         val refused = WalletException.Permanent(failure("refused"))
         val unanswered = IllegalStateException("no answer for any of them")
@@ -12619,6 +12648,69 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(listOf(first), begun, "$error")
             assertEquals(stays, staying, "$error")
             verify(wallet).removePeers(any())
+        }
+    }
+
+    @Test
+    fun `a deletion of all contacts cut off in its second group is finished after a restart`() = feedTest {
+        val peers = (1..65).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        val contacts = peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
+        val groups = contacts.chunked(32)
+        val unsent = WalletException.NotSent(failure("transport"))
+        val unanswered = WalletException.OutcomeUnknown(failure("transport_no_answer"))
+        // The first sixteen of the second group are gone each time. These say what becomes known of the others.
+        val cutOffs = listOf<Triple<suspend (Int) -> WalletException, (Throwable) -> Boolean, Set<String>>>(
+            Triple({ if (it == 16) unsent else unanswered }, { it === unanswered }, setOf(groups[1][16])),
+            Triple({ WalletException.Closed() }, { it is PaykitWalletClosedError && it.staying.isEmpty() }, emptySet()),
+            Triple({ awaitCancellation() }, { it is PaykitRequestsError.DeletionTimeout }, emptySet()),
+        )
+        val notedGone = mutableListOf<List<String>>()
+        doAnswer {
+            notedGone += it.getArgument<List<String>>(0)
+            Unit
+        }.whenever(automaticPayments).noteGone(any(), any())
+
+        for ((answer, isExpected, stays) in cutOffs) {
+            val left = contacts.toMutableSet()
+            val asked = mutableListOf<List<String>>()
+            var isCutOff = true
+            suspend fun openApp() = createSut(StandardTestDispatcher(testScheduler)).also { service ->
+                runningWallet(service) { wallet ->
+                    whenever(wallet.allowList()).thenAnswer {
+                        allowList(peers.filterIndexed { index, _ -> contacts[index] in left })
+                    }
+                    doSuspendableAnswer { call ->
+                        val removing = call.getArgument<List<ByteArray>>(0)
+                        val group = removing.mapNotNull(PubkyPublicKeyFormat::fromBytes)
+                        asked += group
+                        val removed = if (isCutOff && asked.size == 2) 16 else group.size
+                        left.removeAll(group.take(removed).toSet())
+                        removing.mapIndexed { index, peer ->
+                            PeerAnswer(peer, if (index < removed) null else answer(index))
+                        }
+                    }.whenever(wallet).removePeers(any())
+                }
+            }
+            notedGone.clear()
+            val begun = mutableListOf<List<String>>()
+            val staying = mutableListOf<Set<String>>()
+            val app = openApp()
+
+            val error = assertFails { app.deleteAllContacts({ begun += it }) { staying += it } }
+
+            assertTrue(isExpected(error), "$error")
+            assertEquals(groups.take(2), asked, "$error")
+            assertEquals(groups.take(2), begun, "$error")
+            assertEquals(listOf(stays).filter { it.isNotEmpty() }, staying, "$error")
+            assertEquals(listOf(groups[0], groups[1] - stays), notedGone, "$error")
+
+            app.shutdown()
+            isCutOff = false
+            asked.clear()
+            openApp().deleteAllContacts()
+
+            assertEquals(listOf(contacts.drop(48)), asked, "$error")
+            assertTrue(left.isEmpty(), "$error")
         }
     }
 
