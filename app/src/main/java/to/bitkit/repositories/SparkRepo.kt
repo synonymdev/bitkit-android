@@ -2873,17 +2873,19 @@ class SparkRepo @Inject constructor(
                         if (fromCompletedPayment) reconcileImportedExitStateAfterCredit(walletGeneration)
                         return@withLock
                     }
-                    runSuspendCatching {
+                    val read = runSuspendCatching {
                         readState(walletGeneration, fromCompletedPayment, batch)
                     }.onFailure {
                         _state.update { state ->
                             if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update state
                             state.copy(isBalanceCurrent = false)
                         }
-                    }.getOrThrow()
+                    }
+                    // Also after a failed read, as only a sync shows a payment that an import got in the way of.
                     if (fromCompletedPayment && (isImportOverlapping(batch) || unreconciledExitImport.get() != null)) {
                         reconcileImportedExitStateAfterCredit(walletGeneration)
                     }
+                    read.getOrThrow()
                 }
             }.onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
         }

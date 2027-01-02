@@ -4933,6 +4933,16 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a failed import during the repeated balance read still reconciles a received payment`() = test {
+        reconcileAfterAFailedImport(isReadFailing = false)
+    }
+
+    @Test
+    fun `a failed import and a failed repeated balance read still reconcile a received payment`() = test {
+        reconcileAfterAFailedImport(isReadFailing = true)
+    }
+
+    /** A payment comes in, and its balance read is repeated while a second import fails after a partial write. */
+    private suspend fun TestScope.reconcileAfterAFailedImport(isReadFailing: Boolean) {
         whenever(sparkService.isConnected).thenReturn(true)
         var sdkBalance = 1_544uL
         whenever { sparkService.getInfo() }.thenAnswer { info(sdkBalance) }
@@ -4947,7 +4957,10 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listUnclaimedDeposits() }.doSuspendableAnswer {
             when (++reads) {
                 1 -> firstRead.await()
-                2 -> repeatedRead.await()
+                2 -> {
+                    repeatedRead.await()
+                    if (isReadFailing) throw SdkException.Generic("read failed")
+                }
             }
             emptyList()
         }
