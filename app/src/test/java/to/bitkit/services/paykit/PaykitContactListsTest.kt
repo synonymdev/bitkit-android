@@ -656,6 +656,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a list paykit holds goes out unchanged after the wallet closed while another one was sent`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        refusals += listOf("transport", "transport")
+        val wallet = wallet()
+        val job = open(wallet = wallet)
+        held = list(2)
+        doAnswer { invocation ->
+            val calls = invocation.getArgument<List<ListCall>>(0)
+            queue(calls.drop(1)).let { listOf(ListAnswer(ALICE_BYTES, null, WalletException.Closed())) + it }
+        }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        now += 1.days + 1.seconds
+        read()
+        close(job)
+        assertEquals(emptyList(), seen())
+        held = null
+
+        open(createSut())
+
+        assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(1)), BOB to list(2)), seen())
+    }
+
+    @Test
     fun `no list goes out any more once a sign-out took all back while an invoice was made`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()
@@ -3467,7 +3489,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
                 close(job)
 
                 assertEquals(expectedCallSizes, callSizes, "N=$count wave queueLists sizes")
-                assertEquals(count, seen().size, "N=$count all contacts received lists")
+                val received = seen()
+                assertEquals(contacts.toSet(), received.map { it.first }.toSet(), "N=$count all contacts got lists")
+                val given = received.flatMap { it.second }.filter { it.identifier != PaykitBitcoin.LIGHTNING_BOLT11 }
+                assertEquals(count, given.map { it.payload }.toSet().size, "N=$count no address went to two contacts")
                 assertEquals(3 * waves, reservationWrites, "N=$count reservation writes (alloc + confirm + start)")
                 assertEquals(waves - 1, ldkReveals, "N=$count LDK reveals (waves 2..W)")
                 assertEquals(1 + 4 * waves, fileSaves, "N=$count contact-lists.json saves")

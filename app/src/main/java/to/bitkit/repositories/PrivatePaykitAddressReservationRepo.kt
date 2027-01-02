@@ -377,9 +377,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         giveAddress(contact, isForList = isForList)
 
     /**
-     * Batch version of [newContactAddress]: derives and durably reserves one address per contact under one lock, one
-     * LDK reveal, and one store write, stopping on the first failure while persisting any addresses already derived
-     * before it so no unpersisted address is ever returned and no derived reservation is orphaned.
+     * As [newContactAddress] for each of [contacts], with one reveal and one store write for all. It ends at the first
+     * failure, or once [shouldContinue] says no, and saves the addresses made until then. None is returned unsaved.
+     *
+     * The node hands out all addresses before they are saved together. So when this is cancelled, the app ends or the
+     * save fails in between, those addresses aren't noted anywhere. Nobody was given them, and the node goes on
+     * with the ones after them.
      */
     suspend fun newContactAddresses(
         contacts: List<String>,

@@ -1,1 +1,1 @@
-Sending payment lists after importing many contacts now batches local updates and sends each group in one call.
+Bitkit now needs fewer steps to send your payment details to the contacts you import together.

@@ -149,7 +149,10 @@ class PaykitContactLists internal constructor(
          */
         const val CONTACTS_AT_ONCE = 8
 
-        /** How many lists are made before they go out and the next are made: few at first, so those go out soon. */
+        /**
+         * How many lists are made before they go out and the next are made: few at first, so those go out soon. Those of
+         * contacts just added go out in one call, which a removal or a sign-out cuts short.
+         */
         private const val FIRST_GROUP = 8
         private const val LATER_GROUP = 24
 
@@ -889,13 +892,13 @@ class PaykitContactLists internal constructor(
         val reused = lists.filter { (contact, list) ->
             list.invoice != before.getValue(contact).invoice && failures[contact]?.let { isEndpointReused(it) } == true
         }
-        handleSendFailures(failures - reused.keys)
-        // Keep the held invoice on disk before checking removals so a waiting removal withdraws only its contact and
-        // surviving held lists retry unchanged on the follow-up pass.
+        // Keep the held invoice on disk before anything ends this, as a closed wallet or a waiting removal does, so the
+        // next pass sends these lists unchanged.
         val held = keepListed(
             open,
             reused.mapValues { (contact, _) -> before.getValue(contact).copy(isHeld = true, isGiven = true) },
         )
+        handleSendFailures(failures - reused.keys)
         val heldFailures = publish(open, held, startWithdrawalEpoch) ?: return sent.isNotEmpty()
         val heldSent = held - heldFailures.keys
         noteSent(before, heldSent)

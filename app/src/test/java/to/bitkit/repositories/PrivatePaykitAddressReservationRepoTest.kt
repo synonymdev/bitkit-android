@@ -1468,6 +1468,28 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `newContactAddresses returns no address when the save fails and never offers those again`() = test {
+        stubDerivation()
+        var isDiskFull = true
+        whenever { reservationStore.update(any()) }.thenAnswer {
+            if (isDiskFull) throw IOException("disk full")
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+        }
+
+        val failed = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true)
+
+        assertTrue(failed.isNotEmpty() && failed.values.all { it.isFailure })
+        assertTrue(reservationData.value.contactAssignmentHistory.isEmpty())
+        isDiskFull = false
+
+        val given = sut.newContactAddresses(listOf(CONTACT_KEY, OTHER_CONTACT_KEY), isForList = true)
+
+        assertEquals(listOf("bcrt1q2", "bcrt1q3"), given.values.map { it.getOrThrow() })
+        assertEquals(setOf("bcrt1q2", "bcrt1q3"), reservationData.value.unsentAddresses)
+    }
+
+    @Test
     fun `newContactAddresses skips quarantined and ordinary addresses inside a batch`() = test {
         cacheData.value = AppCacheData(onchainAddress = "bcrt1qordinary")
         sut.quarantinePublicAddress("bcrt1qquarantined")
