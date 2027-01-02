@@ -2725,7 +2725,12 @@ class LightningRepo @Inject constructor(
      * own: one kept as open, or any while the kept ones can lack some, as after a restore, or can't be read.
      */
     suspend fun mayHaveNodeSend(paymentHash: String): Boolean = isNodeSendOpen(paymentHash) || runSuspendCatching {
-        cacheStore.data.first().let { !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null }
+        val key = paymentHash.lowercase()
+        // The kept ones again, as they can have been unreadable just before.
+        cacheStore.data.first().let {
+            !it.ldkSendHashesSeeded || it.ldkHistoryUnseededSince != null ||
+                key in it.ldkSendHashes && key !in it.ldkFailedSends
+        }
     }.getOrDefault(true)
 
     /** The hashes whose last send by the node may be out without its record, so its row can be the one's before. */

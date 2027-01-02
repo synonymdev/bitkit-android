@@ -93,6 +93,9 @@ class QuickPayRepo @Inject constructor(
     /** The invoice of the latest LNURL request, asked for or received, so all its screens pay the same one. */
     private var latestInvoice: RequestedInvoice? = null
     private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
+
+    /** The invoices whose payment a sync told as failed before its event came, until that or their next payment. */
+    private val endedBeforeEvent = mutableSetOf<String>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
     private val settingsCommands = Channel<SettingsCommand>(Channel.UNLIMITED)
@@ -157,6 +160,7 @@ class QuickPayRepo @Inject constructor(
             latestInvoice?.answer?.cancel()
             latestInvoice = null
             unsentRefunds.clear()
+            endedBeforeEvent.clear()
             unackedFailures.clear()
             sessionFlows.clear()
         }
@@ -293,6 +297,10 @@ class QuickPayRepo @Inject constructor(
         val failed = if (success) null else mutex.withLock { openPaymentLocked(keys) }
         val rows = failed?.let { rowsOf(it.invoiceHash) }
         mutex.withLock {
+            // A look at the payments told it before, also one that ended it while they were read here.
+            if (!success && keys.any { endedBeforeEvent.remove(it) }) {
+                return@withLock QuickPayCompletionOutcome(sessionNotified = true)
+            }
             // It can end while the payments are read, and its failure says nothing of the next payment of its invoice.
             if (!success && openPaymentLocked(keys) != failed) {
                 return@withLock QuickPayCompletionOutcome(
@@ -331,8 +339,9 @@ class QuickPayRepo @Inject constructor(
             }
             val listing = loadListing(open.map { it.invoicePaymentHash }.toSet())
             val ended = mutex.withLock {
-                reconcileLocked(listing)
                 // One whose end can't be saved stays open, and doesn't keep the others from being told.
+                runSuspendCatching { reconcileLocked(listing) }
+                    .onFailure { Logger.warn("Failed to settle QuickPay payments from before", it, context = TAG) }
                 left.mapNotNull { op ->
                     runSuspendCatching { endLocked(op, open, listing) }
                         .onFailure { Logger.warn("Failed to end QuickPay '${op.invoiceHash}'", it, context = TAG) }
@@ -365,6 +374,7 @@ class QuickPayRepo @Inject constructor(
             rows = listing.rows,
         )
         if (outcome.kind != QuickPayCompletionKind.SETTLED_FAILURE) return null
+        if (!op.isFailureTold) endedBeforeEvent += op.invoiceHash
         return EndedPayment(
             resolution = PendingPaymentResolution.Failure(op.invoiceHash, op.failureReason),
             untoldFailure = QuickPayPaymentFailedError(op.invoiceHash, op.failureReason, op.paymentRequest)
@@ -1147,6 +1157,7 @@ class QuickPayRepo @Inject constructor(
 
     private fun registerOpLocked(op: InFlightOp) {
         latestOp = op
+        endedBeforeEvent -= op.invoiceHash
         opsByKey[op.invoiceHash] = op
         op.paymentId?.takeIf { it.isNotBlank() && it != op.invoiceHash }?.let { opsByKey[it] = op }
     }
@@ -1446,6 +1457,7 @@ enum class QuickPayCompletionKind {
 data class QuickPayCompletionOutcome(
     val kind: QuickPayCompletionKind = QuickPayCompletionKind.NONE,
     val invoicePaymentHash: String? = null,
+    /** Whether the user was told how it ended, so that nothing else has to. */
     val sessionNotified: Boolean = false,
     /** The request that the payment belongs to, if it's known here. See [isOfEarlierPayment]. */
     val requestId: String? = null,
@@ -1528,6 +1540,7 @@ data class QuickPayReconcileRow(
             PaymentStatus.FAILED -> Status.FAILED
             PaymentStatus.PENDING -> Status.PENDING
         },
+        feePaidMsat = payment.feePaidMsat,
     )
 }
 

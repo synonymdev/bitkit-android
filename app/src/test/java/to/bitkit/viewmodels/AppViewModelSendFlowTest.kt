@@ -15055,6 +15055,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failure QuickPay told before its event hides none of a closed Send of the invoice`() = test {
+        val told = stubPaymentMessages()
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(QuickPayCompletionOutcome(sessionNotified = true))
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+        assertEquals(emptyList(), told)
+
+        // Found by a look at the payments once Send closed, it is left to its event to tell.
+        val lookUp = CompletableDeferred<Event?>()
+        payInOpenSend("01") { lookUp.await() }
+        sut.hideSheet()
+        lookUp.complete(failed("01"))
+        advanceUntilIdle()
+        assertEquals(emptyList(), told)
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("PaymentFailedToast"), told)
+    }
+
+    @Test
     fun `a failure left to a Send that closed meanwhile is told once by a message`() = test {
         val told = stubPaymentMessages()
         val canStillPay = CompletableDeferred<Boolean>()

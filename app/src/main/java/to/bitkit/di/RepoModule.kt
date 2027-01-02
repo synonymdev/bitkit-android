@@ -74,16 +74,17 @@ abstract class RepoModule {
                     return listed + uncertain
                 }
 
-                private suspend fun sparkRows() = sparkRepo.lightningSendStatuses()?.map { (hash, status) ->
+                private suspend fun sparkRows() = sparkRepo.lightningSendStatuses()?.map { (hash, send) ->
                     QuickPayReconcileRow(
                         paymentId = hash,
                         invoicePaymentHash = hash,
                         isOutboundBolt11 = true,
-                        status = when (status) {
+                        status = when (send.status) {
                             SparkPaymentStatus.COMPLETED -> QuickPayReconcileRow.Status.SUCCEEDED
                             SparkPaymentStatus.PENDING -> QuickPayReconcileRow.Status.PENDING
                             SparkPaymentStatus.FAILED -> QuickPayReconcileRow.Status.FAILED
                         },
+                        feePaidMsat = send.feePaidMsat,
                     )
                 }
             }

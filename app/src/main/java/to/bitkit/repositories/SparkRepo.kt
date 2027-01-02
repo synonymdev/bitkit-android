@@ -3378,7 +3378,7 @@ class SparkRepo @Inject constructor(
      * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
      * null while it can't list its payments, so a send it may hold is never read as one it never made.
      */
-    suspend fun lightningSendStatuses(): Map<String, PaymentStatus>? = withContext(bgDispatcher) {
+    suspend fun lightningSendStatuses(): Map<String, SparkSendStatus>? = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext emptyMap()
         if (!canListPayments()) return@withContext null
         val unlisted = unexpiredStartedSends()
@@ -3394,12 +3394,14 @@ class SparkRepo @Inject constructor(
             }
             .distinct()
             .associateWith { hash ->
-                val status = requireNotNull(payments.latestSend(hash)).status
+                val send = requireNotNull(payments.latestSend(hash))
                 // A failed row may be an earlier attempt's, while Spark may still finish the uncertain retry.
-                if (status == PaymentStatus.FAILED && hash.lowercase() in uncertain) PaymentStatus.PENDING else status
+                val isOpen = send.status == PaymentStatus.FAILED && hash.lowercase() in uncertain
+                if (isOpen) return@associateWith SparkSendStatus(PaymentStatus.PENDING)
+                SparkSendStatus(send.status, feePaidMsat = send.fees.toLong().toULong() * MSATS_PER_SAT)
             }
         val listedHashes = listed.keys.mapTo(mutableSetOf()) { it.lowercase() }
-        listed + (unlisted + uncertain - listedHashes).associateWith { PaymentStatus.PENDING }
+        listed + (unlisted + uncertain - listedHashes).associateWith { SparkSendStatus(PaymentStatus.PENDING) }
     }
 
     /**
@@ -4514,6 +4516,9 @@ sealed interface SparkLightningSend {
         val timestampSeconds: ULong? = null,
     ) : SparkLightningSend
 }
+
+/** How a Lightning send of Spark's stands, and the fee Spark lists for it, if it lists one. */
+data class SparkSendStatus(val status: PaymentStatus, val feePaidMsat: ULong? = null)
 
 /** A Lightning payment Spark sent or is sending, by its invoice's hash and the amount paid to the payee. */
 data class SparkSentLightning(val paymentHash: String, val sats: ULong, val settled: Boolean)

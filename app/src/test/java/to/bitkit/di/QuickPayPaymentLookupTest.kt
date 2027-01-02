@@ -11,6 +11,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.QuickPayReconcileRow
 import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkSendStatus
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -24,7 +25,7 @@ class QuickPayPaymentLookupTest : BaseUnitTest() {
     @Test
     fun `a spark retry still pending outranks an older failed channel attempt`() = test {
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(nodeSend(PaymentStatus.FAILED)))
-        whenever(sparkRepo.lightningSendStatuses()).thenReturn(mapOf("hash" to SparkPaymentStatus.PENDING))
+        whenever(sparkRepo.lightningSendStatuses()).thenReturn(sparkSend(SparkPaymentStatus.PENDING))
 
         val row = lookup.rows()?.single { it.invoicePaymentHash == "hash" }
 
@@ -34,7 +35,7 @@ class QuickPayPaymentLookupTest : BaseUnitTest() {
     @Test
     fun `a spark send that paid settles the payment the channel failed`() = test {
         whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(nodeSend(PaymentStatus.FAILED)))
-        whenever(sparkRepo.lightningSendStatuses()).thenReturn(mapOf("hash" to SparkPaymentStatus.COMPLETED))
+        whenever(sparkRepo.lightningSendStatuses()).thenReturn(sparkSend(SparkPaymentStatus.COMPLETED))
 
         val row = lookup.rows()?.single { it.invoicePaymentHash == "hash" }
 
@@ -45,9 +46,9 @@ class QuickPayPaymentLookupTest : BaseUnitTest() {
     fun `an uncertain node send is pending whether the node lists an earlier failure or nothing of it`() = test {
         whenever(lightningRepo.uncertainNodeSends()).thenReturn(setOf("hash"))
         val cases = mapOf(
-            emptyMap<String, SparkPaymentStatus>() to QuickPayReconcileRow.Status.PENDING,
-            mapOf("hash" to SparkPaymentStatus.FAILED) to QuickPayReconcileRow.Status.PENDING,
-            mapOf("hash" to SparkPaymentStatus.COMPLETED) to QuickPayReconcileRow.Status.SUCCEEDED,
+            emptyMap<String, SparkSendStatus>() to QuickPayReconcileRow.Status.PENDING,
+            sparkSend(SparkPaymentStatus.FAILED) to QuickPayReconcileRow.Status.PENDING,
+            sparkSend(SparkPaymentStatus.COMPLETED) to QuickPayReconcileRow.Status.SUCCEEDED,
         )
         for (node in listOf(listOf(nodeSend(PaymentStatus.FAILED)), emptyList())) {
             whenever(lightningRepo.listPaymentsOrNull()).thenReturn(node)
@@ -86,7 +87,7 @@ class QuickPayPaymentLookupTest : BaseUnitTest() {
         for ((isNode, mayHaveSend) in cases) {
             val node = listOf(nodeSend(PaymentStatus.FAILED))
             whenever(lightningRepo.listPaymentsOrNull()).thenReturn(if (isNode) null else node)
-            val spark = mapOf("hash" to SparkPaymentStatus.FAILED)
+            val spark = sparkSend(SparkPaymentStatus.FAILED)
             whenever(sparkRepo.lightningSendStatuses()).thenReturn(if (isNode) spark else null)
             // The one that lists its payments keeps the opposite, which doesn't count.
             whenever(lightningRepo.mayHaveNodeSend("hash")).thenReturn(mayHaveSend == isNode)
@@ -99,6 +100,8 @@ class QuickPayPaymentLookupTest : BaseUnitTest() {
             assertEquals(QuickPayReconcileRow.Status.FAILED, listing.rows.single().status, name)
         }
     }
+
+    private fun sparkSend(status: SparkPaymentStatus) = mapOf("hash" to SparkSendStatus(status))
 
     private fun nodeSend(status: PaymentStatus) = PaymentDetails(
         id = "hash",
