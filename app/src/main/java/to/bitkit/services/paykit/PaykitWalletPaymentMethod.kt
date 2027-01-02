@@ -455,6 +455,11 @@ class PaykitWalletPaymentMethod(
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
     /**
+     * The settlement IDs of the USDT transfers that paid something before Paykit v0.2, which pay nothing again. Throws
+     * while they can't be read.
+     */
+    private val usdtPaidBefore: () -> Set<String> = { emptySet() },
+    /**
      * Whether the wallet that pays by this method is still open and in use. Otherwise it hands no payment to a rail and
      * waits for no USDT server.
      */
@@ -1283,6 +1288,9 @@ class PaykitWalletPaymentMethod(
         throw MethodException.Unknown("received payments unavailable")
     }
 
+    private suspend fun hasPaidBefore(proof: PaykitUsdtProfile.Proof): Boolean =
+        proof.settlementId.decodeToString() in received { usdtPaidBefore() }
+
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null
         val parsed = PaykitUsdtProfile.Proof.parse(proof.proofJson) ?: return null
@@ -1303,6 +1311,7 @@ class PaykitWalletPaymentMethod(
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
+        if (hasPaidBefore(parsed)) return null
         tellVerified(proof, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }

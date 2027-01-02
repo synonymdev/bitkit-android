@@ -158,6 +158,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.VssBackupClient
@@ -366,6 +367,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val storeBackups = mock<PaykitStoreBackups>()
     private val storeBackupStore = mock<PaykitStoreBackupStore>()
+    private val legacyBackup = mock<PaykitLegacyBackupStore>()
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
 
     // Dispatched like the services' own work: an unconfined dispatcher can leave its part until the test waits.
@@ -1832,6 +1834,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a usdt transfer that paid a v0 1 request is refused`() = test {
+        whenever(requests.journal).thenReturn(mock())
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { true }
+        whenever(legacyBackup.paidUsdtTransfers()).thenReturn(setOf("42161:0x${"cd".repeat(32)}:1"))
+        val usdt = mock<PaykitUsdtRail>()
+        whenever(usdt.ownAddress()).thenReturn("0xown")
+        whenever(usdt.verify(any(), any(), any())).thenReturn(PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L))
+
+        assertNull(createSut(testDispatcher).paymentMethod(usdt).verify(usdtProof()))
+    }
+
     /** The contacts kept after Bob's payment to Alice was checked. [meanwhile] runs before the server answers. */
     private suspend fun contactsOnceChecked(
         enrolled: () -> String? = { ALICE },
@@ -1848,19 +1862,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             meanwhile(service)
             PaykitUsdtVerified("0xAB:17", "0xOWN", 1uL, 9L)
         }
-        val proof = MethodProof(
-            BOB_BYTES,
-            ALICE_BYTES,
-            PaykitUsdtProfile.IDENTIFIER,
-            null,
-            PaykitUsdtProfile.amount(1uL),
-            PaidFor.UNREQUESTED,
-            "attempt",
-            PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
-        )
-        assertEquals(9_000uL, service.paymentMethod(usdt).verify(proof))
+        assertEquals(9_000uL, service.paymentMethod(usdt).verify(usdtProof()))
         return contacts.backup()
     }
+
+    private fun usdtProof() = MethodProof(
+        BOB_BYTES,
+        ALICE_BYTES,
+        PaykitUsdtProfile.IDENTIFIER,
+        null,
+        PaykitUsdtProfile.amount(1uL),
+        PaidFor.UNREQUESTED,
+        "attempt",
+        PaykitUsdtProfile.Proof("42161", "0x" + "cd".repeat(32), "1", "0x" + "ab".repeat(65)).json,
+    )
 
     /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
     private suspend fun stubInvoice(): PaykitMethodJournal {
@@ -17375,6 +17390,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         leftRecords = Lazy { leftRecords },
         storeBackups = storeBackups,
         storeBackupStore = storeBackupStore,
+        legacyBackup = legacyBackup,
         settingsStore = settingsStore,
         accountLoss = accountLoss,
         timeSource = timeSource,

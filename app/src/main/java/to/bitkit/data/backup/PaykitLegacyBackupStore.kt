@@ -2,10 +2,13 @@ package to.bitkit.data.backup
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ActiveOnchainAttemptBackup
@@ -34,6 +37,19 @@ class PaykitLegacyBackupStore @Inject constructor(
 
     suspend fun save(backup: PaykitLegacyBackup) =
         keychain.upsertString(Keychain.Key.PAYKIT_LEGACY_BACKUP.name, json.encodeToString(backup))
+
+    /**
+     * The settlement IDs of the USDT transfers that paid a v0.1 request. One that came too late, too early or with too
+     * little paid none. Whether a receipt is verified says nothing, as a restore cleared it. Fails while the fields
+     * aren't captured yet or can't be read, as nobody knows then.
+     */
+    fun paidUsdtTransfers(): Set<String> {
+        val kept = checkNotNull(load()) { "Paykit v0.1 backup fields not captured yet" }
+        val usdt = kept.paymentState?.usdt?.takeIf { it !is JsonNull } ?: return emptySet()
+        return json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts
+            .filter { it.paidRequest }
+            .mapTo(mutableSetOf()) { it.paymentId.lowercase() }
+    }
 
     /**
      * Marks the proof of the v0.1 request [accepted] paid as settled. Until the first upload after an update captures
@@ -66,5 +82,18 @@ class PaykitLegacyBackupStore @Inject constructor(
 
     private companion object {
         const val TAG = "PaykitLegacyBackupStore"
+    }
+}
+
+@Serializable
+private class LegacyUsdtPayments(val receipts: List<Receipt> = emptyList()) {
+    @Serializable
+    class Receipt(
+        val paymentId: String,
+        val underpaid: Boolean,
+        val afterExpiry: Boolean,
+        val beforeRequest: Boolean? = null,
+    ) {
+        val paidRequest: Boolean get() = !underpaid && !afterExpiry && beforeRequest != true
     }
 }
