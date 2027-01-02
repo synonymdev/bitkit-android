@@ -19,6 +19,7 @@ import to.bitkit.repositories.SparkWithdrawalOutcome
 import to.bitkit.services.SparkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.util.UUID
 import kotlin.time.Clock
 
 /** What paying an address from spending costs, or why spending can't pay it. */
@@ -216,7 +217,16 @@ class PaykitSpendingOnchain(
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
-        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids)
+        // Saved with the record, so only the withdrawal made under it ever counts as this payment's.
+        val paymentId = UUID.randomUUID().toString()
+        val record = PaykitRailOnchainSend(
+            route = PaykitRailOnchainSend.Route.SPARK,
+            address = address,
+            sats = sats,
+            startedAtMs = now(),
+            earlierTxids = earlierTxids,
+            paymentId = paymentId,
+        )
         begin(attemptId, record, isWalletOpen, onBegun)
         var refusal: Throwable? = null
         val sent = sparkRepo.withdraw(
@@ -229,12 +239,13 @@ class PaykitSpendingOnchain(
                 refusal = runCatching(beforeSubmit).exceptionOrNull()
                 refusal == null
             },
+            paymentId = paymentId,
         ).getOrElse {
             if (isWithdrawalUnsent(it)) {
                 noteNotSent(attemptId)
                 throw refusal ?: PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
             }
-            when (val outcome = sparkRepo.withdrawalOutcome(address, sats, earlierTxids)) {
+            when (val outcome = withdrawalOutcome(attemptId, record)) {
                 is SparkWithdrawalOutcome.Sent -> outcome.txid
                 SparkWithdrawalOutcome.Unsent -> {
                     noteNotSent(attemptId)
@@ -251,6 +262,15 @@ class PaykitSpendingOnchain(
         onTxid(txid)
         return txid
     }
+
+    // A withdrawal another attempt is known to have made is never this one's.
+    private suspend fun withdrawalOutcome(attemptId: String, send: PaykitRailOnchainSend): SparkWithdrawalOutcome =
+        sparkRepo.withdrawalOutcome(
+            address = send.address,
+            amountSats = send.sats,
+            earlierTxids = send.earlierTxids + sends.txidsOfOthers(attemptId),
+            paymentId = send.paymentId,
+        )
 
     @Suppress("LongParameterList")
     private suspend fun sendThroughSwap(
@@ -381,6 +401,9 @@ class PaykitSpendingOnchain(
      * refused it before anything went out or that it never got to paying the swap, failed while the rail reads it as
      * ended unpaid (Spark sent nothing, the swap or its hold failed), else pending, as one whose record can't be read.
      * A missing record says nothing of the send: a restore onto a fresh store loses those of sends that went out.
+     * One transaction pays for one attempt. A hardware wallet can sign the same one for two, and an attempt is only
+     * ever broadcast with the one it was made with, so it failed once that paid for another: nothing else can go out
+     * for it.
      * [other] reads a send that didn't go out from spending. It saves only a txid it found: only the send itself marks
      * a send never sent.
      */
@@ -393,9 +416,12 @@ class PaykitSpendingOnchain(
             .getOrElse { return PaykitRailOnchainStatus.Pending } ?: return PaykitRailOnchainStatus.NoRecord
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
+        if (send.route == PaykitRailOnchainSend.Route.SIGNED && isPaidForAnother(attemptId, send.candidateTxid)) {
+            return PaykitRailOnchainStatus.Failed
+        }
         val status = when (send.route) {
             PaykitRailOnchainSend.Route.SPARK -> {
-                when (val outcome = sparkRepo.withdrawalOutcome(send.address, send.sats, send.earlierTxids)) {
+                when (val outcome = withdrawalOutcome(attemptId, send)) {
                     is SparkWithdrawalOutcome.Sent -> PaykitRailOnchainStatus.Sent(outcome.txid)
                     SparkWithdrawalOutcome.Unsent -> PaykitRailOnchainStatus.Failed
                     SparkWithdrawalOutcome.Unknown -> PaykitRailOnchainStatus.Pending
@@ -405,9 +431,17 @@ class PaykitSpendingOnchain(
             PaykitRailOnchainSend.Route.SWAP -> swapStatus(send)
             PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
-        if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
-        return status
+        if (status !is PaykitRailOnchainStatus.Sent) return status
+        // A withdrawal's own id is proof enough.
+        if (send.paymentId != null) {
+            noteSent(attemptId, status.txid)
+            return status
+        }
+        return if (claimSent(attemptId, status.txid)) status else PaykitRailOnchainStatus.Pending
     }
+
+    private fun isPaidForAnother(attemptId: String, txid: String?): Boolean =
+        txid != null && runCatching { sends.isPaidForAnother(attemptId, txid) }.getOrDefault(false)
 
     // A swap bitkit-core failed ends it, and so does one whose hold payment failed: the provider never funds it, so it
     // ends now rather than at the swap's lockup timeout, and its background claim stops. An error reading either leaves
@@ -491,6 +525,14 @@ class PaykitSpendingOnchain(
     /** Notes the transaction a send went out with. */
     fun noteSent(attemptId: String, txid: String) = sends.update(attemptId) { it.copy(txid = txid) }
 
+    /**
+     * Notes that [txid] paid for [attemptId] unless it paid for another attempt, in one step, as the look-up of one can
+     * find it while the other still broadcasts it. False when it did, or when that can't be read or saved.
+     */
+    fun claimSent(attemptId: String, txid: String): Boolean = runCatching { sends.claim(attemptId, txid) }
+        .onFailure { Logger.warn("Failed to claim a Paykit on-chain send for '$attemptId'", it, context = TAG) }
+        .getOrDefault(false)
+
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
 
@@ -568,6 +610,8 @@ data class PaykitRailOnchainSend(
     val startedAtMs: Long,
     /** The withdrawals to [address] Spark knew before this one, so its own is told apart. */
     val earlierTxids: Set<String> = emptySet(),
+    /** The id Spark keeps its withdrawal under, which no other payment has. One saved by an older version has none. */
+    val paymentId: String? = null,
     /** The swap whose hold invoice was handed to the wallet to pay; null while nothing was. */
     val swapId: String? = null,
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
@@ -602,6 +646,22 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }
+
+    /** The transactions known to have paid for another attempt than [attemptId]. */
+    fun txidsOfOthers(attemptId: String): Set<String> = synchronized(lock) {
+        file.load().filterKeys { it != attemptId }.values.mapNotNull { it.txid }.toSet()
+    }
+
+    fun isPaidForAnother(attemptId: String, txid: String): Boolean =
+        txidsOfOthers(attemptId).any { it.equals(txid, ignoreCase = true) }
+
+    /**
+     * Saves that [txid] paid for [attemptId]. False, with nothing saved, when it paid for another attempt or none is
+     * kept of this one. Throws when it can't be read or saved.
+     */
+    fun claim(attemptId: String, txid: String): Boolean = synchronized(lock) {
+        file.withFile { !isPaidForAnother(attemptId, txid) && replace(attemptId) { it.copy(txid = txid) } }
+    }
 
     fun mayHaveSent(txid: String, except: String): Boolean = synchronized(lock) {
         file.load().any { (attemptId, send) ->

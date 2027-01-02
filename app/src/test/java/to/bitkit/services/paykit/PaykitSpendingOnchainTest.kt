@@ -5,6 +5,7 @@ import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.ServiceRouteLeg
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.MapSerializer
@@ -38,6 +39,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -68,6 +70,9 @@ class PaykitSpendingOnchainTest {
 
         /** The position of `recheckBeforeSend` among `SparkRepo.withdraw`'s arguments. */
         private const val RECHECK_BEFORE_SEND = 6
+
+        /** The position of `paymentId` among `SparkRepo.withdraw`'s arguments. */
+        private const val PAYMENT_ID = 8
     }
 
     @get:Rule
@@ -127,6 +132,22 @@ class PaykitSpendingOnchainTest {
         beforeSubmit = beforeSubmit,
         onTxid = { onTxid += it },
     )
+
+    @Test
+    fun `a transaction counts as an attempt's only once that is saved`() {
+        val store = mock<PaykitWalletStore> {
+            on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
+            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+        }
+        val spending = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends(store))
+        assertFalse(spending.claimSent(ATTEMPT, TXID), "Nothing is kept of it")
+        spending.beginSignedSend(ATTEMPT, ADDRESS, SATS, TXID, { true }) {}
+        whenever(store.writeFile(any())).thenAnswer { throw IOException("disk full") }
+
+        assertFalse(spending.claimSent(ATTEMPT, TXID))
+
+        assertNull(spending.record(ATTEMPT)?.txid)
+    }
 
     private suspend fun sendSwap(
         maxFeeSats: ULong? = null,
@@ -236,7 +257,7 @@ class PaykitSpendingOnchainTest {
         }
 
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
         verify(swaps, never()).commit(any())
         beginSavings()
         assertEquals(PaykitRailOnchainSend.Route.SAVINGS, sends(store).send(ATTEMPT)?.route)
@@ -270,7 +291,7 @@ class PaykitSpendingOnchainTest {
             assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT), "$index")
         }
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
         verify(swaps, never()).route(any(), any(), any(), any(), anyOrNull())
     }
 
@@ -355,7 +376,7 @@ class PaykitSpendingOnchainTest {
 
         verify(swaps).route(eq(SATS), any(), any(), eq(0uL), eq(PROVIDER))
         verify(sparkRepo, never())
-            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(any(), any(), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -413,7 +434,7 @@ class PaykitSpendingOnchainTest {
         send(contact = CONTACT)
 
         verify(sparkRepo)
-            .withdraw(eq(ADDRESS), eq(SATS), eq(CONTACT), anyOrNull(), any(), anyOrNull(), any(), any())
+            .withdraw(eq(ADDRESS), eq(SATS), eq(CONTACT), anyOrNull(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -428,7 +449,7 @@ class PaykitSpendingOnchainTest {
         assertFailsWith<PaykitRailInDoubt> { sendSwap(tags = tags) }
 
         verify(sparkRepo)
-            .withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), eq(tags), anyOrNull(), any(), any())
+            .withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), eq(tags), anyOrNull(), any(), any(), any())
         verify(holds).payHold(eq(HOLD), isNull(), eq(tags), any())
     }
 
@@ -438,7 +459,17 @@ class PaykitSpendingOnchainTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
         whenever(
-            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+            sparkRepo.withdraw(
+                eq(ADDRESS),
+                eq(SATS),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+                any(),
+            ),
         ).doSuspendableAnswer {
             assertFalse(it.getArgument<suspend () -> Boolean>(RECHECK_BEFORE_SEND)())
             Result.failure(ServiceError.PaymentStoppedAtSubmission())
@@ -502,7 +533,8 @@ class PaykitSpendingOnchainTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
         stubWithdraw(Result.failure(SparkError.WithdrawalNotCompleted()))
-        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unknown)
+        whenever(sparkRepo.withdrawalOutcome(eq(ADDRESS), eq(SATS), eq(emptySet()), any()))
+            .thenReturn(SparkWithdrawalOutcome.Unknown)
         whenever(swaps.isEnabled).thenReturn(true)
 
         assertFailsWith<PaykitRailInDoubt> { send() }
@@ -517,13 +549,66 @@ class PaykitSpendingOnchainTest {
         stubWithdraw(Result.success("spark-payment-id"))
         assertFailsWith<PaykitRailInDoubt> { send() }
 
-        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, setOf("earlier")))
+        whenever(sparkRepo.withdrawalOutcome(eq(ADDRESS), eq(SATS), eq(setOf("earlier")), any()))
             .thenReturn(SparkWithdrawalOutcome.Sent(TXID))
         val restarted = spending()
 
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), restarted.status(ATTEMPT))
         assertTrue(restarted.isSent(TXID))
     }
+
+    @Test
+    fun `a withdrawal the app died in is told only by the id it was handed over with`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        var paymentId: String? = null
+        whenever(
+            sparkRepo.withdraw(
+                eq(ADDRESS),
+                eq(SATS),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+                any(),
+            ),
+        ).doSuspendableAnswer {
+            paymentId = it.getArgument(PAYMENT_ID)
+            throw CancellationException("killed")
+        }
+        assertFailsWith<CancellationException> { send() }
+
+        // Another payment of the same amount to the address went out after the restart.
+        sends().begin("another", sparkSend("another-id").copy(txid = CLAIM_TXID)) { true }
+        val id = checkNotNull(paymentId)
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, setOf(CLAIM_TXID), id))
+            .thenReturn(SparkWithdrawalOutcome.Unsent, SparkWithdrawalOutcome.Sent(TXID))
+
+        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a withdrawal saved without an id stays open when its match paid for another attempt`() = runTest {
+        sends().begin(ATTEMPT, sparkSend(paymentId = null)) { true }
+        sends().begin("another", sparkSend("another-id").copy(txid = TXID)) { true }
+        // Only the other attempt's withdrawal is left out, and a stale list can still give it.
+        whenever(sparkRepo.withdrawalOutcome(eq(ADDRESS), eq(SATS), any(), isNull()))
+            .thenReturn(SparkWithdrawalOutcome.Sent(TXID))
+
+        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+        assertNull(sends().send(ATTEMPT)?.txid)
+    }
+
+    private fun sparkSend(paymentId: String?) = PaykitRailOnchainSend(
+        route = PaykitRailOnchainSend.Route.SPARK,
+        address = ADDRESS,
+        sats = SATS,
+        startedAtMs = 0L,
+        paymentId = paymentId,
+    )
 
     @Test
     fun `without spark or swaps nothing goes out`() = runTest {
@@ -670,11 +755,22 @@ class PaykitSpendingOnchainTest {
     fun `a lookup during a spark withdrawal's prepare writes nothing`() = runTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
-        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unsent)
+        whenever(sparkRepo.withdrawalOutcome(eq(ADDRESS), eq(SATS), eq(emptySet()), any()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
         var duringPrepare: PaykitRailOnchainStatus? = null
         var savedBefore: PaykitRailOnchainSend? = null
         whenever(
-            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+            sparkRepo.withdraw(
+                eq(ADDRESS),
+                eq(SATS),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+                any(),
+            ),
         ).doSuspendableAnswer {
             savedBefore = sends().send(ATTEMPT)
             duringPrepare = spending().status(ATTEMPT)
@@ -686,7 +782,8 @@ class PaykitSpendingOnchainTest {
         assertEquals(PaykitRailOnchainStatus.Failed, duringPrepare)
         assertEquals(checkNotNull(savedBefore), sends().send(ATTEMPT))
         // Sent once Spark has its txid: the read during the prepare left no mark that ends it unpaid.
-        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Sent(TXID))
+        whenever(sparkRepo.withdrawalOutcome(eq(ADDRESS), eq(SATS), eq(emptySet()), any()))
+            .thenReturn(SparkWithdrawalOutcome.Sent(TXID))
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), spending().status(ATTEMPT))
     }
 
@@ -741,6 +838,7 @@ class PaykitSpendingOnchainTest {
                 eq(SATS + maxFeeSats),
                 any(),
                 anyOrNull(),
+                any(),
                 any(),
                 any(),
             ),
@@ -871,7 +969,17 @@ class PaykitSpendingOnchainTest {
 
     private suspend fun stubWithdraw(result: Result<String>) {
         whenever(
-            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+            sparkRepo.withdraw(
+                eq(ADDRESS),
+                eq(SATS),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+                any(),
+            ),
         ).thenReturn(result)
     }
 

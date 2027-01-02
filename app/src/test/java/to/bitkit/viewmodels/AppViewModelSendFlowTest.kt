@@ -316,6 +316,7 @@ import to.bitkit.ui.sheets.navigateOverSendApproval
 import to.bitkit.ui.sheets.waitsForNode
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.showToast
@@ -437,7 +438,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
     }
+    private val isWalletPaused = MutableStateFlow(false)
     private val paykitWalletService = mock<PaykitWalletService> {
+        on { isPaused } doReturn isWalletPaused
         on { signInId } doReturn signInId
         on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
         on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
@@ -12110,6 +12113,74 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an amountless invoice the node has pending shows the node's amount when its activity can't be read`() = test {
+        val bolt11 = "lnbcrt1onlynodeknows"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+        whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(1_000uL)
+        setSendState(
+            SendUiState(address = bolt11, amount = 2_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(1_000L, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).amount)
+        }
+    }
+
+    @Test
+    fun `an amountless invoice pending on a node that stopped since shows the amount it was found with`() = test {
+        val bolt11 = "lnbcrt1nodestopped"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+        whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(null)
+        setSendState(
+            SendUiState(address = bolt11, amount = 2_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash, sentSats = 1_000uL)))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(1_000L, assertIs<SendEffect.NavigateToPending>(expectMostRecentItem()).amount)
+        }
+    }
+
+    @Test
+    fun `an amountless invoice the node paid before shows the amount the node has when its activity can't be read`() =
+        test {
+            val bolt11 = "lnbcrt1onlynodepaid"
+            val invoice = lightningInvoice(bolt11, 0u)
+            val paymentHash = invoice.paymentHash.toHex()
+            whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.failure(AppError("unreadable")))
+            whenever(lightningRepo.nodeSentSats(paymentHash)).thenReturn(1_000uL)
+            whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
+            whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any()))
+                .thenReturn(paymentSuccessful(paymentHash))
+            setSendState(
+                SendUiState(
+                    address = bolt11,
+                    amount = 2_000u,
+                    payMethod = SendMethod.LIGHTNING,
+                    decodedInvoice = invoice,
+                )
+            )
+
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            }
+            assertEquals(1_000L, sut.successSendUiState.value.sats)
+        }
+
+    @Test
     fun `repaying an invoice paid before a restart shows the amount its earlier send paid`() = test {
         val bolt11 = "lnbcrt1beforerestart"
         val invoice = lightningInvoice(bolt11, 0u)
@@ -19968,6 +20039,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a warning about paykit's backup ends when another phone takes over, and none comes after`() = test {
+        val warning = Toast(
+            type = Toast.ToastType.ERROR,
+            title = "Backup failed",
+            autoHide = true,
+            testTag = PAYKIT_BACKUP_TOAST,
+        )
+        sut.toast(warning)
+        verify(toastManager).enqueue(warning)
+        clearInvocations(toastManager)
+
+        isWalletPaused.value = true
+        runCurrent()
+        verify(toastManager).dismissTagged(PAYKIT_BACKUP_TOAST)
+
+        sut.toast(warning)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a message that something isn't confirmed yet goes with its identity`() = test {
         // The session of the same identity comes back after the start.
         pubkyPublicKey.value = null
@@ -23026,6 +23117,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             // Still open, so its payee may name another way to pay it.
             "no_destination" to "PaymentRequestRefusedToast",
             "unsupported_endpoint" to "PaymentRequestRefusedToast",
+            // Its invoice was sent as an ordinary code.
+            "invoice_pending" to "PaymentRequestInvoicePendingToast",
+            "invoice_paid" to "PaymentRequestInvoicePaidToast",
             // Ended.
             "deadline_passed" to "PaymentRequestExpiredToast",
             "cancelled" to "PaymentRequestUnavailableToast",

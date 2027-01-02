@@ -1,5 +1,6 @@
 package to.bitkit.utils
 
+import to.bitkit.repositories.OnchainSendInput
 import java.security.MessageDigest
 
 /** Canonical Bitcoin txid of a consensus-encoded signed transaction, excluding witness data. */
@@ -37,10 +38,13 @@ internal object SignedTransactionId {
         val baseStart = offset
         val inputCount = compactSize()
         require(inputCount > 0 && inputCount <= bytes.size / 41)
-        repeat(inputCount) {
+        val inputs = List(inputCount) {
             skip(36)
+            val txid = bytes.copyOfRange(offset - 36, offset - 4).reversedArray().toHexString()
+            val vout = (1..4).fold(0u) { value, back -> (value shl 8) or (bytes[offset - back].toUInt() and 255u) }
             skip(compactSize())
             skip(4)
+            OnchainSendInput(txid, vout)
         }
         val outputCount = compactSize()
         require(outputCount > 0 && outputCount <= bytes.size / 9)
@@ -66,11 +70,15 @@ internal object SignedTransactionId {
             bytes.copyOfRange(lockTimeStart, offset)
         val sha256 = MessageDigest.getInstance("SHA-256")
         val txid = sha256.digest(sha256.digest(canonical)).reversedArray().toHexString()
-        return SignedTransaction(txid, outputs)
+        return SignedTransaction(txid, inputs, outputs)
     }
 }
 
-internal data class SignedTransaction(val txid: String, val outputs: List<Output>) {
+internal data class SignedTransaction(
+    val txid: String,
+    val inputs: List<OnchainSendInput>,
+    val outputs: List<Output>,
+) {
     /** [script] is lowercase hex. */
     data class Output(val script: String, val sats: ULong)
 }

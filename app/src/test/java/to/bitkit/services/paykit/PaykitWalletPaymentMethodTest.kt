@@ -496,6 +496,19 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the review offers an invoice whose payment stopped before it left, but not while that still runs`() {
+        keepAttempt(paysFor = null, PaykitMethodAttempt.State.SUBMITTING)
+        journal.update("attempt") { it.copy(awaitsLightningAdmission = true) }
+
+        journal.running.start("attempt")
+        assertEquals(listOf(2u), reviewed(paysFor = null))
+        journal.running.end("attempt")
+
+        assertEquals(listOf(1u, 2u), reviewed(paysFor = null))
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state)
+    }
+
+    @Test
     fun `the review offers an invoice unless another payment paid it`() {
         keepAttempt("this", PaykitMethodAttempt.State.PAID)
         assertEquals(listOf(1u, 2u), reviewed("this"))
@@ -526,19 +539,289 @@ class PaykitWalletPaymentMethodTest {
         file.delete()
         journal = journal()
         sut = method()
-        journal.begin(
-            PaykitMethodAttempt(
-                attemptId = "attempt",
-                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
-                payload = INVOICE,
-                amountValue = "0.00001",
-                rail = PaykitMethodAttempt.Rail.LIGHTNING,
-                createdAtMs = 0L,
-                state = state,
-                paysFor = paysFor,
-                paymentHash = paymentHash.uppercase(),
-            )
+        journal.begin(invoiceAttempt(paysFor, state, paymentHash))
+    }
+
+    private fun invoiceAttempt(paysFor: String?, state: PaykitMethodAttempt.State, paymentHash: String = HASH) =
+        PaykitMethodAttempt(
+            attemptId = "attempt",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = INVOICE,
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 0L,
+            state = state,
+            paysFor = paysFor,
+            paymentHash = paymentHash.uppercase(),
         )
+
+    @Test
+    fun `the review of a request learns of a payment of its invoice made as an ordinary code`() = runTest {
+        for ((source, paidFor) in ownInvoices) {
+            assertEquals(mapOf(INVOICE to null), sentInReview(source, paidFor), "$source")
+
+            rails.onEarlierSend = { PaykitRailPayment.Status.PENDING }
+            val pending = mapOf(INVOICE to PaykitPaymentFailure.INVOICE_PENDING)
+            assertEquals(pending, sentInReview(source, paidFor), "$source")
+
+            // Also once the invoice can't be paid itself.
+            rails.invoiceRefusals[INVOICE] = PaykitPaymentFailure.INVOICE_EXPIRED
+            rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+            val paid = mapOf(INVOICE to PaykitPaymentFailure.ALREADY_PAID)
+            assertEquals(paid, sentInReview(source, paidFor), "$source")
+
+            rails.invoiceRefusals.clear()
+            rails.onEarlierSend = { null }
+        }
+    }
+
+    @Test
+    fun `the review looks for no payment of an invoice that isn't this request's or period's alone`() = runTest {
+        rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+
+        for (source in listOf(EndpointSource.PRIVATE_PAYMENT_LIST, EndpointSource.PUBLIC)) {
+            for (paidFor in PaidFor.entries) {
+                val paysFor = "request".takeIf { paidFor != PaidFor.UNREQUESTED }
+                assertTrue(sentInReview(source, paidFor, paysFor).isEmpty(), "$source, $paidFor")
+            }
+        }
+        // A subscription's own invoice is for all its periods, and can have paid another.
+        assertTrue(sentInReview(EndpointSource.REQUEST, PaidFor.BILLING_PERIOD).isEmpty())
+    }
+
+    @Test
+    fun `the review of a request stays open to any way where a payment of its invoice is another's or unknown`() =
+        runTest {
+            val payable = mapOf(INVOICE to null)
+            rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+            for (paidFor in listOf("other", "request")) {
+                for (state in listOf(PaykitMethodAttempt.State.PAID, PaykitMethodAttempt.State.SUBMITTING)) {
+                    keepAttempt(paidFor, state)
+                    assertEquals(payable, sentInReview(), "$paidFor, $state")
+                }
+            }
+            file.writeText("damaged")
+            assertEquals(payable, sentInReview())
+
+            file.delete()
+            journal = journal()
+            sut = method()
+            rails.hash = null
+            assertEquals(payable, sentInReview())
+            rails.hash = HASH
+            rails.onEarlierSend = { error("offline") }
+            assertEquals(payable, sentInReview())
+        }
+
+    private val ownInvoices = listOf(
+        EndpointSource.REQUEST to PaidFor.REQUEST,
+        EndpointSource.PERIOD_DETAILS to PaidFor.BILLING_PERIOD,
+    )
+
+    /** What a review finds out of each invoice it looks for, with [INVOICE] and an address listed by [source]. */
+    private suspend fun sentInReview(
+        source: EndpointSource = EndpointSource.REQUEST,
+        paidFor: PaidFor = PaidFor.REQUEST,
+        paysFor: String? = "request",
+    ): Map<String, PaykitPaymentFailure?> {
+        val preview = PaykitPreview(paysFor = paysFor)
+        rails.preview = preview
+        val candidates = listed.map { it.copy(source = source, paidFor = paidFor) }
+        sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+        return preview.requestInvoices.mapValues { it.value.await() }
+    }
+
+    @Test
+    fun `a request whose invoice was sent as an ordinary code is paid no other way`() = runTest {
+        rails.onEarlierSend = { PaykitRailPayment.Status.PENDING }
+        assertPaidOtherwise(PaykitPaymentFailure.INVOICE_PENDING, "open")
+
+        rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+        assertPaidOtherwise(PaykitPaymentFailure.ALREADY_PAID, "paid")
+    }
+
+    @Test
+    fun `a request whose invoice was sent to a contact is paid no other way, also when no rail can tell`() = runTest {
+        rails.onEarlierSend = { error("offline") }
+
+        val open = invoiceAttempt(paysFor = null, PaykitMethodAttempt.State.SUBMITTING)
+        assertPaidOtherwise(PaykitPaymentFailure.INVOICE_PENDING, "open", open)
+        val paid = invoiceAttempt(paysFor = null, PaykitMethodAttempt.State.PAID)
+        assertPaidOtherwise(PaykitPaymentFailure.ALREADY_PAID, "paid", paid)
+    }
+
+    @Test
+    fun `a request is paid another way after a payment of its invoice that failed or is unknown`() = runTest {
+        assertPaidOtherwise(null, "none")
+        assertPaidOtherwise(null, "failed", invoiceAttempt(paysFor = null, PaykitMethodAttempt.State.FAILED))
+
+        rails.onEarlierSend = { error("offline") }
+        assertPaidOtherwise(null, "unknown")
+    }
+
+    @Test
+    fun `a request is paid another way though its invoice paid another request`() = runTest {
+        val open = invoiceAttempt("other", PaykitMethodAttempt.State.SUBMITTING)
+        rails.onEarlierSend = { PaykitRailPayment.Status.PENDING }
+        assertPaidOtherwise(null, "open", open)
+
+        rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+        assertPaidOtherwise(null, "paid", invoiceAttempt("other", PaykitMethodAttempt.State.PAID))
+        // Its end is known to the rail first.
+        assertPaidOtherwise(null, "paid, not looked up yet", open)
+    }
+
+    @Test
+    fun `a contact is paid without a request whatever became of an invoice`() = runTest {
+        rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+
+        for ((plan, payment) in otherWays()) {
+            val usdt = freshStart()
+            rails.plan = plan
+            rails.reviewed = destination(payment)
+            method(usdt).pay(payment)
+
+            assertEquals(1, sends(usdt), payment.attemptId)
+        }
+    }
+
+    @Test
+    fun `a payment begun before its request's invoice was sent elsewhere is answered as it stands`() = runTest {
+        // None of them is known to have gone out.
+        rails.onchainError = IllegalStateException("offline")
+        rails.onchainTxidBeforeError = false
+        rails.signedError = IllegalStateException("offline")
+        for ((plan, payment) in otherWays()) {
+            val usdt = freshStart()
+            rails.plan = forRequest(plan, payment)
+            rails.onEarlierSend = { null }
+            val sut = method(usdt)
+            assertEquals(MethodOutcome.Pending, sut.pay(payment), payment.attemptId)
+
+            rails.onEarlierSend = { PaykitRailPayment.Status.SUCCEEDED }
+
+            assertEquals(MethodOutcome.Pending, sut.pay(payment), payment.attemptId)
+            assertNull(journal.attempt(payment.attemptId)?.failure, payment.attemptId)
+            assertEquals(1, sends(usdt), payment.attemptId)
+        }
+    }
+
+    @Test
+    fun `a request whose invoice was sent as an ordinary code is paid by no lnurl and no second invoice`() = runTest {
+        val second = "lnbcrt1second"
+        rails.hashes[second] = "second"
+        val lnurl = payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl")
+        val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, second, attemptId = "invoice")
+        val plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
+        // The second invoice can be one the request came with too.
+        val ways = listOf(
+            Triple(plan.copy(lnurlInvoice = second), lnurl, listOf(INVOICE)),
+            Triple(plan, invoice, listOf(INVOICE)),
+            Triple(plan, invoice, listOf(INVOICE, second)),
+        )
+        val told = mapOf(
+            "unsent" to null,
+            "unknown" to null,
+            "open" to PaykitPaymentFailure.INVOICE_PENDING,
+            "paid" to PaykitPaymentFailure.ALREADY_PAID,
+        )
+        for ((sent, failure) in told) {
+            rails.onEarlierSend = { bolt11 ->
+                when (sent.takeIf { bolt11 == INVOICE }) {
+                    "unknown" -> error("offline")
+                    "open" -> PaykitRailPayment.Status.PENDING
+                    "paid" -> PaykitRailPayment.Status.SUCCEEDED
+                    else -> null
+                }
+            }
+            for ((way, payment, invoices) in ways) {
+                val usdt = freshStart()
+                rails.plan = forRequest(way, payment, invoices)
+
+                method(usdt).pay(payment)
+
+                val case = "$sent, ${payment.attemptId}, $invoices"
+                assertEquals(failure, journal.attempt(payment.attemptId)?.failure, case)
+                assertEquals(if (failure == null) 1 else 0, sends(usdt), case)
+            }
+        }
+    }
+
+    @Test
+    fun `a request's only invoice is paid without another look for a payment of it`() = runTest {
+        val looks = mutableListOf<String>()
+        rails.onEarlierSend = { bolt11 -> PaykitRailPayment.Status.SUCCEEDED.also { looks += bolt11 } }
+        val plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
+        val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "invoice")
+        val lnurl = payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl")
+        val automatic = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "automatic")
+            .copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x0A))
+        val ways = listOf(
+            forRequest(plan, invoice) to invoice,
+            // The LNURL gives the same invoice, written another way.
+            forRequest(plan.copy(lnurlInvoice = INVOICE.uppercase()), lnurl) to lnurl,
+            plan.copy(request = PaykitReviewedRequest("request", null, allowance = "0a")) to automatic,
+        )
+        for ((way, payment) in ways) {
+            val usdt = freshStart()
+            rails.plan = way
+
+            method(usdt).pay(payment)
+
+            assertEquals(1, rails.lightningSends, payment.attemptId)
+            assertTrue(looks.isEmpty(), payment.attemptId)
+        }
+    }
+
+    /** Savings, Spending, a hardware wallet and USDT. */
+    private fun otherWays() = listOf(
+        savingsPlan() to payment(onchain, ADDRESS, attemptId = "savings"),
+        spendingPlan(sats = 1_000uL, onchainFeeCapSats = 300uL) to payment(onchain, ADDRESS, attemptId = "spending"),
+        signedPlan(signedTransaction(SCRIPT to 1_000uL)) to payment(onchain, ADDRESS, attemptId = "hardware"),
+        usdtPlan(feeCap = 100uL) to usdtPayment("usdt"),
+    )
+
+    /** [plan] for the request "request", which came with [invoices], as its review stages it. */
+    private fun forRequest(
+        plan: PaykitPaymentPlan,
+        payment: MethodPayment,
+        invoices: List<String> = listOf(INVOICE),
+    ) = plan.copy(
+        request = PaykitReviewedRequest("request", expiresAtMs = null),
+        destination = destination(payment).copy(requestInvoices = invoices),
+    )
+
+    /** Forgets every payment made so far, then keeps [earlier]. */
+    private fun freshStart(earlier: PaykitMethodAttempt? = null): FakeUsdt {
+        file.delete()
+        journal = journal()
+        earlier?.let { journal.begin(it) }
+        rails.onchainSends = 0
+        rails.lightningSends = 0
+        rails.signedSends.clear()
+        return FakeUsdt(spendable = 2_000_000uL)
+    }
+
+    private fun sends(usdt: FakeUsdt) =
+        rails.onchainSends + rails.lightningSends + rails.signedSends.size + usdt.sent.size
+
+    /** Pays the request in each of [otherWays], which ends unsent with [failure], or goes out when that is null. */
+    private suspend fun assertPaidOtherwise(
+        failure: PaykitPaymentFailure?,
+        case: String,
+        earlier: PaykitMethodAttempt? = null,
+    ) {
+        for ((plan, payment) in otherWays()) {
+            val usdt = freshStart(earlier)
+            rails.plan = forRequest(plan, payment)
+
+            val outcome = method(usdt).pay(payment)
+
+            val way = "$case, ${payment.attemptId}"
+            assertEquals(failure, journal.attempt(payment.attemptId)?.failure, way)
+            assertEquals(failure != null, outcome == MethodOutcome.Failed, way)
+            assertEquals(if (failure == null) 1 else 0, sends(usdt), way)
+        }
     }
 
     @Test
@@ -925,6 +1208,7 @@ class PaykitWalletPaymentMethodTest {
             sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second")),
         )
         assertEquals(1, rails.lightningSends)
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, journal().attempt("second")?.failure)
 
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
@@ -932,6 +1216,22 @@ class PaykitWalletPaymentMethodTest {
         assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
         assertEquals(2, rails.lightningSends)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
+    }
+
+    @Test
+    fun `an invoice is paid after another attempt stopped before it left, but not while that still runs`() = runTest {
+        journal.begin(lightningAttempt("first", LightningRail.Ldk).copy(awaitsLightningAdmission = true))
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+        journal.running.start("first")
+        val second = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second")
+        assertEquals(MethodOutcome.Failed, sut.pay(second))
+        assertEquals(0, rails.lightningSends)
+        journal.running.end("first")
+
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
+        assertEquals(1, rails.lightningSends)
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("first")?.state)
     }
 
     @Test
@@ -1096,6 +1396,31 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
         rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
         assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+    }
+
+    @Test
+    fun `a payment the app died in before it was handed over isn't paid by another one's withdrawal`() = runTest {
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "attempt",
+                endpoint = onchain,
+                payload = ADDRESS,
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                createdAtMs = 1L,
+                viaSpending = true,
+                isUnsent = true,
+            ),
+        )
+        // The rail had saved its record already, which a later payment to the address matches too.
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
+
+        journal.running.start("attempt")
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        journal.running.end("attempt")
+
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+        assertNull(journal.attempt("attempt")?.txid)
     }
 
     @Test
@@ -2313,6 +2638,125 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a signed payment never handed over ends unpaid only if no server had it before`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        for (kept in listOf(PaykitRailOnchainStatus.NoRecord, PaykitRailOnchainStatus.NeverSent)) {
+            for (mayBeOut in listOf(true, false)) {
+                val id = "attempt $kept $mayBeOut"
+                journal.begin(signedAttempt(signed.copy(mayBeOut = mayBeOut), id)) { true }
+                rails.onchainStatuses[id] = kept
+
+                assertEquals(if (mayBeOut) MethodOutcome.Pending else MethodOutcome.Failed, sut.payment(id), id)
+                journal.update(id) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+            }
+        }
+    }
+
+    @Test
+    fun `a signed payment a server may have is held until the chain shows its end`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
+        val ends = listOf(
+            PaykitRailOnchainStatus.Pending to PaykitMethodAttempt.State.SUBMITTING,
+            PaykitRailOnchainStatus.Sent(signed.txid) to PaykitMethodAttempt.State.PAID,
+            PaykitRailOnchainStatus.Failed to PaykitMethodAttempt.State.FAILED,
+        )
+        for ((shown, state) in ends) {
+            val id = "attempt $shown"
+            journal.begin(signedAttempt(signed, id)) { true }
+            rails.signedStatus = shown
+
+            sut.payment(id)
+
+            assertEquals(state, journal.attempt(id)?.state, "$shown")
+            // The next one holds the same transaction alone.
+            journal.update(id) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+        }
+    }
+
+    @Test
+    fun `a signed transaction pays only one of the attempts that hold it`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+
+        assertEquals(MethodOutcome.Pending, sut.payment("second"))
+        assertIs<MethodOutcome.Paid>(sut.payment("first"))
+        assertEquals(MethodOutcome.Failed, sut.payment("second"))
+    }
+
+    @Test
+    fun `a signed transaction that paid for an earlier attempt during its broadcast doesn't pay for this one`() =
+        runTest {
+            val signed = signedTransaction(SCRIPT to 1_000uL)
+            journal.begin(signedAttempt(signed, "first")) { true }
+            rails.plan = signedPlan(signed)
+            rails.beforeCheck = { journal.markPaidOnchain("first", signed.txid) }
+
+            assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS, attemptId = "second")))
+
+            assertIs<MethodOutcome.Paid>(sut.payment("first"))
+            assertEquals(MethodOutcome.Failed, sut.payment("second"))
+        }
+
+    @Test
+    fun `a signed payment ends unpaid once the rail kept its transaction for another attempt`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+        rails.onchainStatuses["first"] = PaykitRailOnchainStatus.Failed
+        rails.onchainStatuses["second"] = PaykitRailOnchainStatus.Sent(signed.txid)
+
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        assertIs<MethodOutcome.Paid>(sut.payment("second"))
+    }
+
+    @Test
+    fun `a late look-up of a failed signed payment leaves its transaction to the other attempt`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL).copy(mayBeOut = true)
+        journal.begin(signedAttempt(signed, "first")) { true }
+        journal.begin(signedAttempt(signed, "second")) { true }
+        rails.signedStatus = PaykitRailOnchainStatus.Sent(signed.txid)
+        rails.onSignedSend = {
+            // While the chain is asked, the second claims the transaction and another look-up ends the first.
+            rails.onSignedSend = {}
+            rails.onchainStatuses["first"] = PaykitRailOnchainStatus.Failed
+            rails.onchainStatuses["second"] = PaykitRailOnchainStatus.Sent(signed.txid)
+            assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        }
+
+        assertEquals(MethodOutcome.Pending, sut.payment("first"))
+
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        assertIs<MethodOutcome.Paid>(sut.payment("second"))
+    }
+
+    @Test
+    fun `a signed payment a server may have had stays pending when this send stops`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        rails.signedError = PaykitRailNotSent("no record")
+        for (mayBeOut in listOf(true, false)) {
+            rails.plan = signedPlan(signed.copy(mayBeOut = mayBeOut))
+
+            val outcome = sut.pay(payment(onchain, ADDRESS, attemptId = "attempt $mayBeOut"))
+
+            assertEquals(if (mayBeOut) MethodOutcome.Pending else MethodOutcome.Failed, outcome)
+        }
+    }
+
+    private fun signedAttempt(signed: PaykitSignedTransaction, attemptId: String) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = onchain,
+        payload = ADDRESS,
+        amountValue = PaykitBitcoin.amount(1_000uL).value,
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        createdAtMs = 1L,
+        signedTransaction = signed,
+        isUnsent = true,
+    )
+
+    @Test
     fun `a signed transaction for another address, amount or id is not broadcast`() = runTest {
         val others = listOf(
             signedTransaction(OTHER_SCRIPT to 1_000uL),
@@ -3521,10 +3965,16 @@ class PaykitWalletPaymentMethodTest {
         /** Where the plan pays, unless it says so itself or is an allowance's. */
         var reviewed: PaykitDestination? = null
         var hash: String? = HASH
+
+        /** Of the invoices that have another one than [hash]. */
+        val hashes = mutableMapOf<String, String>()
         var lightning: PaykitRailPayment? = null
         var lightningRail = LightningRail.Ldk
         var nodeRecordMs: Long? = null
         var listsSparkPayments = true
+
+        /** What the wallet knows of a payment of an invoice, whatever it was made for. */
+        var onEarlierSend: suspend (String) -> PaykitRailPayment.Status? = { null }
         val invoiceRefusals = mutableMapOf<String, PaykitPaymentFailure>()
         val invoiceMsats = mutableMapOf<String, ULong>()
         var payError: Throwable? = null
@@ -3549,6 +3999,9 @@ class PaykitWalletPaymentMethodTest {
         val signedSends = mutableListOf<PaykitSignedTransaction>()
         var signedError: Throwable? = null
         val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
+
+        /** What the chain shows of a signed transaction. */
+        var signedStatus: PaykitRailOnchainStatus = PaykitRailOnchainStatus.Pending
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
         var receivedMsats = ULong.MAX_VALUE
@@ -3561,6 +4014,7 @@ class PaykitWalletPaymentMethodTest {
         /** Whether the transaction of a signed payment may be out from before, as the rail's record says. */
         var isSignedInDoubt = false
         var onOnchainSend: suspend () -> Unit = {}
+        var onSignedSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
         val receivedOnchain = mutableMapOf<String, Pair<ULong, PaykitOnchainReceived>>()
@@ -3586,7 +4040,7 @@ class PaykitWalletPaymentMethodTest {
         override fun preview() = preview
         override fun estimatedSats(amount: Amount) = estimate
         override fun began(plan: PaykitPaymentPlan, attemptId: String) = begun.add(attemptId)
-        override fun paymentHash(bolt11: String) = hash
+        override fun paymentHash(bolt11: String) = hashes[bolt11] ?: hash
 
         override fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure? {
             val isOtherAmount = amountMsats != null && invoiceMsats[bolt11]?.let { it != amountMsats } == true
@@ -3623,6 +4077,8 @@ class PaykitWalletPaymentMethodTest {
             val listed = lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
             return listed?.takeIf { it.status != PaykitRailPayment.Status.FAILED || it.rail == rail }
         }
+
+        override suspend fun earlierSend(bolt11: String, paymentHash: String) = onEarlierSend(bolt11)
 
         override suspend fun listsSparkPayments(sinceMs: Long) = listsSparkPayments
 
@@ -3696,6 +4152,9 @@ class PaykitWalletPaymentMethodTest {
             onRead()
             return onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.NoRecord
         }
+
+        override suspend fun signedSend(address: String, transaction: PaykitSignedTransaction) =
+            signedStatus.also { onSignedSend() }
 
         override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
             receivedError?.let { throw it }

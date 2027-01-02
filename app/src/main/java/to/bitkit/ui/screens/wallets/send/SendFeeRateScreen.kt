@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -59,10 +60,18 @@ fun SendFeeRateScreen(
     onSelect: (TransactionSpeed) -> Unit,
     onSelectInstant: () -> Unit,
 ) {
+    val currentOnSelect by rememberUpdatedState(onSelect)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.init(sendUiState)
+    }
+
+    LaunchedEffect(uiState.pickedRate) {
+        uiState.pickedRate?.let {
+            viewModel.onPickHandled()
+            currentOnSelect(it.toSpeed())
+        }
     }
 
     Content(
@@ -73,7 +82,7 @@ fun SendFeeRateScreen(
         onBack = onBack,
         onContinue = onContinue,
         onSelect = {
-            if (it == FeeRate.INSTANT) onSelectInstant() else onSelect(it.toSpeed())
+            if (it == FeeRate.INSTANT) onSelectInstant() else viewModel.onSelectRate(it)
         },
     )
 }
@@ -130,7 +139,7 @@ private fun Content(
                 sats = sats,
                 isSelected = uiState.selected == feeRate && payMethod == SendMethod.ONCHAIN,
                 isDisabled = feeRate in uiState.disabledRates,
-                onClick = { if (feeRate !in uiState.disabledRates) onSelect(feeRate) },
+                onClick = { onSelect(feeRate) },
                 modifier = Modifier.testTag("fee_${feeRate.name}_button"),
             )
         }
@@ -140,6 +149,7 @@ private fun Content(
         PrimaryButton(
             text = stringResource(R.string.common__continue),
             onClick = onContinue,
+            isLoading = uiState.waitingRate != null,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .testTag("continue_btn")

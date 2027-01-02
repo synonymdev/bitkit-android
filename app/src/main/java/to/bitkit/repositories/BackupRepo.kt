@@ -130,6 +130,7 @@ import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
@@ -1000,38 +1001,41 @@ class BackupRepo @Inject constructor(
         // find if there are any backup categories that have been failing for more than 30 minutes
         owner.scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
-            val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
+            val failedBackups = BackupCategory.entries.filter { it.isUploaded }.filter { category ->
                 // It waits for the first read of its feed, which never comes without a Paykit app.
-                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@any false
+                if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@filter false
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
                 val isPendingAndOverdue = status.isRequired &&
                     currentTime - pendingSince > FAILED_BACKUP_CHECK_TIME
-                return@any isPendingAndOverdue
+                return@filter isPendingAndOverdue
             }
 
-            if (hasFailedBackups) {
-                showBackupFailureNotification(owner, currentTime)
+            if (failedBackups.isNotEmpty()) {
+                val isPaykitOnly = failedBackups.all { it == BackupCategory.PAYKIT_STORE }
+                showBackupFailureNotification(isPaykitOnly, currentTime)
             }
         }
     }
 
-    private fun showBackupFailureNotification(owner: Observation, currentTime: Long) {
+    private suspend fun showBackupFailureNotification(isPaykitOnly: Boolean, currentTime: Long) {
         // Throttle notifications to avoid spam
         if (currentTime - lastNotificationTime < FAILED_BACKUP_NOTIFICATION_INTERVAL) return
 
+        // Another phone can have taken over since the check.
+        if (isPaykitOnly && !paykitStoreBackups.isReady.value) return
+
         lastNotificationTime = currentTime
 
-        owner.scope.launch {
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.settings__backup__failed_title),
-                description = context.getString(R.string.settings__backup__failed_message).formatPlural(
-                    mapOf("interval" to (BACKUP_CHECK_INTERVAL / MINUTE_IN_MS))
-                ),
-            )
-        }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.settings__backup__failed_title),
+            description = context.getString(R.string.settings__backup__failed_message).formatPlural(
+                mapOf("interval" to (BACKUP_CHECK_INTERVAL / MINUTE_IN_MS))
+            ),
+            testTag = PAYKIT_BACKUP_TOAST.takeIf { isPaykitOnly },
+        )
     }
 
     suspend fun triggerBackup(category: BackupCategory): Result<Unit> = performExplicitBackup(category)
@@ -1987,15 +1991,18 @@ class BackupRepo @Inject constructor(
         updateBackupStatus(BackupCategory.METADATA, owner) {
             it.copy(heldRowIds = it.heldRowIds?.plus(storedRows) ?: storedRows)
         }
-        mergeStoredCacheAndNames(dataBytes)
+        mergeStoredCacheAndNames(cache, dataBytes)
     }
 
     /**
      * Applies the fields the client's METADATA rules merge from another device's stored copy: deleted-activity
      * tombstones, the highest used address indexes, Spark exit funding indexes and hardware wallet names this device
-     * lacks. Every other cache field, the send holds among them, stays this device's.
+     * lacks. The node sends the [stored] cache holds as uncertain are held here too, which those rules don't know, as
+     * the next write replaces the stored copy. Every other cache field, Spark's send holds among them, stays this
+     * device's.
      */
-    private suspend fun mergeStoredCacheAndNames(dataBytes: ByteArray) {
+    private suspend fun mergeStoredCacheAndNames(stored: AppCacheData, dataBytes: ByteArray) {
+        cacheStore.holdUncertainSendsOf(stored)
         val local = localForMerge {
             val cache = cacheStore.data.first()
             MetadataMergeFields(
@@ -3106,5 +3113,6 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     ldkSendExpiries = emptyMap(),
     ldkUncertainSends = emptySet(),
     ldkFailedSends = emptySet(),
+    ldkFailedBeforeUncertain = emptyMap(),
     backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldRowIds = null) },
 )

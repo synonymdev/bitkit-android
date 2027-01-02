@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
@@ -26,6 +27,11 @@ class SparkPayoutChain @Inject constructor(
 ) {
     companion object {
         private const val TAG = "SparkPayoutChain"
+
+        /** How many confirmations rule out a transaction that spends the same coins: one block can be reorganized. */
+        const val RULED_OUT_CONFIRMATIONS = 6u
+
+        private val TXID = Regex("[0-9a-fA-F]{64}")
         private val json = Json { ignoreUnknownKeys = true }
 
         /** The Esplora to ask on [network]: the one Spark reads there, or null where the app knows none. */
@@ -49,5 +55,42 @@ class SparkPayoutChain @Inject constructor(
             Logger.warn("Failed to look up Spark payout transaction '$txid'", it, context = TAG)
             null
         }
+    }
+
+    /**
+     * The txid of the confirmed transaction that spent output [vout] of [txid]. One other than [own] counts only with
+     * [RULED_OUT_CONFIRMATIONS], as until then [own] could still confirm in its place. Null when none is known, this
+     * network has no Esplora to ask or the lookup failed.
+     */
+    suspend fun confirmedSpender(txid: String, vout: UInt, own: String): String? {
+        val baseUrl = esploraUrl(Env.network) ?: return null
+        return runSuspendCatching {
+            // Read before the spend and after: a reorganization between the two can drop it and add blocks, or take
+            // some away. The lower one counts.
+            val tipBefore = runSuspendCatching { tipHeight(baseUrl) }
+            val response = client.get("$baseUrl/tx/$txid/outspend/$vout")
+            if (response.status == HttpStatusCode.NotFound) return@runSuspendCatching null
+            check(response.status.isSuccess()) { "status ${response.status.value}" }
+            val outspend = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            if (!outspend.getValue("spent").jsonPrimitive.boolean) return@runSuspendCatching null
+            val status = outspend.getValue("status").jsonObject
+            if (!status.getValue("confirmed").jsonPrimitive.boolean) return@runSuspendCatching null
+            // A caller takes another txid as proof that [own] can't go through, so a broken one is no answer.
+            val spender = outspend.getValue("txid").jsonPrimitive.content
+            check(TXID.matches(spender)) { "invalid txid '$spender'" }
+            if (spender.equals(own, ignoreCase = true)) return@runSuspendCatching spender
+            val tip = minOf(tipBefore.getOrThrow(), tipHeight(baseUrl))
+            val confirmations = tip - status.getValue("block_height").jsonPrimitive.long + 1
+            spender.takeIf { confirmations >= RULED_OUT_CONFIRMATIONS.toLong() }
+        }.getOrElse {
+            Logger.warn("Failed to look up what spent output '$vout' of '$txid'", it, context = TAG)
+            null
+        }
+    }
+
+    private suspend fun tipHeight(baseUrl: String): Long {
+        val response = client.get("$baseUrl/blocks/tip/height")
+        check(response.status.isSuccess()) { "status ${response.status.value}" }
+        return response.bodyAsText().trim().toLong()
     }
 }

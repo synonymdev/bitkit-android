@@ -975,8 +975,8 @@ class SparkRepo @Inject constructor(
      * [LinkGuards.OPEN_SEND_HOLD_SECS] old, when one Spark still does not list never reached it. A watch list that
      * cannot be read holds nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
      * After a restore, a still-valid invoice created before it that the Spark
-     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], under the same rule as the
-     * node's send.
+     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], or with [PaymentPendingException]
+     * when they show it pending, under the same rule as the node's send.
      */
     suspend fun payInvoice(
         bolt11: String,
@@ -1023,8 +1023,9 @@ class SparkRepo @Inject constructor(
                 // Spark's list, synced or unreadable, can lack a send it made before the restore, as on the node's
                 // path, so the operators decide. Before Spark syncs, its list can lack an earlier attempt they show
                 // failed, so that one is refused too.
-                else -> refuseUnverifiedRestoredInvoice(
+                else -> ensureUnsentBeforeRestore(
                     bolt11,
+                    paymentHash,
                     invoice.timestamp.toEpochSeconds(),
                     expiresAt.toEpochSeconds(),
                     isFailedUnsent = canList,
@@ -2131,30 +2132,45 @@ class SparkRepo @Inject constructor(
     /**
      * What became of an attempt to withdraw exactly [amountSats] to [address]: sent once Spark's synced list holds a
      * completed withdrawal to it that is not one of [earlierTxids], unsent once Spark synced and no journaled or
-     * pending withdrawal to [address] is still settling, else unknown.
+     * pending withdrawal to [address] is still settling, else unknown. With the [paymentId] the attempt withdraws
+     * under, only the withdrawal of that id counts as sent, and another one not in [earlierTxids] leaves it unknown.
      */
     suspend fun withdrawalOutcome(
         address: String,
         amountSats: ULong,
         earlierTxids: Set<String>,
+        paymentId: String? = null,
     ): SparkWithdrawalOutcome = withContext(bgDispatcher) {
         // A withdrawal recorded as sent stays sent, also once Spark's list lacks it after a restart.
-        cacheStore.data.first().sentSparkWithdrawals.firstOrNull {
-            !it.isPending && it.address.isSameAddress(address) && it.amountSats == amountSats &&
-                it.txid !in earlierTxids
-        }?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
+        val recorded = cacheStore.data.first().sentSparkWithdrawals.filter {
+            !it.isPending && it.address.isSameAddress(address) && it.amountSats == amountSats
+        }
+        val ownRecord = if (paymentId == null) {
+            recorded.firstOrNull { it.txid !in earlierTxids }
+        } else {
+            recorded.firstOrNull { it.paymentId == paymentId }
+        }
+        ownRecord?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
         if (!_state.value.hasSynced || isWithdrawing) return@withContext SparkWithdrawalOutcome.Unknown
-        val attempts = listPayments().filter { payment ->
-            val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
-            withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
-                withdraw.txId !in earlierTxids
+        val payments = listPayments()
+        val own = paymentId?.let { id -> payments.firstOrNull { it.id == id } }
+        val attempts = if (own != null) {
+            listOf(own)
+        } else {
+            payments.filter { payment ->
+                val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@filter false
+                withdraw.destinationAddress.isSameAddress(address) && payment.amount.toLong().toULong() == amountSats &&
+                    withdraw.txId !in earlierTxids
+            }
         }
         // Spark keeps a withdrawal pending until its provider accepts the payout, which can still fail it.
         val txid = attempts.firstOrNull { it.status == PaymentStatus.COMPLETED }
-            ?.let { (it.details as PaymentDetails.Withdraw).txId }
+            ?.takeIf { paymentId == null || own != null }
+            ?.let { (it.details as? PaymentDetails.Withdraw)?.txId }
         when {
             txid != null -> SparkWithdrawalOutcome.Sent(txid)
-            attempts.any { it.status == PaymentStatus.PENDING } -> SparkWithdrawalOutcome.Unknown
+            attempts.any { it.status != PaymentStatus.FAILED } -> SparkWithdrawalOutcome.Unknown
+            own == null && recorded.any { it.txid !in earlierTxids } -> SparkWithdrawalOutcome.Unknown
             cacheStore.data.first().pendingSparkWithdrawal?.address.isSameAddress(address) ->
                 SparkWithdrawalOutcome.Unknown
 
@@ -2166,7 +2182,7 @@ class SparkRepo @Inject constructor(
      * Withdraws exactly [amountSats] to a Paykit [contact]'s on-chain [address] at medium speed and returns the
      * withdrawal's txid. A journal entry written before the send lets the next start settle a withdrawal the app was
      * killed during, from Spark's payment list, and refuses another withdrawal until then. Past [paymentDeadlineAt],
-     * it sends nothing.
+     * it sends nothing. Spark keeps [paymentId], a UUID, as the withdrawal's id.
      */
     suspend fun withdraw(
         address: String,
@@ -2177,6 +2193,7 @@ class SparkRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         recheckBeforeSend: suspend () -> Boolean = { true },
         onBeforeSend: suspend () -> Boolean = { true },
+        paymentId: String = UUID.randomUUID().toString(),
     ): Result<String> =
         withContext(bgDispatcher) {
             runSuspendCatching {
@@ -2213,7 +2230,7 @@ class SparkRepo @Inject constructor(
                         earlierTxids,
                         tags,
                         startedAt = clock.now().epochSeconds,
-                        paymentId = UUID.randomUUID().toString(),
+                        paymentId = paymentId,
                     )
                     journal = opened
                     cacheStore.update { it.copy(pendingSparkWithdrawal = opened) }
@@ -2241,7 +2258,7 @@ class SparkRepo @Inject constructor(
                             bestEffort("close Spark withdrawal journal") { clearJournal(opened) }
                             throw it
                         }
-                        runSuspendCatching { sparkService.send(prepared, opened.paymentId) }
+                        runSuspendCatching { sparkService.send(prepared, paymentId) }
                             .also { sendReturned = true }
                     }
                 } finally {
@@ -3485,6 +3502,30 @@ class SparkRepo @Inject constructor(
     }
 
     /**
+     * The status of the row of [payment], of [paymentHash]. A send that failed is pending while the node may have paid
+     * it since, as it takes one only after Spark's ended: while its send is uncertain or open there, or a contact
+     * payment without an end. Spark takes one only once the node's has failed and is no longer kept, so a kept one
+     * isn't from before Spark's.
+     */
+    private suspend fun activityStatus(payment: Payment, paymentHash: String): PaymentState = when (payment.status) {
+        PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
+        PaymentStatus.PENDING -> PaymentState.PENDING
+        PaymentStatus.FAILED -> {
+            val hash = paymentHash.lowercase()
+            val mayBePaidByNode = payment.paymentType == SparkPaymentType.SEND && (
+                cacheStore.data.first().let { hash in it.ldkUncertainSends || it.isLdkSendOpen(hash) } ||
+                    isOpenAtContact(paymentHash)
+                )
+            if (mayBePaidByNode) PaymentState.PENDING else PaymentState.FAILED
+        }
+    }
+
+    private suspend fun isOpenAtContact(paymentHash: String): Boolean =
+        runSuspendCatching { contactResolver.get().hasOpenNodePayment(paymentHash) }
+            .onFailure { Logger.warn("Failed to read the open Paykit payments", it, context = TAG) }
+            .getOrDefault(false)
+
+    /**
      * Whether [failure] leaves its send pending: while it is in Spark's send call, whose result settles it, or in doubt
      * and the failure is not the held attempt's own, as told by its payment id. A hold [held] read earlier counts too.
      */
@@ -3760,7 +3801,7 @@ class SparkRepo @Inject constructor(
      * After a restore, an invoice created before it ([invoiceCreatedAt] in epoch seconds, null when unknown) and not
      * yet expired ([invoiceExpiresAt], null when unknown) that Spark hasn't listed as pending or paid is refused with
      * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, as Spark's list can lack its
-     * sends after a restore.
+     * sends after a restore, or pending, which it is then told as.
      */
     suspend fun earlierLightningSend(
         bolt11: String,
@@ -3811,7 +3852,8 @@ class SparkRepo @Inject constructor(
             if (payments == null) {
                 (retried() ?: startedSend(paymentHash))?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, local = null)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 return@withContext null
             }
             seedSendHashes(payments, walletGeneration)
@@ -3824,14 +3866,16 @@ class SparkRepo @Inject constructor(
                 (retried() ?: paymentHash?.lowercase()?.takeIf { it in unlisted })
                     ?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
                 return@withContext null
             }
             if (send.status == PaymentStatus.FAILED) {
                 retried()?.let { return@withContext EarlierSend.Pending(it) }
                 openOnWatch(paymentHash, payments)?.let { return@withContext it }
-                refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
+                restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt)
+                    ?.let { return@withContext it }
                 paymentHash?.lowercase()?.let { toldUnsentAt[it] = recordsBefore }
             }
             val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
@@ -3867,28 +3911,45 @@ class SparkRepo @Inject constructor(
         return sparkService.isSupported && (madeAt == null || madeAt <= restoredAt)
     }
 
+    /** [restoredPendingSend] for this rail's own send, which a pending one stops. */
+    private suspend fun ensureUnsentBeforeRestore(
+        bolt11: String,
+        paymentHash: String,
+        invoiceCreatedAt: Long,
+        invoiceExpiresAt: Long,
+        isFailedUnsent: Boolean,
+    ) {
+        restoredPendingSend(bolt11, paymentHash, invoiceCreatedAt, invoiceExpiresAt, isFailedUnsent)
+            ?.let { throw PaymentPendingException(it.paymentHash) }
+    }
+
     /**
      * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when
      * created before the restore and not yet expired, or when its times are unknown, is refused with
-     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, see [isUnsent].
+     * [SparkError.RestoredInvoiceUnverified] unless the Spark operators show it unsent, see [isUnsent]. One of a known
+     * [paymentHash] that they show pending is returned instead, as it can still pay and so didn't fail.
      */
-    private suspend fun refuseUnverifiedRestoredInvoice(
+    private suspend fun restoredPendingSend(
         bolt11: String,
+        paymentHash: String?,
         invoiceCreatedAt: Long?,
         invoiceExpiresAt: Long?,
         isFailedUnsent: Boolean = true,
-    ) {
-        val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return
+    ): EarlierSend.Pending? {
+        val restoredAt = cacheStore.data.first().sparkRestoredAt ?: return null
         val isHeld = sparkService.isSupported &&
             (invoiceCreatedAt ?: 0L) < restoredAt &&
             (invoiceExpiresAt == null || clock.now().epochSeconds < invoiceExpiresAt)
-        if (!isHeld) return
+        if (!isHeld) return null
         val status = runSuspendCatching {
             if (!sparkService.isConnected) throw SparkError.SendRefused("Spark is not connected")
             sparkService.lightningSendStatus(bolt11)
         }.onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
-        if (status.isSuccess && isUnsent(bolt11, status.getOrNull(), isFailedUnsent)) return
+        if (status.isSuccess && isUnsent(bolt11, status.getOrNull(), isFailedUnsent)) return null
         Logger.warn("Refused a send of a pre-restore invoice the Spark operators can't show unsent", context = TAG)
+        if (paymentHash != null && status.getOrNull() == PaymentStatus.PENDING) {
+            return EarlierSend.Pending(paymentHash.lowercase())
+        }
         throw SparkError.RestoredInvoiceUnverified(status.getOrNull())
     }
 
@@ -4077,6 +4138,7 @@ class SparkRepo @Inject constructor(
                 amountSats = payment.amount.toLong().toULong(),
                 txid = withdraw.txId,
                 isPending = payment.status == PaymentStatus.PENDING,
+                paymentId = payment.id,
             )
         }
         if (listed.isEmpty()) return
@@ -4155,13 +4217,19 @@ class SparkRepo @Inject constructor(
      * Clears [journal] only while it is still the open one, so a stale settle never drops a newer withdrawal's. Returns
      * whether it cleared it: only then is the settlement this attempt's to announce.
      */
-    private suspend fun clearJournal(journal: PendingSparkWithdrawal, sentTxid: String? = null): Boolean {
+    private suspend fun clearJournal(
+        journal: PendingSparkWithdrawal,
+        sentTxid: String? = null,
+        paymentId: String? = null,
+    ): Boolean {
         var cleared = false
         cacheStore.update {
             cleared = it.pendingSparkWithdrawal == journal
             if (!cleared) return@update it
             // The request's proof completes after the journal clears, so the sent withdrawal it records outlives it.
-            val sent = sentTxid?.let { txid -> SentSparkWithdrawal(journal.address, journal.amountSats, txid) }
+            val sent = sentTxid?.let { txid ->
+                SentSparkWithdrawal(journal.address, journal.amountSats, txid, paymentId = paymentId)
+            }
             it.copy(
                 pendingSparkWithdrawal = null,
                 sentSparkWithdrawals = it.sentSparkWithdrawals.filter { kept -> kept.txid != sentTxid } +
@@ -4402,7 +4470,8 @@ class SparkRepo @Inject constructor(
      * the wallet of [walletGeneration] is wiped, also while its row is put together, nothing is written. Only
      * Spark's list or its send response [settlesJournal]: a payment event can come before the list holds the
      * withdrawal, which recovery reads, so its journal stays open until the list shows it. A failure of the send's own
-     * attempt [isOwnAttempt] writes its details, which another attempt's failure leaves as they are.
+     * attempt [isOwnAttempt] writes its details, which another attempt's failure leaves as they are. One that the node
+     * may have paid since shows as pending.
      */
     private suspend fun recordActivity(
         payment: Payment,
@@ -4443,22 +4512,19 @@ class SparkRepo @Inject constructor(
             markUnsavedOwnFailure(payment.id, isUnsaved = false)
             return true
         }
+        val status = activityStatus(payment, id)
         // A failure, possibly an earlier attempt's, only fails the send's row, which keeps its own details.
         val failedRow = existing?.takeIf {
             payment.status == PaymentStatus.FAILED && it.txType == PaymentType.SENT && !isOwn
         }
-        if (failedRow?.status == PaymentState.FAILED) return true
-        val activity = failedRow?.copy(status = PaymentState.FAILED) ?: LightningActivity.create(
+        if (failedRow?.status == status) return true
+        val activity = failedRow?.copy(status = status) ?: LightningActivity.create(
             id = id,
             txType = when (payment.paymentType) {
                 SparkPaymentType.SEND -> PaymentType.SENT
                 SparkPaymentType.RECEIVE -> PaymentType.RECEIVED
             },
-            status = when (payment.status) {
-                PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
-                PaymentStatus.PENDING -> PaymentState.PENDING
-                PaymentStatus.FAILED -> PaymentState.FAILED
-            },
+            status = status,
             value = payment.amount.toLong().toULong(),
             invoice = lightning.invoice,
             timestamp = payment.timestamp,
@@ -4574,7 +4640,7 @@ class SparkRepo @Inject constructor(
                 }
             }
             val sentTxid = txid.takeIf { payment.status == PaymentStatus.COMPLETED }
-            if (clearJournal(journal, sentTxid)) {
+            if (clearJournal(journal, sentTxid, payment.id)) {
                 _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, sentTxid))
             }
         }
@@ -4719,6 +4785,8 @@ data class SentSparkWithdrawal(
     val txid: String,
     /** Whether Spark listed it as pending when last asked, so it can still fail. */
     val isPending: Boolean = false,
+    /** Spark's id of it. One saved by an older version doesn't say so. */
+    val paymentId: String? = null,
 )
 
 /** A journaled withdrawal to [address] closed: sent as [txid], or never sent when [txid] is null. */

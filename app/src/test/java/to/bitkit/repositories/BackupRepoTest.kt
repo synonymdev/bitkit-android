@@ -37,6 +37,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -300,6 +301,10 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { cacheStore.update(any()) }.doSuspendableAnswer {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
+        }
+        whenever { cacheStore.holdUncertainSendsOf(any()) }.doSuspendableAnswer {
+            val stored = it.getArgument<AppCacheData>(0)
+            cacheData.update { cache -> cache.withUncertainSendsOf(stored) }
         }
         whenever(cacheStore.data).thenReturn(cacheData)
         whenever(cacheStore.backupStatuses).thenReturn(cacheData.map { it.backupStatuses })
@@ -1515,6 +1520,35 @@ class BackupRepoTest : BaseUnitTest() {
 
             verifyBlocking(storedCopies, times(1)) { save(any(), any()) }
             assertFalse(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a paykit store another phone took over as it was found overdue counts as no failed backup`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        stubPaykitStoreObserving(BackupItemStatus(synced = 1_000, required = 2_000))
+        whenever { paykitStoreBackups.upload() }.thenAnswer { throw AppError("offline") }
+        // Ready until it is found overdue, and no more by the time the warning is told
+        var overdueReads = 0
+        val isReady = mock<StateFlow<Boolean>> {
+            on { value } doAnswer {
+                val isOverdue = 1_000 + currentTime - startedAt > 30.minutes.inWholeMilliseconds
+                !isOverdue || overdueReads++ == 0
+            }
+        }
+        whenever(paykitStoreBackups.isReady).thenReturn(isReady)
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(65.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            assertTrue(overdueReads > 1)
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
         } finally {
             sut.stopObservingBackups()
         }
@@ -4898,6 +4932,35 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata write keeps the node sends another device's copy holds as uncertain`() = test {
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        stubHeldRows(emptySet())
+        stubStoredMetadataMerge()
+        // Nothing else differs, as on a phone whose metadata restore failed.
+        val theirs = AppCacheData(
+            ldkSendHashes = listOf("settled", "h"),
+            ldkSendExpiries = mapOf("settled" to 5L, "h" to 7L),
+            ldkUncertainSends = setOf("h"),
+        )
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(metadataEnvelope(cache = theirs).toByteArray())
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val cache = json.decodeFromString<MetadataBackupV1>(written.lastValue.decodeToString()).cache
+        assertEquals(setOf("h"), cache.ldkUncertainSends)
+        assertEquals(listOf("h"), cache.ldkSendHashes)
+        assertEquals(mapOf("h" to 7L), cache.ldkSendExpiries)
+    }
+
+    @Test
     fun `a metadata write uploads the tags a merge of another device's copy brought in`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
@@ -5136,7 +5199,7 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the startup merge applies the cache fields and names the rules merge, and no send holds`() = test {
+    fun `the startup merge applies the cache fields and names the rules merge, and no Spark holds`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
         stubHeldRows(emptySet())
@@ -6879,6 +6942,7 @@ class BackupRepoTest : BaseUnitTest() {
             ldkSendExpiries = mapOf(id to 1),
             ldkUncertainSends = setOf(id),
             ldkFailedSends = setOf(id),
+            ldkFailedBeforeUncertain = mapOf(id to 1),
             sparkSentDeposits = mapOf(id to SparkSentDeposit(amountSats = 1uL, sentAt = 1)),
             heldUsdtSends = mapOf(id to id),
         )

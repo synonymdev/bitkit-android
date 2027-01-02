@@ -18,6 +18,7 @@ import com.synonym.paykit.UndecidedEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -124,6 +125,12 @@ interface PaykitPaymentRails {
      */
     suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment?
 
+    /**
+     * Whether a payment of the invoice [bolt11], of any origin, went through or still can, as pending then; null when
+     * there is none or it failed. Throws when that can't be told, also not within a few seconds.
+     */
+    suspend fun earlierSend(bolt11: String, paymentHash: String): PaykitRailPayment.Status?
+
     /** Whether Spark lists every payment made since [sinceMs], so not one from before a restore. */
     suspend fun listsSparkPayments(sinceMs: Long): Boolean
 
@@ -184,6 +191,13 @@ interface PaykitPaymentRails {
 
     /** Where an on-chain send made under [attemptId] without a txid at hand stands. */
     suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus
+
+    /**
+     * What the chain shows of [transaction], which pays [address], whoever broadcast it: failed only once another
+     * transaction that spent one of its coins is too deep in the chain to be replaced, and pending while the chain
+     * shows neither or can't be read.
+     */
+    suspend fun signedSend(address: String, transaction: PaykitSignedTransaction): PaykitRailOnchainStatus
 
     /**
      * When this wallet received [paymentHash] over Lightning for at least [msats], in epoch milliseconds; null while
@@ -344,6 +358,10 @@ data class PaykitSignedTransaction(
             .fold(0uL) { total, output -> total.safe() + output.sats.safe() }
         return transaction.txid.equals(txid, ignoreCase = true) && paid == sats
     }
+
+    /** The coins it spends, none when [bytes] can't be read. */
+    fun inputs(): List<OnchainSendInput> =
+        runCatching { SignedTransactionId.decode(bytes).inputs }.getOrDefault(emptyList())
 }
 
 /** The user's choice for the next payment Paykit makes: which rail, for on-chain the fee rate, for USDT the fee cap. */
@@ -533,7 +551,8 @@ class PaykitWalletPaymentMethod(
 
     /**
      * An endpoint this payment never goes to is in neither list: Paykit then pays another, or says that the payee
-     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing.
+     * offers none this wallet pays. An undecided one can't be paid now, so Paykit asks the payee for nothing. Only a
+     * preview gets every way there is: for the payment Paykit hands over no other than the one the user approved.
      */
     override fun selectEndpoints(candidates: List<EndpointCandidate>, requestedAmount: Amount?): SelectedEndpoints {
         val preview = rails.preview()
@@ -542,6 +561,7 @@ class PaykitWalletPaymentMethod(
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
         val supported = candidates.filter { isPayable(it, requestedAmount, hasRates) }
         if (preview != null) {
+            if (preview.paysFor != null) lookForPayments(candidates, preview)
             val offered = supported.filterNot { isPaidByAnother(it, preview.paysFor) }
             return SelectedEndpoints(previewed(offered, requestedAmount), emptyList())
         }
@@ -570,6 +590,51 @@ class PaykitWalletPaymentMethod(
         val paymentHash = rails.paymentHash(candidate.payload) ?: return false
         // With a journal that can't be read the payment itself says that it is paid.
         return runCatching { journal.hasPaidInvoice(paymentHash, paysFor) }.getOrDefault(false)
+    }
+
+    // Only for invoices made for just this payment. One of a payment list or a public one came with no request, and one
+    // that a subscription gives for all its periods can have paid another.
+    private fun lookForPayments(candidates: List<EndpointCandidate>, preview: PaykitPreview) = candidates
+        .filter { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }
+        .filter {
+            val isForPeriod = it.paidFor == PaidFor.BILLING_PERIOD
+            it.source == if (isForPeriod) EndpointSource.PERIOD_DETAILS else EndpointSource.REQUEST
+        }
+        .forEach { invoice ->
+            preview.requestInvoices.getOrPut(invoice.payload) { scope.async { refusalByPaymentOf(invoice.payload) } }
+        }
+
+    /**
+     * Why what [invoice] came with is paid no other way: a payment for no request, as of the invoice's own code, paid
+     * it or still can. One for another request or period is another debt, and one for the same Paykit handles itself.
+     * Null also when that can't be told.
+     */
+    private suspend fun refusalByPaymentOf(invoice: String): PaykitPaymentFailure? {
+        val paymentHash = rails.paymentHash(invoice) ?: return null
+        val sent = runSuspendCatching { rails.earlierSend(invoice, paymentHash) }
+        // After the rails, as an attempt is saved with its invoice before that leaves.
+        val attempts = runCatching { journal.attemptsPaying(paymentHash) }.getOrElse { return null }
+        val status = sent.getOrNull()
+        return when {
+            attempts.any { it.paysFor != null } -> null
+
+            status == PaykitRailPayment.Status.SUCCEEDED ||
+                attempts.any { it.state == PaykitMethodAttempt.State.PAID } -> PaykitPaymentFailure.ALREADY_PAID
+
+            // One made to a contact is still open while no rail can tell.
+            status == PaykitRailPayment.Status.PENDING || sent.isFailure && attempts.isNotEmpty() ->
+                PaykitPaymentFailure.INVOICE_PENDING
+
+            else -> null
+        }
+    }
+
+    // Asked again right before a payment another way leaves, as the review can be open for long. Not for the invoice
+    // with [paidHash], the one about to be paid, as a rail never pays one twice.
+    private suspend fun refusalByInvoices(plan: PaykitPaymentPlan?, paidHash: String? = null): PaykitPaymentFailure? {
+        val invoices = plan?.destination?.requestInvoices.orEmpty().filter { rails.paymentHash(it) != paidHash }
+        return coroutineScope { invoices.map { async { refusalByPaymentOf(it) } }.awaitAll() }
+            .firstNotNullOfOrNull { it }
     }
 
     private fun notNow(candidate: EndpointCandidate, reason: String) =
@@ -832,6 +897,7 @@ class PaykitWalletPaymentMethod(
         if (bolt11 == null) return markFailed(attempt, "no invoice of the LNURL")
         val paymentHash = rails.paymentHash(bolt11)
             ?: return markFailed(attempt, "invalid invoice", PaykitPaymentFailure.ENDPOINT_UNUSABLE)
+        refusalByInvoices(plan, paymentHash)?.let { return markFailed(attempt, "invoice paid otherwise", it) }
         // Heard from before the send, so no news of its end is missed.
         return hearingPayments { changed ->
             runSuspendCatching {
@@ -899,8 +965,9 @@ class PaykitWalletPaymentMethod(
         if (attempt.paysFor != null) {
             // The journal knows a send still in doubt too, the history one from before a restore.
             val isPaid = runSuspendCatching { journal.hasPaidAddress(attempt) || rails.hasPaid(attempt.payload) }
-                .getOrElse { return markFailed(attempt, "payment history unavailable") }
-            if (isPaid) return markFailed(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
+                .getOrElse { return failUnsent(attempt, "payment history unavailable") }
+            if (isPaid) return failUnsent(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
+            refusalByInvoices(plan)?.let { return failUnsent(attempt, "invoice paid otherwise", it) }
         }
         val txid = runSuspendCatching {
             if (signed != null) {
@@ -930,15 +997,14 @@ class PaykitWalletPaymentMethod(
                 beforeSubmit = { ensurePayable(plan) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
+            if (it is PaykitRailNotSent) return failUnsent(attempt, it.reason, it.failure)
             // The journal couldn't be saved, which is asked before anything is handed over.
             if (it is MethodException) throw it
             // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
             return MethodOutcome.Pending
         }
-        return saveAfterSend(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
-            ?.let(::paidOutcome) ?: MethodOutcome.Pending
+        return paidOnchain(attempt.attemptId, txid)
     }
 
     private suspend fun payUsdt(payment: MethodPayment): MethodOutcome {
@@ -992,6 +1058,7 @@ class PaykitWalletPaymentMethod(
         }
         val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address
         if (!matches) return markFailed(attempt, "quote does not match")
+        refusalByInvoices(plan)?.let { return markFailed(attempt, "invoice paid otherwise", it) }
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         // Core prepares the transfer after the last check here, so it gets the end of the request and the quote too.
@@ -1140,11 +1207,17 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
+        // Before the rail is asked: it can hold a record of a send that stopped right before it was handed over.
+        if (attempt.isNeverSent) return endUnpaid(lookup, "never sent")
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
         // has it, or says the send ended unsent.
         val sent = if (txid == null) {
-            when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
+            val status = when (val signed = attempt.signedTransaction) {
+                null -> runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()
+                else -> signedStatus(attempt, signed)
+            }
+            when (status) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
                 PaykitRailOnchainStatus.Failed -> return endUnpaid(lookup, "on-chain send failed")
                 // Only the rail's own refusal mark says so.
@@ -1159,8 +1232,41 @@ class PaykitWalletPaymentMethod(
         } else {
             txid.takeIf { runSuspendCatching { rails.isOnchainSent(it) }.getOrDefault(false) }
         } ?: return MethodOutcome.Pending
-        return saveAfterSend(attempt.attemptId) { it.copy(txid = sent, state = PaykitMethodAttempt.State.PAID) }
-            ?.let(::paidOutcome) ?: MethodOutcome.Pending
+        return paidOnchain(attempt.attemptId, sent)
+    }
+
+    // Pending when a signed transaction paid for another attempt meanwhile: the next look-up tells that this one ended.
+    private fun paidOnchain(attemptId: String, txid: String): MethodOutcome =
+        runCatching { journal.markPaidOnchain(attemptId, txid) }
+            .onFailure { Logger.warn("Failed to save Paykit method attempt '$attemptId'", it, context = TAG) }
+            .getOrNull()?.takeIf { it.state == PaykitMethodAttempt.State.PAID }?.let(::paidOutcome)
+            ?: MethodOutcome.Pending
+
+    /**
+     * A server may have a stored signed transaction whatever became of the attempt, as from an earlier send of the
+     * hardware wallet. So the attempt stays open until the chain shows that transaction or another spend of its coins,
+     * unless no server had it before and the rail kept that it was never handed over or its only broadcast refused, or
+     * the rail kept that it paid for another attempt.
+     */
+    private suspend fun signedStatus(
+        attempt: PaykitMethodAttempt,
+        signed: PaykitSignedTransaction,
+    ): PaykitRailOnchainStatus {
+        // One transaction pays once.
+        val settled = runCatching { journal.attemptSettledBy(signed) }.getOrNull()
+            ?: return PaykitRailOnchainStatus.Pending
+        if (settled.attemptId != attempt.attemptId) {
+            val isPaid = settled.state == PaykitMethodAttempt.State.PAID
+            return if (isPaid) PaykitRailOnchainStatus.Failed else PaykitRailOnchainStatus.Pending
+        }
+        val kept = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()
+        val isNeverSent = kept == PaykitRailOnchainStatus.NeverSent ||
+            kept == PaykitRailOnchainStatus.NoRecord && attempt.isUnsent
+        val isSettled = kept is PaykitRailOnchainStatus.Sent || kept == PaykitRailOnchainStatus.Failed
+        val isKept = isSettled || isNeverSent && !signed.mayBeOut
+        if (kept != null && isKept) return kept
+        return runSuspendCatching { rails.signedSend(attempt.payload, signed) }
+            .getOrDefault(PaykitRailOnchainStatus.Pending)
     }
 
     private suspend fun usdtOutcome(lookup: Lookup): MethodOutcome {
@@ -1340,6 +1446,16 @@ class PaykitWalletPaymentMethod(
         }
 
     // endregion
+
+    /** Fails an attempt this payment sent nothing for, unless a server may have had its signed transaction before. */
+    private fun failUnsent(
+        attempt: PaykitMethodAttempt,
+        reason: String,
+        failure: PaykitPaymentFailure? = null,
+    ): MethodOutcome {
+        if (attempt.signedTransaction?.mayBeOut == true) return MethodOutcome.Pending
+        return markFailed(attempt, reason, failure)
+    }
 
     private fun markFailed(
         attempt: PaykitMethodAttempt,

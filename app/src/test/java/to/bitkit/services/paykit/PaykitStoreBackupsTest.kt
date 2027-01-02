@@ -214,6 +214,28 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a read that ends after another phone took over leaves no store to back up`() = test {
+        val wallet = wallet()
+        val appId = CompletableDeferred<ByteArray>()
+        whenever(wallet.appId()).doSuspendableAnswer { appId.await() }
+        var isPaused = true
+        val before = sut.changes.value
+        val read = launch { sut.onRead(wallet, report(4uL)) { isPaused } }
+        runCurrent()
+        sut.forgetReads()
+
+        appId.complete(APP_ID)
+        read.join()
+
+        assertFalse(sut.isReady.value)
+        assertEquals(before, sut.changes.value)
+
+        isPaused = false
+        assertEquals(true, isAsked { sut.onRead(wallet, report(4uL)) { isPaused } }, "This phone goes on again")
+        assertTrue(sut.isReady.value)
+    }
+
+    @Test
     fun `the backup of an app that ended goes after an upload under way, and no later one brings it back`() = test {
         val order = mutableListOf<String>()
         val uploading = CompletableDeferred<Unit>()

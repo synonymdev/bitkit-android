@@ -50,6 +50,7 @@ import to.bitkit.repositories.HwWalletMismatchError
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.services.CoreService
+import to.bitkit.services.HardwarePaymentOwnership
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.HwErrorPresenter
@@ -66,6 +67,7 @@ class HwSendViewModel @Inject constructor(
     private val coreService: CoreService,
     private val activityRepo: ActivityRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val hardwarePaymentOwnership: HardwarePaymentOwnership,
 ) : ViewModel() {
     private companion object {
         const val TAG = "HwSendViewModel"
@@ -73,6 +75,7 @@ class HwSendViewModel @Inject constructor(
         val SIGN_TIMEOUT = 120.seconds
         val BROADCAST_TIMEOUT = 120.seconds
         val OBSERVE_TIMEOUT = 30.seconds
+        val DISCONNECT_TIMEOUT = 30.seconds
     }
 
     val wallets: StateFlow<ImmutableList<HwWallet>>
@@ -122,41 +125,13 @@ class HwSendViewModel @Inject constructor(
         signingJob = viewModelScope.launch {
             val finishSubmission = beginPaymentSubmission()
             try {
-                runCatching {
-                    if (pendingBroadcast?.blocks(request) == true) {
-                        showOperationInProgress()
-                        return@runCatching
-                    }
-                    val replacement = when (request.paymentRequestId) {
-                        null -> prepareRetainedSend(request, consent) ?: return@runCatching
-                        else -> HwRetainedSendReplacement.None
-                    }
-                    var pending = pendingBroadcast?.takeIf { it.matches(request) }
-                    if (pending == null && hwWalletRepo.needsPassphrase(request.walletId)) {
-                        _uiState.update { it.copy(isPassphraseRequired = true) }
-                        return@runCatching
-                    }
-                    if (pending == null) {
-                        if (!isAllowed(maySign)) return@runCatching
-                        val signedTx = prepareSignedTransaction(
-                            walletId = request.walletId,
-                            address = request.address,
-                            amountSats = request.amountSats,
-                            satsPerVByte = request.satsPerVByte,
-                            maySign = maySign,
-                        ) ?: return@runCatching
-                        pending = PendingHwSendBroadcast(request, signedTx, replacement = replacement)
-                        pendingBroadcast = pending
-                        _uiState.update { it.copy(hasPendingBroadcast = true) }
-                    }
-                    if (request.paymentRequestId != null) {
-                        handOver(pending, payRequest, attempt)
-                    } else {
-                        completeSend(request, broadcast(pending), attempt)
-                    }
-                }.onFailure {
-                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
-                    settleFailure(it, request, attempt)
+                val isAlone = hardwarePaymentOwnership.runExclusively(request.walletId) {
+                    signAndSend(request, payRequest, consent, maySign, attempt)
+                }
+                if (!isAlone) {
+                    // The session belongs to the payment that runs, so cancel() must leave it connected.
+                    signingWalletId = null
+                    showOperationInProgress()
                 }
             } finally {
                 finishSubmission()
@@ -167,6 +142,51 @@ class HwSendViewModel @Inject constructor(
                     signingJob = null
                 }
             }
+        }
+    }
+
+    private suspend fun signAndSend(
+        request: HwSendRequest,
+        payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment,
+        consent: RetainedSendConsent?,
+        maySign: suspend () -> Boolean,
+        attempt: Int,
+    ) {
+        runCatching {
+            if (pendingBroadcast?.blocks(request) == true) {
+                showOperationInProgress()
+                return@runCatching
+            }
+            val replacement = when (request.paymentRequestId) {
+                null -> prepareRetainedSend(request, consent) ?: return@runCatching
+                else -> HwRetainedSendReplacement.None
+            }
+            var pending = pendingBroadcast?.takeIf { it.matches(request) }
+            if (pending == null && hwWalletRepo.needsPassphrase(request.walletId)) {
+                _uiState.update { it.copy(isPassphraseRequired = true) }
+                return@runCatching
+            }
+            if (pending == null) {
+                if (!isAllowed(maySign)) return@runCatching
+                val signedTx = prepareSignedTransaction(
+                    walletId = request.walletId,
+                    address = request.address,
+                    amountSats = request.amountSats,
+                    satsPerVByte = request.satsPerVByte,
+                    maySign = maySign,
+                ) ?: return@runCatching
+                pending = PendingHwSendBroadcast(request, signedTx, replacement = replacement)
+                pendingBroadcast = pending
+                _uiState.update { it.copy(hasPendingBroadcast = true) }
+            }
+            if (request.paymentRequestId != null) {
+                handOver(pending, payRequest, attempt)
+            } else {
+                completeSend(request, broadcast(pending), attempt)
+            }
+        }.onFailure {
+            if (it is CancellationException && it !is TimeoutCancellationException) throw it
+            settleFailure(it, request, attempt)
         }
     }
 
@@ -393,7 +413,19 @@ class HwSendViewModel @Inject constructor(
         _uiState.update { it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = false) }
         val walletId = signingWalletId ?: return
         signingWalletId = null
-        viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
+        disconnectStaleSession(walletId)
+    }
+
+    /**
+     * Keeps the wallet from paying until its old session is closed, which would close the next payment's session too.
+     * One that isn't closed within [DISCONNECT_TIMEOUT] no longer does.
+     */
+    private fun disconnectStaleSession(walletId: String): Job = viewModelScope.launch {
+        val disconnect = viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
+        hardwarePaymentOwnership.holdWhile(walletId) {
+            // The disconnect goes on when the screen is gone, and a timeout around it would wait for its end.
+            withContext(NonCancellable) { withTimeoutOrNull(DISCONNECT_TIMEOUT) { disconnect.join() } }
+        }
     }
 
     fun completeBroadcast() {
@@ -585,7 +617,7 @@ class HwSendViewModel @Inject constructor(
     ): HwFundingSignedTx = try {
         signOnce(walletId, funding)
     } catch (error: TimeoutCancellationException) {
-        hwWalletRepo.disconnectStaleSession(walletId)
+        disconnectStaleSession(walletId).join()
         throw error
     }
 

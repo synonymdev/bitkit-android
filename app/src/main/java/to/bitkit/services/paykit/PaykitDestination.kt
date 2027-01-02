@@ -25,6 +25,11 @@ data class PaykitDestination(
     val isPublic: Boolean = false,
     /** What the user accepts by paying this way after its review, as Paykit named it; empty for most. */
     val confirmations: List<PaymentRefusal> = emptyList(),
+    /**
+     * The invoices of just its request or Billing Period, also those that expired: while another payment pays one of
+     * them, this way could pay twice. None for a contact paid without a request.
+     */
+    val requestInvoices: List<String> = emptyList(),
 ) {
     companion object {
         /** [shown] for the review. Paying that way accepts [confirmed] too, which every way of the payment needs. */

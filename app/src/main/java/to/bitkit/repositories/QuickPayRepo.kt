@@ -880,9 +880,11 @@ class QuickPayRepo @Inject constructor(
         duplicate: Boolean,
     ): Boolean {
         val op = opsByKey[invoiceHash]
-        if (!duplicate && op != null && !op.dispatched) {
-            spend.release(invoiceHash)
+        // Marked dispatched right before it would have left, one that another send of its invoice stopped never did.
+        val isUnsent = op?.dispatched == false || error is PaymentPendingException && error.isUnsent
+        if (!duplicate && op != null && isUnsent) {
             if (error !is PaymentPendingException) {
+                refundUnsentLocked(op, QuickPaySessionEvent.Error(error, paymentRequest))
                 emitErrorLocked(op, error, paymentRequest)
                 removeOpLocked(op)
                 return false
@@ -890,10 +892,13 @@ class QuickPayRepo @Inject constructor(
             // Refused for an earlier send of the invoice, which may have been paid since. A failed row proves nothing,
             // as the refusal can be for a retry of it still in flight, so anything else is tracked as pending.
             if (isEarlierSendPaid(invoiceHash, rows)) {
-                emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
+                val alreadyPaid = QuickPayAlreadyPaidError()
+                refundUnsentLocked(op, QuickPaySessionEvent.Error(alreadyPaid, paymentRequest))
+                emitErrorLocked(op, alreadyPaid, paymentRequest)
                 removeOpLocked(op)
                 return false
             }
+            refundUnsentLocked(op, pendingOf(op))
             removeOpLocked(op)
             emitPendingLocked(op)
             return true

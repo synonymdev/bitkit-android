@@ -1,6 +1,7 @@
 package to.bitkit.utils
 
 import org.junit.Test
+import to.bitkit.repositories.OnchainSendInput
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -23,7 +24,11 @@ class SignedTransactionIdTest {
     }
 
     @Test
-    fun `reads every output's script and amount`() {
+    fun `reads every input's coin and every output's script and amount`() {
+        assertEquals(
+            listOf(OnchainSendInput("167c8b8b6169007fd94edc121d606c829cbb5d6b51075bb0c664911848a0c5f7", 1u)),
+            SignedTransactionId.decode(fixture()).inputs,
+        )
         assertEquals(
             listOf(
                 SignedTransaction.Output("0014f066a63663b0d464b31a7a88619beae011c3fb7b", 96_577uL),

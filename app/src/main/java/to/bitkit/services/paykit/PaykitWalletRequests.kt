@@ -45,6 +45,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
@@ -168,7 +169,8 @@ class PaykitWalletRequests internal constructor(
     /** The wallet answered a read of its feed, with its records listed, and nothing else happened with that yet. */
     private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
-    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
+    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport, isPaused: () -> Boolean) -> Unit =
+        { _, _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
     /** A read of the wallet's feed brought private payment lists of these contacts. */
@@ -198,6 +200,8 @@ class PaykitWalletRequests internal constructor(
         private const val PRIVATE_LIST_KIND = "paykit.private_payment_list"
         private const val IN_PROGRESS = "payment_in_progress"
         private const val NO_ANSWER = "transport_no_answer"
+        private const val INVOICE_PAID = "invoice_paid"
+        private const val INVOICE_PENDING = "invoice_pending"
 
         /** Paykit's code for a call whose wait for the user's own Dispatch the app ended, before anything was made. */
         private const val WAIT_ENDED = "wait_ended"
@@ -1730,12 +1734,18 @@ class PaykitWalletRequests internal constructor(
                 .filter { it.confirmations.all(PaykitDestination::isShownInReview) }
                 .map { PaykitDestination.of(it, isPublic, confirmed) }
 
-        return runSuspendCatching { ways(confirmed) }
-            .getOrElse {
+        val shown = runSuspendCatching {
+            runSuspendCatching { ways(confirmed) }.getOrElse {
                 val doubt = reviewedIn?.let { wallet -> doubtSinceLoss(it, preview.paysFor, wallet) }
                 ways(confirmed + (doubt ?: throw it))
             }
-            // Paykit always shows a way or says why there is none, so each asks for what the user never confirms here.
+        }
+        // Before Paykit's own refusal, which only says that it can't be paid once its one invoice expired.
+        preview.requestInvoices.values.awaitAll().firstNotNullOfOrNull { it }
+            ?.let { throw PaykitRequestsError.InvoiceSent(it) }
+        val invoices = preview.requestInvoices.keys.toList()
+        // Paykit always shows a way or says why there is none, so each asks for what the user never confirms here.
+        return shown.getOrThrow().map { it.copy(requestInvoices = invoices) }
             .ifEmpty { throw PaykitRequestsError.Blocked() }
     }
 
@@ -1763,6 +1773,9 @@ class PaykitWalletRequests internal constructor(
         is PaykitRequestsError.NoDestination -> NO_DESTINATION
         is PaykitRequestsError.Blocked -> BLOCKED
         is PaykitRequestsError.NoAnswer -> NO_ANSWER
+        is PaykitRequestsError.InvoiceSent ->
+            if (error.failure == PaykitPaymentFailure.ALREADY_PAID) INVOICE_PAID else INVOICE_PENDING
+
         else -> null
     }
 
@@ -2510,13 +2523,17 @@ class PaykitWalletRequests internal constructor(
     // Read from the journal anew each time, as an earlier payment ends by itself.
     private suspend fun holdOf(payee: String, payer: String, asked: PaykitPayAgain?): PaykitContactHold? =
         withContext(ioDispatcher) {
+            // One that names no payer can be the user's own.
+            val isToPayee = { attempt: PaykitMethodAttempt ->
+                attempt.paysFor == null && attempt.payee == payee && (attempt.payer == null || attempt.payer == payer)
+            }
+            // Those that never left hold nothing back, also while the node that looks up the others still starts.
+            runCatching { journal.endNeverSent(isToPayee) }
+                .onFailure { Logger.warn("Failed to end the unsent payments to a contact", it, context = TAG) }
             val since = journal.running.events()
             val attempts = journal.attempts()
-            // One that names no payer can be the user's own.
-            val open = attempts.filter {
-                it.state == PaykitMethodAttempt.State.SUBMITTING && it.paysFor == null && it.payee == payee &&
-                    (it.payer == null || it.payer == payer)
-            }.map { it.attemptId }.toSet()
+            val open = attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING && isToPayee(it) }
+                .map { it.attemptId }.toSet()
             val again = PaykitPayAgain(payer, payee, open)
             val isAskedPaid = attempts.any {
                 it.attemptId in asked?.attemptIds.orEmpty() && it.state == PaykitMethodAttempt.State.PAID
@@ -4039,7 +4056,7 @@ class PaykitWalletRequests internal constructor(
     internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
         val report = receive(wallet)
         val end = onRead(wallet, report)
-        onStoreRead(wallet, report)
+        onStoreRead(wallet, report, isPaused)
         stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
@@ -4130,6 +4147,11 @@ class PaykitWalletRequests internal constructor(
         openNodePayments().filter { it.earlierNodeRecordMs != null }
             .mapNotNull { attempt -> attempt.paymentHash?.let { it.lowercase() to attempt } }
             .toMap()
+    }
+
+    /** Whether a payment of [paymentHash] was given to the node and it isn't known how it ended. */
+    suspend fun hasOpenNodePayment(paymentHash: String): Boolean = withContext(ioDispatcher) {
+        openNodePayments().any { it.paymentHash.equals(paymentHash, ignoreCase = true) }
     }
 
     private fun openNodePayments(): List<PaykitMethodAttempt> {
@@ -4798,6 +4820,11 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class Expired : PaykitRequestsError("The payment request has expired")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
+
+    /** A payment for no request paid the request's own invoice or still can, as [failure] says. */
+    class InvoiceSent(val failure: PaykitPaymentFailure) :
+        PaykitRequestsError("The request's invoice was sent otherwise: '$failure'")
+
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")

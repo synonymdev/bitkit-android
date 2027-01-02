@@ -8,6 +8,8 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.EndpointSource
 import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
@@ -19,6 +21,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestList
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
@@ -318,7 +321,7 @@ class PaykitWalletRequestsTest {
         isDeletingProfile = isDeletingProfile,
         onReading = { _, _ -> looks++ },
         onReadAnswered = { readsAnswered++ },
-        onStoreRead = { wallet, report -> storeReads += wallet to report },
+        onStoreRead = { wallet, report, _ -> storeReads += wallet to report },
         savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
@@ -3725,6 +3728,81 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
         verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
         assertEquals(plan.copy(payee = PAYER, destination = ways.last()), staged?.copy(request = null))
+    }
+
+    @Test
+    fun `a request whose invoice was sent otherwise is offered no way, also when Paykit refuses it`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val codes = mapOf(
+            PaykitPaymentFailure.INVOICE_PENDING to "invoice_pending",
+            PaykitPaymentFailure.ALREADY_PAID to "invoice_paid",
+        )
+        var found = PaykitPaymentFailure.INVOICE_PENDING
+        var refusal: WalletException? = null
+        whenever { wallet.requestDestinationPreview(any(), any()) }.thenAnswer {
+            val invoices = checkNotNull(stage.preview).requestInvoices
+            invoices["expired"] = CompletableDeferred(value = null)
+            invoices["invoice"] = CompletableDeferred(found)
+            refusal?.let { throw it }
+            listOf(shown(reviewed))
+        }
+        for ((sent, code) in codes) {
+            found = sent
+            for (answer in listOf(null, WalletException.NotSent(failure("no_destination")))) {
+                refusal = answer
+
+                val thrown = assertFailsWith<PaykitRequestsError> { sut.destinations(id, held = null) }
+
+                assertEquals(code, sut.refusalCode(thrown), "$answer")
+            }
+        }
+    }
+
+    @Test
+    fun `a request's invoice sent while its review is open keeps it from being paid another way`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val method = payingMethod(sut, mutableListOf())
+        val address = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        val onchain = destination(PaykitBitcoin.amount(5uL), PaykitBitcoin.onchainIdentifiers().first())
+            .copy(payload = address)
+        var sent: PaykitRailPayment.Status? = null
+        var failure: PaykitPaymentFailure? = null
+        whenever(rails.spendableSats()).thenReturn(PaykitSpendable(lightning = 0uL, onchain = 10_000uL))
+        whenever(rails.preview()).thenAnswer { stage.preview }
+        whenever { rails.hasPaid(any()) }.thenReturn(false)
+        whenever { rails.earlierSend(any(), any()) }.thenAnswer { sent }
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            val listed = listOf(PaykitBitcoin.LIGHTNING_BOLT11 to "invoice", onchain.endpoint to address)
+            val candidates = listed.mapIndexed { index, (identifier, payload) ->
+                EndpointCandidate(index.toUInt(), identifier, payload, EndpointSource.REQUEST, PaidFor.REQUEST)
+            }
+            assertTrue(1u in method.selectEndpoints(candidates, onchain.amount).payable)
+            listOf(shown(onchain))
+        }
+        // Paykit can hand over the payment without asking for its endpoint again.
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            val payment = MethodPayment(
+                payer = ByteArray(32),
+                payee = PAYER_BYTES,
+                endpoint = onchain.endpoint,
+                payload = address,
+                amount = onchain.amount,
+                attemptId = "attempt",
+                paymentReference = "Dinner",
+                userStarted = true,
+            )
+            assertEquals(MethodOutcome.Failed, method.pay(payment))
+            failure = sut.journal.attempt("attempt")?.failure
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "message")), emptyList())
+        }
+        val way = sut.destinations(id, held = null).single()
+        assertEquals(listOf("invoice"), way.requestInvoices)
+
+        sent = PaykitRailPayment.Status.PENDING
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 5uL, satsPerVbyte = 7u)
+        sut.pay(id, plan, way) { true }
+
+        assertEquals(PaykitPaymentFailure.INVOICE_PENDING, failure)
     }
 
     @Test
@@ -10407,7 +10485,7 @@ class PaykitWalletRequestsTest {
     fun `an open payment to a contact holds back another one after a restart until the user agrees`() = runTest {
         for (rail in PaykitMethodAttempt.Rail.entries) {
             File(folder.root, "journal.json").delete()
-            journal().begin(contactAttempt().copy(rail = rail))
+            journal().begin(contactAttempt().copy(rail = rail, usdtTransferId = "transfer"))
             val paid = mutableListOf<ByteArray>()
             whenever(wallet.payments()).thenReturn(emptyList())
             whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
@@ -10429,6 +10507,56 @@ class PaykitWalletRequestsTest {
             assertEquals(setOf("attempt"), sut.openPayments().value, "The first is still looked up")
             assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "Each one asks")
         }
+    }
+
+    @Test
+    fun `a payment the app ended before it left holds back no other to the contact after a restart`() = runTest {
+        val attempt = contactAttempt()
+        val neverSent = listOf(
+            attempt.copy(paymentHash = null),
+            attempt.copy(awaitsLightningAdmission = true),
+            attempt.copy(rail = PaykitMethodAttempt.Rail.ONCHAIN, isUnsent = true),
+            attempt.copy(rail = PaykitMethodAttempt.Rail.USDT),
+        )
+        for (earlier in neverSent) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(earlier)
+            stubContactPayments(CompletableDeferred(pendingPayment()))
+            val sut = createSut(canPayWithoutRequest = true)
+
+            sut.journal.running.start("attempt")
+            assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, sut.journal.attempt("attempt")?.state, "$earlier")
+            sut.journal.running.end("attempt")
+
+            assertNull(sut.contactHold(PAYER), "$earlier")
+            assertEquals(pendingPayment().payResult(), sut.payContact(PAYER, byHand), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.FAILED, sut.journal.attempt("attempt")?.state, "$earlier")
+        }
+    }
+
+    @Test
+    fun `a payment that can have left before the app ended holds back another one to the contact`() = runTest {
+        val onchain = contactAttempt().copy(rail = PaykitMethodAttempt.Rail.ONCHAIN)
+        val maybeSent = listOf(
+            contactAttempt(),
+            onchain,
+            onchain.copy(isUnsent = true, txid = "ab"),
+            // It can be out from an earlier send, as the hardware wallet signs it only once.
+            onchain.copy(isUnsent = true, signedTransaction = signedTransaction("51" to 1_000uL)),
+            contactAttempt().copy(rail = PaykitMethodAttempt.Rail.USDT, usdtTransferId = "transfer"),
+        )
+        for (earlier in maybeSent) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(earlier)
+            val sut = createSut(canPayWithoutRequest = true)
+
+            assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "$earlier")
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(refused, sut.payContact(PAYER, byHand), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, sut.journal.attempt("attempt")?.state, "$earlier")
+        }
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
     }
 
     private fun payAgain(vararg attemptIds: String) =
@@ -10738,6 +10866,8 @@ class PaykitWalletRequestsTest {
             sut.journal.running.start("sending")
 
             assertEquals(mapOf("0a" to "open"), sut.paymentsMadeAgain().mapValues { it.value.attemptId })
+            val hashes = listOf("0a", "0b", "0c", "0d", "0e", "0f")
+            assertEquals(listOf("0a", "0b"), hashes.filter { sut.hasOpenNodePayment(it) })
         }
 
     @Test

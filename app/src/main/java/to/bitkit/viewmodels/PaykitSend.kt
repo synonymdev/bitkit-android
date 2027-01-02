@@ -266,6 +266,16 @@ internal enum class PaykitRefusal(
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
     ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
 
+    /** The request's own invoice was paid outside of it, so any way to pay the request would pay twice. */
+    INVOICE_PAID(R.string.wallet__send_quickpay__already_paid, "PaymentRequestInvoicePaidToast"),
+
+    /** As [INVOICE_PAID], for a payment of the invoice that can still go through. */
+    INVOICE_PENDING(
+        R.string.hardware__send_payment_pending_text,
+        "PaymentRequestInvoicePendingToast",
+        R.string.hardware__send_payment_pending_title,
+    ),
+
     /** The request was canceled or declined, or Paykit has it no more. */
     ENDED(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
 
@@ -329,6 +339,8 @@ internal enum class PaykitRefusal(
             "no_destination" if !isRequest -> CHANGED
             "no_private_lists" if !isRequest -> CHANGED
             "already_paid" if isRequest -> ALREADY_PAID
+            "invoice_paid" -> INVOICE_PAID
+            "invoice_pending" -> INVOICE_PENDING
             "cancelled", "rejected", "not_found" -> ENDED
             "transfer", "destination", "already_paid", "blocked", "counterparty_blocked" -> UNAVAILABLE
 

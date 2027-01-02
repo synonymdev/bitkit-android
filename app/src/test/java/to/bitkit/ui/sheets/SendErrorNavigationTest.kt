@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -18,9 +20,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.R
+import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.wallets.send.SendErrorScreen
 import to.bitkit.ui.screens.wallets.send.collectConfirmResets
+import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
@@ -28,6 +34,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @Config(application = Application::class, sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -506,5 +514,52 @@ class SendErrorNavigationTest {
         assertEquals("lightning", error.supportPaymentMethod(bitcoin))
         assertEquals(R.string.wallet__send_error_tx_failed, error.failureTitle(usdt))
         assertEquals("usdt", error.supportPaymentMethod(usdt))
+    }
+
+    @Test
+    fun `an error for an invoice whose earlier payment is pending says so and never that a payment failed`() {
+        val pending = SendRoute.Error(failureType = PaykitPaymentFailure.INVOICE_PENDING.name)
+        val failed = SendRoute.Error(failureType = PaykitPaymentFailure.ROUTE_NOT_FOUND.name)
+        val single = SendUiState(payMethod = SendMethod.LIGHTNING)
+        val first = single.copy(isInitialSubscriptionPayment = true)
+
+        assertEquals(R.string.hardware__send_payment_pending_title, pending.failureTitle(single))
+        assertEquals(R.string.hardware__send_payment_pending_title, pending.failureTitle(first))
+        assertFalse(pending.isFirstPaymentFailure(first))
+        assertEquals(R.string.wallet__send_instant_failed, failed.failureTitle(single))
+        assertEquals(R.string.subscriptions__first_payment_failed, failed.failureTitle(first))
+        assertTrue(failed.isFirstPaymentFailure(first))
+        assertTrue(pending.isInvoicePending)
+        assertFalse(failed.isInvoicePending)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `an error there is nothing to try again for can only be closed`() {
+        var closed = 0
+        var onClose by mutableStateOf<(() -> Unit)?>(null)
+        composeRule.setContent {
+            AppThemeSurface {
+                SendErrorScreen(
+                    title = "title",
+                    message = "message",
+                    isRetrying = false,
+                    onRetry = {},
+                    onContactSupport = {},
+                    onClose = onClose,
+                )
+            }
+        }
+        composeRule.onNodeWithTag("Retry").assertExists()
+        composeRule.onNodeWithTag("Close").assertDoesNotExist()
+
+        composeRule.runOnUiThread { onClose = { closed++ } }
+
+        composeRule.onNodeWithTag("Retry").assertDoesNotExist()
+        composeRule.onNodeWithTag("Support").assertDoesNotExist()
+        // Robolectric's clock starts inside the click debounce window.
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag("Close").performClick()
+        composeRule.runOnIdle { assertEquals(1, closed) }
     }
 }

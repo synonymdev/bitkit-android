@@ -215,6 +215,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.failPendingLightningSend(any()) }.thenReturn(Result.success(null))
+        whenever { contactResolver.hasOpenNodePayment(any()) }.thenReturn(false)
         whenever(sparkService.isSupported).thenReturn(true)
         whenever(sparkService.networkName).thenReturn("regtest")
         whenever(sparkService.sendKey(any(), any())).thenAnswer {
@@ -820,8 +821,15 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pre-restore invoice the operators show pending is refused on both rails`() = test {
-        assertRestoredInvoiceRefusedOnBothRails(status = PaymentStatus.PENDING)
+    fun `a pre-restore invoice the operators show pending is pending on both rails`() = test {
+        val sut = restoredSparkForPreRestoreInvoice(PaymentStatus.PENDING, stubStatus = true)
+        val createdAt = now.epochSeconds - 660
+
+        val earlier = sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, createdAt + 3_600)
+        assertEquals(EarlierSend.Pending("hash"), earlier)
+        val refusal = sut.payInvoice("lnbc1280n1send", 128uL).exceptionOrNull()
+        assertEquals("hash", assertIs<PaymentPendingException>(refusal).paymentHash)
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test
@@ -2035,6 +2043,30 @@ class SparkRepoTest : BaseUnitTest() {
             restarted.withdrawalOutcome("bcrt1qcontact", 20_000uL, setOf("withdrawal")),
             "An earlier attempt's withdrawal never settles a new one",
         )
+    }
+
+    @Test
+    fun `a withdrawal counts only for the attempt whose id it has, also after a restart`() = test {
+        val address = "bcrt1qcontact"
+        val own = contactWithdrawal().copy(id = "own-id")
+        val sut = journaledSpark()
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(own)
+        sut.withdraw(address, 20_000uL, "pubkycontact", paymentId = "own-id").getOrThrow()
+        verify(sparkService).send(any(), eq("own-id"))
+
+        suspend fun SparkRepo.outcome(paymentId: String, earlierTxids: Set<String> = emptySet()) =
+            withdrawalOutcome(address, 20_000uL, earlierTxids, paymentId)
+
+        // Whether Spark lists it or only the app recorded it.
+        for (listed in listOf(listOf(own), emptyList())) {
+            whenever { sparkService.listPayments() }.thenReturn(listed)
+            val restarted = createSut().also { it.start(0).getOrThrow() }
+
+            assertEquals(SparkWithdrawalOutcome.Sent("withdrawal"), restarted.outcome("own-id"), "$listed")
+            assertEquals(SparkWithdrawalOutcome.Unknown, restarted.outcome("other-id"), "$listed")
+            // Once it is known to be another's, the attempt itself is known to have sent nothing.
+            assertEquals(SparkWithdrawalOutcome.Unsent, restarted.outcome("other-id", setOf("withdrawal")), "$listed")
+        }
     }
 
     @Test
@@ -8619,6 +8651,78 @@ class SparkRepoTest : BaseUnitTest() {
                 argThat { this is Activity.Lightning && v1.status != PaymentState.PENDING }
             )
         }
+
+    @Test
+    fun `a spark failure shows as pending while the node may have paid the invoice since`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkUncertainSends = setOf("hash"))), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.listPayments())
+            .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        var row: LightningActivity? = null
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
+            Result.success(row?.let { Activity.Lightning(it) })
+        }
+        whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
+            row = (it.getArgument<Activity>(0) as Activity.Lightning).v1
+            Result.success(Unit)
+        }
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row?.status, "No row yet")
+
+        row = storedSend(PaymentState.FAILED)
+        createSut(store).start(0).getOrThrow()
+        assertEquals(storedSend(PaymentState.PENDING), row, "Saved as failed before the node got it")
+
+        whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(true)
+        store.removeLdkUncertainSend("hash")
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row.status, "A contact payment without an end")
+
+        whenever { contactResolver.hasOpenNodePayment("hash") }.thenReturn(false)
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row.status)
+    }
+
+    @Test
+    fun `a spark failure shows as pending until the node's later send of the invoice failed`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever(sparkService.listPayments())
+            .thenReturn(listOf(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)))
+        var row = storedSend(PaymentState.PENDING)
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
+            Result.success(Activity.Lightning(row))
+        }
+        whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
+            row = (it.getArgument<Activity>(0) as Activity.Lightning).v1
+            Result.success(Unit)
+        }
+        val listed = setOf("hash")
+        store.addLdkUncertainSend("hash", expiresAt = null, failedBefore = 0L)
+        // The node lists it as pending.
+        store.trimLdkSendHashes(
+            paid = emptySet(),
+            failed = emptySet(),
+            listed = listed,
+            live = listed,
+            reopened = listed,
+        )
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.PENDING, row.status, "The node can still pay it")
+
+        store.addLdkFailedSend("hash")
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row.status, "The node told of its failure")
+
+        row = storedSend(PaymentState.PENDING)
+        store.trimLdkSendHashes(paid = emptySet(), failed = listed, listed = listed, live = emptySet())
+        createSut(store).start(0).getOrThrow()
+        assertEquals(PaymentState.FAILED, row.status, "The node lists it as failed, as it has to before Spark sends")
+    }
 
     @Test
     fun `a spark retry in the clock margin of an earlier failure fails its own row in place at expiry`() = test {

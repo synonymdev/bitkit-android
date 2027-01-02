@@ -1363,17 +1363,11 @@ class LightningService internal constructor(
             callOnchainSend(block)
         }
 
-    suspend fun send(
-        bolt11: String,
-        sats: ULong? = null,
-        paymentDeadlineAt: Instant? = null,
-        maxTotalRoutingFeeMsat: ULong? = null,
-    ): PaymentId = send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat, isAuthorizedAtSubmission = { true })
-
     /**
-     * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
+     * Pays [bolt11], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
      * after any wait behind other node work such as a node build. Throws
-     * [ServiceError.PaymentStoppedAtSubmission] when false.
+     * [ServiceError.PaymentStoppedAtSubmission] when false, and [ServiceError.NodeNotSetup] when the node stopped
+     * before it got the payment.
      */
     suspend fun send(
         bolt11: String,
@@ -1389,20 +1383,31 @@ class LightningService internal constructor(
         val bolt11Invoice = runCatching { Bolt11Invoice.fromStr(bolt11) }
             .getOrElse { throw LdkError(it as NodeException) }
 
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            ensurePaymentDeadline(paymentDeadlineAt)
-            if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
-            runCatching {
-                val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
-                when (sats != null) {
-                    true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
-                    else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
-                }
+        return submitPayment(node, paymentDeadlineAt, isAuthorizedAtSubmission) {
+            val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
+            when (sats != null) {
+                true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
+                else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
             }
         }.onFailure {
             loggerLdk.dumpNetworkGraphInfo(node, bolt11)
         }.getOrThrow()
+    }
+
+    /** Runs [submit] on the queue of [node] after the last checks. Only what [submit] throws is in the result. */
+    @VisibleForTesting
+    internal suspend fun <T> submitPayment(
+        node: Node,
+        paymentDeadlineAt: Instant?,
+        isAuthorizedAtSubmission: suspend () -> Boolean,
+        submit: () -> T,
+    ): Result<T> = ServiceQueue.LDK.background(ldkQueue) {
+        keychain.requireWalletRestoreComplete()
+        ensurePaymentDeadline(paymentDeadlineAt)
+        if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
+        // The node can have stopped during the wait or the check. Asked then, it fails as if the payment may be out.
+        if (this@LightningService.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+        runCatching(submit)
     }
 
     /** LDK's default route parameters with the total routing fee capped at [maxTotalRoutingFeeMsat]. */
@@ -1827,6 +1832,39 @@ class LightningService internal constructor(
         return payment?.takeIf {
             it.direction == PaymentDirection.OUTBOUND &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+        }
+    }
+
+    /**
+     * Whether the node's record of [paymentHash] is of a payment to this wallet, whose own invoice it refuses to pay.
+     * It records that as it makes the invoice, so it never sent a payment of one.
+     */
+    suspend fun isOwnInvoice(paymentHash: String): Boolean {
+        val node = this.node ?: return false
+        return paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return false
+            withContext(ioDispatcher) {
+                runSuspendCatching { node.payment(paymentHash)?.direction }.getOrNull() == PaymentDirection.INBOUND
+            }
+        }
+    }
+
+    /**
+     * When the node's record of its failed Lightning payment of [paymentHash] last changed, in epoch seconds, or 0 when
+     * it has no record of one. Null when the node can't tell, or has the payment as pending or paid.
+     */
+    suspend fun failedSendAt(paymentHash: String): Long? {
+        val node = this.node ?: return null
+        return paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return null
+            withContext(ioDispatcher) {
+                runSuspendCatching {
+                    val payment = node.payment(paymentHash) ?: return@runSuspendCatching 0L
+                    val isFailed = payment.direction == PaymentDirection.OUTBOUND &&
+                        payment.status == PaymentStatus.FAILED
+                    payment.latestUpdateTimestamp.toLong().takeIf { isFailed }
+                }.getOrNull()
+            }
         }
     }
 

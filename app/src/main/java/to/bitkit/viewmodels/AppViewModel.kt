@@ -319,6 +319,7 @@ import to.bitkit.ui.utils.ALLOWANCE_LIMIT_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_OFFER_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_PAID_TOAST
 import to.bitkit.ui.utils.PAUSED_TOAST
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.UNCONFIRMED_TOAST
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
@@ -1121,6 +1122,10 @@ class AppViewModel @Inject constructor(
             ).collect {
                 toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
+        }
+        viewModelScope.launch {
+            // The other phone backs it up now.
+            paykitWalletService.isPaused.filter { it }.collect { toastManager.dismissTagged(PAYKIT_BACKUP_TOAST) }
         }
         observeEarlierContactPayments()
         viewModelScope.launch {
@@ -8243,8 +8248,10 @@ class AppViewModel @Inject constructor(
             failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
-            // Only Spark may know the earlier payment yet. An invoice with an amount is always paid at its own.
-            val toldSats = paymentAmount?.let { lightningRepo.toldSparkSats(actualPaymentHash) }
+            // Only its rail may know the earlier payment. An invoice with an amount is always paid at its own.
+            val toldSats = paymentAmount?.let {
+                lightningRepo.toldSparkSats(actualPaymentHash) ?: lightningRepo.nodeSentSats(actualPaymentHash)
+            }
             onSendSuccess(
                 NewTransactionSheetDetails(
                     type = NewTransactionSheetType.LIGHTNING,
@@ -8264,7 +8271,7 @@ class AppViewModel @Inject constructor(
                 pendingPaymentRepo.track(pendingHash)
                 attempt.failure?.let { unconfirmedFailures[pendingHash] = it }
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
-                val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
+                val pendingSats = earlierLightningSendSats(pendingHash) ?: error.sentSats ?: displayAmountSats
                 val isReplaced = isSendReplaced(session)
                 if (!isReplaced) setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
                 lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
@@ -8332,6 +8339,7 @@ class AppViewModel @Inject constructor(
         val hash = paymentHash.lowercase()
         val cache = cacheStore.data.first()
         return cache.sparkSendAttempts[hash]?.amountSats?.takeIf { hash in cache.sparkUncertainSends }
+            ?: lightningRepo.nodeSentSats(paymentHash)
     }
 
     private class LightningRepeat(val paymentHash: String, val bolt11: String, val earlierSentSats: ULong?)
@@ -9718,6 +9726,7 @@ class AppViewModel @Inject constructor(
     fun toast(toast: Toast) {
         // Whichever call was refused, the card that offers to go on here shows now, not with the next feed read.
         if (toast.testTag == PAUSED_TOAST) paykitWalletService.onPauseTold()
+        if (toast.testTag == PAYKIT_BACKUP_TOAST && paykitWalletService.isPaused.value) return
         toastManager.enqueue(toast)
     }
 
