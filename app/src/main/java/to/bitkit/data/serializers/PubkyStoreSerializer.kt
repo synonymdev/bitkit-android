@@ -31,7 +31,7 @@ object PubkyStoreSerializer : Serializer<PubkyStoreData> {
     // Up to 3.2 the edits were the signed-in identity's alone, kept without it; the next write drops the old field.
     private fun PubkyStoreData.withOlderEdits(older: OlderContactEdits): PubkyStoreData {
         if (older.contactProfileOverrides.isEmpty()) return this
-        val owner = ownerPublicKey?.let { PubkyPublicKeyFormat.canonicalized(it) } ?: UNKNOWN_EDIT_IDENTITY
+        val owner = ownerPublicKey?.let { PubkyPublicKeyFormat.canonicalizedStored(it) } ?: UNKNOWN_EDIT_IDENTITY
         val edits = older.contactProfileOverrides.mapValues { PubkyContactEdit(it.value) }
         return copy(contactEdits = contactEdits.mergedWith(mapOf(owner to edits)))
     }

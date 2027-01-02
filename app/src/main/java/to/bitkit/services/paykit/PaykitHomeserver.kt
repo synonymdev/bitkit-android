@@ -161,7 +161,7 @@ class PaykitHomeserver(
 
     private suspend fun getPublic(publicKey: String, path: String, limitMs: ULong): ByteArray? {
         if (!isPublic(path)) throw HomeserverException.Unavailable()
-        val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
+        val rawKey = PubkyPublicKeyFormat.normalizedStored(publicKey)?.removePrefix("pubky")
             ?: throw HomeserverException.Unavailable()
         return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, limitMs)
     }

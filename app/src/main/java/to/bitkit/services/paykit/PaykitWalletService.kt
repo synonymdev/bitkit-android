@@ -3482,7 +3482,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun ownPubky(): String? {
         if (ringPubky() != null) return null
         val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) ?: return null
-        return PubkyPublicKeyFormat.normalized(pubkyService.publicKeyFromSecret(secretKeyHex))?.removePrefix("pubky")
+        return PubkyPublicKeyFormat.normalizedStored(pubkyService.publicKeyFromSecret(secretKeyHex))
+            ?.removePrefix("pubky")
     }
 
     private suspend fun isOwn(pubky: String): Boolean = PubkyPublicKeyFormat.matches(ownPubky(), pubky)

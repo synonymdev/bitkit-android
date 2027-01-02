@@ -4255,13 +4255,13 @@ class PubkyRepo @Inject constructor(
         val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
         val pk = signIn.publicKey
         withContext(ioDispatcher) {
-            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
+            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalizedStored(pk)
             // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
             // A sign-out clears the session under the read, which then fails: that is the sign-out's.
             val contactKeys = runSuspendCatching { pubkyService.getContacts(pk) }
                 .onFailure { requireCurrentAfterFailure(signIn) }
                 .getOrThrow()
-                .mapNotNull { PubkyPublicKeyFormat.canonicalized(it) }
+                .mapNotNull { PubkyPublicKeyFormat.canonicalizedStored(it) }
                 .distinct()
                 .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
             Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
@@ -4445,7 +4445,7 @@ class PubkyRepo @Inject constructor(
     suspend fun storedIdentityPublicKey(): String? = localIdentityPublicKey() ?: runSuspendCatching {
         withContext(ioDispatcher) {
             if (!hasSavedSession()) return@withContext null
-            adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalized)
+            adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalizedStored)
         }
     }.getOrNull()
 
@@ -4994,7 +4994,7 @@ class PubkyRepo @Inject constructor(
     // Also of an identity whose key is saved without a session, which a restore signs in all the same.
     private suspend fun unrestoredIdentityPublicKey(): String? = runSuspendCatching {
         withContext(ioDispatcher) {
-            localSecretPublicKey() ?: adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalized)
+            localSecretPublicKey() ?: adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalizedStored)
         }
     }.getOrNull()
 
@@ -5644,7 +5644,7 @@ class PubkyRepo @Inject constructor(
     // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
     private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L
 
-    private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+    private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalizedStored(publicKey) ?: publicKey
 
     private fun PubkyStoreData.withDeleted(signIn: PubkySignIn, publicKeys: List<String>): Map<String, Set<String>> {
         val key = ringKey(signIn.publicKey)
@@ -5863,14 +5863,14 @@ class PubkyRepo @Inject constructor(
     ): Map<String, List<RingContact>> {
         val merged = stored.toMutableMap()
         backup.forEach { (identity, contacts) ->
-            val key = PubkyPublicKeyFormat.canonicalized(identity) ?: return@forEach
+            val key = PubkyPublicKeyFormat.canonicalizedStored(identity) ?: return@forEach
             // One the user added on another phone counts as added by the user here too.
             val own = contacts.filterNot { it.isFromShop }
-                .mapNotNullTo(mutableSetOf()) { PubkyPublicKeyFormat.canonicalized(it.publicKey) }
+                .mapNotNullTo(mutableSetOf()) { PubkyPublicKeyFormat.canonicalizedStored(it.publicKey) }
             val current = merged[key].orEmpty().map { if (it.publicKey in own) it.copy(isFromShop = false) else it }
             val known = current.mapTo(mutableSetOf()) { it.publicKey }
             val added = contacts.mapNotNull { contact ->
-                val publicKey = PubkyPublicKeyFormat.canonicalized(contact.publicKey)
+                val publicKey = PubkyPublicKeyFormat.canonicalizedStored(contact.publicKey)
                     ?.takeIf { it != key && known.add(it) }
                     ?: return@mapNotNull null
                 contact.copy(publicKey = publicKey)
@@ -5881,7 +5881,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun String.ensurePubkyPrefix(): String =
-        if (startsWith(PUBKY_PREFIX)) this else "$PUBKY_PREFIX$this"
+        if (startsWith(PUBKY_PREFIX) && length != PubkyPublicKeyFormat.rawKeyLength) this else "$PUBKY_PREFIX$this"
 
     private fun redacted(publicKey: String): String = PubkyPublicKeyFormat.redacted(publicKey)
 

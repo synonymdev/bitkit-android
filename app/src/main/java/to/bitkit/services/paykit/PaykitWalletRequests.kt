@@ -514,7 +514,7 @@ class PaykitWalletRequests internal constructor(
 
     /** Whether [publicKey] ever sent this wallet a private payment list, which may be used up or expired by now. */
     suspend fun hasSentList(publicKey: String): Boolean = withContext(ioDispatcher) {
-        PubkyPublicKeyFormat.canonicalized(publicKey)?.let(isListSender) ?: false
+        PubkyPublicKeyFormat.canonicalizedStored(publicKey)?.let(isListSender) ?: false
     }
 
     @Volatile
@@ -2601,7 +2601,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun isContact(publicKey: String): Boolean = withContext(ioDispatcher) {
         val wallet = openContactWallet()
-        PubkyPublicKeyFormat.canonicalized(publicKey) in answerOf { savedContacts(wallet) }
+        PubkyPublicKeyFormat.canonicalizedStored(publicKey) in answerOf { savedContacts(wallet) }
     }
 
     // As when the contact was saved since the review.

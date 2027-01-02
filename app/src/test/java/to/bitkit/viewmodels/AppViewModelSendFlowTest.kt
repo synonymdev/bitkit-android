@@ -3581,6 +3581,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual address input does not join a shortened pubky and a word`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        val shortened = testPublicKey.take(52)
+
+        for (start in listOf(shortened, shortened.removePrefix("pubky"))) {
+            sut.setSendEvent(SendEvent.AddressChange("$start today"))
+            advanceUntilIdle()
+            assertEquals("$start today", sut.sendUiState.value.addressInput)
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+
+            // The field passes on what it shows, so the space has to survive each edit.
+            sut.setSendEvent(SendEvent.AddressChange("$start "))
+            for (character in "today") {
+                sut.setSendEvent(SendEvent.AddressChange(sut.sendUiState.value.addressInput + character))
+            }
+            advanceUntilIdle()
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+        }
+
+        sut.setSendEvent(SendEvent.AddressChange(" $testPublicKey\n"))
+        advanceUntilIdle()
+        assertEquals(testPublicKey, sut.sendUiState.value.addressInput)
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `contact button routes to coming soon when Paykit UI is disabled`() = test {
         isPaykitSwitchOn.value = false
         sut.sendEffect.test {
