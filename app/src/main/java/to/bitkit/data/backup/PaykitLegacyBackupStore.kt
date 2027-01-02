@@ -43,19 +43,16 @@ class PaykitLegacyBackupStore @Inject constructor(
      * The settlement IDs of the USDT transfers that paid a v0.1 request. One that came too late, too early or with too
      * little paid none. Whether a receipt is verified says nothing, as a restore cleared it.
      *
-     * Until the fields are captured, what v0.1 kept on this phone tells. A wallet with neither has none, unless its
-     * restore is unfinished. Fails then, and while the records can't be read, as nobody knows.
+     * While the fields hold no USDT payments, what v0.1 kept on this phone tells: it is there before they are captured,
+     * and a record that can't be read is left out of them. A wallet with neither has none, unless its restore is
+     * unfinished. Fails then, and while the records can't be read, as nobody knows.
      */
     fun paidUsdtTransfers(): Set<String> {
         // First, as a restore keeps the fields before it ends.
         keychain.requireWalletRestoreComplete()
-        val kept = load()
-        val usdt = if (kept != null) {
-            kept.paymentState?.usdt
-        } else {
-            keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
-        }
-        if (usdt == null || usdt is JsonNull) return emptySet()
+        val usdt = load()?.paymentState?.usdt?.takeIf { it !is JsonNull }
+            ?: keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)?.let { json.parseToJsonElement(it) }
+            ?: return emptySet()
         return json.decodeFromJsonElement<LegacyUsdtPayments>(usdt).receipts
             .filter { it.paidRequest }
             .mapTo(mutableSetOf()) { it.paymentId.lowercase() }

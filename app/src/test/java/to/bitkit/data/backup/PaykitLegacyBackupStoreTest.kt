@@ -83,6 +83,16 @@ class PaykitLegacyBackupStoreTest : BaseUnitTest() {
         assertFailsWith<SerializationException> { sut.paidUsdtTransfers() }
     }
 
+    @Test
+    fun `an unreadable v0 1 usdt record isn't taken for none once the backup was read without one`() {
+        values[Keychain.Key.PAYKIT_USDT_PAYMENTS.name] = """{"receipts":[{"wallet":"w"}]}"""
+
+        for (kept in listOf("{}", """{"paymentState":{}}""", """{"paymentState":{"usdt":null}}""")) {
+            values[Keychain.Key.PAYKIT_LEGACY_BACKUP.name] = kept
+            assertFailsWith<SerializationException>(kept) { sut.paidUsdtTransfers() }
+        }
+    }
+
     private fun keep(usdt: String) {
         values[Keychain.Key.PAYKIT_LEGACY_BACKUP.name] = """{"paymentState":{"usdt":$usdt}}"""
     }
