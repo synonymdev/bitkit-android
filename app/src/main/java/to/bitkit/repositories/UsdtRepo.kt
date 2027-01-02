@@ -297,8 +297,9 @@ class UsdtRepo @Inject constructor(
     }
 
     /**
-     * Asks for the payment [id] until it isn't pending anymore, for five seconds, and once in any case: a refresh that
-     * held the wallet for all of them can have asked before the payment was confirmed.
+     * Asks for the payment [id] until it isn't pending anymore, for five seconds. A refresh that held the wallet for
+     * all of them can have asked before the payment was confirmed, so it is then asked for once after that, which
+     * nothing waits for.
      */
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
         var isAsked = false
@@ -322,8 +323,12 @@ class UsdtRepo @Inject constructor(
             isPending.map {}
         }
         if (waited != null || isAsked) return@withContext waited ?: Result.success(Unit)
-        // Not of a wallet that was wiped meanwhile.
-        operation { state.value.transfers.isSendPending(id) && checkPending(id) }.map {}
+        repoScope.launch {
+            // Not of a wallet that was wiped meanwhile.
+            operation { state.value.transfers.isSendPending(id) && checkPending(id) }
+                .onFailure { Logger.warn("Failed to check USDT payment '$id'", it, context = TAG) }
+        }
+        Result.success(Unit)
     }
 
     private suspend fun UsdtService.checkPending(id: String): Boolean {

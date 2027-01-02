@@ -1002,7 +1002,7 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment confirmed during a long refresh is asked for once that ends`() = test {
+    fun `a payment confirmed during a long refresh is asked for after the wait has ended`() = test {
         stubHistorySync()
         val balance = CompletableDeferred<ULong>()
         whenever(wallet.history()).thenReturn(listOf(outgoing(1uL)))
@@ -1013,11 +1013,14 @@ class UsdtRepoTest : BaseUnitTest() {
         val refresh = launch { repo.refresh(false).getOrThrow() }
         runCurrent()
         val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
-        delay(6.seconds)
+        wait.join()
+        assertEquals(5_000, currentTime)
+        assertTrue(refresh.isActive)
+        verify(wallet, never()).checkRecentExecution("sent")
 
         balance.complete(5uL)
         refresh.join()
-        wait.join()
+        runCurrent()
 
         assertEquals(listOf(confirmed()), repo.state.value.transfers)
     }

@@ -6489,6 +6489,23 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `starting spark again keeps the hold of an exit about to start, until that fails or runs`() = test {
+        val sut = createSut()
+        listOf<suspend () -> Unit>(
+            { sut.releaseExitHold() },
+            { sut.setExiting(true) },
+        ).forEach { endHold ->
+            sut.holdForExit()
+            sut.start(0)
+            assertTrue(sut.state.value.isExiting, "coming back to the app let Spark send while an exit starts")
+
+            endHold()
+            sut.start(0)
+            assertFalse(sut.state.value.isExiting, "the ended hold still blocks Spark")
+        }
+    }
+
+    @Test
     fun `an exit start that failed before saving keeps the kept balance`() = test {
         val sut = keptAfterFailedSync()
 
