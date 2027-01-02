@@ -1,6 +1,6 @@
 package to.bitkit.models
 
-import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
+import to.bitkit.onchain.OnchainCoinSelection
 
 enum class CoinSelectionPreference {
     SmallestFirst,
@@ -12,14 +12,14 @@ enum class CoinSelectionPreference {
     SingleRandomDraw,
 }
 
-fun CoinSelectionPreference.toCoinSelectAlgorithm(): Result<CoinSelectionAlgorithm> {
+fun CoinSelectionPreference.toCoinSelectAlgorithm(): Result<OnchainCoinSelection> {
     return when (this) {
         CoinSelectionPreference.SmallestFirst -> Result.failure(
             NotImplementedError("SmallestFirst not implemented as algorithm in ldk-node")
         )
 
         CoinSelectionPreference.LargestFirst -> Result.success(
-            CoinSelectionAlgorithm.LARGEST_FIRST
+            OnchainCoinSelection.LARGEST_FIRST
         )
 
         CoinSelectionPreference.Consolidate -> Result.failure(
@@ -27,7 +27,7 @@ fun CoinSelectionPreference.toCoinSelectAlgorithm(): Result<CoinSelectionAlgorit
         )
 
         CoinSelectionPreference.FirstInFirstOut -> Result.success(
-            CoinSelectionAlgorithm.OLDEST_FIRST
+            OnchainCoinSelection.OLDEST_FIRST
         )
 
         CoinSelectionPreference.LastInFirstOut -> Result.failure(
@@ -35,11 +35,11 @@ fun CoinSelectionPreference.toCoinSelectAlgorithm(): Result<CoinSelectionAlgorit
         )
 
         CoinSelectionPreference.BranchAndBound -> Result.success(
-            CoinSelectionAlgorithm.BRANCH_AND_BOUND
+            OnchainCoinSelection.BRANCH_AND_BOUND
         )
 
         CoinSelectionPreference.SingleRandomDraw -> Result.success(
-            CoinSelectionAlgorithm.SINGLE_RANDOM_DRAW
+            OnchainCoinSelection.SINGLE_RANDOM_DRAW
         )
     }
 }

@@ -3,9 +3,9 @@ package to.bitkit.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
-import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainTransferContext
 import to.bitkit.repositories.PaykitPaymentProofKind
 import to.bitkit.repositories.PaykitPaymentRequestId
@@ -83,7 +83,7 @@ data class ActiveOnchainAttemptBackup(
         }
         val inputs = originalInputs?.map { input ->
             require(input.txid.matches(HEX) && unsigned(input.vout) <= UInt.MAX_VALUE.toULong())
-            OnchainSendInput(input.txid, unsigned(input.vout).toUInt())
+            OnchainOutpoint(input.txid, unsigned(input.vout).toUInt())
         }
         require(!inputs.isNullOrEmpty() && inputs.distinct().size == inputs.size)
         require(unsigned(feeRateSatsPerVByte) > 0uL)

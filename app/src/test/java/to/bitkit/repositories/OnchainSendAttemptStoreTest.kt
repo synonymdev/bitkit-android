@@ -10,8 +10,6 @@ import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.SpendableUtxo
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -21,6 +19,10 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import java.io.FileOutputStream
@@ -42,12 +44,12 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
 
     @Test
     fun `release adds wallet coins when the original coins fall short`() {
-        fun utxo(byte: String, value: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), value)
+        fun utxo(byte: String, value: ULong) = OnchainUtxo(OnchainOutpoint(byte.repeat(32), 0u), value)
         val original = utxo("11", 1_200uL)
         val small = utxo("22", 5_000uL)
         val large = utxo("33", 90_000uL)
         val medium = utxo("44", 20_000uL)
-        val originalInput = setOf(OnchainSendInput("11".repeat(32), 0u))
+        val originalInput = setOf(OnchainOutpoint("11".repeat(32), 0u))
 
         val sets = releaseInputSets(listOf(small, original, large, medium), originalInput)
 
@@ -79,7 +81,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val attempt = store.admitForTest(walletId = WalletScope.default)
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
             miningFeeSats = 141uL,
@@ -127,7 +129,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         captureEntered.await()
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
         )
@@ -156,7 +158,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         )
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
         )
@@ -197,7 +199,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val original = store.admitForTest(walletId = WalletScope.default)
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             original.address,
             original.amountSats
         )
@@ -224,7 +226,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val original = store.admitForTest(walletId = WalletScope.default)
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             original.address,
             original.amountSats
         )
@@ -255,7 +257,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val attempt = store.admitForTest()
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
         )
@@ -281,7 +283,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val attempt = store.admitForTest()
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
         )
@@ -322,7 +324,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val original = store.admitForTest()
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             original.address,
             original.amountSats,
         )
@@ -370,7 +372,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         assertEquals(false, reopened.releaseInterruptedShopPreparation { error("legacy guard must remain") })
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             original.address,
             original.amountSats,
         )
@@ -604,7 +606,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         )
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             99_500uL,
             miningFeeSats = 500uL,
@@ -660,7 +662,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
 
     private val sendAllReceipt = OnchainPreparedReceipt(
         "ab".repeat(32),
-        listOf(OnchainSendInput("11".repeat(32), 0u)),
+        listOf(OnchainOutpoint("11".repeat(32), 0u)),
         "bcrt1qfunding",
         99_500uL,
         miningFeeSats = 500uL,
@@ -873,7 +875,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         )
         val receipt = OnchainPreparedReceipt(
             txid = "ab".repeat(32),
-            inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+            inputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
             address = attempt.address,
             amountSats = attempt.amountSats,
         )
@@ -940,7 +942,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         )
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            listOf(OnchainOutpoint("11".repeat(32), 0u)),
             attempt.address,
             attempt.amountSats,
             miningFeeSats = 200uL,

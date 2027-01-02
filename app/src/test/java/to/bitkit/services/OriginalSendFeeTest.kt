@@ -4,7 +4,7 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxInput
 import org.lightningdevkit.ldknode.TxOutput
-import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.onchain.OnchainOutpoint
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -13,7 +13,7 @@ class OriginalSendFeeTest {
     private val parentId = "ef".repeat(32)
     private val input = TxInput(parentId, 1u, "", emptyList(), UInt.MAX_VALUE - 2u)
     private fun output(value: Long, n: UInt = 0u) = TxOutput("", null, null, value, n)
-    private val inputs = listOf(OnchainSendInput(parentId, 1u))
+    private val inputs = listOf(OnchainOutpoint(parentId, 1u))
     private val details = TransactionDetails(-1000L, listOf(input), listOf(output(1000), output(18719, 1u)))
     private val parent = TransactionDetails(20000L, emptyList(), listOf(output(20000, 1u)))
 
@@ -48,7 +48,7 @@ class OriginalSendFeeTest {
         val other = input.copy(vout = 2u)
         val three = input.copy(vout = 3u)
         val many = details.copy(inputs = listOf(input, other, three))
-        val original = many.inputs.map { OnchainSendInput(it.txid, it.vout) }
+        val original = many.inputs.map { OnchainOutpoint(it.txid, it.vout) }
         assertFailsWith<IllegalStateException> {
             exactOriginalSendFee(many, original) {
                 parent.copy(

@@ -19,11 +19,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.SpendableUtxo
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeNotRunningError
@@ -96,7 +96,7 @@ class SendCoinSelectionViewModel @Inject constructor(
         }
     }
 
-    private suspend fun listSpendableOutputsWithRetry(): Result<List<SpendableUtxo>> {
+    private suspend fun listSpendableOutputsWithRetry(): Result<List<OnchainUtxo>> {
         var result = lightningRepo.listSpendableOutputs()
         for (attempt in 1 until MAX_LIST_UTXOS_ATTEMPTS) {
             if (result.exceptionOrNull()?.isTransientNodeError() != true) return result
@@ -135,7 +135,7 @@ class SendCoinSelectionViewModel @Inject constructor(
         }
     }
 
-    fun onToggleUtxo(utxo: SpendableUtxo) {
+    fun onToggleUtxo(utxo: OnchainUtxo) {
         _uiState.update { state ->
             val isSelected = state.selectedUtxos.any { it.outpoint == utxo.outpoint }
             val newSelection = if (isSelected) {
@@ -163,7 +163,7 @@ class SendCoinSelectionViewModel @Inject constructor(
     private suspend fun calculateTotalRequired(
         address: String,
         amountSats: ULong,
-        utxosToSpend: List<SpendableUtxo>,
+        utxosToSpend: List<OnchainUtxo>,
     ): ULong {
         return lightningRepo
             .calculateTotalFee(
@@ -178,8 +178,8 @@ class SendCoinSelectionViewModel @Inject constructor(
 
 @Stable
 data class CoinSelectionUiState(
-    val availableUtxos: ImmutableList<SpendableUtxo> = persistentListOf(),
-    val selectedUtxos: ImmutableList<SpendableUtxo> = persistentListOf(),
+    val availableUtxos: ImmutableList<OnchainUtxo> = persistentListOf(),
+    val selectedUtxos: ImmutableList<OnchainUtxo> = persistentListOf(),
     val totalRequiredSat: ULong = 0u,
     val totalSelectedSat: ULong = 0u,
     val isSelectionValid: Boolean = false,

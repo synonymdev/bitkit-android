@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
-import org.lightningdevkit.ldknode.BalanceDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
@@ -34,6 +33,8 @@ import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.models.formatToModernDisplay
+import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.HwRetainedSend
@@ -46,7 +47,6 @@ import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendNotDispatchedError
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.SparkClaimChoice
 import to.bitkit.repositories.SparkClaimSpeed
@@ -106,7 +106,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         whenever { sparkRepo.estimateDepositClaimFeeSats(any()) }.thenReturn(Result.success(1_350uL))
         whenever { sparkRepo.estimateMatureClaimFeeSats() }.thenReturn(Result.success(198uL))
         whenever { lightningRepo.getFeeRates() }.thenReturn(Result.success(feeRates))
-        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balances(100_000uL)))
+        whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(100_000uL)))
         whenever { lightningRepo.estimateSendAllFee(any(), any(), any()) }.thenReturn(Result.success(500uL))
         whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), any()) }
             .thenReturn(Result.success(500uL))
@@ -124,7 +124,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
 
     @Test
     fun `max is zero without savings`() = test {
-        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balances(0uL)))
+        whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(0uL)))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -368,7 +368,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         sut.onAmountChange(50_000)
         sut.onAmountContinue()
         advanceUntilIdle()
-        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balances(40_000uL)))
+        whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(40_000uL)))
 
         val toasts = collectToasts { sut.onConfirm() }
 
@@ -1003,12 +1003,5 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         return toasts
     }
 
-    private fun balances(spendable: ULong) = BalanceDetails(
-        totalOnchainBalanceSats = spendable,
-        spendableOnchainBalanceSats = spendable,
-        totalAnchorChannelsReserveSats = 0u,
-        totalLightningBalanceSats = 0u,
-        lightningBalances = emptyList(),
-        pendingBalancesFromChannelClosures = emptyList(),
-    )
+    private fun balances(spendable: ULong) = OnchainBalance(totalSats = spendable, spendableSats = spendable)
 }

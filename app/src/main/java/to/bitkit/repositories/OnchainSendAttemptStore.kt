@@ -13,7 +13,6 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
-import org.lightningdevkit.ldknode.SpendableUtxo
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMillis
@@ -21,6 +20,12 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
@@ -29,14 +34,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
-
-sealed interface OnchainSendOutcome {
-    val txid: String
-
-    data class Accepted(override val txid: String, val amountSats: ULong? = null) : OnchainSendOutcome
-    data class Rejected(override val txid: String, val reason: String) : OnchainSendOutcome
-    data class Unknown(override val txid: String) : OnchainSendOutcome
-}
 
 @Serializable
 enum class OnchainSendEvidence {
@@ -53,18 +50,6 @@ data class OnchainTransferContext(
     val preTransferOnchainSats: ULong,
     val originalOrderClientBalanceSats: ULong? = null,
     val originalOrderFeeSats: ULong? = null,
-)
-
-@Serializable
-data class OnchainSendInput(val txid: String, val vout: UInt)
-
-data class OnchainPreparedReceipt(
-    val txid: String,
-    val inputs: List<OnchainSendInput>,
-    val address: String,
-    val amountSats: ULong,
-    val feeRateSatsPerVByte: ULong? = null,
-    val miningFeeSats: ULong? = null,
 )
 
 @Serializable
@@ -87,7 +72,7 @@ data class OnchainSendAttempt(
     val walletIndex: Int = 0,
     val transferContext: OnchainTransferContext? = null,
     val payerIdentity: String? = null,
-    val originalInputs: List<OnchainSendInput>? = null,
+    val originalInputs: List<OnchainOutpoint>? = null,
     val candidateTxids: List<String> = emptyList(),
     val candidateFeeRates: Map<String, ULong> = emptyMap(),
     val candidateMiningFees: Map<String, ULong> = emptyMap(),
@@ -177,8 +162,8 @@ fun releaseOutbids(receipt: OnchainPreparedReceipt, attempt: OnchainSendAttempt)
  * small payment's coins alone may not cover the release's output and higher fee. Growing one coin at a time stops at
  * the first set that can pay, so dust coins join only when nothing smaller would.
  */
-fun releaseInputSets(spendable: List<SpendableUtxo>, original: Set<OnchainSendInput>): List<List<SpendableUtxo>> {
-    val (originals, others) = spendable.partition { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) in original }
+fun releaseInputSets(spendable: List<OnchainUtxo>, original: Set<OnchainOutpoint>): List<List<OnchainUtxo>> {
+    val (originals, others) = spendable.partition { it.outpoint in original }
     if (originals.isEmpty()) return emptyList()
     val byValue = others.sortedByDescending { it.valueSats }
     return (0..byValue.size).map { originals + byValue.take(it) }

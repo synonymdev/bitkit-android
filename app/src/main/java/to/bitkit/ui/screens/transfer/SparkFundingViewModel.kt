@@ -32,6 +32,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.formatMoney
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -40,7 +41,6 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendChangedError
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.SparkClaimChoice
 import to.bitkit.repositories.SparkClaimSpeed
@@ -578,7 +578,7 @@ class SparkFundingViewModel @Inject constructor(
     }
 
     private suspend fun spendableSats(): ULong =
-        lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+        lightningRepo.getOnchainBalance().getOrThrow().spendableSats
 
     private fun toastFeesChanged(increaseSats: Long) = toast(
         title = R.string.lightning__spending_confirm__fees_changed_title,

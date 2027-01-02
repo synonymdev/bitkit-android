@@ -1,13 +1,15 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.utils.AppError
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
 import kotlin.time.Instant
 
 /** Rust converts sat/vB to sat/kwu by multiplying by 250; validate before the unchecked FFI factory. */
@@ -18,40 +20,6 @@ object OnchainRecoveryFeeRate {
     fun isValid(rate: ULong): Boolean = rate > 0uL && rate <= maximum
 
     fun parse(input: String): ULong? = input.toULongOrNull()?.takeIf(::isValid)
-}
-
-/** The prepared native handle refused this invocation before calling native broadcast. */
-internal class PreparedOnchainSendRefused(cause: Throwable) : AppError(cause)
-
-/** One native prepared transaction; its direct submission is cached even if it fails. */
-class PreparedOnchainSend(
-    val receipt: OnchainPreparedReceipt,
-    private val isCurrent: () -> Boolean = { true },
-    private val discard: () -> Unit = {},
-    private val submit: suspend (beforeDispatch: suspend () -> Unit) -> OnchainSendOutcome,
-) {
-    private val mutex = Mutex()
-    private var result: Result<OnchainSendOutcome>? = null
-
-    @Volatile
-    private var isReleased = false
-
-    /** Whether the node and wallet that signed this transaction can still submit it. */
-    val isUsable: Boolean get() = !isReleased && isCurrent()
-
-    /** Drops the native transaction of a send that was never submitted, while its node can still cancel it. */
-    fun release() {
-        isReleased = true
-        discard()
-    }
-
-    suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
-        mutex.withLock {
-            if (isReleased) throw PreparedOnchainSendRefused(OnchainSendReviewInterruptedError())
-            val cached = result ?: runSuspendCatching { submit(beforeDispatch) }.also { result = it }
-            cached.getOrThrow()
-        }
-    }
 }
 
 /** Recovery always uses the original actual recipient amount and exact inputs, including an initial Max send. */
@@ -70,7 +38,7 @@ interface OnchainPreparationProtocol {
         address: String,
         amountSats: ULong,
         feeRateSatsPerVByte: ULong,
-        inputs: List<OnchainSendInput>?,
+        inputs: List<OnchainOutpoint>?,
         walletIndex: Int,
         paymentDeadlineAt: Instant? = null,
     ): PreparedOnchainSend
@@ -86,7 +54,7 @@ interface OnchainPreparationProtocol {
 
 class OnchainPreparedSenderAdapter(
     private val native: OnchainPreparationProtocol,
-    private val initialInputs: List<OnchainSendInput>? = null,
+    private val initialInputs: List<OnchainOutpoint>? = null,
 ) : OnchainPreparedSender {
     override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend {
         val prepared = if (attempt.isMaxAmount) {

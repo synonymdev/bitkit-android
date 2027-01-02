@@ -74,7 +74,7 @@ class ActivityServiceRbfTest : BaseUnitTest() {
 
     private val cache = mock<CacheStore>()
     private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), Provider { resolver }) }
+    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), Provider { resolver }) }
     private val genericWrites = mutableListOf<String>()
 
     @Test

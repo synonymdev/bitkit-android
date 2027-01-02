@@ -24,14 +24,14 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
-import to.bitkit.repositories.OnchainSendInput
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
@@ -306,7 +306,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
             orderId = null, address = "original-address", amountSats = 1_000uL, isMaxAmount = true,
             feeRateSatsPerVByte = 2uL, isTransfer = false, channelId = null, tags = emptyList(),
             txid = txid, evidence = OnchainSendEvidence.Unknown,
-            originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+            originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
             candidateTxids = listOf(txid),
         )
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
@@ -649,7 +649,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         orderId = null, address = "original-address", amountSats = 1_000uL, isMaxAmount = false,
         feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
         txid = "ab".repeat(32), evidence = OnchainSendEvidence.Unknown,
-        originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+        originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
         candidateTxids = listOf("ab".repeat(32)),
     )
 

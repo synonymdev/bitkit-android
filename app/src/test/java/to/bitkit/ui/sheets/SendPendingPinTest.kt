@@ -28,18 +28,18 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainPreparedSender
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendCoordinator
-import to.bitkit.repositories.OnchainSendInput
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
-import to.bitkit.repositories.PreparedOnchainSend
 import to.bitkit.services.LightningService
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.navigateTo
@@ -294,7 +294,7 @@ class SendPendingPinTest {
             PreparedOnchainSend(
                 OnchainPreparedReceipt(
                     txid = txid,
-                    inputs = listOf(OnchainSendInput("d".repeat(64), 0u)),
+                    inputs = listOf(OnchainOutpoint("d".repeat(64), 0u)),
                     address = attempt.address,
                     amountSats = attempt.amountSats,
                     miningFeeSats = 50uL,

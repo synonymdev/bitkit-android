@@ -82,18 +82,18 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedSender
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendCoordinator
-import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
-import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainTransferContext
 import to.bitkit.repositories.PaykitPaymentRequestId
-import to.bitkit.repositories.PreparedOnchainSend
-import to.bitkit.repositories.PreparedOnchainSendRefused
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LoggerLdk
@@ -1783,7 +1783,9 @@ class LightningServiceTest : BaseUnitTest() {
             coins.map { onchainPaymentDetails(it, confirmed = it.outpoint.txid in confirmedTxids) },
         )
         whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer { call ->
+            // The node reads only the outpoints it is handed and takes the values from its wallet.
             val utxos = call.getArgument<List<SpendableUtxo>?>(3).orEmpty()
+                .map { picked -> coins.first { it.outpoint == picked.outpoint } }
             if (!funds(utxos)) throw ServiceError.NodeNotSetup()
             mock<org.lightningdevkit.ldknode.PreparedOnchainSend>().also {
                 whenever(it.txid()).thenReturn("66".repeat(32))
@@ -1824,7 +1826,7 @@ class LightningServiceTest : BaseUnitTest() {
         channelId = null,
         tags = emptyList(),
         txid = RELEASE_CANDIDATE,
-        originalInputs = listOf(OnchainSendInput(original.outpoint.txid, original.outpoint.vout)),
+        originalInputs = listOf(OnchainOutpoint(original.outpoint.txid, original.outpoint.vout)),
         candidateTxids = listOf(RELEASE_CANDIDATE),
         candidateFeeRates = mapOf(RELEASE_CANDIDATE to 10uL),
         candidateMiningFees = mapOf(RELEASE_CANDIDATE to RELEASE_CANDIDATE_FEE),

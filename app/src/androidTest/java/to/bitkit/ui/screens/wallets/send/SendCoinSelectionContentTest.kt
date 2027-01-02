@@ -6,9 +6,8 @@ import androidx.compose.ui.test.performClick
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.SpendableUtxo
-import to.bitkit.ext.uniqueUtxoKey
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.utils.AppError
 import kotlin.test.assertTrue
@@ -19,7 +18,7 @@ class SendCoinSelectionContentTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    private val utxo = SpendableUtxo(outpoint = OutPoint(txid = "abc123", vout = 0u), valueSats = 50_000uL)
+    private val utxo = OnchainUtxo(outpoint = OnchainOutpoint(txid = "abc123", vout = 0u), valueSats = 50_000uL)
 
     @Test
     fun whenLoadingWithoutUtxos_shouldShowSpinnerOnly() {
@@ -83,7 +82,7 @@ class SendCoinSelectionContentTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("utxo_row_${utxo.uniqueUtxoKey()}").assertExists()
+        composeTestRule.onNodeWithTag("utxo_row_abc123_0").assertExists()
         composeTestRule.onNodeWithTag("CoinSelectionLoading").assertDoesNotExist()
         composeTestRule.onNodeWithTag("CoinSelectionLoadError").assertDoesNotExist()
     }
@@ -99,7 +98,7 @@ class SendCoinSelectionContentTest {
             )
         }
 
-        composeTestRule.onNodeWithTag("utxo_row_${utxo.uniqueUtxoKey()}").assertExists()
+        composeTestRule.onNodeWithTag("utxo_row_abc123_0").assertExists()
         composeTestRule.onNodeWithTag("CoinSelectionLoading").assertDoesNotExist()
     }
 }

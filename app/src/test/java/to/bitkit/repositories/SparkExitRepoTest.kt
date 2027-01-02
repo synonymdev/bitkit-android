@@ -39,7 +39,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.BalanceDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -63,6 +62,8 @@ import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransferType
+import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.repositories.SparkExitRecord.Phase
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
@@ -1575,7 +1576,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         // What the fee helper falls back to once it cannot price.
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(1_000uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
 
         assertTrue(sut.savingsFundingFee().isFailure)
     }
@@ -1603,7 +1604,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(300uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
 
         sut.start(fundFromSavings = true).getOrThrow()
@@ -1631,7 +1632,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(rates))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(300uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
         // A placeholder fee would confirm a total savings can't pay: any pricing error fails instead.
         verify(lightning).calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), eq(rates), eq(false))
@@ -1659,7 +1660,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(420uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
 
         assertEquals(600uL, sut.savingsFundingFee(floorSats = 600uL).getOrThrow().feeSats)
         sut.start(fundFromSavings = true).getOrThrow()
@@ -1693,7 +1694,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(420uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
 
         assertTrue(sut.start(fundFromSavings = true).isFailure)
@@ -1735,7 +1736,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(420uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
         assertTrue(sut.start(fundFromSavings = true).isFailure)
         val stale = sut.priceSavingsRefusal().getOrThrow()
@@ -1770,7 +1771,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(420uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
         assertTrue(sut.start(fundFromSavings = true).isFailure)
         val retry = sut.priceSavingsRefusal().getOrThrow()
@@ -2172,7 +2173,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getFeeRates()).thenReturn(Result.success(FeeRates(fast = 7u, mid = 4u, slow = 1u)))
         whenever(lightning.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(300uL))
-        whenever(lightning.getBalancesAsync()).thenReturn(Result.success(balances(100_000uL)))
+        whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
 
         assertTrue(sut.start(fundFromSavings = true).isFailure)
@@ -2531,14 +2532,7 @@ class SparkExitRepoTest : BaseUnitTest() {
         assertNotNull(store.load())
     }
 
-    private fun balances(spendable: ULong) = BalanceDetails(
-        totalOnchainBalanceSats = spendable,
-        spendableOnchainBalanceSats = spendable,
-        totalAnchorChannelsReserveSats = 0u,
-        totalLightningBalanceSats = 0u,
-        lightningBalances = emptyList(),
-        pendingBalancesFromChannelClosures = emptyList(),
-    )
+    private fun balances(spendable: ULong) = OnchainBalance(totalSats = spendable, spendableSats = spendable)
 
     private suspend fun stubFunding(answer: suspend () -> Result<OnchainSendOutcome>) {
         whenever {

@@ -97,6 +97,10 @@ import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
+import to.bitkit.onchain.OnchainAccount
+import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainBackend
+import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -118,6 +122,7 @@ import com.synonym.bitkitcore.recordRbfBoost as coreRecordRbfBoost
 @Singleton
 class CoreService @Inject constructor(
     private val lightningService: LightningService,
+    private val onchainBackend: OnchainBackend,
     private val cacheStore: CacheStore,
     private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
@@ -130,6 +135,7 @@ class CoreService @Inject constructor(
             coreService = this,
             cacheStore = cacheStore,
             lightningService = lightningService,
+            onchainBackend = onchainBackend,
             settingsStore = settingsStore,
             privatePaykitContactResolver = privatePaykitContactResolver,
         )
@@ -404,6 +410,7 @@ class ActivityService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
     private val cacheStore: CacheStore,
     private val lightningService: LightningService,
+    private val onchainBackend: OnchainBackend,
     private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
@@ -1265,11 +1272,11 @@ class ActivityService(
             return currentWalletAddress
         }
 
-        val accounts = runSuspendCatching { lightningService.listOnchainWalletAccounts() }
+        val accounts = runSuspendCatching { onchainBackend.accounts() }
             .onFailure { Logger.warn("Failed to list onchain wallet accounts", it, context = TAG) }
             .getOrNull()
         val loadedPrimaryTypes = accounts?.filter { it.accountIndex == 0u }
-            ?.map { it.addressType.toBitkitAddressType() }?.toSet()
+            ?.map { it.addressType }?.toSet()
         val primaryTypes = prioritizedAddressTypes(selectedAddressType)
             .filter { loadedPrimaryTypes == null || it in loadedPrimaryTypes }
 
@@ -1292,7 +1299,7 @@ class ActivityService(
                     details = details,
                     value = value,
                     currentWalletAddress = "",
-                    addressType = account.addressType.toBitkitAddressType(),
+                    addressType = account.addressType,
                     isChange = isChange,
                     accountIndex = account.accountIndex,
                 )?.let { return it }
@@ -1333,7 +1340,7 @@ class ActivityService(
             }
 
             findAddressSearchMatch(details, value, addresses)?.let {
-                val matchedIndex = addressInfos.first { info -> info.address == it }.index
+                val matchedIndex = addressInfos.first { info -> info.address == it }.index.toInt()
                 saveLastUsedAddressSearchIndex(addressTypeKey, isChange, matchedIndex)
                 return it
             }
@@ -1353,15 +1360,14 @@ class ActivityService(
         count: Int,
         addressTypeKey: String,
         accountIndex: UInt,
-    ): List<AddressDerivationInfo>? {
+    ): List<OnchainAddress>? {
         val scope = if (isChange) "change" else "receive"
         return runSuspendCatching {
-            lightningService.addressInfosForType(
-                addressType = addressType,
-                isChange = isChange,
-                startIndex = index,
-                count = count,
-                accountIndex = accountIndex,
+            onchainBackend.addresses(
+                account = OnchainAccount(addressType, accountIndex),
+                keychain = if (isChange) OnchainKeychain.CHANGE else OnchainKeychain.RECEIVE,
+                start = index.toUInt(),
+                count = count.toUInt(),
             )
         }.onFailure {
             Logger.warn(

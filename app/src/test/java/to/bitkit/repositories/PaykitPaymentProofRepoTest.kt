@@ -75,6 +75,10 @@ import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -603,7 +607,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         admitted = attempts.retainPreparedReceipt(
             admitted.attemptId, 0,
             OnchainPreparedReceipt(
-                "ab".repeat(32), listOf(OnchainSendInput("11".repeat(32), 0u)),
+                "ab".repeat(32), listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 ONCHAIN_ADDRESS, request.amount.atomic
             ),
             false
@@ -2081,7 +2085,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(
             acceptedAttempt(request, winner).copy(
                 payerIdentity = LOCAL_IDENTITY,
-                originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 candidateTxids = listOf(original, winner),
             ),
         )
@@ -2122,7 +2126,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val attempt = acceptedAttempt(request, original).copy(
             evidence = OnchainSendEvidence.Unknown,
             payerIdentity = LOCAL_IDENTITY,
-            originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+            originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
             candidateTxids = listOf(original),
         )
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(attempt)
@@ -2186,7 +2190,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             amountSats = payment.amount.atomic,
             evidence = OnchainSendEvidence.Unknown,
             payerIdentity = LOCAL_IDENTITY,
-            originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+            originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
             candidateTxids = listOf(original),
         )
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(attempt)
@@ -2221,7 +2225,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(
             acceptedAttempt(request, winner).copy(
                 payerIdentity = LOCAL_IDENTITY,
-                originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
                 candidateTxids = listOf("cd".repeat(32), winner),
             ),
         )
@@ -4046,11 +4050,11 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `release must spend an original coin and outbid every candidate`() {
         val attempt = unknownShopAttempt("ab".repeat(32)).copy(candidateMiningFees = mapOf("ab".repeat(32) to 300uL))
         val inputs = requireNotNull(attempt.originalInputs)
-        fun receipt(spent: List<OnchainSendInput>, fee: ULong) =
+        fun receipt(spent: List<OnchainOutpoint>, fee: ULong) =
             OnchainPreparedReceipt("77".repeat(32), spent, "bcrt1qrelease", 500uL, miningFeeSats = fee)
         assertTrue(releaseOutbids(receipt(inputs, 301uL), attempt))
         assertFalse(releaseOutbids(receipt(inputs, 300uL), attempt))
-        assertFalse(releaseOutbids(receipt(listOf(OnchainSendInput("99".repeat(32), 7u)), 301uL), attempt))
+        assertFalse(releaseOutbids(receipt(listOf(OnchainOutpoint("99".repeat(32), 7u)), 301uL), attempt))
     }
 
     private class FakeReleaseWallet(
@@ -4223,7 +4227,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     ).copy(
         evidence = OnchainSendEvidence.Unknown,
         payerIdentity = LOCAL_IDENTITY,
-        originalInputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+        originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)),
         candidateTxids = listOf(txid),
     )
 

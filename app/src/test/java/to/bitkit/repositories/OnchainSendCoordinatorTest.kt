@@ -11,6 +11,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -21,7 +25,7 @@ import kotlin.time.Instant
 
 @OptIn(kotlin.time.ExperimentalTime::class)
 class OnchainSendCoordinatorTest : BaseUnitTest() {
-    private val input = OnchainSendInput("11".repeat(32), 0u)
+    private val input = OnchainOutpoint("11".repeat(32), 0u)
     private val firstTxid = "ab".repeat(32)
     private val nextTxid = "cd".repeat(32)
 
@@ -293,7 +297,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 ): PreparedOnchainSend {
                     if (mode == "wallet") f.walletIndex = 1
                     val receipt = when (mode) {
-                        "input" -> f.receipt(nextTxid).copy(inputs = listOf(OnchainSendInput("22".repeat(32), 1u)))
+                        "input" -> f.receipt(nextTxid).copy(inputs = listOf(OnchainOutpoint("22".repeat(32), 1u)))
                         "amount" -> f.receipt(nextTxid, 999uL)
                         else -> f.receipt(nextTxid)
                     }
