@@ -2086,7 +2086,9 @@ class SparkRepo @Inject constructor(
     /** The fee [withdrawAll] pays at its speed, which comes out of the balance it moves. */
     suspend fun estimateWithdrawAllFeeSats(address: String): Result<ULong> = withContext(bgDispatcher) {
         runSuspendCatching {
-            prepareWithdrawAll(address).feeSats()
+            ensureNotExiting()
+            // An exit can start during the quote.
+            prepareWithdrawAll(address).also { ensureNotExiting() }.feeSats()
         }
     }
 
@@ -2405,6 +2407,8 @@ class SparkRepo @Inject constructor(
                 sparkService.prepareCrossChain(recipient, route, amountSats, FeePolicy.FEES_INCLUDED)
             }
                 .getOrElse { throw it.toUsdtSpendingError() }
+            // An exit can have started during the quote.
+            ensureNotExiting()
             prepared.toUsdtSpendingQuote(recipient, destination, usdtAmount, isMaximum).also {
                 // A quote that takes more than asked, fees included, isn't what the user reviewed.
                 if (it.debitSats > amountSats) throw UsdtSpendingError.RouteUnavailable()

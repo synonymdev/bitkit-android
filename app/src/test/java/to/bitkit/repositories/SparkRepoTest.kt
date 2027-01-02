@@ -7177,6 +7177,22 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark withdrawal is not priced once an emergency exit started`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenReturn(info(10_000uL))
+        val sut = createSut()
+        val held = withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL)
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenAnswer {
+            sut.holdForExit()
+            held
+        }
+
+        assertIs<SparkError.SendRefused>(sut.estimateWithdrawAllFeeSats(ADDRESS).exceptionOrNull())
+        assertIs<SparkError.SendRefused>(sut.estimateWithdrawAllFeeSats("bcrt1qother").exceptionOrNull())
+        verify(sparkService, times(1)).prepareSend(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
     fun `a spark withdrawal asks again once its quote expired or the address changed`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))

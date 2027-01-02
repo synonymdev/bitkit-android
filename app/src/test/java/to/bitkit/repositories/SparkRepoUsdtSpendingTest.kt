@@ -46,6 +46,7 @@ import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.SparkError
 import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -593,6 +594,20 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
             .thenReturn(UsdtSpendingFixtures.prepared(amountIn = 10_000, transferFeeSats = 3uL))
         assertIs<UsdtSpendingError.RouteUnavailable>(
+            sut.quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+                .exceptionOrNull()
+        )
+    }
+
+    @Test
+    fun `a quote is refused when an emergency exit starts while it is asked for`() = test {
+        val sut = createSut()
+        whenever(sparkService.prepareCrossChain(any(), any(), any(), anyOrNull())).thenAnswer {
+            sut.holdForExit()
+            UsdtSpendingFixtures.prepared(amountIn = 9_997, transferFeeSats = 3uL)
+        }
+
+        assertIs<SparkError.SendRefused>(
             sut.quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
                 .exceptionOrNull()
         )
