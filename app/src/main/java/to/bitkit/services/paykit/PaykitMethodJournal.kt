@@ -103,6 +103,18 @@ data class PaykitMethodAttempt(
         FAILED,
     }
 
+    /**
+     * Whether what is saved shows that nothing of it went out, unless its `pay` still runs: that saves what this goes
+     * by before the payment leaves. A transaction a hardware wallet signed can be out from an earlier send, so only
+     * its rail tells.
+     */
+    val isNeverSent: Boolean
+        get() = state == State.SUBMITTING && when (rail) {
+            Rail.LIGHTNING -> paymentHash == null || awaitsLightningAdmission
+            Rail.ONCHAIN -> isUnsent && txid == null && signedTransaction == null
+            Rail.USDT -> usdtTransferId == null
+        }
+
     /** The bitcoin amount in whole sats, null for a fraction of a sat. */
     val sats: ULong? get() = PaykitBitcoin.sats(Amount(PaykitBitcoin.ASSET, amountValue))
 
@@ -222,6 +234,17 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     }
 
     /**
+     * Ends those of the attempts [isAsked] for whose `pay` stopped before anything went out, as when the app ended
+     * meanwhile. That needs no rail, so it can be told before the node runs. Once it is saved nothing can send them any
+     * more, as a send is only made for an attempt that is still open.
+     */
+    fun endNeverSent(isAsked: (PaykitMethodAttempt) -> Boolean) = writing {
+        val since = running.events()
+        load().filter { it.isNeverSent && isAsked(it) && !running.isMoving(it.attemptId, since, ownCalls = 0) }
+            .forEach { attempt -> update(attempt.attemptId) { it.copy(state = PaykitMethodAttempt.State.FAILED) } }
+    }
+
+    /**
      * Saves that [attemptId] is about to pay [bolt11] as [submission] says, once it is the only attempt that may: an
      * invoice is paid once, so a payment a rail shows of it is that of the one attempt that sent it. Throws
      * [PaykitRailNotSent] when another attempt paid it or still may.
@@ -232,6 +255,7 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         paymentHash: String,
         submission: PaykitLightningSubmission,
     ): PaykitMethodAttempt? = writing {
+        endNeverSent { it.attemptId != attemptId && it.paymentHash.equals(paymentHash, ignoreCase = true) }
         val others = load().filter {
             it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
                 it.paymentHash.equals(paymentHash, ignoreCase = true)
@@ -256,11 +280,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
      * Whether the invoice of [paymentHash] was paid for another request or period than [paysFor], or without one. A
      * payment for none can't have one either that still may be paid, see [claimInvoice].
      */
-    fun hasPaidInvoice(paymentHash: String, paysFor: String?): Boolean = attempts().any {
-        val isTaken = it.state == PaykitMethodAttempt.State.PAID ||
-            paysFor == null && it.state == PaykitMethodAttempt.State.SUBMITTING
-        isTaken && (it.paysFor == null || it.paysFor != paysFor) &&
-            it.paymentHash.equals(paymentHash, ignoreCase = true)
+    fun hasPaidInvoice(paymentHash: String, paysFor: String?): Boolean {
+        // One that can't be ended still counts.
+        runCatching { endNeverSent { it.paymentHash.equals(paymentHash, ignoreCase = true) } }
+        return attempts().any {
+            val isTaken = it.state == PaykitMethodAttempt.State.PAID ||
+                paysFor == null && it.state == PaykitMethodAttempt.State.SUBMITTING
+            isTaken && (it.paysFor == null || it.paysFor != paysFor) &&
+                it.paymentHash.equals(paymentHash, ignoreCase = true)
+        }
     }
 
     /** The attempt [signed] pays for: the one already paid with it, else the first still open. */

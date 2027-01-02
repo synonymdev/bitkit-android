@@ -2504,13 +2504,17 @@ class PaykitWalletRequests internal constructor(
     // Read from the journal anew each time, as an earlier payment ends by itself.
     private suspend fun holdOf(payee: String, payer: String, asked: PaykitPayAgain?): PaykitContactHold? =
         withContext(ioDispatcher) {
+            // One that names no payer can be the user's own.
+            val isToPayee = { attempt: PaykitMethodAttempt ->
+                attempt.paysFor == null && attempt.payee == payee && (attempt.payer == null || attempt.payer == payer)
+            }
+            // Those that never left hold nothing back, also while the node that looks up the others still starts.
+            runCatching { journal.endNeverSent(isToPayee) }
+                .onFailure { Logger.warn("Failed to end the unsent payments to a contact", it, context = TAG) }
             val since = journal.running.events()
             val attempts = journal.attempts()
-            // One that names no payer can be the user's own.
-            val open = attempts.filter {
-                it.state == PaykitMethodAttempt.State.SUBMITTING && it.paysFor == null && it.payee == payee &&
-                    (it.payer == null || it.payer == payer)
-            }.map { it.attemptId }.toSet()
+            val open = attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING && isToPayee(it) }
+                .map { it.attemptId }.toSet()
             val again = PaykitPayAgain(payer, payee, open)
             val isAskedPaid = attempts.any {
                 it.attemptId in asked?.attemptIds.orEmpty() && it.state == PaykitMethodAttempt.State.PAID

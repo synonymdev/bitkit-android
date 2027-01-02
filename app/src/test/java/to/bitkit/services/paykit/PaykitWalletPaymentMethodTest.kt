@@ -494,6 +494,19 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the review offers an invoice whose payment stopped before it left, but not while that still runs`() {
+        keepAttempt(paysFor = null, PaykitMethodAttempt.State.SUBMITTING)
+        journal.update("attempt") { it.copy(awaitsLightningAdmission = true) }
+
+        journal.running.start("attempt")
+        assertEquals(listOf(2u), reviewed(paysFor = null))
+        journal.running.end("attempt")
+
+        assertEquals(listOf(1u, 2u), reviewed(paysFor = null))
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state)
+    }
+
+    @Test
     fun `the review offers an invoice unless another payment paid it`() {
         keepAttempt("this", PaykitMethodAttempt.State.PAID)
         assertEquals(listOf(1u, 2u), reviewed("this"))
@@ -930,6 +943,22 @@ class PaykitWalletPaymentMethodTest {
         assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
         assertEquals(2, rails.lightningSends)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
+    }
+
+    @Test
+    fun `an invoice is paid after another attempt stopped before it left, but not while that still runs`() = runTest {
+        journal.begin(lightningAttempt("first", LightningRail.Ldk).copy(awaitsLightningAdmission = true))
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+        journal.running.start("first")
+        val second = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second")
+        assertEquals(MethodOutcome.Failed, sut.pay(second))
+        assertEquals(0, rails.lightningSends)
+        journal.running.end("first")
+
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
+        assertEquals(1, rails.lightningSends)
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("first")?.state)
     }
 
     @Test
