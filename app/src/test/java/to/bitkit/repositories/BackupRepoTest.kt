@@ -8399,6 +8399,49 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark exit backup held back by an exit warns of nothing, and one that fails later counts from its end`() =
+        test {
+            val startedAt = currentTime
+            whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+            whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+            whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+            val spark = MutableStateFlow(SparkState(isSupported = true, isReady = true, hasSynced = true))
+            whenever(sparkRepo.state).thenReturn(spark)
+            whenever { sparkRepo.exitBackup() }.doSuspendableAnswer {
+                val backup = SparkExitBackupV1(createdAt = 1_000, network = "regtest", exitState = "state")
+                Result.success(backup.takeUnless { spark.value.isExiting })
+            }
+            var uploads = 0
+            whenever { vssBackupClient.putObject(eq(BackupCategory.SPARK_EXIT.name), any()) }.doSuspendableAnswer {
+                uploads++
+                Result.failure(VssException.NetworkException("offline"))
+            }
+            stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+            stubBackupObservers()
+
+            try {
+                sut.startObservingBackups()
+                advanceTimeBy(5.minutes.inWholeMilliseconds)
+                assertTrue(uploads > 0, "No backup failed before the exit")
+
+                spark.update { it.copy(isExiting = true) }
+                advanceTimeBy(65.minutes.inWholeMilliseconds)
+                verify(context, never()).getString(R.string.settings__backup__failed_title)
+
+                uploads = 0
+                spark.update { it.copy(isExiting = false) }
+                advanceTimeBy(25.minutes.inWholeMilliseconds)
+                assertTrue(uploads > 0, "The end of the exit asked for no backup")
+                verify(context, never()).getString(R.string.settings__backup__failed_title)
+
+                advanceTimeBy(10.minutes.inWholeMilliseconds)
+                verify(context, atLeastOnce()).getString(R.string.settings__backup__failed_title)
+            } finally {
+                sut.stopObservingBackups()
+            }
+        }
+
+    @Test
     fun `metadata cache failure remains optional after public address quarantine succeeds`() = test {
         val publicAddress = "bcrt1qpublic"
         val reservationStore = stubPublicAddressRestore(publicAddress)

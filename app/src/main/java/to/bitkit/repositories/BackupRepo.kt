@@ -679,7 +679,8 @@ class BackupRepo @Inject constructor(
             ) { state, generation, _ ->
                 state to generation
             }.collect { (state, generation) ->
-                val ready = state.isReady && state.hasSynced
+                // An exit holds the backup back, so its end asks for one as a new connection does.
+                val ready = state.isUsable && state.hasSynced
                 if (!ready) hasBackedUpSparkConnection = false
                 val connectionNeedsBackup = ready && !hasBackedUpSparkConnection
                 if ((!connectionNeedsBackup && generation <= markedSparkExitGeneration) || shouldSkipBackup()) {
@@ -995,6 +996,11 @@ class BackupRepo @Inject constructor(
             val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 // It waits for the first read of its feed, which never comes without a Paykit app.
                 if (category == BackupCategory.PAYKIT_STORE && !paykitStoreBackups.isReady.value) return@any false
+                // Held back while an exit runs. A failure after it counts from then, not from one before the exit.
+                if (category == BackupCategory.SPARK_EXIT && sparkRepo.state.value.isExiting) {
+                    temporaryFailureSince -= category
+                    return@any false
+                }
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
