@@ -16779,7 +16779,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val sut = createSut(StandardTestDispatcher(testScheduler))
         stubWakeEnrollment()
         whenever(leftRecords.paymentChecks(any())).thenReturn(emptyList())
-        val steps = listOf("receive", "requests", "Allowances")
+        val steps = listOf("receive", "blocked", "requests", "Allowances")
         for (endsAfter in steps) {
             val open = openWallet()
             sut.runIfCurrent(open, isCurrent = true)
@@ -16791,7 +16791,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val wake = mock<NativeWallet>()
             whenever(wake.receive()).thenAnswer { whole.also { reads += "receive" } }
             whenever(wake.identity()).thenReturn(ALICE_BYTES)
-            whenever(wake.blockedCounterparties()).thenReturn(emptyList())
+            whenever(wake.blockedCounterparties()).thenAnswer { emptyList<ByteArray>().also { reads += "blocked" } }
             whenever(wake.requests()).thenAnswer { listed.also { reads += "requests" } }
             whenever(automaticPayments.coveredOnWake(any(), any(), any())).thenAnswer {
                 PaykitCoveredOnWake().also { reads += "Allowances" }

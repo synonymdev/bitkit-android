@@ -1664,7 +1664,7 @@ class PaykitWalletService @Inject constructor(
                     if (checkPause(wallet)) isRead = false
                     // Asked before each step, as each takes time. What isn't read now is left to the next read.
                     if (isRead && !mayRead()) isRead = false
-                    if (isRead) requestsOnWake(wallet).takeIf { mayRead() } else null
+                    if (isRead) requestsOnWake(wallet, mayRead)?.takeIf { mayRead() } else null
                 },
                 unpaid = { unpaidOnWake(wallet, it) },
                 offers = { if (mayRead()) offersOnWake(wallet) else null },
@@ -1680,8 +1680,9 @@ class PaykitWalletService @Inject constructor(
         return read
     }
 
-    private suspend fun requestsOnWake(wallet: NativeWallet): PaykitWakeRead {
+    private suspend fun requestsOnWake(wallet: NativeWallet, mayRead: suspend () -> Boolean): PaykitWakeRead? {
         val blocked = blockedOn(wallet)
+        if (!mayRead()) return null
         val nowMs = nowMillis()
         val list = wallet.requests().whole(wallet)
         val incoming = list.entries.mapNotNull { request ->
