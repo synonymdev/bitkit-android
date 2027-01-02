@@ -16,6 +16,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -59,7 +60,7 @@ class TransferViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
-        whenever(lightningRepo.walletCheck()).thenReturn({ isSameWallet })
+        doReturn({ isSameWallet }).whenever(lightningRepo).walletCheck()
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever { sparkRepo.withdrawAll(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.estimateWithdrawAllFeeSats(any()) }.thenReturn(Result.success(SPARK_FEE))
