@@ -14,6 +14,7 @@ import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,7 +30,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -75,6 +78,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         /** The Kotlin facade holding bitkit-core's top-level functions, which Kotlin sources cannot name. */
         private val CORE: Class<*> = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     }
+
+    /** A swap polls until it ends, so one a failing test leaves behind would keep the whole run from ending. */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
 
     private val keychain = mock<Keychain>()
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
@@ -819,7 +826,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun `a wipe waits for the step bitkit-core still runs for a stopped swap, and not for ever`() = test {
+    fun `a wipe waits for the step bitkit-core still runs for a stopped swap`() = test {
         mockStatic(CORE).use { core ->
             val step = CompletableDeferred<Unit>()
             var hasEnded = false
@@ -834,8 +841,6 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             runCurrent()
             assertTrue(caller.isCompleted)
 
-            assertFailsWith<WipeDrainTimeout> { sut.awaitStoppedWork() }
-
             val wait = launch { sut.awaitStoppedWork() }
             runCurrent()
             assertFalse(wait.isCompleted)
@@ -844,6 +849,20 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             assertTrue(hasEnded, "The claim isn't cut short")
             assertTrue(wait.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe fails once a step bitkit-core runs takes too long`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .doSuspendableAnswer { awaitCancellation() }
+            launch { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            sut.resetForWipe()
+
+            assertFailsWith<WipeDrainTimeout> { sut.awaitStoppedWork() }
         }
     }
 
