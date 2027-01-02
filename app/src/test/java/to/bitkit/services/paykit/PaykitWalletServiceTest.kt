@@ -9250,7 +9250,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(1.seconds)
 
         verify(requests, times(3)).onRead(eq(wallet), any())
-        verifyBlocking(storeBackups, times(3)) { onRead(eq(wallet), any()) }
+        verifyBlocking(storeBackups, times(3)) { onRead(eq(wallet), any(), any()) }
         verifyBlocking(wallet, times(3)) { unacknowledgedEvents() }
         verifyBlocking(wallet, times(1)) { finishReconciliation() }
         verifyBlocking(requests, times(1)) { showRead(eq(wallet), any()) }
@@ -9478,6 +9478,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(service.isPaused.value)
         verifyBlocking(wallet, times(2)) { receive() }
+        val isPausedNow = argumentCaptor<() -> Boolean>()
+        verifyBlocking(storeBackups) { onRead(eq(wallet), any(), isPausedNow.capture()) }
+        assertTrue(isPausedNow.firstValue(), "The first read can still be noted")
         verify(requests, atLeastOnce()).notifyChanged()
         verifyBlocking(requests, never()) { afterReceive(any()) }
         verifyBlocking(wallet, never()) { flush() }
@@ -15689,7 +15692,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         readOnce(wallet)
 
-        verifyBlocking(storeBackups) { onRead(wallet, report) }
+        verifyBlocking(storeBackups) { onRead(eq(wallet), eq(report), any()) }
     }
 
     @Test
@@ -15751,7 +15754,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertSame(wallet, service.payingWallet)
         verifyBlocking(wallet) { acknowledgeEvents(byteArrayOf(9)) }
         verifyBlocking(wallet, atLeastOnce()) { flush() }
-        verifyBlocking(storeBackups) { onRead(wallet, report) }
+        verifyBlocking(storeBackups) { onRead(eq(wallet), eq(report), any()) }
         verify(contactLists, never()).forgetAll()
         service.shutdown()
     }
@@ -16033,6 +16036,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(sut.openForWake { wallet })
 
         verifyBlocking(wallet) { shutdown() }
+        verify(storeBackups, atLeastOnce()).forgetReads()
     }
 
     @Test
@@ -16267,7 +16271,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { resumePayments() }
         verifyBlocking(wallet, never()) { finishReconciliation() }
         verifyBlocking(wallet, never()) { feedWait(any()) }
-        verifyBlocking(storeBackups, never()) { onRead(any(), any()) }
+        verifyBlocking(storeBackups, never()) { onRead(any(), any(), any()) }
         verifyBlocking(publicEndpoints, never()) { syncIfOwed(any()) }
         verifyBlocking(publicEndpoints, never()) { withdraw(any()) }
         verifyBlocking(contactLists, never()) { withdrawAll(any()) }
@@ -17182,7 +17186,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.openForWake { wallet }
 
-        for (report in reports) verifyBlocking(storeBackups) { onRead(wallet, report) }
+        for (report in reports) verifyBlocking(storeBackups) { onRead(eq(wallet), eq(report), any()) }
     }
 
     @Test

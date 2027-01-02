@@ -1850,6 +1850,41 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a signed transaction that paid for one attempt doesn't pay for another made with it`() = runTest {
+        val onchain = mock<OnchainService>()
+        val output = mock<AccountUtxo> { on { txid } doReturn SIGNED.txid }
+        whenever(onchain.unspentOutputs(eq(ADDRESS), any(), anyOrNull())).thenReturn(listOf(output))
+        val trezor = broadcaster(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        stubBroadcast(trezor, Result.success(SIGNED.txid))
+        assertEquals(SIGNED.txid, sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "another"))
+
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend("another"))
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction found paid for one attempt while another broadcasts it pays only the first`() = runTest {
+        val onchain = mock<OnchainService>()
+        val output = mock<AccountUtxo> { on { txid } doReturn SIGNED.txid }
+        whenever(onchain.unspentOutputs(eq(ADDRESS), any(), anyOrNull())).thenReturn(listOf(output))
+        val trezor = broadcaster(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+            Result.success(SIGNED.txid)
+        }
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, "another") }
+
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Failed, sut.onchainSend("another"))
+    }
+
+    @Test
     fun `an attempt broadcasts the same signed transaction again but never another one`() = runTest {
         val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
         val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
@@ -2437,7 +2472,8 @@ class PaykitLivePaymentRailsTest {
             }
             whenever(spark.canWithdraw(any())).thenReturn(true)
             whenever(spark.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
-            whenever(spark.withdrawalOutcome(ADDRESS, 1_000uL, emptySet())).thenReturn(SparkWithdrawalOutcome.Unsent)
+            whenever(spark.withdrawalOutcome(eq(ADDRESS), eq(1_000uL), eq(emptySet()), any()))
+                .thenReturn(SparkWithdrawalOutcome.Unsent)
             whenever(spark.isWithdrawalSettling(any(), anyOrNull())).thenReturn(false)
             whenever(
                 spark.withdraw(
@@ -2447,6 +2483,7 @@ class PaykitLivePaymentRailsTest {
                     anyOrNull(),
                     any(),
                     anyOrNull(),
+                    any(),
                     any(),
                     any(),
                 ),

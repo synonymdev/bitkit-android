@@ -316,6 +316,7 @@ import to.bitkit.ui.sheets.navigateOverSendApproval
 import to.bitkit.ui.sheets.waitsForNode
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.showToast
@@ -437,7 +438,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
     }
+    private val isWalletPaused = MutableStateFlow(false)
     private val paykitWalletService = mock<PaykitWalletService> {
+        on { isPaused } doReturn isWalletPaused
         on { signInId } doReturn signInId
         on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
         on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
@@ -19949,6 +19952,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         } finally {
             sut.stopPubkyMaintenance()
         }
+    }
+
+    @Test
+    fun `a warning about paykit's backup ends when another phone takes over, and none comes after`() = test {
+        val warning = Toast(
+            type = Toast.ToastType.ERROR,
+            title = "Backup failed",
+            autoHide = true,
+            testTag = PAYKIT_BACKUP_TOAST,
+        )
+        sut.toast(warning)
+        verify(toastManager).enqueue(warning)
+        clearInvocations(toastManager)
+
+        isWalletPaused.value = true
+        runCurrent()
+        verify(toastManager).dismissTagged(PAYKIT_BACKUP_TOAST)
+
+        sut.toast(warning)
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test

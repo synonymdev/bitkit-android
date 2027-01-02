@@ -769,7 +769,8 @@ class PaykitLivePaymentRails @Inject constructor(
             spending.noteSignedNotSent(attemptId)
             throw PaykitRailNotSent("signed transaction not broadcast", PaykitPaymentFailure.of(it))
         }
-        spending.noteSent(attemptId, transaction.txid)
+        // An earlier payment made with the same transaction can have been found paid meanwhile.
+        if (!spending.claimSent(attemptId, transaction.txid)) throw PaykitRailInDoubt()
         return transaction.txid
     }
 

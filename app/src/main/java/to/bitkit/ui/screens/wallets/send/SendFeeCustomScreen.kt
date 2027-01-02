@@ -55,6 +55,7 @@ fun SendFeeCustomScreen(
         input = uiState.input,
         isPresetSelected = uiState.isPresetSelected,
         totalFeeText = uiState.totalFeeText,
+        isChecking = uiState.isCheckingCustom,
         onKeyPress = viewModel::onKeyPress,
         onBack = onBack,
         onContinue = { viewModel.validateCustomFee() },
@@ -67,6 +68,7 @@ private fun Content(
     totalFeeText: String,
     modifier: Modifier = Modifier,
     isPresetSelected: Boolean = false,
+    isChecking: Boolean = false,
     onKeyPress: (String) -> Unit = {},
     onBack: () -> Unit = {},
     onContinue: () -> Unit = {},
@@ -110,6 +112,7 @@ private fun Content(
                 text = stringResource(R.string.common__continue),
                 onClick = onContinue,
                 enabled = isValid,
+                isLoading = isChecking,
                 modifier = Modifier.testTag("continue_btn")
             )
             VerticalSpacer(16.dp)

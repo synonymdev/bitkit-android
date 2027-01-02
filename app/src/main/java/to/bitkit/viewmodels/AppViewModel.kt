@@ -318,6 +318,7 @@ import to.bitkit.ui.utils.ALLOWANCE_LIMIT_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_OFFER_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_PAID_TOAST
 import to.bitkit.ui.utils.PAUSED_TOAST
+import to.bitkit.ui.utils.PAYKIT_BACKUP_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.UNCONFIRMED_TOAST
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
@@ -1118,6 +1119,10 @@ class AppViewModel @Inject constructor(
             ).collect {
                 toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
+        }
+        viewModelScope.launch {
+            // The other phone backs it up now.
+            paykitWalletService.isPaused.filter { it }.collect { toastManager.dismissTagged(PAYKIT_BACKUP_TOAST) }
         }
         observeEarlierContactPayments()
         viewModelScope.launch {
@@ -9688,6 +9693,7 @@ class AppViewModel @Inject constructor(
     fun toast(toast: Toast) {
         // Whichever call was refused, the card that offers to go on here shows now, not with the next feed read.
         if (toast.testTag == PAUSED_TOAST) paykitWalletService.onPauseTold()
+        if (toast.testTag == PAYKIT_BACKUP_TOAST && paykitWalletService.isPaused.value) return
         toastManager.enqueue(toast)
     }
 

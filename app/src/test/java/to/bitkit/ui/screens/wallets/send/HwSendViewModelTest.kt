@@ -8,14 +8,18 @@ import com.synonym.bitkitcore.TrezorException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
@@ -51,6 +55,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
+import to.bitkit.services.HardwarePaymentOwnership
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -77,6 +82,7 @@ class HwSendViewModelTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val activityRepo = mock<ActivityRepo>()
     private val keychain = mock<Keychain>()
+    private val hardwarePaymentOwnership = HardwarePaymentOwnership()
     private val retainedEntries = mutableMapOf<String, String>()
 
     private lateinit var hwRetainedSendRepo: HwRetainedSendRepo
@@ -2638,7 +2644,109 @@ class HwSendViewModelTest : BaseUnitTest() {
         coreService = coreService,
         activityRepo = activityRepo,
         hwRetainedSendRepo = hwRetainedSendRepo,
+        hardwarePaymentOwnership = hardwarePaymentOwnership,
     )
+
+    @Test
+    fun `a wallet signs no other payment, also from another screen, until a cancelled one has ended`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        whenever(hwWalletRepo.disconnectStaleSession(any())).thenReturn(Result.success(Unit))
+        whenever(hwWalletRepo.needsPassphrase(OTHER_WALLET_ID)).thenReturn(true)
+        val device = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.signFunding(WALLET_ID, fixture.funding)).doSuspendableAnswer {
+            withContext(NonCancellable) { device.await() }
+            Result.success(fixture.signedTx)
+        }
+        val other = newViewModel()
+        sut.signAndBroadcast(request())
+        runCurrent()
+        sut.cancel()
+
+        for (viewModel in listOf(sut, other)) {
+            viewModel.signAndBroadcast(request())
+            runCurrent()
+            assertFalse(viewModel.uiState.value.isSigning)
+        }
+        verify(hwWalletRepo, times(1)).signFunding(WALLET_ID, fixture.funding)
+        other.signAndBroadcast(request().copy(walletId = OTHER_WALLET_ID))
+        runCurrent()
+        assertTrue(other.uiState.value.isPassphraseRequired, "Another wallet can pay")
+
+        device.complete(Unit)
+        advanceUntilIdle()
+        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
+
+        other.signAndBroadcast(request())
+        advanceUntilIdle()
+        verify(hwWalletRepo, times(1)).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `a wallet signs no other payment until the session of a cancelled one is closed`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        val closed = CompletableDeferred<Unit>()
+        whenever(hwWalletRepo.disconnectStaleSession(WALLET_ID)).doSuspendableAnswer {
+            withContext(NonCancellable) { closed.await() }
+            Result.success(Unit)
+        }
+        var connects = 0
+        whenever(hwWalletRepo.ensureConnected(WALLET_ID)).doSuspendableAnswer {
+            if (++connects == 1) awaitCancellation()
+            Result.success(connectedDevice())
+        }
+        val other = newViewModel()
+        sut.signAndBroadcast(request())
+        runCurrent()
+        sut.cancel()
+        // The signing has ended, and its screen can be gone too
+        sut.viewModelScope.cancel()
+        runCurrent()
+
+        other.signAndBroadcast(request())
+        runCurrent()
+        assertEquals(1, connects)
+
+        closed.complete(Unit)
+        runCurrent()
+        other.signAndBroadcast(request())
+        advanceUntilIdle()
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+    }
+
+    @Test
+    fun `a session that doesn't close stops the wallet's payments for 30 seconds only`() = test {
+        whenever(context.getString(any())).thenReturn("message")
+        val fixture = stubSuccessfulPayment()
+        // As in a service queue, whose work ends only by itself
+        val queue = Job()
+        whenever(hwWalletRepo.disconnectStaleSession(WALLET_ID)).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        var signings = 0
+        whenever(hwWalletRepo.signFunding(WALLET_ID, fixture.funding)).doSuspendableAnswer {
+            if (++signings == 1) awaitCancellation()
+            Result.success(fixture.signedTx)
+        }
+        sut.signAndBroadcast(request())
+        // The device never signs, which closes its session
+        advanceTimeBy(120.seconds)
+        runCurrent()
+        val other = newViewModel()
+
+        advanceTimeBy(29.seconds)
+        other.signAndBroadcast(request())
+        runCurrent()
+        verify(hwWalletRepo, never()).broadcastFunding(fixture.signedTx)
+
+        advanceTimeBy(2.seconds)
+        assertFalse(sut.uiState.value.isSigning)
+        other.signAndBroadcast(request())
+        advanceUntilIdle()
+        verify(hwWalletRepo).broadcastFunding(fixture.signedTx)
+        queue.cancel()
+    }
 
     @Test
     fun `a changed fee rebroadcasts the original bytes`() = test {

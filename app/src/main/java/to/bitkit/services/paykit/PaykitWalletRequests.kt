@@ -168,7 +168,8 @@ class PaykitWalletRequests internal constructor(
     /** The wallet answered a read of its feed, with its records listed, and nothing else happened with that yet. */
     private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
-    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
+    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport, isPaused: () -> Boolean) -> Unit =
+        { _, _, _ -> },
     /** The keys of the contacts saved in the wallet. */
     private val savedContacts: suspend (NativeWallet) -> List<String> = { emptyList() },
     /** A read of the wallet's feed brought private payment lists of these contacts. */
@@ -2510,13 +2511,17 @@ class PaykitWalletRequests internal constructor(
     // Read from the journal anew each time, as an earlier payment ends by itself.
     private suspend fun holdOf(payee: String, payer: String, asked: PaykitPayAgain?): PaykitContactHold? =
         withContext(ioDispatcher) {
+            // One that names no payer can be the user's own.
+            val isToPayee = { attempt: PaykitMethodAttempt ->
+                attempt.paysFor == null && attempt.payee == payee && (attempt.payer == null || attempt.payer == payer)
+            }
+            // Those that never left hold nothing back, also while the node that looks up the others still starts.
+            runCatching { journal.endNeverSent(isToPayee) }
+                .onFailure { Logger.warn("Failed to end the unsent payments to a contact", it, context = TAG) }
             val since = journal.running.events()
             val attempts = journal.attempts()
-            // One that names no payer can be the user's own.
-            val open = attempts.filter {
-                it.state == PaykitMethodAttempt.State.SUBMITTING && it.paysFor == null && it.payee == payee &&
-                    (it.payer == null || it.payer == payer)
-            }.map { it.attemptId }.toSet()
+            val open = attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING && isToPayee(it) }
+                .map { it.attemptId }.toSet()
             val again = PaykitPayAgain(payer, payee, open)
             val isAskedPaid = attempts.any {
                 it.attemptId in asked?.attemptIds.orEmpty() && it.state == PaykitMethodAttempt.State.PAID
@@ -4039,7 +4044,7 @@ class PaykitWalletRequests internal constructor(
     internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
         val report = receive(wallet)
         val end = onRead(wallet, report)
-        onStoreRead(wallet, report)
+        onStoreRead(wallet, report, isPaused)
         stopEndedPayments(wallet)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(

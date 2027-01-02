@@ -318,7 +318,7 @@ class PaykitWalletRequestsTest {
         isDeletingProfile = isDeletingProfile,
         onReading = { _, _ -> looks++ },
         onReadAnswered = { readsAnswered++ },
-        onStoreRead = { wallet, report -> storeReads += wallet to report },
+        onStoreRead = { wallet, report, _ -> storeReads += wallet to report },
         savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
@@ -10407,7 +10407,7 @@ class PaykitWalletRequestsTest {
     fun `an open payment to a contact holds back another one after a restart until the user agrees`() = runTest {
         for (rail in PaykitMethodAttempt.Rail.entries) {
             File(folder.root, "journal.json").delete()
-            journal().begin(contactAttempt().copy(rail = rail))
+            journal().begin(contactAttempt().copy(rail = rail, usdtTransferId = "transfer"))
             val paid = mutableListOf<ByteArray>()
             whenever(wallet.payments()).thenReturn(emptyList())
             whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
@@ -10429,6 +10429,56 @@ class PaykitWalletRequestsTest {
             assertEquals(setOf("attempt"), sut.openPayments().value, "The first is still looked up")
             assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "Each one asks")
         }
+    }
+
+    @Test
+    fun `a payment the app ended before it left holds back no other to the contact after a restart`() = runTest {
+        val attempt = contactAttempt()
+        val neverSent = listOf(
+            attempt.copy(paymentHash = null),
+            attempt.copy(awaitsLightningAdmission = true),
+            attempt.copy(rail = PaykitMethodAttempt.Rail.ONCHAIN, isUnsent = true),
+            attempt.copy(rail = PaykitMethodAttempt.Rail.USDT),
+        )
+        for (earlier in neverSent) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(earlier)
+            stubContactPayments(CompletableDeferred(pendingPayment()))
+            val sut = createSut(canPayWithoutRequest = true)
+
+            sut.journal.running.start("attempt")
+            assertEquals(PaykitContactHold.UnderWay, sut.contactHold(PAYER), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, sut.journal.attempt("attempt")?.state, "$earlier")
+            sut.journal.running.end("attempt")
+
+            assertNull(sut.contactHold(PAYER), "$earlier")
+            assertEquals(pendingPayment().payResult(), sut.payContact(PAYER, byHand), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.FAILED, sut.journal.attempt("attempt")?.state, "$earlier")
+        }
+    }
+
+    @Test
+    fun `a payment that can have left before the app ended holds back another one to the contact`() = runTest {
+        val onchain = contactAttempt().copy(rail = PaykitMethodAttempt.Rail.ONCHAIN)
+        val maybeSent = listOf(
+            contactAttempt(),
+            onchain,
+            onchain.copy(isUnsent = true, txid = "ab"),
+            // It can be out from an earlier send, as the hardware wallet signs it only once.
+            onchain.copy(isUnsent = true, signedTransaction = signedTransaction("51" to 1_000uL)),
+            contactAttempt().copy(rail = PaykitMethodAttempt.Rail.USDT, usdtTransferId = "transfer"),
+        )
+        for (earlier in maybeSent) {
+            File(folder.root, "journal.json").delete()
+            journal().begin(earlier)
+            val sut = createSut(canPayWithoutRequest = true)
+
+            assertEquals(PaykitContactHold.Open(payAgain("attempt")), sut.contactHold(PAYER), "$earlier")
+            val refused = PaykitPayResult.Refused("earlier_payment_unanswered")
+            assertEquals(refused, sut.payContact(PAYER, byHand), "$earlier")
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, sut.journal.attempt("attempt")?.state, "$earlier")
+        }
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
     }
 
     private fun payAgain(vararg attemptIds: String) =
