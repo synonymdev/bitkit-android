@@ -13,6 +13,7 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -141,7 +142,7 @@ class SendFeeViewModel @Inject constructor(
     private suspend fun checkRates(rates: Map<FeeRate, UInt>) = coroutineScope {
         for ((rate, satsPerVByte) in rates) {
             launch {
-                val result = withTimeoutOrNull(FEE_CHECK_TIMEOUT) { feeAt(satsPerVByte) }
+                val result = answerInTime { feeAt(satsPerVByte) }
                 val fee = result?.getOrNull()
                 val isTooHigh = result?.exceptionOrNull() is HwInsufficientFundsError || fee != null && fee > maxFee
                 _uiState.update {
@@ -152,6 +153,19 @@ class SendFeeViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * What [check] says within [FEE_CHECK_TIMEOUT], or null. It runs on its own, as a service queue's work can't be
+     * cancelled and a timeout around it would wait for its end.
+     */
+    private suspend fun <T> answerInTime(check: suspend () -> T): T? {
+        val answer = viewModelScope.async { check() }
+        return try {
+            withTimeoutOrNull(FEE_CHECK_TIMEOUT) { answer.await() }
+        } finally {
+            answer.cancel()
         }
     }
 
@@ -233,7 +247,7 @@ class SendFeeViewModel @Inject constructor(
             return false
         }
 
-        if (withTimeoutOrNull(FEE_CHECK_TIMEOUT) { isAffordable(satsPerVByte) } == false) {
+        if (answerInTime { isAffordable(satsPerVByte) } == false) {
             tellFeeTooHigh()
             return false
         }
@@ -302,6 +316,8 @@ class SendFeeViewModel @Inject constructor(
                 speed = TransactionSpeed.Custom(satsPerVByte),
                 utxosToSpend = sendUiState.selectedUtxos,
                 feeRates = sendUiState.feeRates,
+                // A placeholder would show as the fee and set the highest rate
+                allowFallback = false,
             )
             // Such an amount gets smaller with a higher fee
             sendUiState.paysHardwareMax -> hwWalletRepo.maxSpendableFunding(hardwareWalletId, address, rate)

@@ -7,11 +7,13 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -403,6 +405,51 @@ class SendFeeViewModelTest : BaseUnitTest() {
             assertFalse(sut.uiState.value.isCheckingCustom)
             expectNoEvents()
         }
+    }
+
+    @Test
+    fun `a fee check ends after ten seconds also while the queue's work goes on`() = test {
+        stubHardwareWallet(balanceSats = 20_000uL)
+        // As in a service queue, whose work has a job of its own and ends only by itself
+        val queue = Job()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            withContext(queue) { awaitCancellation() }
+        }
+        val savings = createSendUiState(fees = uncheckedFast)
+        val hardware = savings.copy(hardwareWalletId = HARDWARE_WALLET_ID)
+        val everything = hardware.copy(hardwareAvailableSats = hardware.amount)
+        for (state in listOf(savings, hardware, everything)) {
+            sut.init(state)
+            sut.onKeyPress("9")
+
+            sut.validateCustomFee()
+            assertTrue(sut.uiState.value.isCheckingCustom)
+            sut.onSelectRate(FeeRate.FAST)
+            advanceTimeBy(10_001)
+
+            assertFalse(sut.uiState.value.isCheckingCustom)
+            assertEquals(true, sut.uiState.value.shouldContinue)
+            assertEquals(FeeRate.FAST, sut.uiState.value.pickedRate)
+        }
+        queue.cancel()
+    }
+
+    @Test
+    fun `a fee of savings that can't be calculated shows no amount and refuses no rate`() = test {
+        whenever(context.getString(R.string.wallet__send_fee_total)).thenReturn("{feeSats}")
+        // As the repo: a placeholder, unless the caller wants none
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+            if (it.getArgument<Boolean>(5)) Result.success(1_000uL) else Result.failure(AppError("offline"))
+        }
+
+        // Max fee = min(50k, 10k) = 10k, which is 10 sats per byte by the placeholder
+        assertCustomRate(createSendUiState(amount = 90_000uL), rate = "20", fee = "", isAccepted = true)
     }
 
     @Test
