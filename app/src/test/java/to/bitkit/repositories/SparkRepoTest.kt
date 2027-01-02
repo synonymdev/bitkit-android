@@ -7102,6 +7102,31 @@ class SparkRepoTest : BaseUnitTest() {
         synced.complete(Unit)
     }
 
+    @Test
+    fun `a pending spark send's turn holds up no exit and ends with spark's connection`() = test {
+        for (isWiped in listOf(false, true)) {
+            val sut = stubPendingSend(synced = CompletableDeferred())
+            clearInvocations(sparkService)
+            assertEquals("one", sut.payInvoice("one", 600uL).getOrThrow())
+            val second = async { sut.payInvoice("two", 100uL) }
+            runCurrent()
+            assertFalse(second.isCompleted)
+            assertNotNull(withTimeoutOrNull(1L) { sut.awaitSpendsIdle() }, "The turn held up an exit")
+
+            if (isWiped) {
+                connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+            } else {
+                sut.setExiting(true)
+            }
+            runCurrent()
+
+            assertTrue(second.isCompleted, "The turn went on, wiped: $isWiped")
+            val error = second.await().exceptionOrNull()
+            if (isWiped) assertIs<PaymentPendingException>(error) else assertIs<SparkError.SendRefused>(error)
+            verify(sparkService).send(any(), anyOrNull())
+        }
+    }
+
     /** As Spark does, tells the send of "one" as pending at once and takes its 600 of 1,000 sats only at a sync. */
     private suspend fun stubPendingSend(synced: CompletableDeferred<Unit>): SparkRepo {
         stubSendsByHash()
