@@ -6750,8 +6750,6 @@ class BackupRepoTest : BaseUnitTest() {
             ldkUncertainSends = setOf(id),
             ldkFailedSends = setOf(id),
             ldkFailedBeforeUncertain = mapOf(id to 1),
-            ldkUnlistedSinceHeights = mapOf(id to 1),
-            ldkOverSends = mapOf(id to 1),
             sparkSentDeposits = mapOf(id to SparkSentDeposit(amountSats = 1uL, sentAt = 1)),
             heldUsdtSends = mapOf(id to id),
         )

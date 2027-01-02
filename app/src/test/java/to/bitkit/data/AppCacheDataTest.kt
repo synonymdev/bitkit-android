@@ -74,7 +74,6 @@ class AppCacheDataTest : BaseUnitTest() {
             ldkUncertainSends = setOf("own"),
             ldkFailedSends = setOf("failed"),
             ldkFailedBeforeUncertain = mapOf("own" to 1L),
-            ldkUnlistedSinceHeights = mapOf("own" to 1L, "failed" to 1L),
         )
         val theirs = AppCacheData(
             ldkSendHashes = listOf("settled", "own", "failed", "new"),
@@ -89,7 +88,6 @@ class AppCacheDataTest : BaseUnitTest() {
             ldkSendExpiries = mapOf("own" to 5L, "new" to 9L),
             ldkUncertainSends = setOf("own", "failed", "new"),
             ldkFailedSends = emptySet(),
-            ldkUnlistedSinceHeights = mapOf("own" to 1L),
         )
         assertEquals(expected, joined)
         assertTrue(joined.isLdkSendUncertain("failed", Long.MAX_VALUE), "Its failure can be an earlier one's")
@@ -107,12 +105,10 @@ class AppCacheDataTest : BaseUnitTest() {
             ldkSendHashes = listOf("h"),
             ldkUncertainSends = setOf("h"),
             ldkFailedBeforeUncertain = mapOf("h" to 1L),
-            ldkUnlistedSinceHeights = mapOf("h" to 1L),
         )
         assertFalse(json.decodeFromString<AppCacheData>(json.encodeToString(backedUp)).isLdkSendUncertain("h", 2L))
         val kept = json.encodeToString(backedUp.withoutDeviceOnlyFields())
         assertFalse("ldkFailedBeforeUncertain" in kept)
-        assertFalse("ldkUnlistedSinceHeights" in kept)
 
         for (stored in listOf(older, kept)) {
             val restored = json.decodeFromString<AppCacheData>(stored)

@@ -2980,6 +2980,32 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier spark failure never settles a retry that waits for the node or begins meanwhile`() = test {
+        startWithKeptSends()
+        whenever(sparkRepo.settledSendEvent("h")).thenReturn(nodeFailure("h"))
+        assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"))
+        val queue = CompletableDeferred<Unit>()
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            queue.await()
+            it.getArgument<suspend () -> Boolean>(4)()
+            "h"
+        }
+        val payment = launch { sut.payInvoice("h") }
+        runCurrent()
+
+        assertNull(sut.settledSparkSendEvent("h"), "Nothing holds it yet")
+
+        payment.cancelAndJoin()
+        assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h"))
+        stubNodeSend { "h" }
+        whenever(sparkRepo.settledSendEvent("h")).doSuspendableAnswer {
+            sut.payInvoice("h").getOrThrow()
+            nodeFailure("h")
+        }
+        assertNull(sut.settledSparkSendEvent("h"), "Sent while Spark was asked")
+    }
+
+    @Test
     fun `an earlier spark failure never settles a retry the node is paying`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
@@ -3989,6 +4015,25 @@ class LightningRepoTest : BaseUnitTest() {
             assertFalse(sut.areSpendingRailsSettled(), "Null channel listing must fail closed")
             assertFalse(sut.isSpendingBalanceConfirmedShort(1_000uL), "Null channel listing must fail closed")
         }
+
+    @Test
+    fun `a node send that may be out leaves spending unsettled only until its invoice expired`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = false)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        val channel = createChannelDetails().copy(isChannelReady = true, isUsable = true)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        for ((expiresAt, isSettled) in listOf(Long.MAX_VALUE to false, 1L to true)) {
+            val held = knownNode.copy(
+                ldkSendHashes = listOf("h"),
+                ldkSendExpiries = mapOf("h" to expiresAt),
+                ldkUncertainSends = setOf("h"),
+            )
+            sut = repoWith(CacheStore(InMemoryDataStore(held)))
+            startNodeForTesting()
+
+            assertEquals(isSettled, sut.areSpendingRailsSettled(), "$expiresAt")
+        }
+    }
 
     @Test
     fun `spending isn't short without the node while the last listing has a channel the cache doesn't`() = test {
@@ -5087,6 +5132,44 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send whose node stops while it is being held leaves nothing held`() = test {
+        val (store) = startWithKeptSends(CacheStore(InMemoryDataStore(knownNode)))
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            assertTrue(it.getArgument<suspend () -> Boolean>(4)())
+            throw AppError(ServiceError.NodeNotSetup())
+        }
+
+        assertIs<ServiceError.NodeNotSetup>(sut.payInvoice("h").exceptionOrNull())
+
+        assertEquals(emptyList(), store.data.first().ldkSendHashes)
+        assertEquals(emptySet(), store.data.first().ldkUncertainSends)
+    }
+
+    @Test
+    fun `a node send stops when a wipe begins during its last check`() = test {
+        whenever(sparkRepo.wipe(0)).thenReturn(Result.success(Unit))
+        val wipes = mapOf<String, suspend () -> Unit>(
+            "under way" to { sut.setWiping(true) },
+            "requested" to { launch(start = CoroutineStart.UNDISPATCHED) { sut.wipeStorage(0) } },
+        )
+        for ((name, wipe) in wipes) {
+            val (store) = startWithKeptSends()
+            var sends = 0
+            stubNodeSend { "h".also { sends++ } }
+            var checks = 0
+
+            val result = sut.payInvoiceRecheckedAtSubmission("h", null, null) {
+                if (++checks == 2) wipe()
+                true
+            }
+
+            assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull(), name)
+            assertEquals(0, sends, name)
+            assertEquals(emptySet(), store.data.first().ldkUncertainSends, name)
+        }
+    }
+
+    @Test
     fun `this wallet's own invoice the node refuses ends as an error and leaves nothing held`() = test {
         val (store) = startWithKeptSends()
         whenever(lightningService.isOwnInvoice("h")).thenReturn(true)
@@ -6178,7 +6261,6 @@ class LightningRepoTest : BaseUnitTest() {
                 live = eq(setOf("pending")),
                 sends = argThat { isWhole && expiries == mapOf<String, Long?>("pending" to null, "paid" to null) },
                 reopened = eq(emptySet()),
-                outlook = anyOrNull(),
                 isWalletCurrent = any(),
                 isLive = any(),
             )
