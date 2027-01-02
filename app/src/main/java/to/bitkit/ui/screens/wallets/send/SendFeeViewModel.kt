@@ -69,7 +69,8 @@ class SendFeeViewModel @Inject constructor(
 
     private lateinit var sendUiState: SendUiState
     private var maxFee: ULong = 0u
-    private var initJob: Job? = null
+    private var customRateJob: Job? = null
+    private var rateChecks: Job? = null
     private var totalFeeJob: Job? = null
     private var pickJob: Job? = null
     private var customFeeCheck: Job? = null
@@ -83,7 +84,8 @@ class SendFeeViewModel @Inject constructor(
         val fees = sendUiState.onchainFeeUi.estimates
 
         // A fee it still looks up is for what was sent before, and would disable a rate that can be paid now.
-        initJob?.cancel()
+        customRateJob?.cancel()
+        rateChecks?.cancel()
         totalFeeJob?.cancel()
         pickJob?.cancel()
         val disabledRates = fees.filter { it.value.toULong() > maxFee }.keys.toImmutableSet()
@@ -94,10 +96,11 @@ class SendFeeViewModel @Inject constructor(
                 fees = fees,
                 disabledRates = disabledRates,
                 checkingRates = uncheckedRates.keys.toImmutableSet(),
+                waitingRate = null,
                 pickedRate = null,
             )
         }
-        initJob = viewModelScope.launch {
+        customRateJob = viewModelScope.launch {
             val custom = when (val speed = sendUiState.speed) {
                 is TransactionSpeed.Custom -> speed
                 else -> {
@@ -109,6 +112,8 @@ class SendFeeViewModel @Inject constructor(
                     TransactionSpeed.Custom(satsPerVByte)
                 }
             }
+            // A check of another rate must not accept this one.
+            if (custom != _uiState.value.custom) endCustomFeeCheck()
             _uiState.update {
                 it.copy(
                     custom = custom,
@@ -117,8 +122,8 @@ class SendFeeViewModel @Inject constructor(
                 )
             }
             updateTotalFeeText()
-            checkRates(uncheckedRates)
         }
+        rateChecks = viewModelScope.launch { checkRates(uncheckedRates) }
     }
 
     /**
@@ -154,14 +159,16 @@ class SendFeeViewModel @Inject constructor(
     fun onSelectRate(rate: FeeRate) {
         if (rate in _uiState.value.disabledRates) return
         pickJob?.cancel()
+        _uiState.update { it.copy(waitingRate = if (rate in it.checkingRates) rate else null) }
         pickJob = viewModelScope.launch {
             val state = uiState.first { rate !in it.checkingRates }
             if (rate in state.disabledRates) {
-                tellFeeTooHigh()
+                _uiState.update { it.copy(waitingRate = null) }
+                tellPresetTooHigh()
                 return@launch
             }
             if (rate != FeeRate.CUSTOM && state.fees[rate] == 0L) tellFeeUnknown()
-            _uiState.update { it.copy(pickedRate = rate) }
+            _uiState.update { it.copy(waitingRate = null, pickedRate = rate) }
         }
     }
 
@@ -182,8 +189,9 @@ class SendFeeViewModel @Inject constructor(
     }
 
     fun onKeyPress(key: String) {
-        // The check was for the rate before.
+        // The check was for the rate before, and the first rate must not replace what is entered.
         endCustomFeeCheck()
+        customRateJob?.cancel()
         val newInput = feeInputAfterKey(_uiState.value.input, key, _uiState.value.isPresetSelected)
 
         val satsPerVByte = newInput.toUIntOrNull() ?: 0u
@@ -242,6 +250,12 @@ class SendFeeViewModel @Inject constructor(
         type = Toast.ToastType.INFO,
         title = context.getString(R.string.wallet__max_possible_fee_rate),
         description = context.getString(R.string.wallet__max_possible_fee_rate_msg),
+    )
+
+    /** Says only what is wrong, as the other text asks to lower a custom fee. */
+    private suspend fun tellPresetTooHigh() = ToastEventBus.send(
+        type = Toast.ToastType.INFO,
+        title = context.getString(R.string.wallet__max_possible_fee_rate),
     )
 
     private suspend fun tellFeeUnknown() = ToastEventBus.send(
@@ -316,6 +330,8 @@ data class SendFeeUiState(
     val totalFeeText: String = "",
     val disabledRates: ImmutableSet<FeeRate> = persistentSetOf(),
     val checkingRates: ImmutableSet<FeeRate> = persistentSetOf(),
+    /** Tapped, and picked once its fee is checked. */
+    val waitingRate: FeeRate? = null,
     val pickedRate: FeeRate? = null,
     val isCheckingCustom: Boolean = false,
     val shouldContinue: Boolean? = null,

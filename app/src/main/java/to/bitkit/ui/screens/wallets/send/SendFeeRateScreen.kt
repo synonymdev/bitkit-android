@@ -154,6 +154,7 @@ private fun Content(
         PrimaryButton(
             text = stringResource(R.string.common__continue),
             onClick = onContinue,
+            enabled = uiState.waitingRate == null,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .testTag("continue_btn")
