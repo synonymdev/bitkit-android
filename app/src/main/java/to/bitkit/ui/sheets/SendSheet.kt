@@ -637,7 +637,11 @@ fun SendSheet(
                         is SendEffect.NavigateToCoinSelection -> navController.navigateToCoinSelection()
                         is SendEffect.NavigateToConfirm -> navController.navigateToSendConfirm()
                         is SendEffect.NavigateToUsdtReview -> navController.navigateTo(SendRoute.UsdtReview)
-                        is SendEffect.ShowPaykitConfirmation -> navController.replaceSendConfirmation(it.route)
+                        is SendEffect.ShowPaykitConfirmation -> {
+                            // Another send shown by now keeps its own screen.
+                            if (appViewModel.sendUiState.value.session != it.session) return@collect
+                            navController.replaceSendConfirmation(it.route)
+                        }
                         is SendEffect.ReviewAgain -> navController.returnToSendConfirm()
                         is SendEffect.ReturnToCodeEntry -> navController.returnToCodeEntry()
                         is SendEffect.NavigateToHardwareSign -> {

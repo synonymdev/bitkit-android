@@ -72,7 +72,7 @@ sealed interface PaykitContactPayment {
             ask: suspend () -> List<PaykitDestination>,
         ): List<PaykitDestination> {
             fun Result<*>.isWaiting() = exceptionOrNull()?.let(requests::refusalCode) == WAITING_FOR_LIST
-            val contact = PubkyPublicKeyFormat.canonicalized(publicKey)
+            val contact = PubkyPublicKeyFormat.canonicalizedStored(publicKey)
             // From before the first ask, so none arrives unseen.
             val known = requests.receivedLists.value[contact]
             val first = runSuspendCatching { ask() }

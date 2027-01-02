@@ -298,16 +298,18 @@ class UsdtRepo @Inject constructor(
 
     /**
      * Asks for the payment [id] until it isn't pending anymore, for five seconds. A refresh that held the wallet for
-     * all of them can have asked before the payment was confirmed, so it is then asked for once after that, which
-     * nothing waits for.
+     * all of them, or until too late for an answer, can have asked before the payment was confirmed, so it is then
+     * asked for once after that, which nothing waits for.
      */
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
         var isAsked = false
         val waited = withTimeoutOrNull(5.seconds) {
             var seen: Int? = null
             var isPending = operation {
-                isAsked = true
-                checkPending(id).also { seen = checks[id] }
+                checkPending(id).also {
+                    isAsked = true
+                    seen = checks[id]
+                }
             }
             while (isPending.getOrDefault(false)) {
                 // Without the lock, so the payment's proof and other wallet work can go on in between.

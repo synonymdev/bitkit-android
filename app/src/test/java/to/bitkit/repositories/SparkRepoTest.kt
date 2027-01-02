@@ -7307,6 +7307,87 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark quote that hangs as spark reconnects holds up no later send and is discarded`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val hanging = CompletableDeferred<Unit>()
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val quoted = sparkService.prepareSend("one", 600uL)
+        whenever { sparkService.prepareSend(eq("one"), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            hanging.await()
+            quoted
+        }
+        val first = async { sut.payInvoice("one", 600uL) }
+        runCurrent()
+        assertFalse(first.isCompleted)
+        // An exit began and was cancelled before the quote came.
+        sut.setExiting(true).getOrThrow()
+        sut.setExiting(false).getOrThrow()
+
+        val second = async { sut.payInvoice("two", 600uL) }
+        runCurrent()
+        assertTrue(second.isCompleted)
+        assertEquals("two", second.await().getOrThrow())
+
+        hanging.complete(Unit)
+        assertIs<SparkError.SendRefused>(first.await().exceptionOrNull())
+        verify(sparkService).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark send held up in its last check as spark reconnects is not sent`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0).withHash("one"))
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        var checks = 0
+
+        val sent = sut.payInvoice(
+            "one",
+            600uL,
+            onBeforeSend = {
+                if (++checks == 2) {
+                    sut.setExiting(true).getOrThrow()
+                    sut.setExiting(false).getOrThrow()
+                }
+                true
+            },
+        )
+
+        assertIs<SparkError.SendRefused>(sent.exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertFalse("one" in store.data.first().sparkUncertainSends)
+    }
+
+    @Test
+    fun `a spark send that waited for its turn as spark reconnected takes one of the new connection`() = test {
+        stubSendsByHash()
+        whenever(sparkService.getInfo()).thenReturn(info(1_000uL))
+        val calls = listOf("one", "two", "slow").associateWith { CompletableDeferred<Payment>() }
+        doSuspendableAnswer { calls.getValue(sentHash(it.getArgument(0))).await() }
+            .whenever(sparkService).send(any(), anyOrNull())
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        val sends = listOf(async { sut.payInvoice("one", 100uL) }, async { sut.payInvoice("two", 100uL) })
+        runCurrent()
+        sut.setExiting(true).getOrThrow()
+        sut.setExiting(false).getOrThrow()
+        calls.getValue("one").complete(sentPayment(fees = 0).withHash("one"))
+        runCurrent()
+        assertEquals("one", sends.first().await().getOrThrow())
+
+        val third = async { sut.payInvoice("slow", 100uL) }
+        runCurrent()
+
+        // The second one is sending by now, so the third waits behind it.
+        verify(sparkService, times(2)).send(any(), anyOrNull())
+        calls.getValue("two").complete(sentPayment(fees = 0).withHash("two"))
+        calls.getValue("slow").complete(sentPayment(fees = 0).withHash("slow"))
+        assertEquals("two", sends.last().await().getOrThrow())
+        assertEquals("slow", third.await().getOrThrow())
+    }
+
+    @Test
     fun `a spark send that waited stays pending once its invoice is being paid elsewhere`() = test {
         stubSendsByHash()
         val pending = sentPayment(fees = 0).withHash("two").copy(id = "watch", status = PaymentStatus.PENDING)

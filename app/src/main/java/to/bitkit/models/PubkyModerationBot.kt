@@ -13,7 +13,7 @@ object PubkyModerationBot {
     )
 
     fun matches(publicKey: String): Boolean {
-        val canonicalKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: return false
-        return publicKeys.any { PubkyPublicKeyFormat.canonicalized(it) == canonicalKey }
+        val canonicalKey = PubkyPublicKeyFormat.canonicalizedStored(publicKey) ?: return false
+        return publicKeys.any { PubkyPublicKeyFormat.canonicalizedStored(it) == canonicalKey }
     }
 }
