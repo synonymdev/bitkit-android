@@ -27,6 +27,7 @@ import to.bitkit.models.toAddressType
 import to.bitkit.models.toBalance
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.SparkExitMath
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
@@ -100,6 +101,11 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 sparkPendingDepositSats = spark.pendingDepositSats.takeUnless { hasExit },
             )
 
+            // A payment of the exit that confirmed meanwhile can be in the balances read before. Payments only add up.
+            if (paidToSavings(sparkExitRepo.state.value) != paidToSavings(exit)) {
+                return@runSuspendCatching invoke(savingsLimitsFrom).getOrThrow()
+            }
+
             val height = lightningRepo.lightningState.value.block()?.height
             Logger.verbose("Active transfers at block height=$height: ${jsonLogOf(activeTransfers)}", context = TAG)
             Logger.verbose("Balances in ldk-node at block height=$height: ${jsonLogOf(balanceDetails)}", context = TAG)
@@ -168,6 +174,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
         }
         error("The wallet's payments changed on every read of the balances")
     }
+
+    private fun paidToSavings(exit: SparkExitState) = exit.record?.let { SparkExitMath.paidToSavings(it) }.orEmpty()
 
     private suspend fun isArriving(exit: SparkExitState): Boolean =
         exit.arrivingSats > 0uL && transferRepo.activeTransfers.first().any { it.id == exit.record?.transferId }

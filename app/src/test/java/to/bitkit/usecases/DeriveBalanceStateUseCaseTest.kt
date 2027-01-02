@@ -634,6 +634,22 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `should count a spark exit's first payment once when it confirms while the balance is worked out`() = test {
+        givenArrivingExit()
+        val paid = requireNotNull(sparkExitState.value.record)
+            .copy(phase = SparkExitRecord.Phase.Running, expectedSats = 90_000uL)
+        val unpaid = SparkExitState(record = paid.copy(earlierReceivedSats = emptyMap()))
+        sparkExitState.value = unpaid
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(newOnchainPayment("sweep")))
+        whenever(lightningRepo.getChannels()).thenAnswer {
+            if (sparkExitState.value == unpaid) sparkExitState.value = SparkExitState(record = paid)
+            emptyList<ChannelDetails>()
+        }
+
+        assertEquals(0uL, sut().getOrThrow().balanceInTransferToSavings)
+    }
+
+    @Test
     fun `should count a dust sweep while a new address type is staged`() = test {
         val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
         givenSweeps(listOf(sweep), walletTxids = emptyList())
