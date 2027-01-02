@@ -75,6 +75,10 @@ fun Activity.contact(): String? = when (this) {
     is Activity.Onchain -> v1.contact
 }
 
+/** A payment made is kept by its quote as it is, a received one by its transfer in lower case. */
+internal fun Map<String, String>.contactForUsdtTransfer(transferId: String): String? =
+    this[transferId] ?: this[transferId.lowercase()]
+
 fun Activity.matchesPaymentId(paymentHashOrTxId: String): Boolean = when (this) {
     is Activity.Lightning -> paymentHashOrTxId == v1.id
     is Activity.Onchain -> paymentHashOrTxId == v1.txId
