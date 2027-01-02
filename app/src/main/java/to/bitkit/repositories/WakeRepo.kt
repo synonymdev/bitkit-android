@@ -29,6 +29,7 @@ import to.bitkit.data.WakeCredentialStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.WakeCredentials
 import to.bitkit.services.WakeService
 import to.bitkit.services.wakeRejection
@@ -444,7 +445,7 @@ internal fun isRegistrationDue(nowSecs: Long, lastSecs: Long?): Boolean =
 internal fun lightningWakeIdentity(nodeId: String): String = "ln:$nodeId"
 
 /** The `pk:` wake identity of a Pubky public key: the gateway wants the 52 bare characters, without `pubky`. */
-internal fun pubkyWakeIdentity(publicKey: String): String = "pk:${publicKey.removePrefix("pubky")}"
+internal fun pubkyWakeIdentity(publicKey: String): String = "pk:${PubkyPublicKeyFormat.bare(publicKey)}"
 
 /** A hash of all a registration sends but its timestamp, to tell whether anything changed since the last one. */
 internal fun wakeRegistrationFingerprint(

@@ -2545,11 +2545,15 @@ class AppViewModel @Inject constructor(
 
     private fun onAddressChange(value: String) {
         val valueWithoutSpaces = value.removeSpaces()
+        val isAuthUrl = PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)
+        // Without the space between them, part of a Pubky key and a word could read as another key.
+        val keepsSpaces = !isAuthUrl && PubkyPublicKeyFormat.canBecomeKey(valueWithoutSpaces) &&
+            PubkyPublicKeyFormat.normalized(value) == null
 
         // Update text immediately, reset validity until validation completes
         _sendUiState.update {
             it.copy(
-                addressInput = valueWithoutSpaces,
+                addressInput = if (keepsSpaces) value else valueWithoutSpaces,
                 isAddressInputValid = false,
             )
         }
@@ -2560,11 +2564,11 @@ class AppViewModel @Inject constructor(
         // Skip validation for empty input
         if (valueWithoutSpaces.isEmpty()) return
 
-        if (PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)) return
+        if (isAuthUrl) return
 
         if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) {
             // A Pubky key opens its contact, which comes with Paykit payments; Continue routes it only then.
-            if (!PaykitFeatureFlags.arePaymentsAvailable) return
+            if (keepsSpaces || !PaykitFeatureFlags.arePaymentsAvailable) return
             addressValidationJob = viewModelScope.launch {
                 // A hardware wallet pays on-chain only, so it refuses a contact as any other target it can't pay.
                 if (activeHardwareWalletId != null) {
@@ -3424,11 +3428,15 @@ class AppViewModel @Inject constructor(
             isFirstPayment = isFirstPayment,
         )
         val walletGeneration = connectionRecovery.currentGeneration()
+        // A dismissed period is never due again, so none opens by itself. Paykit can open a dismissed request again,
+        // and the user can still choose to pay either.
+        val dismissedBefore = if (opensByItself && request.isDuePeriod) 0 else paykitRequests.dismissed.value.size
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
             showSheet(sheet) {
-                // The deletion and the sheet before it last, as they can change while the wallet is asked.
-                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) && isWanted()
+                // What can change while the wallet is asked last: the deletion, a dismissal and the sheet before it.
+                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) &&
+                    request.key !in paykitRequests.dismissed.value.drop(dismissedBefore) && isWanted()
             }
             // From now on no read that only fills a list stands in front of this payment.
             viewModelScope.launch {
@@ -4414,7 +4422,7 @@ class AppViewModel @Inject constructor(
             return
         }
         val route = if (current.paykitUsesUsdt) SendRoute.UsdtReview else SendRoute.Confirm
-        setSendEffect(SendEffect.ShowPaykitConfirmation(route))
+        setSendEffect(SendEffect.ShowPaykitConfirmation(route, session))
     }
 
     private suspend fun proceedWithContactPayment(payment: ContactPaymentContext, reviewedFee: OnchainFeeUi) {
@@ -4500,9 +4508,12 @@ class AppViewModel @Inject constructor(
         destination: PaykitDestination,
         session: Long,
     ): Result<PaykitPayment> = runSuspendCatching {
-        isContactPaymentUnderWay = true
-        contactAttempt = null
-        openedSuccess = null
+        // Another send can have taken the screen while this one was prepared.
+        if (session == sendSession) {
+            isContactPaymentUnderWay = true
+            contactAttempt = null
+            openedSuccess = null
+        }
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
         val screen = object : PaykitPaymentScreen {
             override val payAgain = this@AppViewModel.payAgain.value
@@ -4979,7 +4990,7 @@ class AppViewModel @Inject constructor(
                 setSendEffect(SendEffect.ReturnToAmount)
             }
 
-            isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
+            isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step, sendSession))
             step == SendRoute.Confirm -> {
                 logReviewChanged()
                 setSendEffect(SendEffect.ReviewAgain)
@@ -5591,7 +5602,7 @@ class AppViewModel @Inject constructor(
      */
     private fun waitForFundingSource(requested: SendFundingSource?): Boolean {
         val state = _sendUiState.value
-        if (state.isRetainedHardwarePayment || isSendApprovalPending.value) return false
+        if (state.isRetainedHardwarePayment || keepsFundingSource()) return false
         val source = nextFundingSource(state, requested) ?: return false
         val isLoaded = when (source) {
             SendFundingSource.Spending -> true
@@ -5657,7 +5668,7 @@ class AppViewModel @Inject constructor(
         val resets = amountResets
         if (dropExpiredInvoice()) updateCanSwitchWallet()
         val current = _sendUiState.value
-        if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
+        if (current.isRetainedHardwarePayment || keepsFundingSource()) return
         val nextSource = nextFundingSource(current, requested) ?: return
         if (nextSource != SendFundingSource.Spending && staysOnLightning()) return
         val target = if (nextSource == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
@@ -8819,6 +8830,9 @@ class AppViewModel @Inject constructor(
 
     private fun isSendApprovedOrPending() = isSendApprovalPending.value || isSendSwipeRunning.value
 
+    /** Whether the payment is being approved or already on its way, so no other balance can pay it. */
+    private fun keepsFundingSource() = isSendApprovalPending.value || isContactPaymentUnderWay
+
     /**
      * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
      * swipe cannot confirm the earlier one meanwhile. A send being approved keeps the fee the payer saw: it syncs
@@ -11075,8 +11089,8 @@ sealed class SendEffect {
     ) : SendEffect()
     data object NavigateToUsdtReview : SendEffect()
 
-    /** Shows [route] in place of the other asset's review. */
-    data class ShowPaykitConfirmation(val route: SendRoute) : SendEffect()
+    /** Shows [route] in place of the other asset's review of the send of [session]. */
+    data class ShowPaykitConfirmation(val route: SendRoute, val session: Long) : SendEffect()
 
     /** Shows the review again, ready for another swipe, as the last one paid nothing. */
     data object ReviewAgain : SendEffect()

@@ -4049,6 +4049,21 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `adoptRingIdentity signs in a pubky that starts with the letters of the prefix`() = test {
+        val ringPubky = "pubky" + "b".repeat(46) + "y"
+        stubRingCredential(publicKey = "pubky$ringPubky")
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        val result = sut.adoptRingIdentity(ringPubky)
+
+        assertTrue(result.isSuccess)
+        assertEquals("pubky$ringPubky", sut.publicKey.value)
+        verifyBlocking(keychain) {
+            upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, "${SharedPubkyContract.RING_SOURCE_PREFIX}$ringPubky")
+        }
+    }
+
+    @Test
     fun `adoptRingIdentity should sign up a ring identity without a published record`() = test {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)

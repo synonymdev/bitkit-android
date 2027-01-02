@@ -55,6 +55,7 @@ import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
@@ -927,7 +928,7 @@ internal fun String.asLiteralRequestText(): String {
 }
 
 internal fun pubkyAuthDisplayPublicKey(publicKey: String): String {
-    val rawKey = publicKey.removePrefix("pubky")
+    val rawKey = PubkyPublicKeyFormat.bare(publicKey)
     return if (rawKey.length > 8) "${rawKey.take(4)}...${rawKey.takeLast(4)}" else rawKey
 }
 

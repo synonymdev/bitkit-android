@@ -848,7 +848,7 @@ private fun assignedContactProfile(
     val contactKey = item.contact() ?: return null
     return contacts.firstOrNull {
         PubkyPublicKeyFormat.matches(it.publicKey, contactKey)
-    } ?: PubkyProfile.placeholder(PubkyPublicKeyFormat.normalized(contactKey) ?: contactKey)
+    } ?: PubkyProfile.placeholder(PubkyPublicKeyFormat.normalizedStored(contactKey) ?: contactKey)
 }
 
 @Composable

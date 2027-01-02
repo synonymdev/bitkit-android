@@ -102,6 +102,19 @@ class SharedPubkyProviderTest : BaseUnitTest() {
     }
 
     @Test
+    fun `credential is served for a pubky that starts with the letters of the prefix`() {
+        val pubky = "pubky" + "b".repeat(46) + "y"
+        provider.derivePublicKey = { pubky }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY_HEX)
+
+        val credential = requireNotNull(provider.query(credentialUri(pubky)))
+
+        assertEquals(1, credential.count)
+        credential.moveToFirst()
+        assertEquals(pubky, credential.getString(credential.getColumnIndexOrThrow(SharedPubkyContract.COLUMN_PUBKY)))
+    }
+
+    @Test
     fun `credential is empty for another pubky`() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY_HEX)
 

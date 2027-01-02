@@ -84,7 +84,7 @@ data class PubkyProfile(
 
         private fun isLegacyPlaceholderName(publicKey: String, name: String): Boolean {
             val prefixedKey = PubkyPublicKeyFormat.bounded(publicKey).let {
-                if (it.startsWith(PUBKY_PREFIX)) it else "$PUBKY_PREFIX$it"
+                PUBKY_PREFIX + PubkyPublicKeyFormat.bare(it)
             }
             return prefixedKey.length > LEGACY_TRUNCATED_PK_LENGTH &&
                 name == prefixedKey.ellipsisMiddle(LEGACY_TRUNCATED_PK_LENGTH)
