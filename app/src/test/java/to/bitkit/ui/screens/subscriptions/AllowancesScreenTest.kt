@@ -157,6 +157,15 @@ class AllowancesScreenTest {
     }
 
     @Test
+    fun `resume waits until a paused allowance is listed`() {
+        pauseFor(paused("03"))
+
+        composeRule.onNodeWithTag("AllowancesPaused").assertDoesNotExist()
+        entries.value = listOf(entry("03"))
+        composeRule.onNodeWithTag("AllowancesResume").assertExists()
+    }
+
+    @Test
     fun `resume is only for allowances on the screen, not for a paused one that its list lacks`() {
         val listed = paused("01")
         pauseFor(listed, paused("03"))

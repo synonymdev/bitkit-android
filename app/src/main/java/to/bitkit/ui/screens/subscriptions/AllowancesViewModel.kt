@@ -343,9 +343,11 @@ class AllowancesViewModel @Inject constructor(
     }
 
     // What is paused can reach the screen before its list does, and Resume says yes only to those the user sees.
-    private fun PaykitPausedAllowances.among(listed: List<AllowanceUi>): PaykitPausedAllowances {
+    private fun PaykitPausedAllowances.among(listed: List<AllowanceUi>): PaykitPausedAllowances? {
         val ids = listed.map { it.id }.toSet()
-        return copy(allowances = allowances.filter { it.id in ids }.toImmutableList())
+        val shown = allowances.filter { it.id in ids }.toImmutableList()
+        if (reason != PaykitAllowancePause.UNAVAILABLE && allowances.isNotEmpty() && shown.isEmpty()) return null
+        return copy(allowances = shown)
     }
 
     private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {
